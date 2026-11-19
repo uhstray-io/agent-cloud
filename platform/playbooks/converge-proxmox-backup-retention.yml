@@ -1,0 +1,384 @@
+---
+# converge-proxmox-backup-retention.yml — hold the Proxmox backup jobs' retention to a declaration, behind a confirm.
+#
+# Why: the nightly vzdump jobs have failed since 2026-10-04 on full backup storages (docs/MISTAKES.md
+# 3.25). Retention that keeps fewer archives, and a few guests split into jobs of their own with their
+# own keep-last, is what keeps the storages from filling again. This playbook makes that change code.
+#
+# What it changes: only backup jobs (cluster/backup), as declared in the inventory variable
+# proxmox_backup_retention (site-config; never an extra var):
+#   {default_keep_last: N, jobs: [job id, ...],
+#    own_jobs: [{id: job id, vmid: guest, keep_last: N, from: job id}, ...]}
+# Each declared job is set to keep-last=N. Each own job is created (POST) for one guest, copying its
+# from-job's schedule, storage and the other keys the helper lists, and the guest is then removed from
+# the from-job (PUT). Every other job is left alone and listed as unchanged. The plan, its refusals and
+# the checks are files/backup_retention.py; this play makes the requests and passes the results in.
+#
+# DESTRUCTIVE in effect: lowering a job's keep-last makes that job's next successful run prune its older
+# archives. The run prints, per job, what Proxmox's own prune dry run would remove at the new keep-last.
+#
+# The confirm flow: run it in dry run (check mode). It prints the plan and its sha256 and writes nothing.
+# Review it, then launch the real run with confirm_apply set to that sha256. The real run plans by the
+# same code and writes only when the plan hashes to the same value; any other value is refused, naming
+# the current sha256. The sha256 is not secret.
+#
+# Permission: a backup-job write needs Sys.Modify on /, and naming a storage needs Datastore.Allocate on
+# /storage/<storage> (pve-manager PVE/API2/Backup.pm). The run reads the token's own privileges (GET
+# /access/permissions) and refuses before any write when one is missing. The job list needs Sys.Audit on /.
+#
+# Writes: every POST, each followed by a read-back of the job it created, then the PUTs. The first write
+# or read-back that fails stops the rest (loop_control.break_when, ansible-core 2.18 and later; the runner
+# image carries 2.20.8, pyproject.toml). Whatever happened, the jobs are read again and verified, and one
+# final check names what was done, what failed (its HTTP status or "no answer", never a body) and what was
+# not attempted.
+#
+# It shares the backup-storage survey's Proxmox token and TLS switch (proxmox_validate_certs).
+# Certificate verification stays off until plan 19 Phase 2 pins the Proxmox CA (AC-964). The
+# token-bearing requests and the helper commands whose input carries their results are no_log; the plan,
+# the counts and every refusal are printed.
+
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+
+# The run reads the Proxmox token and executes the helpers from the Dev checkout, so it runs only
+# at the exact commit a review approved (expected_repository_sha). The retention helper loads the
+# cleanup helper, which loads the survey helper: all three are pinned.
+- name: Require the exact reviewed checkout
+  ansible.builtin.import_playbook: require-reviewed-checkout.yml
+  vars:
+    _reviewed_checkout_payload_paths:
+      - platform/playbooks/converge-proxmox-backup-retention.yml
+      - platform/playbooks/files/backup_retention.py
+      - platform/playbooks/files/cleanup_backup_archives.py
+      - platform/playbooks/files/survey_backup_storage.py
+      - platform/semaphore/templates.yml
+
+- name: Converge Proxmox backup retention
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  module_defaults:
+    ansible.builtin.uri:
+      validate_certs: "{{ proxmox_validate_certs | default(false) | bool }}"
+      follow_redirects: none
+      method: GET
+      status_code: [200, 403]
+  vars:
+    _retention: "{{ playbook_dir }}/files/backup_retention.py"
+    _bao_url: "{{ openbao_addr | default('') }}"
+    _bao_role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
+    _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
+  tasks:
+    - name: Refuse the retention declaration as an extra var
+      ansible.builtin.assert:
+        that: "'proxmox_backup_retention' not in ('' | extra_var_names)"
+        fail_msg: "proxmox_backup_retention is declared in inventory only (site-config), never as an extra var."
+
+    - name: Require the retention declaration
+      ansible.builtin.assert:
+        that: proxmox_backup_retention is defined
+        fail_msg: "Declare proxmox_backup_retention in site-config: {default_keep_last, jobs, own_jobs}."
+
+    # Each operator input is read once, here; every check and the helper read these facts.
+    - name: Keep the declaration and the confirm value
+      ansible.builtin.set_fact:
+        _declaration: "{{ proxmox_backup_retention }}"
+        _confirm: "{{ confirm_apply | default('') | string }}"
+
+    - name: Require confirm_apply to be empty or a sha256
+      ansible.builtin.assert:
+        that: _confirm is match('^([0-9a-f]{64})?$')
+        fail_msg: "confirm_apply must be empty (dry run) or the 64-character sha256 a dry run printed."
+
+    - name: Refuse public cleartext OpenBao transport
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ _bao_url }}"
+
+    - name: Read Proxmox API credentials from OpenBao
+      ansible.builtin.set_fact:
+        _pve_data: "{{ lookup('community.hashi_vault.hashi_vault',
+          'secret/data/services/proxmox', url=_bao_url, auth_method='approle',
+          role_id=_bao_role_id, secret_id=_bao_secret_id) }}"
+      no_log: true
+
+    - name: Derive Proxmox API connection values
+      ansible.builtin.set_fact:
+        _pve_host: "{{ _pve_data.url | default('') }}"
+        _pve_token_id: "{{ _pve_data.token_id | default('') }}"
+        _pve_secret: "{{ _pve_data.api_token }}"
+      no_log: true
+
+    - name: Require Proxmox API over HTTPS
+      ansible.builtin.assert:
+        that: _pve_host is match('^https://')
+        fail_msg: "The Proxmox API URL from OpenBao must use HTTPS."
+
+    - name: Require the stored Proxmox token id
+      ansible.builtin.assert:
+        that: _pve_token_id | length > 0
+        fail_msg: >-
+          secret/services/proxmox has no token_id. Store the Proxmox API token id
+          (<user>@<realm>!<token-name>) beside api_token; there is no built-in default.
+
+    # These three answer every token (pve-manager PVE/API2/Version.pm, Nodes.pm, Cluster.pm), so any other
+    # answer fails here.
+    - name: Read the Proxmox version, nodes and guests
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/{{ item }}"
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      loop: [version, nodes, "cluster/resources?type=vm"]
+      register: _cluster_reads
+      no_log: true
+      check_mode: false
+
+    # The backup job list answers 403 without Sys.Audit on / (pve-manager PVE/API2/Backup.pm index).
+    - name: Read the backup jobs
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/cluster/backup"
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _jobs_read
+      no_log: true
+      check_mode: false
+
+    - name: Require the backup job list
+      ansible.builtin.assert:
+        that: _jobs_read.status == 200
+        fail_msg: "Retention refused: the Proxmox token may not list the backup jobs (needs Sys.Audit on /)."
+
+    - name: Select an online node for the prune previews
+      ansible.builtin.set_fact:
+        _online_nodes: "{{ _cluster_reads.results[1].json.data | selectattr('status', 'equalto', 'online')
+          | map(attribute='node') | list }}"
+      no_log: true
+
+    - name: Require a well-formed online node name before building preview URLs
+      ansible.builtin.assert:
+        that:
+          - _online_nodes | length > 0
+          - _online_nodes[0] is match('^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+        fail_msg: "Proxmox reported no online node, or a malformed node name; nothing else was read."
+
+    - name: Collect the plan's input
+      ansible.builtin.set_fact:
+        _plan_input: >-
+          {{ {'declaration': _declaration,
+              'jobs': _jobs_read.json.data,
+              'guests': _cluster_reads.results[2].json.data | map(attribute='vmid') | list,
+              'version': _cluster_reads.results[0].json.data,
+              'confirm_apply': _confirm,
+              'check_mode': ansible_check_mode} }}
+      no_log: true
+
+    - name: Plan the backup-job changes
+      ansible.builtin.command:
+        argv: [python3, -I, "{{ _retention }}", plan]
+        stdin: "{{ _plan_input | to_json }}"
+      register: _plan_run
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Require a valid plan
+      ansible.builtin.assert:
+        that: _plan_run.rc == 0
+        fail_msg: "Retention refused: {{ (_plan_run.stdout | from_json).refusal | default('the planner failed') }}"
+
+    - name: Keep the plan
+      ansible.builtin.set_fact:
+        _plan: "{{ _plan_run.stdout | from_json }}"
+
+    # Printed before anything that needs write rights, so a token without them still shows the plan. The
+    # operations' bodies are not printed: they carry the from-job's schedule, notes and mail settings.
+    - name: Report the plan (a dry run writes nothing)
+      ansible.builtin.debug:
+        msg:
+          version: "{{ _plan.version.version | default(_plan.version) }}"
+          jobs: "{{ _plan.report }}"
+          operations: "{{ _plan.operations | map(attribute='method') | zip(_plan.operations | map(attribute='path'))
+            | map('join', ' ') | list }}"
+          sha256: "{{ _plan.sha256 }}"
+          not_copied: "{{ _plan.not_copied }}"
+          unchanged: "{{ _plan.unchanged }}"
+          apply: "{{ _plan.apply }}"
+
+    - name: Read the token's privileges on each path the plan writes
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/access/permissions?path={{ item | urlencode }}"
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      loop: "{{ _plan.needed | map('last') | unique | list }}"
+      register: _permission_reads
+      no_log: true
+      check_mode: false
+
+    - name: Check the token may make every planned write
+      ansible.builtin.command:
+        argv: [python3, -I, "{{ _retention }}", authorize]
+        stdin: >-
+          {{ {'needed': _plan.needed, 'permission_reads': _permission_reads.results | default([])} | to_json }}
+      register: _authorize_run
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Require the token's write privileges
+      ansible.builtin.assert:
+        that: _authorize_run.rc == 0
+        fail_msg: "Retention refused: {{ (_authorize_run.stdout | from_json).refusal | default('the permission check failed') }}"
+
+    # A job with no storage writes to vzdump's default storage, which this run neither previews nor checks.
+    - name: Require a storage on every job whose keep-last changes
+      ansible.builtin.assert:
+        that: _plan.previews | rejectattr('storage', 'string') | list | length == 0
+        fail_msg: "Retention refused: backup job {{ _plan.previews | rejectattr('storage', 'string')
+          | map(attribute='job') | join(', ') }} names no storage, so its prune cannot be previewed."
+
+    # One read per previewed job, on the first online node; a node-local storage previews only that node's
+    # archives. With exactly one guest the read is limited to it.
+    - name: Read Proxmox's prune dry run for each job whose keep-last changes
+      ansible.builtin.uri:
+        url: >-
+          {{ _pve_host }}/api2/json/nodes/{{ _online_nodes[0] }}/storage/{{ _preview.storage | urlencode
+          }}/prunebackups?prune-backups={{ ('keep-last=' ~ _preview.keep_last) | urlencode
+          }}{{ ('&vmid=' ~ _preview.vmids[0]) if _preview.vmids | length == 1 else '' }}
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      vars:
+        _preview: "{{ _plan.previews | selectattr('job', 'equalto', item) | first }}"
+      loop: "{{ _plan.previews | map(attribute='job') | list }}"
+      register: _prune_reads
+      no_log: true
+      check_mode: false
+
+    - name: Count what each new keep-last would prune
+      ansible.builtin.command:
+        argv: [python3, -I, "{{ _retention }}", preview]
+        stdin: >-
+          {{ {'previews': _plan.previews, 'prune_reads': _prune_reads.results | default([])} | to_json }}
+      register: _preview_run
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Require the prune previews
+      ansible.builtin.assert:
+        that: _preview_run.rc == 0
+        fail_msg: "Retention refused: {{ (_preview_run.stdout | from_json).refusal | default('the preview failed') }}"
+
+    - name: Report what each job's next successful run would prune
+      ansible.builtin.debug:
+        msg: "{{ (_preview_run.stdout | from_json).previews }}"
+
+    - name: Apply the planned backup-job changes
+      when: _plan.apply and not ansible_check_mode
+      block:
+        # Each POST is followed by a read of the job it created, so no PUT removes a guest from its
+        # from-job before the guest's own job is proven to exist.
+        - name: Order the writes and their read-backs
+          ansible.builtin.set_fact:
+            _steps: >-
+              {% set steps = [] %}{% for op in _plan.operations %}{% set _ = steps.append(op) %}{% if op.method == 'POST'
+              %}{% set _ = steps.append({'method': 'GET', 'path': 'cluster/backup/' ~ op.body.id,
+              'expect_vmid': op.body.vmid}) %}{% endif %}{% endfor %}{{ steps }}
+
+        # From here on no task ends the run early: the first write or read-back that fails stops the loop,
+        # and the jobs are re-read and verified in `always` whatever happened.
+        - name: Write each change and read back each created job
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/{{ item.path }}"
+            method: "{{ item.method }}"
+            body_format: form-urlencoded
+            body: "{{ item.body | default(omit) }}"
+            status_code: 200
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          loop: "{{ _steps }}"
+          loop_control:
+            label: "{{ item.method }} {{ item.path }}"
+            # Total for every reply: a missing key is never tested with anything but a default.
+            break_when:
+              - (_writes.status | default(-1)) != 200
+                or (item.method == 'GET' and not ((_writes.json | default({})).data | default(none) is mapping
+                and ((_writes.json.data.vmid | default('')) | string) == item.expect_vmid))
+          register: _writes
+          failed_when: false
+          no_log: true
+
+      always:
+        # Every step's outcome as method, path and status class only: no request result leaves this task.
+        - name: Sort the steps into done, failed and not attempted
+          ansible.builtin.set_fact:
+            _outcome: >-
+              {%- set done = [] -%}{%- set failed = [] -%}{%- set results = _writes.results | default([]) -%}
+              {%- for r in results -%}{%- set status = r.status | default(-1) -%}
+              {%- set shaped = r.item.method != 'GET' or ((r.json | default({})).data | default(none) is mapping
+                 and ((r.json.data.vmid | default('')) | string) == r.item.expect_vmid) -%}
+              {%- if status == 200 and shaped -%}{%- set _ = done.append(r.item.method ~ ' ' ~ r.item.path) -%}
+              {%- else -%}{%- set _ = failed.append(r.item.method ~ ' ' ~ r.item.path ~ ' ('
+                 ~ ('no answer' if status == -1 else ('HTTP 200 without the expected job' if status == 200
+                 else 'HTTP ' ~ status)) ~ ')') -%}{%- endif -%}{%- endfor -%}
+              {%- set rest = (_steps | default([]))[results | length:] -%}
+              {{ {'done': done, 'failed': failed,
+                  'not_attempted': rest | map(attribute='method') | zip(rest | map(attribute='path'))
+                    | map('join', ' ') | list} }}
+          no_log: true
+
+        - name: Read the backup jobs again
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/cluster/backup"
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _jobs_reread
+          failed_when: false
+          no_log: true
+          check_mode: false
+
+        - name: Verify the jobs match the declaration
+          ansible.builtin.command:
+            argv: [python3, -I, "{{ _retention }}", verify]
+            stdin: >-
+              {{ {'declaration': _declaration,
+                  'jobs': (_jobs_reread.json | default({})).data | default(none)} | to_json }}
+          register: _verify_run
+          failed_when: false
+          changed_when: false
+          check_mode: false
+          no_log: true
+
+        # The verifier prints one JSON document for every result and refusal it knows. Any other output fails
+        # the parse, which is ignored, and the next task makes it a refusal, so the check below still runs.
+        - name: Keep the verifier's result
+          ansible.builtin.set_fact:
+            _verify: "{{ _verify_run.stdout | from_json }}"
+          register: _verify_parse  # unread: ansible-lint's ignore-errors rule accepts a registered task
+          ignore_errors: true
+          no_log: true
+
+        - name: Treat a verifier with no result as a refusal
+          ansible.builtin.set_fact:
+            _verify: "{{ _verify if (_verify | default(none)) is mapping
+              else dict(refusal='the verifier gave no result') }}"
+          no_log: true
+
+        - name: Require every write done and the jobs verified
+          ansible.builtin.assert:
+            that:
+              - _outcome.failed | length == 0
+              - _outcome.not_attempted | length == 0
+              - (_verify_run.rc | default(1)) == 0 and 'refusal' not in _verify
+            fail_msg: "Retention incomplete. Done: {{ _outcome.done | join('; ') or 'none' }}. Failed: {{
+              _outcome.failed | join('; ') or 'none' }}. Not attempted: {{ _outcome.not_attempted | join('; ')
+              or 'none' }}. Re-read: {{ 'HTTP ' ~ _jobs_reread.status if (_jobs_reread.status | default(-1)) != -1
+              else 'no answer' }}. Verify: {{ _verify.refusal | default('the jobs match the declaration.') }}
+              A fresh dry run plans what is left."
+
+        - name: Report the convergence
+          ansible.builtin.debug:
+            msg: "{{ _verify }}"

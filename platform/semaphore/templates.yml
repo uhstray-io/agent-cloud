@@ -2368,6 +2368,25 @@ templates:
         type: string
         required: false
 
+  # DESTRUCTIVE in effect: sets each backup job declared in site-config's proxmox_backup_retention to its
+  # keep-last and splits declared guests into jobs of their own; a lower keep-last makes the job's next
+  # successful run prune older archives. Dry run first: it prints the plan, the prune preview and its sha256
+  # and writes nothing; the real run writes only when confirm_apply equals that sha256.
+  - name: Converge Proxmox Backup Retention (Dev)
+    playbook: platform/playbooks/converge-proxmox-backup-retention.yml
+    repository: agent-cloud dev
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the backup-retention convergence"
+        type: string
+        required: true
+      - name: confirm_apply
+        title: "Confirm apply (sha256)"
+        description: "Leave empty with Semaphore's Dry run on for the first run. For the real run (Dry run off): the sha256 the dry run printed."
+        type: string
+        required: false
+
   - name: Survey o11y Backup Readiness (Dev)
     playbook: platform/playbooks/survey-o11y-backup-readiness.yml
     repository: agent-cloud dev

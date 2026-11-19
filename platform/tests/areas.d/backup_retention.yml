@@ -1,9 +1,13 @@
 # The backup-job retention helper: the operations it plans, its refusals and confirm gate, and the
 # authorize, preview and verify checks (suite/backup_retention.rs, cli tier). It reuses the cleanup
-# helper, which reuses the survey helper, so a change to either selects this area.
+# helper, which reuses the survey helper, so a change to either selects this area. The playbook tier
+# (suite/backup_retention_playbook.rs) runs the play's own guards: the declaration refusal, the
+# reviewed-checkout import, the write block's gate, and the writes' stop and read-back.
 paths:
+  - "platform/playbooks/converge-proxmox-backup-retention.yml"
   - "platform/playbooks/files/backup_retention.py"
   - "platform/playbooks/files/cleanup_backup_archives.py"
   - "platform/playbooks/files/survey_backup_storage.py"
 tiers:
   cli: [backup_retention]
+  playbook: [backup_retention_playbook]
