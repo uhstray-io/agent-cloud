@@ -29,6 +29,7 @@ TOKEN_ID_VAR = {
     "cleanup-o11y-isolated-restore.yml": "_cleanup_pve_token_id",
     "cleanup-proxmox-backup-archives.yml": "_pve_token_id",
     "configure-pbs-backup-access.yml": "_pve_token_id",
+    "converge-proxmox-backup-retention.yml": "_pve_token_id",
     "destroy-vm.yml": "_pve_token_id",
     "enable-o11y-pbs-import-content.yml": "_pve_token_id",
     "migrate-vm.yml": "_pve_token_id",
