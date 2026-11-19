@@ -94,6 +94,11 @@ def _sha(volumes, shared):
     # `shared`: the storage IDs Proxmox reports as shared; any other storage's archives carry their node.
     rows = sorted([v["volid"], "" if v["storage"] in shared else v["node"], int(v["size"]), int(v["ctime"])]
                   for v in volumes)
+    return digest(rows)
+
+
+def digest(rows):
+    """The sha256 of rows as compact JSON: the value a confirm gate binds to. Shared with backup_retention.py."""
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -199,21 +204,19 @@ def list_archives(data):
             "delete": bool(listed) and not check_mode and confirm == sha}
 
 
-def authorize(data):
+def privileges_from(permission_reads):
+    """Each read path's privileges from raw `access/permissions` reads; refused unless every read answered 200."""
     privileges = {}
-    for read in data["permission_reads"]:
+    for read in permission_reads:
         path = read.get("item")
         if read.get("status") != 200:
             raise Refusal(f"Proxmox answered {read.get('status')} reading the token's permissions on {path}.")
         privileges[path] = ((read.get("json") or {}).get("data") or {}).get(path) or {}
-    needed = [("Pool.Audit", f"/pool/{pool}") for pool in data.get("pools") or []]
-    for v in data["volumes"]:
-        # cluster/resources leaves out every guest the token lacks VM.Audit on (pve-manager
-        # PVE/API2/Cluster.pm resources). Both sources trust that listing: a gone guest is one it did not
-        # list, and an all or pool job's guests are taken from it for the enabled-job refusal of a
-        # declared pair. Without VM.Audit, either may be a live guest the token cannot see.
-        needed += [("Datastore.AllocateSpace", f"/storage/{v['storage']}"), ("VM.Backup", f"/vms/{v['vmid']}"),
-                   ("VM.Audit", f"/vms/{v['vmid']}")]
+    return privileges
+
+
+def missing_privileges(needed, privileges):
+    """The "<priv> on <path>" texts of `needed` (priv, path) pairs the token does not hold, in order, once each."""
     missing = []
     for priv, path in needed:
         if path not in privileges:
@@ -224,6 +227,20 @@ def authorize(data):
             text = f"{priv} on {path}"
             if text not in missing:
                 missing.append(text)
+    return missing
+
+
+def authorize(data):
+    privileges = privileges_from(data["permission_reads"])
+    needed = [("Pool.Audit", f"/pool/{pool}") for pool in data.get("pools") or []]
+    for v in data["volumes"]:
+        # cluster/resources leaves out every guest the token lacks VM.Audit on (pve-manager
+        # PVE/API2/Cluster.pm resources). Both sources trust that listing: a gone guest is one it did not
+        # list, and an all or pool job's guests are taken from it for the enabled-job refusal of a
+        # declared pair. Without VM.Audit, either may be a live guest the token cannot see.
+        needed += [("Datastore.AllocateSpace", f"/storage/{v['storage']}"), ("VM.Backup", f"/vms/{v['vmid']}"),
+                   ("VM.Audit", f"/vms/{v['vmid']}")]
+    missing = missing_privileges(needed, privileges)
     if missing:
         raise Refusal(f"The Proxmox token cannot delete these archives: missing {'; '.join(missing)}.")
     return {"authorized": len(data["volumes"])}

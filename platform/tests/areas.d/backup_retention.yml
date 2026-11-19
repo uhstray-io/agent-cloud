@@ -1,0 +1,9 @@
+# The backup-job retention helper: the operations it plans, its refusals and confirm gate, and the
+# authorize, preview and verify checks (suite/backup_retention.rs, cli tier). It reuses the cleanup
+# helper, which reuses the survey helper, so a change to either selects this area.
+paths:
+  - "platform/playbooks/files/backup_retention.py"
+  - "platform/playbooks/files/cleanup_backup_archives.py"
+  - "platform/playbooks/files/survey_backup_storage.py"
+tiers:
+  cli: [backup_retention]
