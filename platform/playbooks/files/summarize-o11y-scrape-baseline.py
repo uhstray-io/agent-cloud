@@ -1141,10 +1141,9 @@ def _verify_availability_effective_compose(
                 # this run's list. It publishes its own unprivileged tcp port unchanged, and only once.
                 proxmox_port = (
                     "compose.otlp-http-tls.yml" in overlays
-                    and target not in {4317, 4318, 12345}
+                    and target not in {4317, 4318}
                     and target == published
                     and 1024 <= target <= 65535
-                    and protocol == "tcp"
                 )
                 if protocol != "tcp" or (target not in {4317, 4318} and not proxmox_port):
                     raise Refusal("namespace_candidate_ports")
@@ -1152,7 +1151,6 @@ def _verify_availability_effective_compose(
                     extra_alloy_ports += 1
                     if extra_alloy_ports > 1:
                         raise Refusal("namespace_candidate_ports")
-            if service is alloy_service:
                 if host_ip is None:
                     raise Refusal("namespace_candidate_ports")
                 ip = ipaddress.ip_address(host_ip)

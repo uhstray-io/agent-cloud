@@ -1051,6 +1051,8 @@
         argv:
           - curl
           - -sS
+          - --max-time
+          - "10"
           - -o
           - /dev/null
           - -w
