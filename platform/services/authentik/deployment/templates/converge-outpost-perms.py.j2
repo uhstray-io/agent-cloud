@@ -41,7 +41,7 @@ from authentik.outposts.models import Outpost
 from authentik.providers.proxy.models import ProxyProvider
 
 PERM = "authentik_providers_proxy.view_proxyprovider"
-EXPECTED = sorted({{ _forward_auth | to_json }})
+EXPECTED = {{ _forward_auth | to_json }}
 MODE = os.environ.get("OUTPOST_PERMS_MODE", "check")
 
 if not hasattr(Outpost, "build_user_permissions"):

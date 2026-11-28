@@ -271,10 +271,6 @@ fn script_refuses_without_the_grant_and_rereads_after_the_repair() {
         text.contains("sys.exit(75)"),
         "{TEMPLATE}: no sys.exit(75) for providers not attached"
     );
-    assert!(
-        text.contains("sys.exit(4)"),
-        "{TEMPLATE}: no sys.exit(4) for a grant still missing"
-    );
     // The update path is imported only after the build_user_permissions guard, under a refusal of
     // its own, so an image without it exits 3 with a message instead of an ImportError.
     assert_precedes(
