@@ -162,8 +162,10 @@ therefore ran against provider rows that were rolled back or not yet committed (
 is pk 6), so it missed the final providers. The outpost then loaded no application, and every
 gate answered 404. A restart of `authentik-server` re-runs the grant: its startup saves the
 embedded outpost again, and that save queues the same task (observed on local-dev on 2026-11-28,
-when a restart restored a grant removed on purpose). Nothing restarts the server after a genesis,
-so the deploy repairs it instead.
+when a restart restored a grant removed on purpose). The worker's scheduled `outpost_token_ensurer`
+also re-runs the grant, every eight hours, but it sends the outpost no update
+(`authentik/outposts/settings.py` and `tasks.py` in 2024.12.3). Nothing restarts the server after a
+genesis, so the deploy repairs it instead.
 
 So Phase 3 of `deploy-authentik.yml` converges it before the `forward_auth` probe. A read-only
 probe runs `deployment/templates/converge-outpost-perms.py.j2` inside `authentik-server`
@@ -175,7 +177,8 @@ permissions and then tells the outpost to reload its providers. Granting alone l
 had loaded no providers serving 404 until its own refresh, so the repair does both. That run reads
 the grant back; it fails, naming the providers, if one is still missing, and it never runs under
 `--check`. On a converged instance the probe reports `converged` and nothing changes. It refuses
-to guess a repair if the running image has no `build_user_permissions`. It prints provider names
+to guess a repair if the running image has no `build_user_permissions` or no
+`outpost_send_update`. It prints provider names
 and booleans only. This is a deploy-side convergence, not an upstream fix; the race was
 observed on the pinned image `ghcr.io/goauthentik/server:2024.12.3` in local-dev.
 
