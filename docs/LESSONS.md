@@ -147,3 +147,9 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 - **ACCEPTED:** #1239 (AC-927).
 - **DERIVED:** A guest that no longer exists in this cluster is never pruned by this cluster's backup jobs. A job that still lists it fails with "unable to find VM" (pve-manager `PVE/VZDump.pm:908` at `e5ac6d6f`) inside the same `eval` that holds the prune (`:907-1272`), so its archives stay until someone deletes them. On shared storage the vmid can belong to another cluster's guest, which that cluster's jobs do prune, so the rule holds only for this cluster's jobs.
 - **APPLIES TO:** playbooks and helpers under `platform/playbooks/` that forecast backup retention or free space, or choose archives to delete.
+
+### L-025 · 2026-11-28 · playbooks
+
+- **ACCEPTED:** #1241 (AC-1135).
+- **DERIVED:** On the pinned Authentik image (2024.12.3), a blueprint that reads `successful` does not prove the work its saves trigger. Outpost saves and provider changes queue `outpost_post_save` with `.delay()` (`authentik/outposts/signals.py:49,67` at `version/2024.12.3`). A blueprint is applied inside `atomic()` twice, once as a validation that is always rolled back (`authentik/blueprints/v1/importer.py:148-150,371`). So a queued task can run against rows that are not committed yet, and can miss them. A deploy that depends on such an effect reads that effect back from the live database before it relies on it. When it must repair the effect, it calls Authentik's own update path, which also pushes the change to the outpost. Granting alone left the outpost serving 404 until its next refresh.
+- **APPLIES TO:** `platform/playbooks/deploy-authentik.yml` and the blueprints under `platform/services/authentik/deployment/`, wherever a later step needs an outpost, a provider binding or a permission that a blueprint's saves produce. That includes the enrollment and recovery flows of brief S5.
