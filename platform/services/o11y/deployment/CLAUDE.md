@@ -207,4 +207,6 @@ All default off, so declaring a value alone never starts a scrape or pages anyon
 ## Tests
 
 `platform/tests/test_service_o11y.bats` (render, dashboards, alert rules, metric names)
-and `platform/tests/test_inference_probe.py` (probe script).
+, `platform/tests/test_inference_probe.py` (probe script) and
+`platform/tests/test_o11y_smtp_mail.py` (SMTP block, contact receivers, verify and local
+test send).
