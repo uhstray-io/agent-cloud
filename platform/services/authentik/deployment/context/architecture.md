@@ -160,8 +160,10 @@ task queued inside either transaction can run before it commits. On a fresh inst
 therefore ran against provider rows that were rolled back or not yet committed (worker log:
 "Model does not exist" for ProxyProvider pk 5, which no committed row holds; the live provider
 is pk 6), so it missed the final providers. The outpost then loaded no application, and every
-gate answered 404. A server restart did not repair it: nothing re-ran the grant in the nine minutes
-observed after it.
+gate answered 404. A restart of `authentik-server` re-runs the grant: its startup saves the
+embedded outpost again, and that save queues the same task (observed on local-dev on 2026-11-28,
+when a restart restored a grant removed on purpose). Nothing restarts the server after a genesis,
+so the deploy repairs it instead.
 
 So Phase 3 of `deploy-authentik.yml` converges it before the `forward_auth` probe. A read-only
 probe runs `deployment/templates/converge-outpost-perms.py.j2` inside `authentik-server`

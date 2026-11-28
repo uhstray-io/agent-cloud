@@ -8,7 +8,7 @@
 //! the script, and the script's mode, refusal, repair and re-read. Structural only: nothing is run.
 
 use agent_cloud_tests::repo;
-use agent_cloud_tests::text::read;
+use agent_cloud_tests::text::{assert_precedes, read};
 use agent_cloud_tests::yaml::{self, Node};
 
 const PLAYBOOK: &str = "platform/playbooks/deploy-authentik.yml";
@@ -242,21 +242,11 @@ fn script_takes_its_mode_from_the_environment_and_repairs_only_when_told_to() {
         text.contains(r#"MODE = os.environ.get("OUTPOST_PERMS_MODE", "check")"#),
         "{TEMPLATE}: MODE must come from OUTPOST_PERMS_MODE and default to check"
     );
-    assert!(
-        text.contains(r#"if MODE != "repair":"#),
-        "{TEMPLATE}: every mode other than repair must stop before the repair"
-    );
-    let mode_guard = text
-        .find(r#"if MODE != "repair":"#)
-        .unwrap_or_else(|| panic!("{TEMPLATE}: no mode guard"));
-    let repair_call = text
-        .find("\noutpost_send_update(outpost)")
-        .unwrap_or_else(|| {
-            panic!("{TEMPLATE}: the repair does not call outpost_send_update(outpost)")
-        });
-    assert!(
-        mode_guard < repair_call,
-        "{TEMPLATE}: the mode guard (offset {mode_guard}) must come before the repair call (offset {repair_call})"
+    // Every mode other than repair stops before the repair call.
+    assert_precedes(
+        &text,
+        r#"^if MODE != "repair":"#,
+        r"^outpost_send_update\(outpost\)",
     );
     assert!(
         !text.contains("ansible_check_mode"),
@@ -285,9 +275,19 @@ fn script_refuses_without_the_grant_and_rereads_after_the_repair() {
         text.contains("sys.exit(4)"),
         "{TEMPLATE}: no sys.exit(4) for a grant still missing"
     );
+    // The update path is imported only after the build_user_permissions guard, under a refusal of
+    // its own, so an image without it exits 3 with a message instead of an ImportError.
+    assert_precedes(
+        &text,
+        r"^if not hasattr\(Outpost, .build_user_permissions.\):",
+        r"^    from authentik\.outposts\.tasks import outpost_send_update$",
+    );
     assert!(
-        text.contains("from authentik.outposts.tasks import outpost_send_update"),
-        "{TEMPLATE}: the repair must import Authentik's own outpost_send_update"
+        text.contains(
+            "outpost-perms: authentik.outposts.tasks.outpost_send_update is not available on this \
+             Authentik image; refusing to guess a repair"
+        ),
+        "{TEMPLATE}: the refusal for a missing outpost_send_update is missing or changed"
     );
     let call = text
         .find("\noutpost_send_update(outpost)")
@@ -302,11 +302,7 @@ fn script_refuses_without_the_grant_and_rereads_after_the_repair() {
     let reader_at = text
         .find("def grants():")
         .unwrap_or_else(|| panic!("{TEMPLATE}: no grants() reader"));
-    let reader_end = text[reader_at..]
-        .find("\nstate = grants()")
-        .map(|at| reader_at + at)
-        .unwrap_or_else(|| panic!("{TEMPLATE}: grants() is not followed by its first read"));
-    let reader = &text[reader_at..reader_end];
+    let reader = &text[reader_at..call];
     assert!(
         reader.contains("User.objects.filter(username=outpost.user_identifier)")
             && reader.contains("has_perm(")
@@ -315,27 +311,12 @@ fn script_refuses_without_the_grant_and_rereads_after_the_repair() {
          when the account does not exist"
     );
     assert!(
-        !reader.contains("outpost.user.") && !reader.contains("outpost.user)"),
-        "{TEMPLATE}: grants() must not touch the outpost.user property, which creates the account"
+        !text.contains("outpost.user.") && !text.contains("outpost.user)"),
+        "{TEMPLATE}: the script must not touch the outpost.user property, which creates the account"
     );
-    assert!(
-        !text.contains("outpost.user.pk"),
-        "{TEMPLATE}: the script must not read outpost.user.pk"
-    );
-    let still_list = text
-        .find("\nstill = [")
-        .unwrap_or_else(|| panic!("{TEMPLATE}: no list of missing grants"));
-    let still_if = text
-        .find("\nif still:")
-        .unwrap_or_else(|| panic!("{TEMPLATE}: no `if still:` check"));
-    let exit4 = text
-        .find("\n    sys.exit(4)")
-        .unwrap_or_else(|| panic!("{TEMPLATE}: no exit 4 on the line after the check"));
-    assert!(
-        still_list < still_if && still_if < exit4,
-        "{TEMPLATE}: exit 4 must sit under `if still:`, which follows the list of missing grants \
-         (offsets: list {still_list}, check {still_if}, exit {exit4})"
-    );
+    // Exit 4 sits under `if still:`, which follows the list of missing grants.
+    assert_precedes(&text, r"^still = \[", r"^if still:");
+    assert_precedes(&text, r"^if still:", r"^    sys\.exit\(4\)");
     let lower = text.to_lowercase();
     assert!(
         !lower.contains("token") && !lower.contains("authorization"),

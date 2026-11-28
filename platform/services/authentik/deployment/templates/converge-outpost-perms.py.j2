@@ -12,16 +12,16 @@
 # It prints lines that start with "outpost-perms:", naming providers and booleans only.
 # Exit codes:
 #   0   converged; or, in check mode, a repair would be needed (nothing is written)
-#   3   this Authentik image has no build_user_permissions, so it refuses to guess a repair
+#   3   this Authentik image lacks build_user_permissions or outpost_send_update, so it refuses to
+#       guess a repair
 #   4   the repair ran and a grant is still missing
 #   75  an expected provider is not attached to the embedded outpost yet (the probe retries)
 #
 # OUTPOST_PERMS_MODE is "repair" for the one run that may write. Any other value, or none, is
 # check: the grant is read, and nothing is written.
 #
-# The repair runs Authentik's own update path for the embedded outpost, outpost_send_update. It
-# grants the permissions, then pushes an update so the outpost reloads its providers. The probe
-# looks up the service account by name and never creates it, so a missing account reads as no grant.
+# The repair calls outpost_send_update(outpost), the update path of the pinned 2024.12.3 image: it
+# grants the permissions with build_user_permissions, then pushes an update so the outpost reloads.
 #
 {# The forward_auth providers this environment declares: the same selection zz-sso-bindings.yaml.j2
    makes when it attaches them to the embedded outpost. The playbook passes authentik_apps in
@@ -38,7 +38,6 @@ import sys
 
 from authentik.core.models import User
 from authentik.outposts.models import Outpost
-from authentik.outposts.tasks import outpost_send_update
 from authentik.providers.proxy.models import ProxyProvider
 
 PERM = "authentik_providers_proxy.view_proxyprovider"
@@ -47,6 +46,11 @@ MODE = os.environ.get("OUTPOST_PERMS_MODE", "check")
 
 if not hasattr(Outpost, "build_user_permissions"):
     print("outpost-perms: Outpost.build_user_permissions is not available on this Authentik image; refusing to guess a repair")
+    sys.exit(3)
+try:
+    from authentik.outposts.tasks import outpost_send_update
+except ImportError:
+    print("outpost-perms: authentik.outposts.tasks.outpost_send_update is not available on this Authentik image; refusing to guess a repair")
     sys.exit(3)
 
 outpost = Outpost.objects.get(managed="goauthentik.io/outposts/embedded")
