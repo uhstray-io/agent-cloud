@@ -50,7 +50,10 @@ OpenTofu manages ONLY declared resources; it never deletes what it does not
 declare. The `uhstray.io` zone has ~50 records, **most external** — those stay
 out of tofu deliberately:
 
-- Email (ProtonMail MX/SPF/DKIM/DMARC), Microsoft enrollment, Shopify,
+- Email (ProtonMail MX/SPF/DKIM/DMARC) stayed out until plan 29 decision B4
+  ([`29-platform-mail.md`](29-platform-mail.md), unit S8) adopted the mail records only;
+  see [`platform/infra/cloudflare/README.md`](../../platform/infra/cloudflare/README.md#mail-records).
+- Microsoft enrollment, Shopify,
   Teams/Lync SRV, `_domainconnect`, Cloudflare Access (`cloud`).
 - External hosts: `teleport`, `rustdesk`, `press` (WordPress.com), `redash`.
 - **`_acme-challenge.*` TXT — created/deleted dynamically by Caddy's DNS-01.**
@@ -91,7 +94,10 @@ flowchart TD
   "No changes" before it is considered managed. This is why bringing prod DNS
   under tofu changes nothing live.
 - **Gated apply.** **Apply Grafana API Cloudflare Tofu (Dev)** accepts only the exact non-destructive Grafana rule insertion or a zero-diff rerun, requires the reviewed digest to match, applies the saved plan, and requires a zero-diff follow-up. Generic **Apply Cloudflare Tofu** continues through its existing path for separately reviewed DNS/WAF changes.
-- **Never own external/ephemeral records** (§2) — especially `_acme-challenge`.
+- **Never own external/ephemeral records** (§2) — especially `_acme-challenge`. The one
+  exception is the mail records, adopted under plan 29 decision B4
+  ([`29-platform-mail.md`](29-platform-mail.md)); see
+  [`platform/infra/cloudflare/README.md`](../../platform/infra/cloudflare/README.md#mail-records).
 - **No secrets/ids in the public repo.** Token + R2 keys via env from OpenBao;
   bucket/endpoint/zone id via partial backend config + `TF_VAR_zone_id`.
 
