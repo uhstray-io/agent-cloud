@@ -196,6 +196,25 @@ is neither superuser nor in `platform-admins`. A token that can create a group f
 the probe group it created is removed with the bootstrap token first. The role's two view permissions
 are pinned by the blueprint on every apply; the verify does not read the role's permission list back.
 
+## Outbound mail (plan 29, S4)
+
+The deploy renders Authentik's outbound mail settings only while `smtp_host` is set in the inventory. With it set,
+`templates/env.j2` writes seven `AUTHENTIK_EMAIL__*` settings. `HOST`, `PORT`, `USERNAME`, `FROM` and `USE_TLS` take the
+inventory's `smtp_host`, `smtp_port`, `smtp_username`, `smtp_from_address` and `smtp_starttls`. `TIMEOUT` is fixed at 10, and
+`PASSWORD` is Authentik's own token. Phase 1 reads that token from `secret/services/smtp:authentik_smtp_token` through
+`_shared_reads`, a `from_service: smtp` entry that is listed only while `smtp_host` is set, so a deploy with mail off reads no
+mail secret. `USE_TLS` is on unless `smtp_starttls` sets it false, and the SMTP guard allows false only on a local-dev
+inventory, because the local mail catcher is plain SMTP.
+
+The SMTP guard (`tasks/assert-smtp-settings.yml`) is the first task of Phase 1 and of Phase 3 in `deploy-authentik.yml`.
+`platform/tests/suite/smtp_guard_coverage.rs` fails any play that reads a mail setting without the guard first (AC-1192).
+
+The worker sends the mail, so `compose.local.yml` joins the worker to the `local-dev` network, which is how it reaches the local
+mail catcher. On a local-dev inventory, a real run of Phase 3 (not check mode) runs `ak test_email` inside `authentik-worker`,
+with the sender address as the recipient. It then looks in the mail catcher for a message to that recipient with the subject
+`authentik Test-Email` created at or after the time taken just before the send. A dry run sends nothing. Production sends
+nothing from Phase 3: its first test mail is the rollout's (unit S9).
+
 ## Files
 
 | File | Role |

@@ -19,3 +19,8 @@ paths:
 tiers:
   static: [smtp_settings]
   playbook: [assert_smtp_settings_playbook]
+# smtp_guard_coverage (AC-1192) reads every playbook of the repository, not only the files this area claims, because any
+# playbook can gain a play that reads a mail setting. Its static tier therefore joins the security set: every lane runs it,
+# whatever the change. A repository-wide scan outside the area's paths belongs here (areas.d/README.md).
+always:
+  static: [smtp_guard_coverage]
