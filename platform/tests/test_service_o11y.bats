@@ -4459,14 +4459,16 @@ YAML
   for name in o11y-otlp-http.site.example.test other.site.example.test; do
     openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$name" \
       -keyout "$pki/$name.key" -out "$pki/$name.csr" 2>/dev/null
-    printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\nkeyUsage=critical,digitalSignature\n' "$name" > "$pki/$name.ext"
+    printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\nkeyUsage=critical,digitalSignature\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n' "$name" > "$pki/$name.ext"
     openssl x509 -req -in "$pki/$name.csr" -CA "$pki/ca.pem" -CAkey "$pki/ca.key" -CAcreateserial -days 1 \
       -extfile "$pki/$name.ext" -out "$pki/$name.pem" 2>/dev/null
+    PYTHONPATH="$REPO_ROOT/platform/tests" python3 -c 'import sys; from strict_chain import assert_strict_chain; assert_strict_chain(sys.argv[1], sys.argv[2])' "$pki/ca.pem" "$pki/$name.pem"
   done
   # The listener's own name and key, certified for client authentication only.
-  printf 'subjectAltName=DNS:o11y-otlp-http.site.example.test\nextendedKeyUsage=clientAuth\nkeyUsage=critical,digitalSignature\n' > "$pki/client.ext"
+  printf 'subjectAltName=DNS:o11y-otlp-http.site.example.test\nextendedKeyUsage=clientAuth\nkeyUsage=critical,digitalSignature\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n' > "$pki/client.ext"
   openssl x509 -req -in "$pki/o11y-otlp-http.site.example.test.csr" -CA "$pki/ca.pem" -CAkey "$pki/ca.key" -CAcreateserial -days 1 \
     -extfile "$pki/client.ext" -out "$pki/client.pem" 2>/dev/null
+  PYTHONPATH="$REPO_ROOT/platform/tests" python3 -c 'import sys; from strict_chain import assert_strict_chain; assert_strict_chain(sys.argv[1], sys.argv[2])' "$pki/ca.pem" "$pki/client.pem"
   stage() {
     rm -rf "$leaf" "$deploy_dir/certs/step-ca-bundle.crt"
     mkdir -p "$leaf/AB12"
