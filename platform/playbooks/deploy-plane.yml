@@ -622,6 +622,8 @@
   become: false
   vars:
     _engine: "{{ container_engine | default('podman') }}"
+    _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
+    _deploy_dir: "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}"
     # The names of the running containers whose compose service label is exactly `worker`
     # (not beat-worker, not a worker2). Read from the `podman ps` the local mail check registers.
     _plane_worker_names: >-
@@ -735,7 +737,6 @@
         - groups['all'] | local_dev_inventory
         - not ansible_check_mode
       block:
-        # _deploy_dir is the fact tasks/list-service-containers.yml set for the containers-stable check above.
         - name: "Find the Plane worker container (local mail check)"
           ansible.builtin.command:
             argv:
