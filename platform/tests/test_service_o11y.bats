@@ -4176,23 +4176,23 @@ for rule, window in ((warning, 300), (critical, 300), (absent, 1800)):
                                              'group_by': ['service', 'environment', 'cluster', 'alertname'],
                                              'group_wait': '30s', 'group_interval': '5m', 'repeat_interval': '4h'}
 
-def storage_rules(**extra):
-    rendered = yaml.safe_load(env.from_string(template).render(**dict(ctx, **extra)))
-    return next(group for group in rendered['groups'] if group['name'] == 'proxmox-backup-storage')['rules']
+# Each loop below checks every rule, so the count guard keeps an emptied group from passing them vacuously.
+def storage_rules(base=ctx, **extra):
+    rendered = yaml.safe_load(env.from_string(template).render(**dict(base, **extra)))
+    rules = next(group for group in rendered['groups'] if group['name'] == 'proxmox-backup-storage')['rules']
+    assert len(rules) == 3, rules
+    return rules
 for rule in storage_rules(o11y_alert_canary_service='canary'):
     assert rule['isPaused'] is True and 'notification_settings' in rule
 for rule in storage_rules(o11y_alerts_enabled=False):
     assert rule['isPaused'] is True and 'notification_settings' not in rule
-local_ctx = {key: value for key, value in ctx.items() if key not in ('o11y_environment', 'o11y_cluster')}
-rendered = yaml.safe_load(env.from_string(template).render(**dict(local_ctx, local_mode=True)))
-for rule in next(group for group in rendered['groups'] if group['name'] == 'proxmox-backup-storage')['rules']:
+unlabelled = {key: value for key, value in ctx.items() if key not in ('o11y_environment', 'o11y_cluster')}
+for rule in storage_rules(unlabelled, local_mode=True):
     assert rule['isPaused'] is True and 'notification_settings' not in rule
     assert rule['labels']['environment'] == 'local' and rule['labels']['cluster'] == 'agent-cloud-local'
 for rule in storage_rules(o11y_environment='staging', o11y_cluster='east'):
     assert rule['labels']['environment'] == 'staging' and rule['labels']['cluster'] == 'east'
-unset = {key: value for key, value in ctx.items() if key not in ('o11y_environment', 'o11y_cluster')}
-rendered = yaml.safe_load(env.from_string(template).render(**unset))
-for rule in next(group for group in rendered['groups'] if group['name'] == 'proxmox-backup-storage')['rules']:
+for rule in storage_rules(unlabelled):
     assert rule['labels']['environment'] == 'prod' and rule['labels']['cluster'] == 'agent-cloud-local'
 
 region = template[template.index('{% set _backup_storage_on'):template.index('{% set _deleted_uids')]
@@ -4335,8 +4335,9 @@ YAML
               "{\"leaf_dir\": \"$deploy_dir/certs/other\"}" '{"leaf_sans": ["other.site.example.test"]}' \
               '{"leaf_name": "o11y.otlp_http.site.example.test"}' '{"leaf_name": "o11y-otlp-http.other.example.test"}' \
               '{"leaf_name": "o11y-otlp-http.site.example.test.evil"}'; do
+    echo "case: $case" >&2
     run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e "$case"
-    [ "$status" -ne 0 ] || { echo "accepted: $case" >&2; return 1; }
+    [ "$status" -ne 0 ]
     assert_contains "$output" "TASK [Require the declared listener leaf before any trust-file write]"
     assert_contains "$output" "censored"
     refute_contains "$output" "TASK [Require the Proxmox storage list before any file or container change]"
@@ -4511,9 +4512,13 @@ YAML
 YAML
   local me
   me=$(id -un)
+  # Every staged case runs the guard the same way: verify tag only, as this user unless one is named.
+  verify_staged() {
+    run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=${1:-$me}"
+  }
   # The verify tag skips the CA bundle distribution, so a correctly staged leaf passes every check.
   stage
-  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  verify_staged
   [ "$status" -eq 0 ]
   refute_contains "$output" "Read the root and intermediate from the CA"
   # Check mode also skips the distribution.
@@ -4522,17 +4527,17 @@ YAML
   refute_contains "$output" "Read the root and intermediate from the CA"
   # A current that is a directory, not the issuance link, is an unissued leaf.
   stage; rm "$leaf/current"; mkdir "$leaf/current"
-  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  verify_staged
   [ "$status" -ne 0 ]
   assert_contains "$output" "The o11y-otlp-http-server leaf has not been issued on this host."
   # A link whose target is not an upper-case hex serial, and a serial that resolves outside the leaf directory.
   stage; mv "$leaf/AB12" "$leaf/ab12"; rm "$leaf/current"; ln -s ab12 "$leaf/current"
-  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  verify_staged
   [ "$status" -ne 0 ]
   assert_contains "$output" "TASK [Require the staged current link to resolve to a contained issued-serial directory]"
   refute_contains "$output" "TASK [Read staged listener certificate metadata]"
   stage; mv "$leaf/AB12" "$BATS_TEST_TMPDIR/outside"; ln -s "$BATS_TEST_TMPDIR/outside" "$leaf/AB12"
-  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  verify_staged
   rm -rf "$BATS_TEST_TMPDIR/outside"
   [ "$status" -ne 0 ]
   assert_contains "$output" "TASK [Require the staged current link to resolve to a contained issued-serial directory]"
@@ -4540,48 +4545,48 @@ YAML
   # Each unsafe file state is refused by the metadata assert, before openssl runs.
   local unsafe="The o11y OTLP/HTTP listener certificate pair, private-key mode or owner, or CA bundle is missing or unsafe."
   stage; rm "$deploy_dir/certs/step-ca-bundle.crt"
-  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  verify_staged
   [ "$status" -ne 0 ]
   assert_contains "$output" "$unsafe"
   stage; rm "$leaf/AB12/cert.pem"; mkdir "$leaf/AB12/cert.pem"
-  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  verify_staged
   [ "$status" -ne 0 ]
   assert_contains "$output" "$unsafe"
   stage; rm "$leaf/AB12/key.pem"; mkdir "$leaf/AB12/key.pem"; chmod 600 "$leaf/AB12/key.pem"
-  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  verify_staged
   chmod 700 "$leaf/AB12/key.pem"
   [ "$status" -ne 0 ]
   assert_contains "$output" "$unsafe"
   stage; chmod 644 "$leaf/AB12/key.pem"
-  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  verify_staged
   [ "$status" -ne 0 ]
   assert_contains "$output" "$unsafe"
   stage
-  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=not-$me"
+  verify_staged "not-$me"
   [ "$status" -ne 0 ]
   assert_contains "$output" "$unsafe"
   stage; rm "$deploy_dir/certs/step-ca-bundle.crt"; mkdir "$deploy_dir/certs/step-ca-bundle.crt"
-  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  verify_staged
   [ "$status" -ne 0 ]
   assert_contains "$output" "$unsafe"
   stage; chmod 000 "$deploy_dir/certs/step-ca-bundle.crt"
-  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  verify_staged
   chmod 644 "$deploy_dir/certs/step-ca-bundle.crt"
   [ "$status" -ne 0 ]
   assert_contains "$output" "$unsafe"
   # A leaf for another name fails the openssl name check; a key from another leaf fails the key comparison.
   stage; cp "$pki/other.site.example.test.pem" "$leaf/AB12/cert.pem"
-  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  verify_staged
   [ "$status" -ne 0 ]
   assert_contains "$output" "TASK [Verify listener certificate name, chain, purpose, and validity]"
   refute_contains "$output" "TASK [Compare the staged listener certificate public key with its private key]"
   stage; cp "$pki/client.pem" "$leaf/AB12/cert.pem"
-  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  verify_staged
   [ "$status" -ne 0 ]
   assert_contains "$output" "TASK [Verify listener certificate name, chain, purpose, and validity]"
   refute_contains "$output" "TASK [Compare the staged listener certificate public key with its private key]"
   stage; cp "$pki/other.site.example.test.key" "$leaf/AB12/key.pem"; chmod 600 "$leaf/AB12/key.pem"
-  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  verify_staged
   [ "$status" -ne 0 ]
   assert_contains "$output" "TASK [Compare the staged listener certificate public key with its private key]"
 }
@@ -4634,8 +4639,9 @@ assert "_o11y_http_probe.rc == 0" in str(decision['ansible.builtin.assert']['tha
 
 # Evaluate the runtime expressions themselves on sample readbacks.
 import json
-from jinja2 import Environment
-env = Environment()
+from jinja2 import Environment, StrictUndefined
+# Strict, so a name an expression reads but a case does not supply fails instead of making `not holds` pass.
+env = Environment(undefined=StrictUndefined)
 env.filters['bool'] = lambda value: value if isinstance(value, bool) else str(value).lower() in ('true', 'yes', '1')
 env.filters['from_json'] = json.loads
 def holds(expressions, **values):
