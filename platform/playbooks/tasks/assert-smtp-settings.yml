@@ -7,7 +7,7 @@
 #      command line. An extra var outranks the inventory, so `-e smtp_host=<other>` would send the token to a host the
 #      inventory does not name. The check reads the NAMES of the extra vars (filter_plugins/extra_var_names.py), and it
 #      matches each name exactly: smtp_hostname and my_smtp_host are not refused.
-#   2. Mail is off when smtp_host is undefined, null or exactly an empty string. Then nothing else here runs, and the deploy
+#   2. Mail is off when smtp_host is undefined, null, false, 0 or exactly an empty string. Then nothing else here runs, and the deploy
 #      renders no mail settings. A null smtp_host is off because a site-config line with no value leaves the setting unset.
 #      Otherwise each of smtp_host, smtp_port, smtp_from_address and smtp_username must be defined, not null and non-blank.
 #      A blank or null value is refused as malformed, never read as off.
