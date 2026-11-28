@@ -9,6 +9,7 @@
 {% set _o11y_otlp_memory_limit = '384MiB' %}
 {% set _o11y_otlp_memory_spike = '64MiB' %}
 {% set _o11y_availability_enabled = (_o11y_availability | default({})).get('enabled', o11y_availability_probes_enabled | default(false)) | bool %}
+{% set _o11y_otlp_http_tls_enabled = o11y_otlp_http_tls_enabled | default(false) | bool %}
 
 {% if local_mode | default(false) | bool %}
 discovery.docker "containers" {
@@ -145,7 +146,7 @@ prometheus.scrape "local_containers" {
 }
 {% endif %}
 
-{% if (local_mode | default(false) | bool) or _o11y_availability_enabled %}
+{% if (local_mode | default(false) | bool) or _o11y_availability_enabled or _o11y_otlp_http_tls_enabled %}
 prometheus.relabel "bounded_labels" {
   forward_to = [prometheus.remote_write.local.receiver]
 
@@ -482,6 +483,45 @@ pyroscope.scrape "alloy_self_profile" {
     profile.godeltaprof_block {
       enabled = false
     }
+  }
+}
+{% endif %}
+{% if _o11y_otlp_http_tls_enabled %}
+// Proxmox metric server (the OpenTelemetry metric plugin, OTLP/HTTP JSON over TLS).
+// It has its own listener, separate from controller conformance on 4318, and it
+// presents no client certificate, so no client_ca_file is declared. Only the
+// Proxmox storage gauges are kept: the plugin also sends node, QEMU and LXC
+// metrics, and the relabel below drops them before Prometheus.
+otelcol.receiver.otlp "proxmox" {
+  http {
+    endpoint = "0.0.0.0:{{ o11y_otlp_http_tls_port | default(4319) }}"
+    tls {
+      cert_file = "/certs/otlp-http-server/current/cert.pem"
+      key_file = "/certs/otlp-http-server/current/key.pem"
+      reload_interval = "1m"
+    }
+  }
+  output {
+    metrics = [otelcol.exporter.prometheus.proxmox.input]
+  }
+}
+
+// Exact Prometheus names: suffixes and target_info would rename
+// proxmox_storage_used and proxmox_storage_total, which the alert rules query.
+otelcol.exporter.prometheus "proxmox" {
+  add_metric_suffixes = false
+  include_target_info = false
+  include_scope_info = false
+  forward_to = [prometheus.relabel.proxmox_storage.receiver]
+}
+
+prometheus.relabel "proxmox_storage" {
+  forward_to = [prometheus.relabel.bounded_labels.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "proxmox_storage_(total|used|avail)"
+    action        = "keep"
   }
 }
 {% endif %}
