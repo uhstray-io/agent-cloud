@@ -150,6 +150,6 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 
 ### L-025 · 2026-11-28 · playbooks
 
-- **ACCEPTED:** AC-1147 (the o11y receiver's Proxmox metric listener).
+- **ACCEPTED:** #1245 (AC-1147), the o11y receiver's Proxmox metric listener.
 - **DERIVED:** A new compose overlay or a new published port on the o11y receiver's Alloy container is not done until the availability verifier accepts it. `platform/playbooks/files/summarize-o11y-scrape-baseline.py` refuses any overlay outside its allowlist and any Alloy port outside the ones it knows (`namespace_provider_unverified`, `namespace_candidate_ports`), and the deploy's post-apply check runs it whenever availability or a reviewed Alloy target is on. Every `COMPOSE_OVERLAYS` list must name the overlay under the same switch, or the verifier computes a different compose than the one running. There are six such lists: two in `deploy-o11y.yml`, two in `tasks/prepare-o11y-availability.yml`, and one each in the two o11y survey playbooks. A switch-off render cannot show either refusal.
 - **APPLIES TO:** changes under `platform/services/o11y/deployment/` that add a compose overlay or publish a port on the Alloy container.
