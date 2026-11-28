@@ -492,6 +492,10 @@ pyroscope.scrape "alloy_self_profile" {
 // presents no client certificate, so no client_ca_file is declared. Only the
 // Proxmox storage gauges are kept: the plugin also sends node, QEMU and LXC
 // metrics, and the relabel below drops them before Prometheus.
+// Sender authentication is not possible: the plugin presents no client certificate,
+// so this listener cannot tell a Proxmox node from another client. Forged series for
+// storages that are not declared are dropped by the storage relabel below. The
+// firewall admit-list (U16c) is the sender control: it admits only the Proxmox nodes.
 otelcol.receiver.otlp "proxmox" {
   http {
     endpoint = "0.0.0.0:{{ o11y_otlp_http_tls_port | default(4319) }}"
@@ -521,6 +525,14 @@ prometheus.relabel "proxmox_storage" {
   rule {
     source_labels = ["__name__"]
     regex         = "proxmox_storage_(total|used|avail)"
+    action        = "keep"
+  }
+
+  // Keep only the declared storages, which the alert rules also name. Raw backtick
+  // strings take no escape sequences, so each dot is escaped for the regex alone.
+  rule {
+    source_labels = ["storage"]
+    regex         = `{{ o11y_backup_storages | map('replace', '.', '\\.') | join('|') }}`
     action        = "keep"
   }
 }

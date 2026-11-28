@@ -4014,7 +4014,7 @@ off = env.from_string(template).render(**prod)
 assert 'otelcol.receiver.otlp "proxmox"' not in off and 'proxmox_storage' not in off
 assert 'prometheus.remote_write "local"' not in off
 
-on = env.from_string(template).render(**prod, o11y_otlp_http_tls_enabled=True)
+on = env.from_string(template).render(**prod, o11y_otlp_http_tls_enabled=True, o11y_backup_storages=['ds1.alpha', 'ds2'])
 block = re.search(r'otelcol\.receiver\.otlp "proxmox" \{.*?\n\}', on, re.S).group()
 assert 'endpoint = "0.0.0.0:4319"' in block
 assert 'cert_file = "/certs/otlp-http-server/current/cert.pem"' in block
@@ -4038,7 +4038,8 @@ assert on.count('0.0.0.0:4318') == 1 and on.count('0.0.0.0:4319') == 1
 conformance = re.search(r'otelcol\.receiver\.otlp "conformance" \{.*?\n\}', on, re.S).group()
 assert 'endpoint = "0.0.0.0:4318"' in conformance and 'tls {' not in conformance
 
-moved = env.from_string(template).render(**prod, o11y_otlp_http_tls_enabled=True, o11y_otlp_http_tls_port=4320)
+moved = env.from_string(template).render(**prod, o11y_otlp_http_tls_enabled=True, o11y_otlp_http_tls_port=4320,
+                                         o11y_backup_storages=['ds1.alpha', 'ds2'])
 assert 'endpoint = "0.0.0.0:4320"' in moved and '0.0.0.0:4319' not in moved
 PY
 }
@@ -4236,5 +4237,39 @@ assert vnames.index(probe['name']) > vnames.index('Require exact read-only runti
 assert vnames.index(probe['name']) < vnames.index('Grafana health (/api/health -> 200)')
 decision = next(task for task in verify if task.get('name') == 'Require the Proxmox metric listener to answer over the verified TLS name')
 assert "_o11y_http_probe.rc == 0" in str(decision['ansible.builtin.assert']['that'])
+PY
+}
+
+@test "o11y: Proxmox receiver keeps only declared storages, with an escaped raw regex and the sender-control comment" {
+  python3 - "$DEPLOY_DIR/templates/config.alloy.j2" <<'PY'
+import json
+import re
+import sys
+from jinja2 import Environment, StrictUndefined
+
+template = open(sys.argv[1], encoding='utf-8').read()
+env = Environment(undefined=StrictUndefined)
+env.filters['bool'] = bool
+env.filters['to_json'] = json.dumps
+prod = {'local_mode': False, 'o11y_cluster': 'prod-west', 'o11y_environment': 'prod',
+        '_o11y_forbidden_metric_label_names_regex': 'x'}
+on = env.from_string(template).render(**prod, o11y_otlp_http_tls_enabled=True,
+                                      o11y_backup_storages=['ds1.alpha', 'ds2'])
+off = env.from_string(template).render(**prod)
+assert 'source_labels = ["storage"]' not in off
+
+relabel = re.search(r'prometheus\.relabel "proxmox_storage" \{.*?\n\}', on, re.S).group()
+storage_rule = re.search(r'source_labels = \["storage"\]\n\s*regex\s*= `([^`]*)`\n\s*action\s*= "keep"', relabel)
+assert storage_rule, relabel
+regex = storage_rule.group(1)
+assert regex == r'ds1\.alpha|ds2', regex
+assert '\\' in regex and '`' not in regex
+assert re.fullmatch(regex, 'ds1.alpha') and re.fullmatch(regex, 'ds2')
+assert not re.fullmatch(regex, 'ds1xalpha') and not re.fullmatch(regex, 'ds2-extra') and not re.fullmatch(regex, '')
+
+header = on[:on.index('otelcol.receiver.otlp "proxmox"')]
+for phrase in ('Sender authentication is not possible', 'Forged series for',
+               'storages that are not declared are dropped', 'firewall admit-list (U16c)'):
+    assert phrase in header, phrase
 PY
 }

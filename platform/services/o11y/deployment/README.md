@@ -1577,8 +1577,11 @@ With `o11y_otlp_http_tls_enabled` set, Alloy listens for the Proxmox OpenTelemet
 TCP port `o11y_otlp_http_tls_port` (default 4319), bound to `o11y_otlp_bind`, over TLS. This listener is
 separate from the controller conformance receiver on port 4318, and it does not request a client
 certificate. Alloy keeps only the `proxmox_storage_total`, `proxmox_storage_used`, and
-`proxmox_storage_avail` gauges and writes them to Prometheus. The plugin also sends node, QEMU, and LXC
-metrics; those are dropped before Prometheus.
+`proxmox_storage_avail` gauges, and only for the storages named in `o11y_backup_storages`, then writes
+them to Prometheus. The plugin also sends node, QEMU, and LXC metrics; those are dropped before
+Prometheus. The plugin cannot authenticate its sender, so a series for an undeclared storage is dropped
+rather than trusted. The firewall admit-list (U16c) is the sender control: it admits only the Proxmox
+nodes to this port.
 
 The enabled rollout needs these inputs, declared in site-config:
 
