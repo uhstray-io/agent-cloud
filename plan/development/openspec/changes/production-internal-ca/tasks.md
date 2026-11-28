@@ -90,6 +90,8 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       request (decision 1 of 2026-09-28), with a Dev variant; it refuses a SAN that is not
       in the declared vLLM leaf and returns the certificate and bundle through the channel
       agreed with the dgx-spark session
+      2026-11-28: superseded by the design's decisions of 2026-11-21 (lead paragraph); not to be
+      built. Issuance on the nodes is planned in tasks group 10.
 - [x] 2.5 BATS: the provisioner step is idempotent in shape (reads before it adds), the
       reset refuses without confirmation, production inventory values render the loopback
       bind and ACME off. Done 2026-09-29 as pytest (`test_step_ca_deploy.py`, 17 cases,
@@ -281,10 +283,15 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       `tls.hostname` will use and the flags dgx-spark owns (`--ssl-certfile`,
       `--ssl-keyfile`, `--enable-ssl-refresh`, and for mutual TLS `--ssl-cert-reqs` with
       `--ssl-ca-certs` set to the internal root); nothing on the nodes is changed from here
+      2026-11-28: to be delivered by issuance on the nodes and the reply of tasks 10.5 and 10.6,
+      not through a channel.
 - [ ] 5.4a The `agw-upstream` client leaf on the gateway host (decision 3 of 2026-09-28),
       issued like `agw-verifier`; rendered into the model's `tls.cert`/`tls.key`.
       unverified: whether agentgateway v1.5.0 reloads model-side TLS files on change;
       record it from the local drill and choose reload or restart in the renewal action
+      2026-11-28: to be issued by launch 5 of the launch list recorded 2026-11-28 in design.md;
+      task 10.11 is to extend the drill to record what a started and a restarted gateway
+      presents, and launch 10 waits on it.
 - [ ] 5.5 Validation gate: scenario "A client leaf authenticates"; the gateway-side
       scenarios (no client certificate refused, another client leaf refused, allowlisted
       verifier served, undeclared entry refused at render) are proven by the companion's
@@ -446,3 +453,82 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
 - [ ] 9.4 Validation gate: scenario "No deprecated directive remains"; `openspec validate
       production-internal-ca` passes; on archive, retain the outcome (worked / dead end /
       corrected) into bank `agent-cloud-750a33b9`
+
+## 10. Certificates-only consumers on the DGX Spark nodes (2026-11-21, launch list 2026-11-28)
+
+- [ ] 10.1 Code: the per-host connection key for certificates-only consumers (decision (c) of
+      2026-11-21) in `issue-internal-leaf.yml` and `renew-internal-certs.yml`, one shared task,
+      with tests that the key is removed in `always:`, is used for those hosts only, and that the
+      signing step delegated to the CA host still connects with the CA host's own credentials
+      (AC-1042).
+- [ ] 10.2 Code: the bundle written by issuance and renewal on a certificates-only host (decision
+      (c) of 2026-11-21).
+- [ ] 10.3 Code, in `renew-internal-certs.yml` and `vars/renew-listener-servers.yml` (decisions
+      of 2026-11-28, launch list recorded 2026-11-28 in design.md). This task builds:
+      (a) the two node listener rows, admitted while their switch is off, with no `default_port`,
+      refused at admission when `<prefix>_bind` or `<prefix>_port` is undeclared;
+      (b) while a node's switch is off, a TLS check run on the leaf's own host against the declared
+      `<prefix>_bind`:`<prefix>_port`, dialled through the own-host mapping of a wildcard bind
+      (`renew-internal-certs.yml:828-829`): any TLS answer, a ServerHello or an alert, fails and
+      names the switch; a refused connection, a close before any byte, or a first answer that is
+      not TLS passes; no answer within the time limit, or an unreachable connect (host or network
+      unreachable), fails and names the address. It is gated like the listener proofs
+      (`renew-internal-certs.yml:732`), and the inspect checks for these two leaves run with it
+      while the switch is off;
+      (c) with the switch on and `vllm_tls_require_client` on, the `vllm-server` listener proof
+      presenting the head node's `vllm-lifecycle` leaf;
+      (d) the no-certificate prover extended to take address, port and verified name separately;
+      the `vllm_tls_require_client` probe that uses it, run on the head node against its own
+      listener, which must read SERVED with that switch off and REFUSED with it on, and fails on
+      anything else; the admission refusal of `vllm_tls_require_client` on with `vllm_tls` off;
+      (e) the node client class and the gateway upstream class (decision (b) of 2026-11-21), each
+      gated on its own switch, not on the gateway's listener TLS
+      (`renew-internal-certs.yml:343-352`); the node client proof's handshake made from the head
+      node to its own listener;
+      (f) the gateway upstream class taking reload `restart` from Phase B, with its proof:
+      readiness after the restart; a handshake from the gateway host to the host and port of
+      `agw_upstream_base_url`, presenting the new files and verifying `vllm-primary.<site>.<zone>`,
+      through the listener prover (`renew-internal-certs.yml:393-395`); and the container's
+      `.State.StartedAt` later than a swap time recorded on the gateway host;
+      (g) a leaf of the new classes with no current certificate is skipped and reported, not
+      issued, by the renewal; first issuance stays with `Issue Internal Leaf`.
+      Tests for each refusal, for the switch-off check's outcomes, for the probe's three results,
+      and for the skip.
+- [ ] 10.4 site-config: the two consumer hosts and groups, the connection key var, the two node
+      rows' bind and port values, and the four `internal_leaves` entries with every switch off
+      (and `vllm_tls_require_client` off). Merged by the operator after tasks 10.1 to 10.3 have
+      merged, because the daily renewal re-issues every leaf on a host where one declared leaf
+      has no current certificate (`renew-internal-certs.yml:8-11`) until task 10.3's skip lands.
+- [ ] 10.5 Launches 0 to 6 of the launch list recorded 2026-11-28 in design.md, in order; record
+      each task id and the inspect output.
+- [ ] 10.6 Hand dgx-spark the reply: names, leaf directory `image-server` confirmed, `current`
+      relative, the bundle path (decision (d) of 2026-11-21), inspect results. dgx-spark's image
+      node test (W3-3) and its task 2.2 wait on it.
+- [ ] 10.7 Launch 7 of the launch list for each node after dgx-spark serves TLS there (the head
+      node's together with launch 9, task 10.10), then launch 8 once, after launch 9.
+- [ ] 10.8 Validation gate: each new leaf shows in the renewal's expiry lines in Loki (one
+      `kind="cert"` line per certificate the run read, `renew-internal-certs.yml:78-84`), and one
+      renewal run, read per host, passes every new leaf through the check its class reads
+      (decision (b) of 2026-11-21 and task 10.3).
+- [ ] 10.9 Build decision: which client leaf o11y's `dgx-spark-vllm` scrape presents in Phase B.
+      Before it is declared, name its renewal proof class; if no admitted class fits, add the proof
+      path to the design and to `renew-internal-certs.yml` first, because the renewal refuses the
+      run, before anything is issued on any host, when a declared leaf has no proof path
+      (`renew-internal-certs.yml:66-69`, `:299-303`). Then declare it in `internal_leaves`
+      (site-config) and run launch 10 (a). Do not assume the existing `o11y-inference-probe` leaf
+      fits. This addresses CodeRabbit thread `PRRT_kwDOMLqEhM66cMKu`.
+- [ ] 10.10 Launches 9 and 10 of the launch list: 9 in dgx-spark's Phase A window, together with
+      the head node's launch 7 and before launch 8; 10 in Phase B after task 10.11. Before launch 7,
+      code in `platform/semaphore/templates.yml` and `renew-internal-certs.yml`: a survey input
+      `renew_verify_only` on `Renew Internal Certs (Dev)`, a closed list `false`|`true`, default
+      `false`, that selects the verify path (`_verify_only`, `renew-internal-certs.yml:354`): every
+      leaf proven in use and nothing issued, as `--tags verify` does today, where the re-issue task
+      is untagged and so skipped (`renew-internal-certs.yml:688`). A template passes no arguments
+      (`platform/semaphore/templates.yml:460`), so tags cannot be set from a launch. With a test
+      that `true` selects the verify path and issues nothing, and `false` does not. Launches 7 and
+      10 (d) use it.
+- [ ] 10.11 Drill: task 5.4a's local drill, extended. Against a local upstream that requires a
+      client certificate and records the serial presented, record that a started gateway presents
+      the leaf `current` held at start, that after a swap and a restart it presents the new one,
+      whether it reloads model-side files on change without a restart, and that the engine's start
+      time changes on a restart. Launch 10 waits on this record.
