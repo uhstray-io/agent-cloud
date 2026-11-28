@@ -11,6 +11,8 @@
 # Phase 3: First-run configuration (configure_instance.py, inside plane-api): instance setup,
 #          invitation-only sign-up and the workspace. In the SAME run as the first start,
 #          because until the first admin signs up anyone who reaches /god-mode/ claims it.
+#          With mail on (smtp_host set), the same run also writes Plane's outbound mail settings
+#          from the inventory's SMTP values and the mail token in secret/services/smtp.
 # Phase 3b: Get or create the workspace service token (service_token.py) and store it in
 #          OpenBao, so sync-plane-projects.yml only ever reads it.
 # Phase 3c: Activate the Pro licence from OpenBao (activate_license.py), as the workspace owner;
@@ -19,7 +21,9 @@
 #          (github_app_token.py set-hook-secret, on the controller) to the one Plane holds.
 # Phase 3e: Create Plane's marketplace applications (GitHub, Slack, ...) that are missing, the
 #          entries Workspace settings > Integrations lists (ensure_marketplace_apps.py).
-# Phase 4: Verify through the proxy, then record the service-deploy step result.
+# Phase 4: Verify through the proxy. With mail on locally, it also sends a test mail from the Plane
+#          worker and checks that the local mail catcher received it. Then it records the
+#          service-deploy step result.
 #
 # Plan: plan/development/16-plane-work-management.md
 # Change: plan/development/openspec/changes/deploy-plane-work-management/
@@ -126,14 +130,23 @@
     # the worker's env). Read it read-only, and only when sign-in through Authentik is configured
     # (plane_authentik_base), so a host without OIDC never depends on Deploy Authentik having
     # declared it. Never stored back under secret/services/plane.
+    # The mail token is read only when mail is on (smtp_host set), and then as a listed read: a
+    # missing path fails the run, so Phase 3 never reaches the mail settings without it.
     _shared_reads: >-
-      {{ [{'from_service': 'authentik', 'read_keys': ['plane_oidc_client_secret']}]
-         if plane_authentik_base is defined else [] }}
+      {{ ([{'from_service': 'authentik', 'read_keys': ['plane_oidc_client_secret']}]
+         if plane_authentik_base is defined else [])
+         + ([{'from_service': 'smtp', 'read_keys': ['plane_smtp_token']}]
+         if (smtp_host | default('', true) | string) | length > 0 else []) }}
     _env_templates:
       - { src: env.j2, dest: .env, mode: "0600" }
     _service_url: "{{ plane_public_url | default('') }}"
 
   tasks:
+    # The SMTP guard runs first: it refuses a mail setting that would send the token somewhere it
+    # must not go, before any secret is read.
+    - name: "Refuse SMTP settings that would send the mail token somewhere it must not go"
+      ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml
+
     # manage-secrets sends the controller AppRole and receives every secret over this
     # connection — refuse a public cleartext endpoint before any of it is sent.
     - name: "Refuse a cleartext OpenBao endpoint"
@@ -213,8 +226,25 @@
            'OIDC_AUTHORIZE_URL': plane_authentik_base ~ '/application/o/authorize/',
            'OIDC_TOKEN_URL': plane_authentik_base ~ '/application/o/token/',
            'OIDC_USERINFO_URL': plane_authentik_base ~ '/application/o/userinfo/'} }}
+    # Outbound mail, on when the inventory sets smtp_host (the guard reads the same expression). Off,
+    # no mail key is sent and nothing is cleared: the disable endpoint is not called. Every value is
+    # a string, so a second run with the same settings patches nothing.
+    _plane_mail_settings: >-
+      {{ {} if not ((smtp_host | default('', true) | string) | length > 0) else {
+           'ENABLE_SMTP': '1',
+           'EMAIL_HOST': smtp_host | string,
+           'EMAIL_PORT': smtp_port | string,
+           'EMAIL_HOST_USER': smtp_username | string,
+           'EMAIL_HOST_PASSWORD': _shared.plane_smtp_token,
+           'EMAIL_USE_TLS': '1' if (smtp_starttls | default(true) | bool) else '0',
+           'EMAIL_USE_SSL': '0',
+           'EMAIL_FROM': smtp_from_address | string} }}
 
   tasks:
+    # The SMTP guard runs first, as in every play that renders a mail setting.
+    - name: "Refuse SMTP settings that would send the mail token somewhere it must not go"
+      ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml
+
     # Credential task: the admin password goes to the script on stdin, so no_log here and
     # only the non-secret summary is shown below.
     - name: "Converge instance setup, invitation-only sign-up and the workspace"
@@ -237,7 +267,7 @@
               'company': plane_company_name,
               'workspace_slug': plane_workspace_slug,
               'workspace_name': plane_workspace_name,
-              'settings': _plane_oidc_settings} | to_json }}
+              'settings': _plane_oidc_settings | combine(_plane_mail_settings)} | to_json }}
       register: _plane_configure
       # The script prints one JSON line, {"changed", "actions"} or {"error"}, never a credential.
       # Judged below from that line, so a refusal is visible while this task stays no_log.
@@ -592,8 +622,24 @@
   become: false
   vars:
     _engine: "{{ container_engine | default('podman') }}"
+    _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
+    _deploy_dir: "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}"
+    # The names of the running containers whose compose service label is exactly `worker`
+    # (not beat-worker, not a worker2). Read from the `podman ps` the local mail check registers.
+    _plane_worker_names: >-
+      {%- set ns = namespace(names=[]) -%}
+      {%- for c in (_plane_ps.stdout | default('[]', true) | from_json) -%}
+      {%- if ((c.Labels | default({}, true))['com.docker.compose.service'] | default('', true)) == 'worker' -%}
+      {%- set ns.names = ns.names + [c.Names[0]] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.names }}
 
   tasks:
+    # The SMTP guard runs first, as in every play that renders a mail setting.
+    - name: "Refuse SMTP settings that would send the mail token somewhere it must not go"
+      ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml
+
     # A dry run skipped the deploy, so on a fresh host the stack does not exist and the probe
     # below would fail on it: check, and stop the dry run there (deploy-agentgateway.yml).
     - name: "Dry run: is the plane proxy running?"
@@ -681,6 +727,62 @@
     # its policy, since a crash loop shows as Up between restarts. Not gated: the verify always runs.
     - name: "Every container is running and stable (no crash loop)"
       ansible.builtin.include_tasks: tasks/assert-containers-stable.yml
+
+    # Local-dev only, with mail on (AC-1127): a test mail from the Plane worker must reach the local
+    # catcher. test_email exits 0 even when delivery fails, so the send task judges its exact success
+    # line rather than the exit code.
+    - name: "Local mail check: a test mail from the Plane worker reaches the local catcher"
+      when:
+        - (smtp_host | default('', true) | string) | length > 0
+        - groups['all'] | local_dev_inventory
+        - not ansible_check_mode
+      block:
+        - name: "Find the Plane worker container (local mail check)"
+          ansible.builtin.command:
+            argv:
+              - "{{ _engine }}"
+              - ps
+              - --filter
+              - "{{ 'label=com.docker.compose.project.working_dir=' ~ _deploy_dir }}"
+              - --format
+              - json
+          register: _plane_ps
+          changed_when: false
+
+        - name: "Require exactly one Plane worker container"
+          ansible.builtin.assert:
+            that:
+              - _plane_worker_names | length == 1
+            # default() keeps this renderable when the list is empty (MISTAKES 10.36).
+            fail_msg: "expected exactly one Plane worker container, found {{ _plane_worker_names | default([]) | length }}"
+            quiet: true
+
+        # The send is judged from the time just before it, so the catcher check counts only this run's mail.
+        - name: "Mark the time just before the test mail"
+          ansible.builtin.set_fact:
+            _plane_mail_since: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+
+        - name: "Send a test mail from the Plane worker"
+          ansible.builtin.command:
+            argv:
+              - "{{ _engine }}"
+              - exec
+              - "{{ _plane_worker_names[0] }}"
+              - python
+              - manage.py
+              - test_email
+              - "{{ smtp_from_address | string }}"
+          register: _plane_test_mail
+          changed_when: false
+          failed_when: _plane_test_mail.rc != 0 or 'Email successfully sent' not in _plane_test_mail.stdout_lines
+
+        - name: "The test mail reached the local mail catcher"
+          ansible.builtin.include_tasks: tasks/assert-mail-captured.yml
+          vars:
+            mail_captured_api_url: "http://mailpit:8025"
+            mail_captured_recipient: "{{ smtp_from_address }}"
+            mail_captured_subject: "Test email"
+            mail_captured_since: "{{ _plane_mail_since }}"
 
     - name: "Report"
       ansible.builtin.debug:
