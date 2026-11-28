@@ -147,3 +147,9 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 - **ACCEPTED:** #1239 (AC-927).
 - **DERIVED:** A guest that no longer exists in this cluster is never pruned by this cluster's backup jobs. A job that still lists it fails with "unable to find VM" (pve-manager `PVE/VZDump.pm:908` at `e5ac6d6f`) inside the same `eval` that holds the prune (`:907-1272`), so its archives stay until someone deletes them. On shared storage the vmid can belong to another cluster's guest, which that cluster's jobs do prune, so the rule holds only for this cluster's jobs.
 - **APPLIES TO:** playbooks and helpers under `platform/playbooks/` that forecast backup retention or free space, or choose archives to delete.
+
+### L-025 · 2026-11-28 · playbooks
+
+- **ACCEPTED:** AC-1147 (the o11y receiver's Proxmox metric listener).
+- **DERIVED:** A new compose overlay or a new published port on the o11y receiver's Alloy container is not done until the availability verifier accepts it. `platform/playbooks/files/summarize-o11y-scrape-baseline.py` refuses any overlay outside its allowlist and any Alloy port outside the ones it knows (`namespace_provider_unverified`, `namespace_candidate_ports`), and the deploy's post-apply check runs it whenever availability or a reviewed Alloy target is on. Every `COMPOSE_OVERLAYS` list must name the overlay under the same switch, or the verifier computes a different compose than the one running. There are six such lists: two in `deploy-o11y.yml`, two in `tasks/prepare-o11y-availability.yml`, and one each in the two o11y survey playbooks. A switch-off render cannot show either refusal.
+- **APPLIES TO:** changes under `platform/services/o11y/deployment/` that add a compose overlay or publish a port on the Alloy container.
