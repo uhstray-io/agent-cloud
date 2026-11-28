@@ -43,6 +43,9 @@
   vars:
     _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
     _branch: "{{ service_branch | default('main') }}"
+    # The hosts of the play not named <name>-local. One definition, read by the guard and by its
+    # message, so the two cannot disagree (docs/MISTAKES.md 2.15).
+    _non_local_hosts: "{{ ansible_play_hosts_all | reject('match', '^[A-Za-z0-9._-]+-local\\Z') | list }}"
 
   tasks:
     # Mailpit must never run on a production host. Every host of the play has to be named <name>-local
@@ -50,11 +53,10 @@
     # inventory_hostname, because an extra var can set the latter (stop-local-service.yml).
     - name: "Refuse any host that is not a local-dev host, before anything changes"
       ansible.builtin.assert:
-        that: ansible_play_hosts_all | reject('match', '^[A-Za-z0-9._-]+-local\Z') | list | length == 0
+        that: _non_local_hosts | length == 0
         fail_msg: >-
           Refusing: mailpit is a local-dev mail catcher and is deployed to local-dev hosts only (named
-          <name>-local). These hosts of the play are not:
-          {{ ansible_play_hosts_all | reject('match', '^[A-Za-z0-9._-]+-local\Z') | list | join(', ') }}.
+          <name>-local). These hosts of the play are not: {{ _non_local_hosts | join(', ') }}.
           Nothing was changed.
         quiet: true
 

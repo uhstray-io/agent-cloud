@@ -55,6 +55,19 @@ fn run(hosts: Value) -> Run {
     }
 }
 
+/// Asserts the play went red on the host guard, the refusal names exactly `host`, and the monorepo placement never
+/// started, so an earlier failure (an inventory or argument error) cannot pass for the guard.
+fn assert_host_refused(out: &Run, host: &str) {
+    assert!(!out.ok, "{}", out.out);
+    assert!(out.out.contains(HOST_REFUSAL), "{}", out.out);
+    assert!(
+        out.out.contains(&format!("are not: {host}.")),
+        "{}",
+        out.out
+    );
+    assert!(!out.out.contains(PLACEMENT), "{}", out.out);
+}
+
 #[test]
 fn a_host_not_named_local_refuses_the_play_before_the_monorepo_is_placed() {
     // Arrange: one host, named as production, on the local connection.
@@ -63,11 +76,8 @@ fn a_host_not_named_local_refuses_the_play_before_the_monorepo_is_placed() {
     // Act
     let out = run(hosts);
 
-    // Assert: red on the host guard, naming the host, and the placement never started.
-    assert!(!out.ok, "{}", out.out);
-    assert!(out.out.contains(HOST_REFUSAL), "{}", out.out);
-    assert!(out.out.contains("are not: mailpit-prod."), "{}", out.out);
-    assert!(!out.out.contains(PLACEMENT), "{}", out.out);
+    // Assert
+    assert_host_refused(&out, "mailpit-prod");
 }
 
 #[test]
@@ -81,28 +91,21 @@ fn one_host_not_named_local_refuses_the_whole_play_and_only_that_host_is_named()
     // Act
     let out = run(hosts);
 
-    // Assert: red on the host guard, naming only the production host, and the placement never started.
-    assert!(!out.ok, "{}", out.out);
-    assert!(out.out.contains(HOST_REFUSAL), "{}", out.out);
-    assert!(out.out.contains("are not: mailpit-prod."), "{}", out.out);
-    assert!(!out.out.contains(PLACEMENT), "{}", out.out);
+    // Assert: only the production host is named.
+    assert_host_refused(&out, "mailpit-prod");
 }
 
 #[test]
 fn a_host_name_that_only_extends_name_local_is_refused_and_named() {
     // Arrange: one host whose name extends the wanted `<name>-local` suffix past its end, on the local connection.
-    // The name ends in `x`, so it matches only if the end anchor `\Z` is missing from the host guard
-    // (deploy-mailpit.yml:53) or from its refusal message (deploy-mailpit.yml:57).
+    // The name ends in `x`, so it matches only if the host rule's end anchor `\Z` is missing.
     let hosts = json!({"mailpit-localx": {"ansible_connection": "local"}});
 
     // Act
     let out = run(hosts);
 
-    // Assert: red on the host guard, naming the host, and the placement never started.
-    assert!(!out.ok, "{}", out.out);
-    assert!(out.out.contains(HOST_REFUSAL), "{}", out.out);
-    assert!(out.out.contains("are not: mailpit-localx."), "{}", out.out);
-    assert!(!out.out.contains(PLACEMENT), "{}", out.out);
+    // Assert
+    assert_host_refused(&out, "mailpit-localx");
 }
 
 #[test]
@@ -115,15 +118,8 @@ fn a_host_name_that_only_contains_name_local_is_refused_and_named() {
     // Act
     let out = run(hosts);
 
-    // Assert: red on the host guard, naming the host, and the placement never started.
-    assert!(!out.ok, "{}", out.out);
-    assert!(out.out.contains(HOST_REFUSAL), "{}", out.out);
-    assert!(
-        out.out.contains("are not: prod@mailpit-local."),
-        "{}",
-        out.out
-    );
-    assert!(!out.out.contains(PLACEMENT), "{}", out.out);
+    // Assert
+    assert_host_refused(&out, "prod@mailpit-local");
 }
 
 #[test]

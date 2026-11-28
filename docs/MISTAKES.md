@@ -89,7 +89,7 @@ and why.
 | 2.12 | Refuted forbidden verbs, then forbidden modules, instead of asserting a closed set — **x2** | False green on a safety check | 2 | Test (closed allow-list) |
 | 2.13 | Tested that an ordering fix was present, on a config where fact gathering ran before it | False green on a fix | 1 | Test (mutation-proven) |
 | 2.14 | Added a 6th rule for resolving one address; the gate and resolver disagreed and the verdict lied — **x2** (2026-11-10: the o11y availability source gate expected the raw scrape sample limit while Alloy ran the stricter ceiling) | Correctness | 2 | Test + **repo-wide normalisation outstanding**; scrape limits: one filter (`o11y_effective_scrape_limits`) |
-| 2.15 | Matched a substring/token instead of the anchored construct, three times — a commented guard passed; a port number matched inside another (2026-11-02, false red); a disabled `when:` still matched a BATS grep (2026-11-04); anchored Jinja `match` tests without near-miss inputs, three returns on #1242 (2026-11-28) | **x5** False green | 5 | Test (anchored + active-construct); class guard proposed: AC-1160 |
+| 2.15 | Matched a substring/token instead of the anchored construct, three times — a commented guard passed; a port number matched inside another (2026-11-02, false red); a disabled `when:` still matched a BATS grep (2026-11-04); anchored Jinja `match` tests without near-miss inputs (#1242, 2026-11-28) | **x5** False green | 5 | Test (anchored + active-construct); class guard proposed: AC-1160 |
 | 2.16 | Test population selected by the presence of the fix, so deleting the fix made it skip, not fail | Vacuous test | 1 | Test (selector on condition) |
 | 2.17 | A `become:` keyword on a dynamic `include_tasks` — invalid at runtime, invisible to every static gate | Unrunnable playbook, green suite | 1 | Test (closed rule, mutation-proven) |
 | 2.18 | A coverage test asserting "every play" over a hand-typed list of four — 40 of 52 were unguarded — **x2** (check-mode guard rooted in one directory) **x3** (selected by a `_bao_url` play var, so a task file building its URL inline was unseen) **x4** (a selector reading two of three `uri` spellings) | Vacuous coverage | 4 | Test (derived population + ratchet) |
@@ -2607,15 +2607,16 @@ tested by running it.
 
 **Enforcement moved — 2026-11-13.** The BATS file was ported to the Rust suite (plan 24) and deleted: `platform/tests/suite/configure_host_network.rs::validation_never_touches_the_live_etc_netplan` is its replacement.
 
-**Occurrence 5 — 2026-11-28.** #1242 (AC-1123, the local mail catcher) was returned three times, each time for another anchored Jinja `match` with no input that only extends the wanted value. The recipient match in `platform/playbooks/tasks/assert-mail-captured.yml` came first. Then came its second near miss. The third was the host guard in `platform/playbooks/deploy-mailpit.yml`, where dropping `-local\Z` left all four deploy tests green. Each return fixed the one match it named, and none swept the unit for the rest.
-
-The first fix for the host guard showed a second gap. That guard repeats its pattern in the assert's `that:` and in its `fail_msg`. A fixture that combined an extending host name with a containing one stayed green when `\Z` was dropped from the assert alone: the containing name still refused the play, and the unchanged message still named both hosts. One near-miss host per test closes that gap, because each test then has a single input whose result depends on the anchor.
-
-Why the rule did not fire: the brief asked for the guards and did not state the near-miss rule, and the rule is written about allow-lists. An end anchor on a host-name or address match did not read as one, although each is an allow-list of one shape.
-
-Ansible's `match` test calls `re.match` (`ansible/plugins/test/core.py`, ansible-core 2.20.8), so a leading `^` inside `match` changes nothing, and removing it cannot turn a test red. The anchors that need near-miss inputs are the end anchors, and the start anchoring itself: a mutation from `match` to `search` still anchors while the pattern keeps its `^`, so the near-miss input for the start is red only when both go.
-
-Fixed on #1242 by a sweep of every anchored match in the unit, listed in the answer to return 3. Each match now has a near-miss test, and each anchor was mutated once to see its test go red. Proposed class guard (count 5): AC-1160, a ratchet that requires every end-anchored `match` or `regex_search` in `platform/playbooks/**` to name the test that holds its near-miss input.
+**Occurrence 5 — 2026-11-28.** #1242 (AC-1123, the local mail catcher) was returned three times, each time for another
+anchored Jinja `match` that no test fed an input that only extends the wanted value. The three were the recipient match in
+`platform/playbooks/tasks/assert-mail-captured.yml`, its second near miss, and the `<name>-local` host guard in
+`platform/playbooks/deploy-mailpit.yml`, where dropping `-local\Z` left every deploy test green. Why the rule did not fire:
+it reads as a rule about allow-lists, and an end anchor on a host-name or address match did not read as one, although
+each is an allow-list of one shape. The brief asked for the guards and did not state the rule. Fixed by sweeping the unit
+for every anchored match, adding one near-miss test per anchor, and mutating each anchor once. The host guard's pattern,
+which appeared in both its assert and its message, is now one play variable. Ansible's `match` test calls `re.match`,
+so a leading `^` inside it changes nothing when removed; the anchors that need near-miss inputs are the end anchors.
+Class guard proposed: AC-1160.
 
 ### 2.16 A test whose population was selected by the presence of the fix
 
