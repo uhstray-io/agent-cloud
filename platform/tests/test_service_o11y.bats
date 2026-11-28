@@ -3525,9 +3525,10 @@ enabled = yaml.safe_load(template.render(**base, dgx_spark_scrape_enabled=True, 
 created = [rule['uid'] for group in enabled['groups'] for rule in group['rules']
            if rule['uid'].startswith('inference_')]
 assert created, 'enabled render carries no inference rules'
-assert sorted(entry['uid'] for entry in enabled['deleteRules']) == [
+assert sorted(entry['uid'] for entry in enabled['deleteRules']) == sorted([
     'o11y_endpoint_probe_failed', 'o11y_endpoint_probe_missing',
-], enabled.get('deleteRules')
+    'o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent',
+]), enabled.get('deleteRules')
 
 for values in (dict(base, dgx_spark_scrape_enabled=False), dict(base), dict(local_mode=True)):
     disabled = yaml.safe_load(template.render(**values))
@@ -3536,7 +3537,9 @@ for values in (dict(base, dgx_spark_scrape_enabled=False), dict(base), dict(loca
     assert all(not rule['uid'].startswith('inference_')
                for group in disabled['groups'] for rule in group['rules']), values
     assert sorted(entry['uid'] for entry in disabled['deleteRules']) == sorted(
-        created + ['o11y_endpoint_probe_failed', 'o11y_endpoint_probe_missing']), disabled['deleteRules']
+        created + ['o11y_endpoint_probe_failed', 'o11y_endpoint_probe_missing',
+                   'o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical',
+                   'o11y_proxmox_storage_metrics_absent']), disabled['deleteRules']
     assert all(entry['orgId'] == 1 for entry in disabled['deleteRules'])
 PY
 }
@@ -3615,13 +3618,16 @@ assert all(group['interval'] == '5m' for group in default['groups'] if group['na
 rules = loki_rules(default)
 assert list(rules) == ['o11y_scheduled_job_silent', 'o11y_internal_ca_leaf_expiring',
                        'o11y_internal_ca_intermediate_expiring']
-assert 'deleteRules' not in render(local_mode=False, o11y_alerts_enabled=True,
-                                  o11y_expected_metrics_targets=[], dgx_spark_scrape_enabled=True,
-                                  o11y_inference_probe_enabled=True,
-                                  _o11y_availability={'enabled': True, 'targets': [
-                                      {'target_id': 'service:alpha', 'service_identity': 'alpha',
-                                       'environment': 'prod', 'cluster': 'test-cluster', 'freshness_seconds': 600}
-                                  ]})
+# The Proxmox storage rules are off here, so their three tombstones are the only deleteRules left.
+assert sorted(entry['uid'] for entry in render(local_mode=False, o11y_alerts_enabled=True,
+                                               o11y_expected_metrics_targets=[], dgx_spark_scrape_enabled=True,
+                                               o11y_inference_probe_enabled=True,
+                                               _o11y_availability={'enabled': True, 'targets': [
+                                                   {'target_id': 'service:alpha', 'service_identity': 'alpha',
+                                                    'environment': 'prod', 'cluster': 'test-cluster', 'freshness_seconds': 600}
+                                               ]})['deleteRules']) == sorted([
+    'o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent',
+])
 
 silent = rules['o11y_scheduled_job_silent']
 assert silent['title'] == 'Scheduled job silent'
@@ -3687,8 +3693,9 @@ inference = ['inference_queue_stalled', 'inference_queue_depth_high', 'inference
              'inference_benchmark_gate_placeholder', 'inference_kv_pool_trial_stop_line']
 probe = ['inference_probe_failing', 'inference_probe_stale']
 availability = ['o11y_endpoint_probe_failed', 'o11y_endpoint_probe_missing']
-for scrape, deleted in ((True, probe + availability + ['o11y_scheduled_job_silent']),
-                        (False, inference + probe + availability + ['o11y_scheduled_job_silent'])):
+storage = ['o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent']
+for scrape, deleted in ((True, probe + availability + ['o11y_scheduled_job_silent'] + storage),
+                        (False, inference + probe + availability + ['o11y_scheduled_job_silent'] + storage)):
     empty = render(local_mode=False, o11y_scheduled_jobs=[], o11y_expected_metrics_targets=[],
                    dgx_spark_scrape_enabled=scrape)
     assert 'scheduled-jobs' not in [group['name'] for group in empty['groups']]
@@ -3988,4 +3995,246 @@ PY
   [ "$status" -eq 0 ]
   refute_contains "$output" "Availability gate category"
   assert_contains "$output" "o11y container lifecycle complete"
+}
+
+@test "o11y: Proxmox metric listener renders only when enabled, keeping only the storage gauges" {
+  python3 - "$DEPLOY_DIR/templates/config.alloy.j2" <<'PY'
+import json
+import re
+import sys
+from jinja2 import Environment, StrictUndefined
+
+template = open(sys.argv[1], encoding='utf-8').read()
+env = Environment(undefined=StrictUndefined)
+env.filters['bool'] = bool
+env.filters['to_json'] = json.dumps
+prod = {'local_mode': False, 'o11y_cluster': 'prod-west', 'o11y_environment': 'prod',
+        '_o11y_forbidden_metric_label_names_regex': 'x'}
+off = env.from_string(template).render(**prod)
+assert 'otelcol.receiver.otlp "proxmox"' not in off and 'proxmox_storage' not in off
+assert 'prometheus.remote_write "local"' not in off
+
+on = env.from_string(template).render(**prod, o11y_otlp_http_tls_enabled=True)
+block = re.search(r'otelcol\.receiver\.otlp "proxmox" \{.*?\n\}', on, re.S).group()
+assert 'endpoint = "0.0.0.0:4319"' in block
+assert 'cert_file = "/certs/otlp-http-server/current/cert.pem"' in block
+assert 'key_file = "/certs/otlp-http-server/current/key.pem"' in block
+assert 'reload_interval = "1m"' in block
+assert 'client_ca_file' not in block
+assert 'metrics = [otelcol.exporter.prometheus.proxmox.input]' in block
+assert 'logs' not in block and 'traces' not in block
+exporter = re.search(r'otelcol\.exporter\.prometheus "proxmox" \{.*?\n\}', on, re.S).group()
+assert 'add_metric_suffixes = false' in exporter
+assert 'include_target_info = false' in exporter
+assert 'include_scope_info = false' in exporter
+assert 'forward_to = [prometheus.relabel.proxmox_storage.receiver]' in exporter
+relabel = re.search(r'prometheus\.relabel "proxmox_storage" \{.*?\n\}', on, re.S).group()
+assert 'forward_to = [prometheus.relabel.bounded_labels.receiver]' in relabel
+assert 'source_labels = ["__name__"]' in relabel
+assert 'regex         = "proxmox_storage_(total|used|avail)"' in relabel
+assert 'action        = "keep"' in relabel
+assert 'prometheus.remote_write "local"' in on
+assert on.count('0.0.0.0:4318') == 1 and on.count('0.0.0.0:4319') == 1
+conformance = re.search(r'otelcol\.receiver\.otlp "conformance" \{.*?\n\}', on, re.S).group()
+assert 'endpoint = "0.0.0.0:4318"' in conformance and 'tls {' not in conformance
+
+moved = env.from_string(template).render(**prod, o11y_otlp_http_tls_enabled=True, o11y_otlp_http_tls_port=4320)
+assert 'endpoint = "0.0.0.0:4320"' in moved and '0.0.0.0:4319' not in moved
+PY
+}
+
+@test "o11y: Proxmox listener overlay publishes the port and mounts only the listener leaf" {
+  python3 - "$DEPLOY_DIR/compose.otlp-http-tls.yml" "$DEPLOY_DIR/templates/env.j2" "$REPO_ROOT/platform/playbooks/filter_plugins/o11y_scrape_budget.py" <<'PY'
+import importlib.util
+import json
+import sys
+import yaml
+from jinja2 import Environment, StrictUndefined
+
+alloy = yaml.safe_load(open(sys.argv[1], encoding='utf-8'))['services']['alloy']
+assert alloy['ports'] == ['${O11Y_OTLP_BIND:-127.0.0.1}:${O11Y_OTLP_HTTP_TLS_PORT:-4319}:${O11Y_OTLP_HTTP_TLS_PORT:-4319}']
+assert alloy['volumes'] == [{'type': 'bind', 'source': './certs/o11y-otlp-http-server',
+                             'target': '/certs/otlp-http-server', 'read_only': True,
+                             'bind': {'create_host_path': False}}]
+assert all(item['target'] != '/certs/step-ca-bundle.crt' for item in alloy['volumes'])
+
+spec = importlib.util.spec_from_file_location('o11y_scrape_budget', sys.argv[3])
+budget = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(budget)
+env = Environment(undefined=StrictUndefined, trim_blocks=True)
+env.filters['bool'] = bool
+env.filters['to_json'] = json.dumps
+env.filters['from_json'] = json.loads
+env.filters['mandatory'] = lambda value: value
+env.filters['o11y_effective_scrape_limits'] = budget.o11y_effective_scrape_limits
+context = {'local_mode': False, 'secrets': {'grafana_admin_password': 'x', 'grafana_oidc_client_secret': 'x',
+                                           'alert_discord_webhook_url': 'x'},
+           'o11y_scrape_limits_reviewed': True,
+           'o11y_scrape_limits': {'body_size_limit_bytes': 16777216, 'sample_limit': 10000, 'label_limit': 64,
+                                  'label_name_length_limit': 128, 'label_value_length_limit': 2048}}
+template = open(sys.argv[2], encoding='utf-8').read()
+off = env.from_string(template).render(**context)
+on = env.from_string(template).render(**context, o11y_otlp_http_tls_enabled=True)
+assert 'O11Y_OTLP_HTTP_TLS_PORT' not in off
+assert 'O11Y_OTLP_HTTP_TLS_PORT=4319' in on
+assert 'O11Y_OTLP_BIND=127.0.0.1' in on
+PY
+}
+
+@test "o11y: Proxmox storage alerts render inventory thresholds and storages, and are deleted when off" {
+  python3 - "$DEPLOY_DIR/templates/alerts.yml.j2" <<'PY'
+import json
+import re
+import sys
+import yaml
+from jinja2 import Environment, StrictUndefined
+
+template = open(sys.argv[1], encoding='utf-8').read()
+env = Environment(undefined=StrictUndefined, trim_blocks=True)
+env.filters['bool'] = bool
+env.filters['to_json'] = json.dumps
+base = {'local_mode': False, 'o11y_alerts_enabled': True, 'o11y_cluster': 'prod-west', 'o11y_environment': 'prod'}
+RULES = ('o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent')
+
+off = yaml.safe_load(env.from_string(template).render(**base))
+assert not any(group['name'] == 'proxmox-backup-storage' for group in off['groups'])
+assert all({'orgId': 1, 'uid': uid} in off['deleteRules'] for uid in RULES)
+
+ctx = dict(base, o11y_otlp_http_tls_enabled=True, o11y_backup_storages=['ds1.alpha', 'ds2'],
+           o11y_backup_storage_warn_percent=70, o11y_backup_storage_critical_percent=85)
+doc = yaml.safe_load(env.from_string(template).render(**ctx))
+assert not any({'orgId': 1, 'uid': uid} in doc.get('deleteRules', []) for uid in RULES)
+group = next(group for group in doc['groups'] if group['name'] == 'proxmox-backup-storage')
+assert group['folder'] == 'agent-cloud' and group['interval'] == '1m'
+rules = {rule['uid']: rule for rule in group['rules']}
+assert set(rules) == set(RULES)
+warning, critical, absent = (rules[uid] for uid in RULES)
+assert warning['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [70]}
+assert critical['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [85]}
+assert absent['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [0.5]}
+assert warning['title'] == 'Proxmox backup storage above 70% used'
+assert warning['for'] == '15m' and warning['labels']['severity'] == 'warning'
+assert critical['for'] == '5m' and critical['labels']['severity'] == 'critical'
+assert absent['for'] == '5m' and absent['data'][0]['model']['expr'] == 'absent_over_time(proxmox_storage_total[30m])'
+for rule in group['rules']:
+    assert rule['noDataState'] == 'OK'
+    assert rule['isPaused'] is False
+    assert rule['labels']['service'] == 'proxmox/backup-storage'
+    assert rule['labels']['owner'] == 'platform-operations'
+    assert 'notification_settings' in rule
+expr = warning['data'][0]['model']['expr']
+regex = re.search(r'storage=~`([^`]*)`', expr).group(1)
+assert re.fullmatch(regex, 'ds1.alpha') and re.fullmatch(regex, 'ds2')
+assert not re.fullmatch(regex, 'ds1xalpha') and not re.fullmatch(regex, 'ds3')
+assert critical['data'][0]['model']['expr'] == expr
+
+defaults = yaml.safe_load(env.from_string(template).render(**dict(base, o11y_otlp_http_tls_enabled=True,
+                                                                 o11y_backup_storages=['ds1'])))
+values = {rule['uid']: rule['data'][1]['model']['conditions'][0]['evaluator']['params'] for rule in
+          next(group for group in defaults['groups'] if group['name'] == 'proxmox-backup-storage')['rules']}
+assert values['o11y_backup_storage_use_warning'] == [80] and values['o11y_backup_storage_use_critical'] == [90]
+
+region = template[template.index('{% set _backup_storage_on'):template.index('{% set _deleted_uids')]
+literals = re.sub(r'default\((80|90)\)', '', region)
+assert not re.search(r'(?<![\d.])(80|90)(?![\d.])', literals)
+PY
+}
+
+@test "o11y: Proxmox listener assert refuses unsafe storage lists, ports, and missing leaves before any change" {
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
+  local deploy_dir="$BATS_TEST_TMPDIR/deploy"
+  mkdir -p "$deploy_dir"
+  cat > "$BATS_TEST_TMPDIR/inventory.yml" <<'YAML'
+all:
+  children:
+    o11y_svc:
+      hosts:
+        o11y-probe:
+          ansible_connection: local
+    step_ca_svc:
+      hosts:
+        o11y-probe: {}
+YAML
+  cat > "$BATS_TEST_TMPDIR/listener-guard.yml" <<YAML
+- hosts: o11y_svc
+  gather_facts: false
+  vars:
+    _deploy_dir: "$deploy_dir"
+    dns_site: site
+    dns_zone: example.test
+    o11y_otlp_http_tls_enabled: true
+    o11y_otlp_http_tls_server_name: o11y-otlp-http.site.example.test
+    o11y_backup_storages: ["ds1.alpha", "ds2"]
+  pre_tasks:
+    - name: Declare the listener leaf for this host
+      ansible.builtin.set_fact:
+        internal_leaves: "{{ test_leaves | default([{'name': 'o11y-otlp-http-server', 'host': inventory_hostname, 'dir': _deploy_dir ~ '/certs/o11y-otlp-http-server', 'profile': 'server', 'sans': ['o11y-otlp-http.site.example.test'], 'reload': 'none'}]) }}"
+  tasks:
+    - name: Run the listener assert
+      ansible.builtin.include_tasks: "$REPO_ROOT/platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml"
+YAML
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_backup_storages": []}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "needs o11y_backup_storages as a non-empty list of Proxmox storage IDs"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_backup_storages": "ds1"}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "needs o11y_backup_storages as a non-empty list of Proxmox storage IDs"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_backup_storages": ["bad name!"]}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "needs o11y_backup_storages as a non-empty list of Proxmox storage IDs"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"test_leaves": []}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "needs exactly one o11y-otlp-http-server leaf declared on the step-ca host"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_otlp_http_tls_port": 4318}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "must be a port from 1024 to 65535 other than 4317 (gRPC) and 4318"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_backup_storages": ["ds1.alpha"]}'
+  assert_contains "$output" "Read the root and intermediate from the CA"
+  refute_contains "$output" "needs o11y_backup_storages"
+}
+
+@test "o11y: Proxmox listener wiring asserts first, counts and checks its mount, reads its port, and proves the live listener" {
+  python3 - "$REPO_ROOT/platform/playbooks/deploy-o11y.yml" <<'PY'
+import sys
+import yaml
+
+plays = yaml.safe_load(open(sys.argv[1], encoding='utf-8'))
+deploy_tasks = next(play['tasks'] for play in plays
+                    if any(task.get('name') == 'Place the monorepo + ensure podman/compose' for task in play.get('tasks', [])))
+names = [task.get('name') for task in deploy_tasks]
+include = next(task for task in deploy_tasks
+               if task.get('name') == 'Validate the Proxmox metric listener TLS contract before placement or rendering')
+assert include['ansible.builtin.include_tasks'] == 'tasks/assert-o11y-otlp-http-tls.yml'
+assert include['when'] == 'o11y_otlp_http_tls_enabled | default(false) | bool'
+assert names.index(include['name']) < names.index('Place the monorepo + ensure podman/compose')
+
+verify = next(play['tasks'] for play in plays if play.get('name') == 'Phase 3: Verify o11y')
+vnames = [task.get('name') for task in verify]
+select = next(task for task in verify if task.get('name') == 'Parse only the two fixed receiver TLS mounts')
+select_text = str(select['ansible.builtin.set_fact']['_o11y_otlp_runtime_mounts'])
+assert "'/certs/otlp-http-server'" in select_text
+mount = next(task for task in verify if task.get('name') == 'Require exact read-only runtime receiver TLS mounts')
+that = '\n'.join(map(str, mount['ansible.builtin.assert']['that']))
+assert "(1 if (o11y_otlp_http_tls_enabled | default(false) | bool) else 0)" in that
+assert "'Source', 'equalto', _deploy_dir ~ '/certs/o11y-otlp-http-server'" in that
+assert "'Destination', 'equalto', '/certs/otlp-http-server'" in that
+
+port = next(task for task in verify if task.get('name') == 'Read the live Alloy published port bindings')
+assert 'NetworkSettings.Ports' in str(port['ansible.builtin.command']['argv'])
+assert 'no_log' not in port
+check = next(task for task in verify if task.get('name') == 'Require the live Alloy to publish the Proxmox metric listener port on the declared bind')
+assert 'o11y_otlp_http_tls_enabled | default(false) | bool' in str(check['when'])
+
+probe = next(task for task in verify if task.get('name') == 'Prove the Proxmox metric listener answers over its declared TLS name')
+argv = probe['ansible.builtin.command']['argv']
+for flag in ('-sS', '-w', '%{http_code}', '--cacert', '--resolve', '-X', 'POST', '--data', '{}'):
+    assert flag in argv, flag
+assert any(str(item).endswith('/v1/metrics') for item in argv)
+assert probe['until'] == "_o11y_http_probe.rc == 0 and (_o11y_http_probe.stdout | trim) in ['200', '400']"
+assert 'no_log' not in probe and probe['check_mode'] is False and probe['retries'] == 6
+assert vnames.index(probe['name']) > vnames.index('Require exact read-only runtime receiver TLS mounts')
+assert vnames.index(probe['name']) < vnames.index('Grafana health (/api/health -> 200)')
+decision = next(task for task in verify if task.get('name') == 'Require the Proxmox metric listener to answer over the verified TLS name')
+assert "_o11y_http_probe.rc == 0" in str(decision['ansible.builtin.assert']['that'])
+PY
 }

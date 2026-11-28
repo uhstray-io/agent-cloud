@@ -1644,3 +1644,46 @@ def test_post_apply_source_diagnostic_prints_only_the_fixed_category():
     assert "no_log" not in report
     assert "_o11y_source_postapply_raw" not in json.dumps(report)
     assert "_o11y_source_postapply_diagnostic" in report["ansible.builtin.debug"]["msg"]
+
+
+def test_proxmox_listener_overlay_follows_the_tls_overlay_in_every_site_under_its_own_switch():
+    # Every list that names the running compose files names the Proxmox overlay under the same
+    # switch as the existing TLS overlay, so the verifier's identity matches the running alloy.
+    term = (
+        "(['compose.otlp-tls.yml'] if (o11y_otlp_tls_enabled | default(false) | bool) else [])"
+        " + (['compose.otlp-http-tls.yml'] if (o11y_otlp_http_tls_enabled | default(false) | bool) else [])"
+    )
+    sites = []
+
+    def collect(node, path):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "COMPOSE_OVERLAYS" and isinstance(value, str) and "compose.otlp-tls.yml" in value:
+                    sites.append((path, value))
+                collect(value, path)
+        elif isinstance(node, list):
+            for item in node:
+                collect(item, path)
+
+    playbooks = ROOT / "platform/playbooks"
+    for source in sorted([*playbooks.glob("*.yml"), *(playbooks / "tasks").glob("*.yml")]):
+        collect(yaml.safe_load(source.read_text(encoding="utf-8")), source.relative_to(ROOT).as_posix())
+    assert len(sites) == 6, [path for path, _ in sites]
+
+    env = _environment()
+    base = {
+        "local_mode": False, "o11y_otlp_tls_enabled": False, "o11y_inference_probe_enabled": False,
+        "o11y_expected_metrics_targets_reviewed": False,
+        "_o11y_availability": {"enabled": False, "targets": []},
+        "_expected_source_availability": {"enabled": False, "targets": []},
+    }
+    for path, overlays in sites:
+        assert term in overlays, path
+        on = env.from_string(overlays).render(**base, o11y_otlp_http_tls_enabled=True).split()
+        off = env.from_string(overlays).render(**base, o11y_otlp_http_tls_enabled=False).split()
+        assert "compose.otlp-http-tls.yml" in on, path
+        assert "compose.otlp-http-tls.yml" not in off, path
+
+    allowlist = (ROOT / "platform/playbooks/files/summarize-o11y-scrape-baseline.py").read_text(encoding="utf-8")
+    start = allowlist.index("allowed_overlays = {")
+    assert '"compose.otlp-http-tls.yml"' in allowlist[start:allowlist.index("}", start)]
