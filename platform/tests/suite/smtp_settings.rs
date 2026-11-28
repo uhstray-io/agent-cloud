@@ -144,18 +144,15 @@ fn the_example_and_the_bootstrap_inventory_define_the_six_names_once_with_the_sa
     let zone = bootstrap_zone(&bootstrap_text);
     let sections = ini_sections(ini);
 
-    // Act: the one [all:vars] section, and each name's value in it.
+    // Act: the [all:vars] sections of the INI.
     let all_sections: Vec<&(String, Vec<(String, String)>)> = sections
         .iter()
         .filter(|(header, _)| header == "[all:vars]")
         .collect();
-    let ini_values = all_sections
-        .first()
-        .map(|(_, pairs)| pairs.clone())
-        .unwrap_or_default();
 
-    // Assert: exactly one [all:vars] section, after the localhost line and before [dns_svc].
+    // Assert: exactly one [all:vars] section, which holds each name's value, after the localhost line and before [dns_svc].
     assert_eq!(all_sections.len(), 1, "bootstrap _inv_ini: one [all:vars]");
+    let ini_values = &all_sections[0].1;
     let lines: Vec<&str> = ini.lines().map(str::trim).collect();
     let localhost = lines
         .iter()
