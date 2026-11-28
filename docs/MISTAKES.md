@@ -69,7 +69,7 @@ and why.
 | 1.37 | Called a fix impossible ("a wrapper cannot repair" parallel's ignored SIGALRM) from a fact about shells, built a serial fallback on it; a perl job shell fixed it (widens 1.19) | Unverified claim | 1 | Instance: wrapper test with control; class Convention, no detector |
 | 1.38 | Recorded that the console accepts only RS256 ID tokens because that is openidconnect's default and the console never overrides it; the library overrides it on the console's behalf from the discovery document | Unverified claim | 1 | Convention (review caught it; the corrected note cites the library lines) |
 | 1.39 | Told the operator a paid plan would unlock a vendor role, from the code's flag name, without the vendor's plan matrix; Plane's Admin role is Business-only | Unverified claim | 1 | Convention |
-| 1.40 | Posted an earlier round's reply text in three review threads after a refused command left old files in place | Unverified claim | 4 | Convention; guard proposed (count 3, AC-1084) |
+| 1.40 | Posted an earlier round's reply text in three review threads after a refused command left old files in place | Unverified claim | 5 | Convention; guard proposed (count 3, AC-1084) |
 | 1.41 | Reported a state carried across a context compaction without reading it again (a mutation result in #1190's description) | Unverified claim | 1 | Convention |
 | 1.42 | Read a send's message id as delivery | Unverified claim | 2 | Convention |
 | 1.43 | Wrote a time into the batch record without reading the clock | Unverified claim | 3 | Convention; guard proposed (count 3, AC-1085) |
@@ -2022,7 +2022,7 @@ by measurement); this is the reverse, a capability assumed without the documenta
 
 ### 1.40 Posted an earlier round's reply text in three review threads after a refused command
 
-**Occurrences: 4** — 2026-11-17, 2026-11-21, 2026-11-26, 2026-11-26
+**Occurrences: 5** — 2026-11-17, 2026-11-21, 2026-11-26, 2026-11-26, 2026-11-28
 
 **What happened.** On #1172 (AC-793), three replies posted at 10:22:19Z to 10:22:22Z (comments 4598224107, 4598224479, 4598224815) carried an earlier round's bodies, naming `a2e20ade`, `2e3396cf` and `77394853`, instead of the reply for `781bd27d`. The command that wrote the new reply files was refused by a pre-tool hook; the next attempt word-split in zsh and sent empty bodies (HTTP 422); the retry then posted the same-named old files still in the scratch directory. The claims had been re-checked against the text intended, not against the files posted. Corrected 10:42:59Z to 10:43:00Z by editing the three comments, with a new reply 4598452866 (AC-793 comment of 2026-11-17 05:45 EST).
 
@@ -2037,6 +2037,8 @@ by measurement); this is the reverse, a capability assumed without the documenta
 **Occurrence 3 — 2026-11-26.** #1226 (AC-1034) opened at 13:51:43Z with an empty body; the body was set at 13:51:56Z (GitHub edit history; cause per the owner's report). Why the rule did not fire: same cause as occurrence 2.
 
 **Occurrence 4 — 2026-11-26.** #1219's body was emptied at 16:11:44Z by an edit command that ran with a missing draft file after the write step failed in the same command. It was restored from GitHub's edit history at 16:12:05Z (times from the edit history; cause per the owner's report). Why the rule did not fire: same cause as occurrence 2.
+
+**Occurrence 5 — 2026-11-28.** On #1245 (AC-1147) one command both edited a draft comment file (a python replacement correcting a false claim) and posted it with `gh api -X PATCH`. A pre-tool hook refused the whole command, so the edit never ran. I re-ran only the PATCH, which re-posted the unchanged file, and then told the pull request (comment 7242535226) and the batch coordinator that the comment was corrected. The next review round read the comment back and found the old text; it was corrected and read back from GitHub the same afternoon. Why the rule did not fire: the retry repeated only the half of the refused command that the hook had named, and nothing read the posted body back before the correction was reported as done.
 
 ### 1.41 Reported a state carried across a context compaction without reading it again
 
