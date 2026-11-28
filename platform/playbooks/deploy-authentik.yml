@@ -485,8 +485,9 @@
       check_mode: false
 
     - name: "Outpost permissions: grant the embedded outpost view access to its providers"
-      # Only on the probe's "would repair" line, never under --check. Calls the outpost's own grant
-      # and reads it back; exit 4 (still missing) fails the deploy.
+      # Only on the probe's "would repair" line, never under --check. Runs Authentik's own outpost
+      # update (grant, then a reload push to the outpost) and reads the grant back; exit 4 (still
+      # missing) fails the deploy.
       ansible.builtin.command:
         argv: ["{{ _engine }}", exec, -i, -e, OUTPOST_PERMS_MODE=repair, authentik-server, ak, shell, -c, "import sys; exec(sys.stdin.read())"]
         stdin: "{{ _outpost_perms_script }}"
