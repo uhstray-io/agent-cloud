@@ -531,8 +531,9 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       `renew_verify_only` on `Renew Internal Certs (Dev)`, a closed list `false`|`true`, default
       `false`, that selects the verify path (`_verify_only`, `renew-internal-certs.yml:354`): every
       leaf proven in use and nothing issued, as `--tags verify` does today, where the re-issue task
-      is untagged and so skipped (`renew-internal-certs.yml:688`). A template passes no arguments
-      (`platform/semaphore/templates.yml:460`), so tags cannot be set from a launch. With a test
+      is untagged and so skipped (`renew-internal-certs.yml:688`). A launch cannot set tags: the
+      launcher sends survey values and the dry-run flag only (`scripts/semaphore-launch.py:94-105`),
+      and no template in `platform/semaphore/templates.yml` declares arguments. With a test
       that `true` selects the verify path and issues nothing, and `false` does not. Launches 7 and
       10 (d) use it.
 - [ ] 10.11 Drill: task 5.4a's local drill, extended. Against a local upstream that requires a
