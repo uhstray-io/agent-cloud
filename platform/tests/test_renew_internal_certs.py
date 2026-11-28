@@ -1926,6 +1926,36 @@ def test_an_o11y_otlp_http_wildcard_bind_is_proven_on_loopback(world):
     assert "o11y OTLP/HTTP listener served the expected serial, verified by name against the bundle" in out
 
 
+def test_an_o11y_otlp_http_proof_connects_to_the_declared_bind_not_the_loopback_fallback(world):
+    # The declared bind (o11y_otlp_bind) is ::1, where nothing listens; the listener is on 127.0.0.1. The proof must
+    # fail there: a proof that read an undeclared bind variable would fall back to 127.0.0.1 and pass.
+    leaf = _o11y_http_leaf(world.tmp)
+    _place(world.ca, leaf, DUE)
+    world.place()
+    with _o11y_http_listener(world, leaf) as listener:
+        rc, out = world.run(leaves=[*world.leaves.values(), leaf], extra={"renew_proof_retries": 1},
+                            host_over={"o11y_svc": {"o11y": _o11y_http_host(world.tmp, listener.server_port,
+                                                                           o11y_otlp_bind="::1")}})
+    assert rc != 0
+    assert "Prove OPA serves the new server leaf, and each other self-reloading listener its own" in out
+
+
+def test_an_o11y_otlp_http_listener_without_a_declared_name_is_proven_on_its_default_name(world):
+    # With no o11y_otlp_http_tls_server_name, admission and proof both use the row's name_prefix:
+    # o11y-otlp-http.<dns_site>.<dns_zone>.
+    leaf = _o11y_http_leaf(world.tmp)
+    leaf.update(sans=[f"o11y-otlp-http.{ZONE}"])
+    _place(world.ca, leaf, DUE)
+    world.place()
+    host = _o11y_http_host(world.tmp, 0)
+    host.pop("o11y_otlp_http_tls_server_name")
+    with _o11y_http_listener(world, leaf) as listener:
+        host["o11y_otlp_http_tls_port"] = str(listener.server_port)
+        rc, out = world.run(leaves=[*world.leaves.values(), leaf], host_over={"o11y_svc": {"o11y": host}})
+    assert rc == 0, out
+    assert "o11y OTLP/HTTP listener served the expected serial, verified by name against the bundle" in out
+
+
 # ── The listener table's fallbacks match each service's own compose default ──
 # A row's default_port is what the proof connects to when the host declares no port. If it drifted from
 # the port the service publishes, a host relying on the default would fail its proof every day, and the

@@ -4010,7 +4010,7 @@ env.filters['bool'] = bool
 env.filters['to_json'] = json.dumps
 prod = {'local_mode': False, 'o11y_cluster': 'prod-west', 'o11y_environment': 'prod',
         '_o11y_forbidden_metric_label_names_regex': 'x'}
-off = env.from_string(template).render(**prod)
+off = env.from_string(template).render(**prod, o11y_backup_storages=['ds1.alpha', 'ds2'])
 assert 'otelcol.receiver.otlp "proxmox"' not in off and 'proxmox_storage' not in off
 assert 'memory_limiter "proxmox"' not in off
 assert 'prometheus.remote_write "local"' not in off
@@ -4044,6 +4044,7 @@ assert 'forward_to = [prometheus.relabel.bounded_labels.receiver]' in relabel
 assert 'source_labels = ["__name__"]' in relabel
 assert 'regex         = "proxmox_storage_(total|used|avail)"' in relabel
 assert 'action        = "keep"' in relabel
+assert re.search(r'source_labels = \["__name__"\]\n\s*regex\s*= "proxmox_storage_\(total\|used\|avail\)"\n\s*action\s*= "keep"', relabel), relabel
 assert 'prometheus.remote_write "local"' in on
 assert on.count('0.0.0.0:4318') == 1 and on.count('0.0.0.0:4319') == 1
 conformance = re.search(r'otelcol\.receiver\.otlp "conformance" \{.*?\n\}', on, re.S).group()
@@ -4090,6 +4091,8 @@ on = env.from_string(template).render(**context, o11y_otlp_http_tls_enabled=True
 assert 'O11Y_OTLP_HTTP_TLS_PORT' not in off
 assert 'O11Y_OTLP_HTTP_TLS_PORT=4319' in on
 assert 'O11Y_OTLP_BIND=127.0.0.1' in on
+moved = env.from_string(template).render(**context, o11y_otlp_http_tls_enabled=True, o11y_otlp_http_tls_port=4320)
+assert 'O11Y_OTLP_HTTP_TLS_PORT=4320' in moved
 PY
 }
 
@@ -4108,7 +4111,7 @@ env.filters['to_json'] = json.dumps
 base = {'local_mode': False, 'o11y_alerts_enabled': True, 'o11y_cluster': 'prod-west', 'o11y_environment': 'prod'}
 RULES = ('o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent')
 
-off = yaml.safe_load(env.from_string(template).render(**base))
+off = yaml.safe_load(env.from_string(template).render(**base, o11y_backup_storages=['ds1.alpha', 'ds2']))
 assert not any(group['name'] == 'proxmox-backup-storage' for group in off['groups'])
 assert all({'orgId': 1, 'uid': uid} in off['deleteRules'] for uid in RULES)
 
@@ -4149,6 +4152,48 @@ defaults = yaml.safe_load(env.from_string(template).render(**dict(base, o11y_otl
 values = {rule['uid']: rule['data'][1]['model']['conditions'][0]['evaluator']['params'] for rule in
           next(group for group in defaults['groups'] if group['name'] == 'proxmox-backup-storage')['rules']}
 assert values['o11y_backup_storage_use_warning'] == [80] and values['o11y_backup_storage_use_critical'] == [90]
+
+assert critical['title'] == 'Proxmox backup storage above 85% used'
+assert absent['title'] == 'Proxmox storage metrics absent'
+assert warning['annotations']['summary'] == 'Proxmox backup storage is above 70% used.'
+assert critical['annotations']['summary'] == 'Proxmox backup storage is above 85% used.'
+assert absent['labels']['severity'] == 'warning'
+for rule, window in ((warning, 300), (critical, 300), (absent, 1800)):
+    assert rule['condition'] == 'B' and rule['execErrState'] == 'KeepLast'
+    assert rule['labels']['environment'] == 'prod' and rule['labels']['cluster'] == 'prod-west'
+    query, threshold = rule['data']
+    assert {key: query[key] for key in ('refId', 'relativeTimeRange', 'datasourceUid')} == \
+        {'refId': 'A', 'relativeTimeRange': {'from': window, 'to': 0}, 'datasourceUid': 'prometheus'}
+    assert dict(query['model'], expr=None) == {'editorMode': 'code', 'expr': None, 'instant': True, 'range': False,
+                                              'intervalMs': 1000, 'maxDataPoints': 43200, 'refId': 'A'}
+    assert threshold['refId'] == 'B' and threshold['datasourceUid'] == '__expr__'
+    assert dict(threshold['model'], conditions=None) == {'expression': 'A', 'type': 'threshold', 'conditions': None,
+                                                         'intervalMs': 1000, 'maxDataPoints': 43200, 'refId': 'B'}
+    assert dict(threshold['model']['conditions'][0], evaluator=None) == {
+        'evaluator': None, 'operator': {'type': 'and'}, 'query': {'params': ['B']},
+        'reducer': {'type': 'last', 'params': []}, 'type': 'query'}
+    assert rule['notification_settings'] == {'receiver': 'agent-cloud-ops',
+                                             'group_by': ['service', 'environment', 'cluster', 'alertname'],
+                                             'group_wait': '30s', 'group_interval': '5m', 'repeat_interval': '4h'}
+
+def storage_rules(**extra):
+    rendered = yaml.safe_load(env.from_string(template).render(**dict(ctx, **extra)))
+    return next(group for group in rendered['groups'] if group['name'] == 'proxmox-backup-storage')['rules']
+for rule in storage_rules(o11y_alert_canary_service='canary'):
+    assert rule['isPaused'] is True and 'notification_settings' in rule
+for rule in storage_rules(o11y_alerts_enabled=False):
+    assert rule['isPaused'] is True and 'notification_settings' not in rule
+local_ctx = {key: value for key, value in ctx.items() if key not in ('o11y_environment', 'o11y_cluster')}
+rendered = yaml.safe_load(env.from_string(template).render(**dict(local_ctx, local_mode=True)))
+for rule in next(group for group in rendered['groups'] if group['name'] == 'proxmox-backup-storage')['rules']:
+    assert rule['isPaused'] is True and 'notification_settings' not in rule
+    assert rule['labels']['environment'] == 'local' and rule['labels']['cluster'] == 'agent-cloud-local'
+for rule in storage_rules(o11y_environment='staging', o11y_cluster='east'):
+    assert rule['labels']['environment'] == 'staging' and rule['labels']['cluster'] == 'east'
+unset = {key: value for key, value in ctx.items() if key not in ('o11y_environment', 'o11y_cluster')}
+rendered = yaml.safe_load(env.from_string(template).render(**unset))
+for rule in next(group for group in rendered['groups'] if group['name'] == 'proxmox-backup-storage')['rules']:
+    assert rule['labels']['environment'] == 'prod' and rule['labels']['cluster'] == 'agent-cloud-local'
 
 region = template[template.index('{% set _backup_storage_on'):template.index('{% set _deleted_uids')]
 literals = re.sub(r'default\((80|90)\)', '', region)
@@ -4204,9 +4249,100 @@ YAML
   run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_otlp_http_tls_port": 4318}'
   [ "$status" -ne 0 ]
   assert_contains "$output" "must be a port from 1024 to 65535 other than 4317 (gRPC) and 4318"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_otlp_http_tls_port": 4317}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "must be a port from 1024 to 65535 other than 4317 (gRPC) and 4318"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_otlp_http_tls_port": 1023}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "must be a port from 1024 to 65535 other than 4317 (gRPC) and 4318"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_otlp_http_tls_port": 65536}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "must be a port from 1024 to 65535 other than 4317 (gRPC) and 4318"
+  # The int filter turns "4319.5" into 4319, so only the end anchor of the port pattern refuses it.
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_otlp_http_tls_port": "4319.5"}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "must be a port from 1024 to 65535 other than 4317 (gRPC) and 4318"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_backup_storages": 5}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "needs o11y_backup_storages as a non-empty list of Proxmox storage IDs"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"test_leaves": [{"name": "o11y-otlp-http-server"}, {"name": "o11y-otlp-http-server"}]}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "needs exactly one o11y-otlp-http-server leaf declared on the step-ca host"
+  cat > "$BATS_TEST_TMPDIR/no-ca-inventory.yml" <<'YAML'
+all:
+  children:
+    o11y_svc:
+      hosts:
+        o11y-probe:
+          ansible_connection: local
+YAML
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/no-ca-inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "The o11y OTLP/HTTP TLS listener requires exactly one step_ca_svc host."
   run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_backup_storages": ["ds1.alpha"]}'
   assert_contains "$output" "Read the root and intermediate from the CA"
   refute_contains "$output" "needs o11y_backup_storages"
+}
+
+@test "o11y: Proxmox listener assert refuses an undeclared storage list and a leaf declaration that does not match this host" {
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
+  local deploy_dir="$BATS_TEST_TMPDIR/deploy"
+  mkdir -p "$deploy_dir"
+  cat > "$BATS_TEST_TMPDIR/inventory.yml" <<'YAML'
+all:
+  children:
+    o11y_svc:
+      hosts:
+        o11y-probe:
+          ansible_connection: local
+    step_ca_svc:
+      hosts:
+        o11y-probe: {}
+YAML
+  cat > "$BATS_TEST_TMPDIR/listener-guard.yml" <<YAML
+- hosts: o11y_svc
+  gather_facts: false
+  vars:
+    _deploy_dir: "$deploy_dir"
+    dns_site: site
+    dns_zone: example.test
+    o11y_otlp_http_tls_enabled: true
+  pre_tasks:
+    - name: Declare the storage list unless the case omits it
+      ansible.builtin.set_fact:
+        o11y_backup_storages: ["ds1.alpha", "ds2"]
+      when: not (omit_storages | default(false) | bool)
+    - name: Declare the listener leaf for this host
+      ansible.builtin.set_fact:
+        o11y_otlp_http_tls_server_name: "{{ leaf_name | default('o11y-otlp-http.site.example.test') }}"
+        internal_leaves:
+          - name: o11y-otlp-http-server
+            host: "{{ leaf_host | default(inventory_hostname) }}"
+            dir: "{{ leaf_dir | default(_deploy_dir ~ '/certs/o11y-otlp-http-server') }}"
+            profile: "{{ leaf_profile | default('server') }}"
+            sans: "{{ leaf_sans | default([leaf_name | default('o11y-otlp-http.site.example.test')]) }}"
+            reload: "{{ leaf_reload | default('none') }}"
+  tasks:
+    - name: Run the listener assert
+      ansible.builtin.include_tasks: "$REPO_ROOT/platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml"
+YAML
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"omit_storages": true}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "needs o11y_backup_storages as a non-empty list of Proxmox storage IDs"
+  # The declaration assert is hidden, so each refusal is shown by the run stopping before the storage-list task.
+  local case
+  for case in '{"leaf_host": "other-host"}' '{"leaf_profile": "client"}' '{"leaf_reload": "podman"}' \
+              "{\"leaf_dir\": \"$deploy_dir/certs/other\"}" '{"leaf_sans": ["other.site.example.test"]}' \
+              '{"leaf_name": "o11y.otlp_http.site.example.test"}' '{"leaf_name": "o11y-otlp-http.other.example.test"}' \
+              '{"leaf_name": "o11y-otlp-http.site.example.test.evil"}'; do
+    run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e "$case"
+    [ "$status" -ne 0 ] || { echo "accepted: $case" >&2; return 1; }
+    assert_contains "$output" "TASK [Require the declared listener leaf before any trust-file write]"
+    assert_contains "$output" "censored"
+    refute_contains "$output" "TASK [Require the Proxmox storage list before any file or container change]"
+  done
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml"
+  assert_contains "$output" "Read the root and intermediate from the CA"
 }
 
 @test "o11y: Proxmox listener assert refuses backup storage thresholds that are not a warning below a critical of at most 100" {
@@ -4247,6 +4383,24 @@ YAML
   assert_contains "$output" "needs o11y_backup_storage_warn_percent (default 80) and o11y_backup_storage_critical_percent (default 90) as plain numbers"
   refute_contains "$output" "Read the root and intermediate from the CA"
   run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_backup_storage_critical_percent": 101}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "needs o11y_backup_storage_warn_percent (default 80) and o11y_backup_storage_critical_percent (default 90) as plain numbers"
+  refute_contains "$output" "Read the root and intermediate from the CA"
+  # A boolean warning converts to 1.0, so only the plain-number pattern refuses it.
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_backup_storage_warn_percent": true}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "needs o11y_backup_storage_warn_percent (default 80) and o11y_backup_storage_critical_percent (default 90) as plain numbers"
+  refute_contains "$output" "Read the root and intermediate from the CA"
+  # Exponent strings convert to 10.0 and 90.0 and start with digits, so only the end anchor of each pattern refuses them.
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_backup_storage_warn_percent": "1e1"}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "needs o11y_backup_storage_warn_percent (default 80) and o11y_backup_storage_critical_percent (default 90) as plain numbers"
+  refute_contains "$output" "Read the root and intermediate from the CA"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_backup_storage_critical_percent": "9e1"}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "needs o11y_backup_storage_warn_percent (default 80) and o11y_backup_storage_critical_percent (default 90) as plain numbers"
+  refute_contains "$output" "Read the root and intermediate from the CA"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_backup_storage_warn_percent": 0}'
   [ "$status" -ne 0 ]
   assert_contains "$output" "needs o11y_backup_storage_warn_percent (default 80) and o11y_backup_storage_critical_percent (default 90) as plain numbers"
   refute_contains "$output" "Read the root and intermediate from the CA"
@@ -4291,6 +4445,147 @@ YAML
   refute_contains "$output" "Read the root and intermediate from the CA"
 }
 
+@test "o11y: Proxmox listener assert proves the staged leaf link, files, chain, name, and key before rendering" {
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
+  command -v openssl >/dev/null 2>&1 || skip "openssl not available"
+  local deploy_dir="$BATS_TEST_TMPDIR/deploy" pki="$BATS_TEST_TMPDIR/pki"
+  local leaf="$deploy_dir/certs/o11y-otlp-http-server"
+  mkdir -p "$leaf/AB12" "$pki"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=test-ca \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
+    -keyout "$pki/ca.key" -out "$pki/ca.pem" 2>/dev/null
+  local name
+  for name in o11y-otlp-http.site.example.test other.site.example.test; do
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$name" \
+      -keyout "$pki/$name.key" -out "$pki/$name.csr" 2>/dev/null
+    printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\nkeyUsage=critical,digitalSignature\n' "$name" > "$pki/$name.ext"
+    openssl x509 -req -in "$pki/$name.csr" -CA "$pki/ca.pem" -CAkey "$pki/ca.key" -CAcreateserial -days 1 \
+      -extfile "$pki/$name.ext" -out "$pki/$name.pem" 2>/dev/null
+  done
+  # The listener's own name and key, certified for client authentication only.
+  printf 'subjectAltName=DNS:o11y-otlp-http.site.example.test\nextendedKeyUsage=clientAuth\nkeyUsage=critical,digitalSignature\n' > "$pki/client.ext"
+  openssl x509 -req -in "$pki/o11y-otlp-http.site.example.test.csr" -CA "$pki/ca.pem" -CAkey "$pki/ca.key" -CAcreateserial -days 1 \
+    -extfile "$pki/client.ext" -out "$pki/client.pem" 2>/dev/null
+  stage() {
+    rm -rf "$leaf" "$deploy_dir/certs/step-ca-bundle.crt"
+    mkdir -p "$leaf/AB12"
+    cp "$pki/o11y-otlp-http.site.example.test.pem" "$leaf/AB12/cert.pem"
+    cp "$pki/o11y-otlp-http.site.example.test.key" "$leaf/AB12/key.pem"
+    chmod 600 "$leaf/AB12/key.pem"
+    ln -s AB12 "$leaf/current"
+    cp "$pki/ca.pem" "$deploy_dir/certs/step-ca-bundle.crt"
+  }
+  cat > "$BATS_TEST_TMPDIR/inventory.yml" <<'YAML'
+all:
+  children:
+    o11y_svc:
+      hosts:
+        o11y-probe:
+          ansible_connection: local
+    step_ca_svc:
+      hosts:
+        o11y-probe: {}
+YAML
+  cat > "$BATS_TEST_TMPDIR/listener-guard.yml" <<YAML
+- hosts: o11y_svc
+  gather_facts: false
+  vars:
+    _deploy_dir: "$deploy_dir"
+    dns_site: site
+    dns_zone: example.test
+    o11y_otlp_http_tls_enabled: true
+    o11y_otlp_http_tls_server_name: o11y-otlp-http.site.example.test
+    o11y_backup_storages: ["ds1.alpha", "ds2"]
+  pre_tasks:
+    - name: Declare the listener leaf for this host
+      ansible.builtin.set_fact:
+        internal_leaves: [{'name': 'o11y-otlp-http-server', 'host': "{{ inventory_hostname }}", 'dir': "{{ _deploy_dir ~ '/certs/o11y-otlp-http-server' }}", 'profile': 'server', 'sans': ['o11y-otlp-http.site.example.test'], 'reload': 'none'}]
+      tags: [always]
+  tasks:
+    - name: Run the listener assert
+      ansible.builtin.include_tasks:
+        file: "$REPO_ROOT/platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml"
+        apply:
+          tags: [always]
+      tags: [always]
+YAML
+  local me
+  me=$(id -un)
+  # The verify tag skips the CA bundle distribution, so a correctly staged leaf passes every check.
+  stage
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  [ "$status" -eq 0 ]
+  refute_contains "$output" "Read the root and intermediate from the CA"
+  # Check mode also skips the distribution.
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --check -e "ansible_user=$me"
+  [ "$status" -eq 0 ]
+  refute_contains "$output" "Read the root and intermediate from the CA"
+  # A current that is a directory, not the issuance link, is an unissued leaf.
+  stage; rm "$leaf/current"; mkdir "$leaf/current"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "The o11y-otlp-http-server leaf has not been issued on this host."
+  # A link whose target is not an upper-case hex serial, and a serial that resolves outside the leaf directory.
+  stage; mv "$leaf/AB12" "$leaf/ab12"; rm "$leaf/current"; ln -s ab12 "$leaf/current"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "TASK [Require the staged current link to resolve to a contained issued-serial directory]"
+  refute_contains "$output" "TASK [Read staged listener certificate metadata]"
+  stage; mv "$leaf/AB12" "$BATS_TEST_TMPDIR/outside"; ln -s "$BATS_TEST_TMPDIR/outside" "$leaf/AB12"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  rm -rf "$BATS_TEST_TMPDIR/outside"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "TASK [Require the staged current link to resolve to a contained issued-serial directory]"
+  refute_contains "$output" "TASK [Read staged listener certificate metadata]"
+  # Each unsafe file state is refused by the metadata assert, before openssl runs.
+  local unsafe="The o11y OTLP/HTTP listener certificate pair, private-key mode or owner, or CA bundle is missing or unsafe."
+  stage; rm "$deploy_dir/certs/step-ca-bundle.crt"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "$unsafe"
+  stage; rm "$leaf/AB12/cert.pem"; mkdir "$leaf/AB12/cert.pem"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "$unsafe"
+  stage; rm "$leaf/AB12/key.pem"; mkdir "$leaf/AB12/key.pem"; chmod 600 "$leaf/AB12/key.pem"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  chmod 700 "$leaf/AB12/key.pem"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "$unsafe"
+  stage; chmod 644 "$leaf/AB12/key.pem"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "$unsafe"
+  stage
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=not-$me"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "$unsafe"
+  stage; rm "$deploy_dir/certs/step-ca-bundle.crt"; mkdir "$deploy_dir/certs/step-ca-bundle.crt"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "$unsafe"
+  stage; chmod 000 "$deploy_dir/certs/step-ca-bundle.crt"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  chmod 644 "$deploy_dir/certs/step-ca-bundle.crt"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "$unsafe"
+  # A leaf for another name fails the openssl name check; a key from another leaf fails the key comparison.
+  stage; cp "$pki/other.site.example.test.pem" "$leaf/AB12/cert.pem"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "TASK [Verify listener certificate name, chain, purpose, and validity]"
+  refute_contains "$output" "TASK [Compare the staged listener certificate public key with its private key]"
+  stage; cp "$pki/client.pem" "$leaf/AB12/cert.pem"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "TASK [Verify listener certificate name, chain, purpose, and validity]"
+  refute_contains "$output" "TASK [Compare the staged listener certificate public key with its private key]"
+  stage; cp "$pki/other.site.example.test.key" "$leaf/AB12/key.pem"; chmod 600 "$leaf/AB12/key.pem"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" --tags verify -e "ansible_user=$me"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "TASK [Compare the staged listener certificate public key with its private key]"
+}
+
 @test "o11y: Proxmox listener wiring asserts first, counts and checks its mount, reads its port, and proves the live listener" {
   python3 - "$REPO_ROOT/platform/playbooks/deploy-o11y.yml" <<'PY'
 import sys
@@ -4325,7 +4620,7 @@ assert 'o11y_otlp_http_tls_enabled | default(false) | bool' in str(check['when']
 
 probe = next(task for task in verify if task.get('name') == 'Prove the Proxmox metric listener answers over its declared TLS name')
 argv = probe['ansible.builtin.command']['argv']
-for flag in ('-sS', '-w', '%{http_code}', '--cacert', '--resolve', '-X', 'POST', '--data', '{}'):
+for flag in ('-sS', '-w', '%{http_code}', '--cacert', '--resolve', '-X', 'POST', '-H', 'Content-Type: application/json', '--data', '{}'):
     assert flag in argv, flag
 # A hung connect must not hold each of the six tries open without bound.
 assert argv[argv.index('--max-time') + 1] == '10'
@@ -4336,6 +4631,67 @@ assert vnames.index(probe['name']) > vnames.index('Require exact read-only runti
 assert vnames.index(probe['name']) < vnames.index('Grafana health (/api/health -> 200)')
 decision = next(task for task in verify if task.get('name') == 'Require the Proxmox metric listener to answer over the verified TLS name')
 assert "_o11y_http_probe.rc == 0" in str(decision['ansible.builtin.assert']['that'])
+
+# Evaluate the runtime expressions themselves on sample readbacks.
+import json
+from jinja2 import Environment
+env = Environment()
+env.filters['bool'] = lambda value: value if isinstance(value, bool) else str(value).lower() in ('true', 'yes', '1')
+env.filters['from_json'] = json.loads
+def holds(expressions, **values):
+    return all(env.compile_expression(str(item))(**values) for item in expressions)
+
+on_when = ['not ansible_check_mode', 'o11y_otlp_http_tls_enabled | default(false) | bool']
+assert port['when'] == on_when and check['when'] == on_when and probe['when'] == on_when and decision['when'] == on_when
+assert probe['failed_when'] is False and probe['delay'] == 5
+
+name_task = next(task for task in verify if task.get('name') == 'Name the Proxmox metric listener bind, port, and probe address for the runtime checks')
+assert name_task['when'] == 'o11y_otlp_http_tls_enabled | default(false) | bool'
+facts = name_task['ansible.builtin.set_fact']
+assert env.from_string(facts['_o11y_http_bind']).render() == '127.0.0.1'
+assert env.from_string(facts['_o11y_http_bind']).render(o11y_otlp_bind=' 192.0.2.5 ') == '192.0.2.5'
+assert env.from_string(facts['_o11y_http_port']).render() == '4319'
+assert env.from_string(facts['_o11y_http_port']).render(o11y_otlp_http_tls_port=4320) == '4320'
+
+published = check['ansible.builtin.assert']['that']
+def ports(host_ip, host_port, key='4319/tcp'):
+    return json.dumps({key: [{'HostIp': host_ip, 'HostPort': host_port}]})
+base = {'_o11y_http_port': '4319', '_o11y_http_bind': '127.0.0.1'}
+assert holds(published, _o11y_alloy_ports_readback={'stdout': ports('127.0.0.1', '4319')}, **base)
+assert not holds(published, _o11y_alloy_ports_readback={'stdout': ports('0.0.0.0', '4319')}, **base)
+assert not holds(published, _o11y_alloy_ports_readback={'stdout': ports('127.0.0.1', '4320')}, **base)
+assert not holds(published, _o11y_alloy_ports_readback={'stdout': ports('127.0.0.1', '4319', '4320/tcp')}, **base)
+assert not holds(published, _o11y_alloy_ports_readback={'stdout': 'null'}, **base)
+assert holds(published, _o11y_alloy_ports_readback={'stdout': ports('192.0.2.5', '4320', '4320/tcp')},
+             _o11y_http_port='4320', _o11y_http_bind='192.0.2.5')
+
+resolve = argv[argv.index('--resolve') + 1]
+for bind, address in (('0.0.0.0', '127.0.0.1'), ('::', '127.0.0.1'), ('192.0.2.5', '192.0.2.5')):
+    rendered = env.from_string(resolve).render(o11y_otlp_http_tls_server_name='n.site.test', _o11y_http_port='4319', _o11y_http_bind=bind)
+    assert rendered == 'n.site.test:4319:' + address, rendered
+url = env.from_string(argv[-1]).render(o11y_otlp_http_tls_server_name='n.site.test', _o11y_http_port='4319')
+assert url == 'https://n.site.test:4319/v1/metrics', url
+
+answered = decision['ansible.builtin.assert']['that']
+assert holds(answered, _o11y_http_probe={'rc': 0, 'stdout': '400\n'})
+assert holds(answered, _o11y_http_probe={'rc': 0, 'stdout': '200'})
+assert not holds(answered, _o11y_http_probe={'rc': 0, 'stdout': '401'})
+assert not holds(answered, _o11y_http_probe={'rc': 7, 'stdout': '400'})
+
+listener_mount = [item for item in mount['ansible.builtin.assert']['that'] if 'o11y-otlp-http-server' in str(item)]
+assert len(listener_mount) == 1
+good = {'Source': '/srv/o11y/certs/o11y-otlp-http-server', 'Destination': '/certs/otlp-http-server', 'RW': False}
+assert holds(listener_mount, o11y_otlp_http_tls_enabled=True, _deploy_dir='/srv/o11y', _o11y_otlp_runtime_mounts=[good])
+assert holds(listener_mount, o11y_otlp_http_tls_enabled=False, _deploy_dir='/srv/o11y', _o11y_otlp_runtime_mounts=[])
+assert not holds(listener_mount, o11y_otlp_http_tls_enabled=True, _deploy_dir='/srv/o11y', _o11y_otlp_runtime_mounts=[dict(good, RW=True)])
+assert not holds(listener_mount, o11y_otlp_http_tls_enabled=True, _deploy_dir='/srv/o11y', _o11y_otlp_runtime_mounts=[dict(good, Source='/srv/o11y/certs/other')])
+assert not holds(listener_mount, o11y_otlp_http_tls_enabled=True, _deploy_dir='/srv/o11y', _o11y_otlp_runtime_mounts=[dict(good, Destination='/certs/other')])
+count = mount['ansible.builtin.assert']['that'][0]
+assert holds([count], o11y_otlp_http_tls_enabled=True, _o11y_availability_internal_ca=False, _o11y_otlp_runtime_mounts=[good])
+assert not holds([count], o11y_otlp_http_tls_enabled=False, _o11y_availability_internal_ca=False, _o11y_otlp_runtime_mounts=[good])
+selected = env.from_string(select['ansible.builtin.set_fact']['_o11y_otlp_runtime_mounts']).render(
+    _o11y_otlp_runtime_mount_readback={'stdout': json.dumps([good, dict(good, Destination='/certs/other')])})
+assert selected.count('/certs/otlp-http-server') == 1 and '/certs/other' not in selected
 PY
 }
 
@@ -4354,7 +4710,7 @@ prod = {'local_mode': False, 'o11y_cluster': 'prod-west', 'o11y_environment': 'p
         '_o11y_forbidden_metric_label_names_regex': 'x'}
 on = env.from_string(template).render(**prod, o11y_otlp_http_tls_enabled=True,
                                       o11y_backup_storages=['ds1.alpha', 'ds2'])
-off = env.from_string(template).render(**prod)
+off = env.from_string(template).render(**prod, o11y_backup_storages=['ds1.alpha', 'ds2'])
 assert 'source_labels = ["storage"]' not in off
 
 relabel = re.search(r'prometheus\.relabel "proxmox_storage" \{.*?\n\}', on, re.S).group()

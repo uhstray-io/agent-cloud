@@ -1733,6 +1733,10 @@ def test_verifier_admits_the_proxmox_port_only_with_its_overlay(monkeypatch, tmp
     assert _effective_outcome(
         monkeypatch, tmp_path, PUBLISHED_RECEIVERS + ["127.0.0.1:4319:4319"], PROXMOX_OVERLAY,
     ) == "o11y"
+    # The lowest unprivileged port is admitted: the near miss for the privileged 1023 refusal below.
+    assert _effective_outcome(
+        monkeypatch, tmp_path, PUBLISHED_RECEIVERS + ["127.0.0.1:1024:1024"], PROXMOX_OVERLAY,
+    ) == "o11y"
     assert _effective_outcome(
         monkeypatch, tmp_path, PUBLISHED_RECEIVERS + ["127.0.0.1:4319:4319"], [],
     ) == "namespace_candidate_ports"
