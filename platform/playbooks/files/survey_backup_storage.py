@@ -42,8 +42,8 @@ RETENTION = re.compile(r"^(keep-(all|last|hourly|daily|weekly|monthly|yearly)=[0
 DEFAULT_RETENTION = "storage-default"
 # The steps of a run, in order: reading the input, then plan or the parts of summarize. Each sets its step as it
 # starts, so a refusal names the part that failed.
-STEPS = ("input", "plan", "vms", "jobs", "reads", "storages", "cephfs", "shared-backends", "ceph-capacity", "osd",
-         "health", "disks")
+STEPS = ("input", "plan", "vms", "jobs", "vzdump-defaults", "reads", "storages", "cephfs", "shared-backends",
+         "ceph-capacity", "osd", "health", "disks")
 KEY_NAME = re.compile(r"[A-Za-z0-9_.-]{1,40}")
 _STEP = STEPS[0]
 
@@ -551,6 +551,7 @@ def _vzdump_defaults(reads):
     are not read, or that answers 403 or 500, has an unknown `remove` (null), never an assumed one. Absent
     reads mean no node was read, so the receipt has no rows and every lookup is unknown.
     """
+    _at("vzdump-defaults")
     rows = []
     for read in reads or []:
         node = _name(read.get("item"), "node name")

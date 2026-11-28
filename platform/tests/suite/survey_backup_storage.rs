@@ -918,6 +918,8 @@ fn a_refusal_for_unexpected_data_names_the_step_that_failed_and_its_error_class(
         payload.as_object_mut().expect("an object").remove(key);
         payload.to_string()
     };
+    let mut defaults_row = base_payload();
+    defaults_row["vzdump_defaults_reads"] = json!(["not-a-read"]);
     let mut storages_row = base_payload();
     storages_row["plan"] = json!({});
     let mut cephfs_row = base_payload();
@@ -953,6 +955,12 @@ fn a_refusal_for_unexpected_data_names_the_step_that_failed_and_its_error_class(
         ),
         ("vms", "summarize", without("vms"), "vms: KeyError vms"),
         ("jobs", "summarize", without("jobs"), "jobs: KeyError jobs"),
+        (
+            "vzdump-defaults",
+            "summarize",
+            defaults_row.to_string(),
+            "vzdump-defaults: AttributeError",
+        ),
         (
             "reads",
             "summarize",
