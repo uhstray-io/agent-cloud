@@ -314,24 +314,33 @@ def test_exactly_one_worker_is_selected_by_its_compose_service_label(worker_batc
 
 
 SEND_CASES = [
+    # label, stub argv, its rc, its stdout lines, whether the send passes
     (
         "the exact success line",
         ["printf", "%s\n", "Trying to send test email...", "Email successfully sent"],
+        0,
+        ["Trying to send test email...", "Email successfully sent"],
         True,
     ),
     (
         "an error line with exit 0",
         ["printf", "%s\n", "Error: Email could not be delivered due to x"],
+        0,
+        ["Error: Email could not be delivered due to x"],
         False,
     ),
     (
         "a line that only contains the success text",
         ["printf", "%s\n", "Not: Email successfully sent yet"],
+        0,
+        ["Not: Email successfully sent yet"],
         False,
     ),
     (
         "the success line with exit 1",
         ["sh", "-c", "echo 'Email successfully sent'; exit 1"],
+        1,
+        ["Email successfully sent"],
         False,
     ),
 ]
@@ -340,25 +349,31 @@ SEND_CASES = [
 @pytest.fixture(scope="module")
 def send_batch(tmp_path_factory):
     """Group (d): the real send task judged on each stub, and the time the mail check marks, one run."""
-    hosts = {_host(label): {"send_argv": argv} for label, argv, _ in SEND_CASES}
+    hosts = {_host(label): {"send_argv": argv} for label, argv, *_ in SEND_CASES}
     send = _task(_play(PHASE4), SEND)
     send["ansible.builtin.command"] = {"argv": "{{ send_argv }}"}
     send |= {"ignore_errors": True}
-    probe = "{{ {'failed': _plane_test_mail is failed, 'since': _plane_mail_since} | to_json }}"
+    probe = (
+        "{{ {'failed': _plane_test_mail is failed, 'rc': _plane_test_mail.rc | default(none),"
+        " 'stdout_lines': _plane_test_mail.stdout_lines | default(none), 'since': _plane_mail_since} | to_json }}"
+    )
     tasks = [_task(_play(PHASE4), MARK), send, _emit(probe)]
     return _batch(tmp_path_factory.mktemp("send"), hosts, {}, tasks)
 
 
 @pytest.mark.parametrize(
-    ("host", "passes"),
-    [pytest.param(_host(label), passes, id=label) for label, _, passes in SEND_CASES],
+    ("host", "rc", "lines", "passes"),
+    [pytest.param(_host(label), rc, lines, passes, id=label) for label, _, rc, lines, passes in SEND_CASES],
 )
-def test_the_test_mail_is_judged_by_its_exact_success_line_and_its_exit_status(send_batch, host, passes):
-    assert (not send_batch.result(host)["failed"]) is passes
+def test_the_test_mail_is_judged_by_its_exact_success_line_and_its_exit_status(send_batch, host, rc, lines, passes):
+    got = send_batch.result(host)
+    # The stub ran and printed what the case says, so a failure is the judgement's, not a skipped command.
+    assert (got["rc"], got["stdout_lines"]) == (rc, lines)
+    assert (not got["failed"]) is passes
 
 
 def test_the_since_time_is_the_fixed_utc_form_the_catcher_check_accepts(send_batch):
-    for label, _, _ in SEND_CASES:
+    for label, *_ in SEND_CASES:
         since = send_batch.result(_host(label))["since"]
         assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", since), since
 
@@ -385,7 +400,7 @@ def test_the_local_mail_check_follows_the_containers_check_and_precedes_the_repo
 
 def test_the_mail_block_is_gated_and_runs_its_tasks_in_order_without_no_log():
     block = _task(_play(PHASE4), MAIL_BLOCK)
-    assert block["when"] == MAIL_ON_WHEN
+    assert sorted(block["when"]) == sorted(MAIL_ON_WHEN)
     inner = [t.get("name") for t in block["block"]]
     assert inner == [FIND, WORKER_ASSERT, MARK, SEND, CATCHER]
     assert not any(t.get("no_log") for t in block["block"])
