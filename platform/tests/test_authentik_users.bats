@@ -456,9 +456,11 @@ for i, line in enumerate(lines):
             break
         body.append(nxt)
     # set_fact writes nothing; the shared list validation is assert-only and must run first,
-    # because the next set_fact reads the administrators' usernames.
+    # because the next set_fact reads the administrators' usernames. The SMTP settings guard is
+    # assert-only too: it refuses a mail setting that would send the token astray before anything runs.
     pure = any(re.match(r'^      ansible\.builtin\.set_fact:', b) for b in body) or \
-        any(re.match(r'^      ansible\.builtin\.include_tasks: tasks/validate-platform-admins\.yml\s*$', b) for b in body)
+        any(re.match(r'^      ansible\.builtin\.include_tasks: tasks/validate-platform-admins\.yml\s*$', b) for b in body) or \
+        any(re.match(r'^      ansible\.builtin\.include_tasks: tasks/assert-smtp-settings\.yml\s*$', b) for b in body)
     if not pure:
         print(m.group(1))
 PY_ORDER

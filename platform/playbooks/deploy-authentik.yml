@@ -4,9 +4,11 @@
 # Phase 1: Place repo + manage-secrets (secret_key, bootstrap admin creds, DB
 #          password — generated once into OpenBao, reused thereafter) + template
 #          .env. The committed blueprints/ travel with the repo (config-as-code).
+#          When outbound mail is on (smtp_host set), it also reads Authentik's SMTP token from the shared SMTP path.
 # Phase 2: deploy.sh — container lifecycle (pull, up postgres+redis+server+
 #          worker, wait healthy; first boot migrates + applies blueprints).
 # Phase 3: Verify the server is healthy + the API answers.
+#          Locally, it also sends Authentik's test mail and finds it in the mail catcher.
 #
 # Step result: workflow step oidc-config (platform/workflows/service-onboarding/registry.yml),
 # in check mode too. Phase 3 decides it from the two live checks — every custom blueprint
@@ -53,6 +55,11 @@
     _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
     _env_templates:
       - { src: env.j2, dest: .env, mode: "0600" }
+    # Outbound mail (plan 29, S4): read Authentik's own token from the shared SMTP path only while mail is on.
+    # A listed read of a missing field fails the deploy, so an empty list when smtp_host is unset.
+    _shared_reads: >-
+      {{ [{'from_service': 'smtp', 'read_keys': ['authentik_smtp_token']}]
+         if (smtp_host | default('', true) | string) | length > 0 else [] }}
     # Blueprints always applied regardless of environment (groups, flows, named
     # users, and the retired-apps tombstones). Per-app blueprints are selected from
     # the catalog by `authentik_apps`.
@@ -68,6 +75,11 @@
     _authentik_tpls: "{{ playbook_dir }}/../services/authentik/deployment"
 
   tasks:
+    # First, before any task reads or renders a mail setting (AC-1124): refuse an SMTP setting that would send the
+    # mail token to a host the inventory does not name.
+    - name: "Refuse SMTP settings that would send the mail token astray"
+      ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml
+
     # ── Retirement collision guard ───────────────────────────────────────────
     # A `state: absent` entry DELETES. platform-users.yaml keeps active and
     # retired accounts apart by using different variables, and a test refuses any
@@ -421,6 +433,10 @@
          and (_verify_apps | default([]) | length > 0) }}
 
   tasks:
+    # First, before any task here reads a mail setting (AC-1124); see the Phase 1 guard.
+    - name: "Refuse SMTP settings that would send the mail token astray"
+      ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml
+
     - name: "Server healthcheck (ak healthcheck)"
       ansible.builtin.command: "{{ _engine }} exec authentik-server ak healthcheck"
       register: _ak_health
@@ -441,6 +457,33 @@
       delay: 6
       until: _ak_api.rc == 0
       check_mode: false
+
+    # Local mail proof (plan 29, S4): local-dev only, real run only. The worker sends flow mail, so the test mail
+    # is sent from the worker; ak test_email sends synchronously and exits 1 when the send fails. Its subject is
+    # fixed, and the catcher is shared, so only a message created at or after the time taken just before the send
+    # counts. Production sends nothing here: its first test mail is the rollout's (unit S9).
+    - name: "Local mail proof: send Authentik's test mail and find it in the catcher"
+      when:
+        - (smtp_host | default('', true) | string) | length > 0
+        - groups['all'] | local_dev_inventory
+        - not ansible_check_mode
+      block:
+        - name: "Local mail proof: note the time just before the send"
+          ansible.builtin.set_fact:
+            _authentik_mail_since: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+
+        - name: "Local mail proof: send Authentik's test mail from the worker"
+          ansible.builtin.command:
+            argv: ["{{ _engine }}", "exec", "authentik-worker", "ak", "test_email", "{{ smtp_from_address }}"]
+          changed_when: false
+
+        - name: "Local mail proof: the test mail reached the catcher"
+          ansible.builtin.include_tasks: tasks/assert-mail-captured.yml
+          vars:
+            mail_captured_api_url: "{{ authentik_mail_catcher_url | default('http://' ~ smtp_host ~ ':8025') }}"
+            mail_captured_recipient: "{{ smtp_from_address }}"
+            mail_captured_subject: "authentik Test-Email"
+            mail_captured_since: "{{ _authentik_mail_since }}"
 
     # ── Outpost permissions (AC-1135): converge before the forward_auth probe ───
     - name: "Outpost permissions: the Phase 1 app list and catalog have the expected shape"
