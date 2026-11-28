@@ -687,7 +687,7 @@ def _availability_provider_context() -> tuple[list[str], list[str], str, str, li
         raise Refusal("namespace_provider_unverified")
     overlays = os.environ.get("COMPOSE_OVERLAYS", "").split()
     allowed_overlays = {
-        "capacity/compose.textfile.yml", "compose.prod.yml", "compose.otlp-tls.yml",
+        "capacity/compose.textfile.yml", "compose.prod.yml", "compose.otlp-tls.yml", "compose.otlp-http-tls.yml",
         "compose.availability.yml", "compose.availability-ca.yml",
     }
     final_start = os.environ.get("O11Y_AVAILABILITY_FINAL_START", "")
