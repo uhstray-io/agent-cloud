@@ -680,17 +680,20 @@ Release scope: launches 0 to 6 and the reply to dgx-spark ship in milestone v0.1
 10.6). Launches 7, 8 and 10 wait on dgx-spark serving TLS, and launch 9 on dgx-spark's Phase A
 window. The switch values `vllm_tls`, `image_server_tls` and `vllm_tls_require_client` are declared
 by the operator in the site-config inventory. Launches 2 to 7 need tasks 10.1 to 10.4 merged first,
-and launch 7 also needs task 10.10. Task 10.4's declaration is synced only after tasks 10.1 to 10.3
-have merged, because the daily `Renew Internal Certs (Dev)` run
-(`platform/semaphore/templates.yml:930-931`) re-issues every leaf on a host where one declared leaf
-has no current certificate (`platform/playbooks/renew-internal-certs.yml:8-11`). Launch 9 must run
-in dgx-spark's Phase A window together with the head node's launch 7, because a plain-HTTP caller
-fails from the moment vLLM serves TLS only (decision (f) of 2026-11-21). Launch 8 must run after
-launch 7 on both nodes and after launch 9. Launch 10 must run last. The numbers name the launches;
-after launch 6 they are not the order.
+and launch 7 also needs task 10.10's code merged. Task 10.4's declaration is synced only after tasks
+10.1 to 10.3 have merged. Before task 10.3, a declared leaf that no class admits stops the daily
+`Renew Internal Certs (Dev)` run (`platform/semaphore/templates.yml:930-931`) for every host: the
+classification records an error for it (`platform/playbooks/renew-internal-certs.yml:148-253`), the
+assert at `:299-303` refuses the run, the rescue at `:318-322` empties the plan, so no host joins
+the renewal play (`:311-316`, `:326`), and the run fails naming the refusal (`:1012`,
+`:1101-1105`). Launch 9 must run in dgx-spark's Phase A window together with the head node's launch
+7 (decision (f) of 2026-11-21). Launch 8 must run after launch 7 on both nodes and after launch 9.
+Launch 10 must run last. The numbers name the launches; after launch 6 they are not the order.
 
 0. Operator-side inventory sync, `scripts/semaphore-sync-inventory.py`, not a template.
-   - Inputs: the operator token on stdin; a preview run first, then `--apply`.
+   - Inputs: the operator token on stdin, `--url` (the Semaphore origin) and `--inventory` (the
+     site-config inventory file), both required (`scripts/semaphore-sync-inventory.py:116-117`); a
+     preview run first, then `--apply`.
    - Changes: the Semaphore inventory record, after every site-config change and before the run
      that reads it: task 10.4's declaration (before launch 1); each node's switch (launch 7); the
      Phase A inventory values (before launch 9); task 10.9's declaration (before launch 10 (a));
@@ -707,15 +710,15 @@ after launch 6 they are not the order.
      (`platform/semaphore/templates.yml:852-856`), after task 10.4's declaration is synced
      (launch 0).
    - Changes: the CA's name policy, built from every SAN in `internal_leaves`
-     (`platform/playbooks/vars/step-ca-issuance.yml:26-28`), so that the six new names (the SANs
-     of the four leaves in the table at lines 516-519: five node SANs and
-     `upstream.gateway.<site>.<zone>`) are in it before any issuance (ledger 10.20).
+     (`platform/playbooks/vars/step-ca-issuance.yml:26-28`), so that it holds the six new names
+     (the SANs of the four leaves in the table at lines 516-519: five node SANs and
+     `upstream.gateway.<site>.<zone>`).
    - Read: the provisioner plan line "name policy to N declared names"
      (`platform/playbooks/deploy-step-ca.yml:231-244`).
    - Pass: the real run's assert that the CA's policy equals exactly the SANs declared in
      `internal_leaves` (`platform/playbooks/deploy-step-ca.yml:500-508`) passes with task 10.4's
-     declaration synced. The dry run cannot show it: under `--check` the planned policy is not in
-     `ca.json` yet, so the assert is skipped (`platform/playbooks/deploy-step-ca.yml:512-513`).
+     declaration synced. The dry run cannot show it: its `when` skips the assert under `--check`
+     when the run plans to write the policy (`platform/playbooks/deploy-step-ca.yml:509-513`).
 2. `Issue Internal Leaf (Dev)` for `vllm-server` on the head node: dry run, real run, then
    `leaf_action=inspect`.
    - Inputs: survey `target_service` the leaf's group, `leaf_name=vllm-server`, `leaf_action`
@@ -724,9 +727,10 @@ after launch 6 they are not the order.
    - Changes: the real run makes the key and request on the head node and has the CA host sign
      them (`platform/playbooks/tasks/issue-internal-leaf.yml:129`, `:182`); `inspect` changes
      nothing.
-   - Read: the inspect output, which reports serial, expiry, SANs and key usage and refuses unless
-     the key matches, is mode 0600 and the certificate verifies against its profile's root
-     (`platform/playbooks/issue-internal-leaf.yml:14-17`, `:276-286`).
+   - Read: the inspect output, which reports serial, expiry, SANs and key usage
+     (`platform/playbooks/issue-internal-leaf.yml:276-286`); the assert that refuses a leaf unless
+     the key matches, is mode 0600 and the certificate verifies against its profile's root is at
+     `:298-312`.
    - Pass: the inspect run succeeds and shows the leaf's declared SANs.
 3. The same as launch 2 for `leaf_name=vllm-lifecycle` on the head node.
 4. The same as launch 2 for `leaf_name=image-server` on the second node.
@@ -734,12 +738,15 @@ after launch 6 they are not the order.
 6. `Renew Internal Certs (Dev)` in check mode.
    - Inputs: survey `renew_threshold` left empty, which means one third
      (`platform/semaphore/templates.yml:933-936`).
-   - Changes: nothing; check mode reads and decides and writes nothing
-     (`platform/playbooks/renew-internal-certs.yml:105-106`).
+   - Changes: nothing. In check mode the re-issue
+     (`platform/playbooks/renew-internal-certs.yml:698`), the reload actions (`:739`, `:746`) and
+     the Loki pushes (`platform/playbooks/tasks/push-loki-lines.yml:63`) are skipped.
    - Read: the `renewal` stats (status, check_mode, threshold, leaves, certs, errors)
      (`platform/playbooks/renew-internal-certs.yml:1066-1078`).
-   - Pass: task 10.3's classes accept every new leaf and the run refuses none. The next scheduled
-     run is the first run over the new leaves outside check mode.
+   - Pass: the assert that refuses a leaf with no proof path
+     (`platform/playbooks/renew-internal-certs.yml:299-303`) passes: task 10.3 (a) admits
+     `vllm-server` and `image-server` as node listener rows, and task 10.3 (e) admits
+     `vllm-lifecycle` and `agw-upstream` as the node client and gateway upstream classes.
 7. After dgx-spark serves TLS on a node: one site-config change turns that node's switch on
    (`vllm_tls` or `image_server_tls`; both nodes in one change when dgx-spark switches both in one
    window), then launch 0, then `Renew Internal Certs (Dev)`.
@@ -747,29 +754,46 @@ after launch 6 they are not the order.
      `vllm_tls_require_client` still off.
    - Changes: the inventory switch.
    - Read: the `renewal` stats (`platform/playbooks/renew-internal-certs.yml:1066-1078`).
-   - Pass: task 10.3's listener proof for that node's leaf passes.
+   - Pass, by class: the server leaf of the node switched on (`vllm-server` or `image-server`)
+     passes the listener proof of the row task 10.3 (a) admits; a node server leaf whose switch is
+     still off passes task 10.3 (b)'s switch-off check; once the head node's switch is on, task
+     10.3 (d)'s probe reads SERVED; `vllm-lifecycle` and `agw-upstream` are not checked in this
+     state.
 8. Once, after launch 7 on both nodes and after launch 9: the rotation drill with dgx-spark (its
    task 3.4).
-   - Inputs: `Renew Internal Certs (Dev)` with `renew_threshold=1`, which puts every leaf inside its
-     window (`platform/playbooks/renew-internal-certs.yml:99-101`).
+   - Inputs: `Renew Internal Certs (Dev)` with `renew_threshold=1`. A leaf is due when its remaining
+     time is below the threshold times its lifetime
+     (`platform/playbooks/renew-internal-certs.yml:378`, threshold from `:297` and `:333`), so at 1
+     every current leaf is due.
    - Changes: every consumer host renews and runs each of its reload actions once, the gateway
      restart or the Caddy reload when a proven leaf declares it
      (`platform/playbooks/renew-internal-certs.yml:352`, `:735-746`), the gateway host's included.
    - Read: the `renewal` stats (`platform/playbooks/renew-internal-certs.yml:1066-1078`) and the
-     Loki expiry lines, one `kind="cert"` line per certificate the run read
-     (`platform/playbooks/renew-internal-certs.yml:78-84`).
-   - Pass: task 10.3's checks pass for every new leaf.
+     Loki expiry lines, one `kind="cert"` line per leaf with a current certificate the run read
+     (`:1020-1029`), pushed outside check mode (`:1080-1085`).
+   - Pass, by class, with both switches on, `vllm_tls_require_client` off and before Phase B:
+     `vllm-server` and `image-server` pass the listener proof of the rows task 10.3 (a) admits, and
+     task 10.3 (d)'s probe reads SERVED; `vllm-lifecycle` and `agw-upstream` are not checked in this
+     state (task 10.3 builds their proofs for `vllm_tls_require_client` on and for Phase B), and
+     each shows only as its expiry line.
 9. In dgx-spark's Phase A window (its task 3.3), with the head node's launch 7, after the Phase A
    inventory values and launch 0.
    - Inputs: `Deploy agentgateway (Dev)`, `Manage Caddy Sites (Dev)` and `Deploy o11y (Dev)`, each
-     dry run first, then real run; `Rollback Inference Route (Dev)` in mode `gateway-config` as a
-     dry run only, once route task 6.2's run 5370 is read.
+     dry run first, then real run; `Deploy o11y (Dev)` with its required survey field
+     `expected_repository_sha` set to the reviewed `dev` commit
+     (`platform/semaphore/templates.yml:70-74`); `Rollback Inference Route (Dev)` with its survey
+     field `mode` at `gateway-config` (`:3191-3196`), as a dry run only, once route task 6.2's run
+     5370 is read.
    - Changes: what gateway task 6.3's items 1 to 4 list.
-   - Read: each run's output; the gateway run's last line `deploy-result: recreated (...)` or
-     `deploy-result: unchanged` (`platform/services/agentgateway/deployment/deploy.sh:270`).
+   - Read: each run's full task output. For the gateway run, the last line of `deploy.sh`'s output,
+     `deploy-result: recreated (...)` or `deploy-result: unchanged`
+     (`platform/services/agentgateway/deployment/deploy.sh:270`), shown by the task "Show deploy.sh
+     output" (`platform/playbooks/deploy-agentgateway.yml:952-954`); the launcher's summary filter
+     (`scripts/semaphore-launch.py:182`) does not keep it.
    - Pass: every real run ends with no failed task, and so does the rollback dry run. The gateway
      run's pass includes its assert "Require a completion the upstream produced"
-     (`platform/playbooks/deploy-agentgateway.yml:1391-1399`), which a dry run skips.
+     (`platform/playbooks/deploy-agentgateway.yml:1391-1406`), which a dry run skips (its `when` at
+     `:1403-1406`).
 10. Phase B, in order, with (a) to (c) done before dgx-spark's Phase B starts (its task 4.1),
     because Phase B follows only after every caller holds its leaf (decision (f) of 2026-11-21):
     (a) task 10.9: the scrape's client leaf named with its renewal proof class and declared, launch
@@ -782,15 +806,18 @@ after launch 6 they are not the order.
     run shows, because a dry run skips `deploy.sh`
     (`platform/playbooks/deploy-agentgateway.yml:914-926`) and only `deploy.sh` compares the
     container's inputs label with the current inputs and recreates on a difference
-    (`platform/services/agentgateway/deployment/deploy.sh:156`, `:182-201`), read on its last line
-    (`platform/services/agentgateway/deployment/deploy.sh:270`) (this addresses CodeRabbit thread
+    (`platform/services/agentgateway/deployment/deploy.sh:156`, `:182-201`), read on the last line
+    of its output as in launch 9 (this addresses CodeRabbit thread
     `PRRT_kwDOMLqEhM66cMKs`); `Manage Caddy Sites (Dev)` with the `caddy` leaf on the `/health`
     transport and on the transport Rollback Inference Route's `direct` mode uses; and `Deploy o11y
-    (Dev)` with the scrape's client leaf; each dry run first; read and pass as launch 9;
+    (Dev)` with the scrape's client leaf and `expected_repository_sha`; each dry run first; read and
+    pass as launch 9;
     (d) after dgx-spark's 4.3: the `vllm_tls_require_client` change, launch 0, `Renew Internal
-    Certs (Dev)` with the survey input of task 10.10 set to `renew_verify_only=true`; pass: task
-    10.3's `vllm-server` proof presenting the `vllm-lifecycle` leaf passes; then gateway task 6.4's
-    remaining legs.
+    Certs (Dev)` with the survey input of task 10.10 set to `renew_verify_only=true`; pass, by
+    class: `vllm-server` passes task 10.3 (c)'s proof presenting the `vllm-lifecycle` leaf, and
+    task 10.3 (d)'s probe reads REFUSED; `vllm-lifecycle` passes task 10.3 (e)'s node client proof;
+    `image-server` passes the listener proof of the row task 10.3 (a) admits; `agw-upstream` passes
+    task 10.3 (f)'s handshake from the gateway host; then gateway task 6.4's remaining legs.
 
 ## Open Questions
 
