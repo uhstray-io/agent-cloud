@@ -12,9 +12,12 @@
 //! Each proof run ends with a debug line, so a pass shows that the play reached its last task, and a skip cannot be
 //! mistaken for a stop that hid a failure. The fixtures use `example.test` addresses and a stub token, and no real address.
 
+use crate::authentik_mail::{mail_span, without};
 use agent_cloud_tests::http::{Mock, Server, matchers};
 use agent_cloud_tests::{playbook, process, repo, seed};
+use regex::Regex;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -27,57 +30,30 @@ const LIST: &str = "/api/v1/messages";
 const RECIPIENT: &str = "proof@example.test";
 const SUBJECT: &str = "authentik Test-Email";
 const SMTP_HOST: &str = "smtp.example.test";
-const MAIL_IF: &str = "{% if (smtp_host | default('', true) | string) | length > 0 %}";
-/// The secret keys env.j2 reads: every one must be in the stub `secrets`, or the render fails on it.
-const SECRET_KEYS: [&str; 16] = [
-    "secret_key",
-    "db_password",
-    "bootstrap_password",
-    "bootstrap_token",
-    "grafana_oidc_client_secret",
-    "erpnext_oidc_client_secret",
-    "semaphore_oidc_client_secret",
-    "openbao_oidc_client_secret",
-    "console_oidc_client_secret",
-    "agentgateway_oidc_client_secret",
-    "postiz_oidc_client_secret",
-    "plane_oidc_client_secret",
-    "andrew_password",
-    "service_account_token",
-    "console_directory_token",
-    "authentik_smtp_token",
-];
 
-/// The stub `secrets` dict: every key env.j2 reads, each a stub value.
-fn stub_secrets() -> Value {
-    let mut secrets = serde_json::Map::new();
-    for key in SECRET_KEYS {
-        let value = if key == "authentik_smtp_token" {
-            "stub-smtp-token".to_owned()
-        } else {
-            format!("stub-{key}")
-        };
-        secrets.insert(key.to_owned(), json!(value));
-    }
-    Value::Object(secrets)
+/// The secret keys env.j2 reads, each `secrets.<key>` in the template. Every one must be in the stub `secrets`, or the
+/// render fails on it.
+fn secret_keys() -> BTreeSet<String> {
+    let env = std::fs::read_to_string(repo::path(ENV)).expect("env.j2");
+    let keys: BTreeSet<String> = Regex::new(r"secrets\.([a-z_]+)")
+        .expect("the secret pattern compiles")
+        .captures_iter(&env)
+        .map(|c| c[1].to_owned())
+        .collect();
+    assert!(!keys.is_empty(), "env.j2 reads no `secrets.<key>`");
+    keys
 }
 
-/// env.j2 with its mail span cut out, as text: what the template is with the span's condition false, and with its own
-/// newline after `{% endif %}` gone, as trim_blocks removes it. The span must be there exactly once.
-fn env_without_mail_span(env: &str) -> String {
-    assert_eq!(
-        env.matches(MAIL_IF).count(),
-        1,
-        "env.j2 must hold the mail span exactly once"
-    );
-    let start = env.find(MAIL_IF).expect("the mail span opens");
-    let close = "{% endif %}\n";
-    let end = start
-        + env[start..]
-            .find(close)
-            .expect("the mail span closes with `{% endif %}` and a newline")
-        + close.len();
-    format!("{}{}", &env[..start], &env[end..])
+/// The stub `secrets` dict: every key env.j2 reads, each `stub-<key>`.
+fn stub_secrets() -> Value {
+    let secrets: serde_json::Map<String, Value> = secret_keys()
+        .into_iter()
+        .map(|key| {
+            let value = json!(format!("stub-{key}"));
+            (key, value)
+        })
+        .collect();
+    Value::Object(secrets)
 }
 
 /// One host of the render run: its name, its `smtp_host` and `smtp_starttls` (None when the variable is undefined), and the
@@ -163,11 +139,10 @@ fn the_template_renders_the_mail_settings_only_while_smtp_host_is_set() {
     let tmp = TempDir::new().expect("a temp dir");
     let env = repo::path(ENV);
     let off_copy = tmp.path().join("env-off.j2");
-    std::fs::write(
-        &off_copy,
-        env_without_mail_span(&std::fs::read_to_string(&env).expect("env.j2")),
-    )
-    .expect("the mail-off copy is written");
+    // The mail-off copy: env.j2 with its mail span cut out, as authentik_mail.rs cuts it.
+    let text = std::fs::read_to_string(&env).expect("env.j2");
+    std::fs::write(&off_copy, without(&text, &mail_span(&text)))
+        .expect("the mail-off copy is written");
 
     let inv = playbook::write(tmp.path(), "inv.json", &render_inventory(&cases));
     let dir = tmp.path().display().to_string();
@@ -222,7 +197,7 @@ fn the_template_renders_the_mail_settings_only_while_smtp_host_is_set() {
                     "AUTHENTIK_EMAIL__HOST=smtp.example.test".to_owned(),
                     "AUTHENTIK_EMAIL__PORT=587".to_owned(),
                     "AUTHENTIK_EMAIL__USERNAME=user@example.test".to_owned(),
-                    "AUTHENTIK_EMAIL__PASSWORD=stub-smtp-token".to_owned(),
+                    "AUTHENTIK_EMAIL__PASSWORD=stub-authentik_smtp_token".to_owned(),
                     format!("AUTHENTIK_EMAIL__USE_TLS={tls}"),
                     "AUTHENTIK_EMAIL__FROM=mail@example.test".to_owned(),
                     "AUTHENTIK_EMAIL__TIMEOUT=10".to_owned(),
@@ -255,18 +230,30 @@ struct Proof {
     reads: usize,
 }
 
-/// One proof case: the inventory host, whether mail is on for it, whether the run is under --check, and the messages the
-/// fake catcher holds.
+/// One proof case: the inventory host, whether mail is on for it, whether the run is under --check, the messages the fake
+/// catcher holds, and whether the run names the fake catcher with `mail_catcher_api_url`. Without the name, the proof
+/// reads the default `http://<smtp_host>:8025`.
 struct Case {
     host: &'static str,
     mail_on: bool,
     check: bool,
     catcher: Value,
+    api_url_override: bool,
 }
 
 /// A message as the catcher's list shows it: the fields the proof reads.
 fn message(id: &str, to: &str, subject: &str, created: &str) -> Value {
     json!({"ID": id, "To": [{"Name": "", "Address": to}], "Subject": subject, "Created": created})
+}
+
+/// A catcher that holds one message to the recipient with the subject, created after any run's start.
+fn fresh_catcher() -> Value {
+    json!([message(
+        "new",
+        RECIPIENT,
+        SUBJECT,
+        "2999-01-01T00:00:00.000Z"
+    )])
 }
 
 /// The Phase 3 proof task, parsed from the deploy playbook unchanged.
@@ -310,10 +297,12 @@ fn run_proof(case: &Case) -> Proof {
     let mut vars = json!({
         "ansible_connection": "local",
         "smtp_from_address": RECIPIENT,
-        "authentik_mail_catcher_url": catcher.url(),
         "mail_captured_retries": 1,
         "mail_captured_delay": 0,
     });
+    if case.api_url_override {
+        vars["mail_catcher_api_url"] = json!(catcher.url());
+    }
     if case.mail_on {
         vars["smtp_host"] = json!("mailpit");
     }
@@ -379,6 +368,7 @@ fn the_proof_fails_when_the_catcher_holds_only_an_older_message() {
             SUBJECT,
             "2000-01-01T00:00:00.000Z"
         )]),
+        api_url_override: true,
     };
     let run = run_proof(&case);
     assert!(!run.ok, "{}", run.out);
@@ -405,12 +395,8 @@ fn the_proof_sends_from_the_worker_and_passes_on_a_message_created_after_the_sen
         host: "authentik-local",
         mail_on: true,
         check: false,
-        catcher: json!([message(
-            "new",
-            RECIPIENT,
-            SUBJECT,
-            "2999-01-01T00:00:00.000Z"
-        )]),
+        catcher: fresh_catcher(),
+        api_url_override: true,
     };
     let run = run_proof(&case);
     assert!(run.ok, "{}", run.out);
@@ -419,62 +405,70 @@ fn the_proof_sends_from_the_worker_and_passes_on_a_message_created_after_the_sen
     assert!(run.out.contains("SENTINEL reached"), "{}", run.out);
 }
 
+/// Without `mail_catcher_api_url`, the proof reads the default `http://<smtp_host>:8025`. Nothing answers at `mailpit` in
+/// the test, so the run fails at the catcher read and names that default URL. The fake catcher is not consulted.
 #[test]
-fn under_check_mode_nothing_is_sent_and_the_catcher_is_not_read() {
+fn without_an_override_the_proof_reads_the_default_catcher_and_fails_when_it_does_not_answer() {
     let case = Case {
         host: "authentik-local",
         mail_on: true,
-        check: true,
-        catcher: json!([message(
-            "new",
-            RECIPIENT,
-            SUBJECT,
-            "2999-01-01T00:00:00.000Z"
-        )]),
+        check: false,
+        catcher: fresh_catcher(),
+        api_url_override: false,
     };
     let run = run_proof(&case);
-    assert!(run.ok, "{}", run.out);
-    assert_eq!(run.sent, None, "{}", run.out);
+    assert!(!run.ok, "{}", run.out);
+    assert!(
+        run.out
+            .contains("arrived in the mail catcher at http://mailpit:8025"),
+        "the failure names the default catcher it tried: {}",
+        run.out
+    );
+    assert_eq!(run.sent.as_deref(), Some(SENT), "{}", run.out);
     assert_eq!(run.reads, 0, "{}", run.out);
-    assert!(run.out.contains("SENTINEL reached"), "{}", run.out);
 }
 
+/// The cases that send nothing and read no catcher: a check-mode run, a production inventory, and mail off. Each must
+/// still reach its last task, so a skip cannot pass as a stop.
 #[test]
-fn a_production_inventory_sends_nothing_even_with_mail_on() {
-    let case = Case {
-        host: "authentik-prod",
-        mail_on: true,
-        check: false,
-        catcher: json!([message(
-            "new",
-            RECIPIENT,
-            SUBJECT,
-            "2999-01-01T00:00:00.000Z"
-        )]),
-    };
-    let run = run_proof(&case);
-    assert!(run.ok, "{}", run.out);
-    assert_eq!(run.sent, None, "{}", run.out);
-    assert_eq!(run.reads, 0, "{}", run.out);
-    assert!(run.out.contains("SENTINEL reached"), "{}", run.out);
-}
-
-#[test]
-fn with_mail_off_nothing_is_sent_on_a_local_inventory() {
-    let case = Case {
-        host: "authentik-local",
-        mail_on: false,
-        check: false,
-        catcher: json!([message(
-            "new",
-            RECIPIENT,
-            SUBJECT,
-            "2999-01-01T00:00:00.000Z"
-        )]),
-    };
-    let run = run_proof(&case);
-    assert!(run.ok, "{}", run.out);
-    assert_eq!(run.sent, None, "{}", run.out);
-    assert_eq!(run.reads, 0, "{}", run.out);
-    assert!(run.out.contains("SENTINEL reached"), "{}", run.out);
+fn the_proof_sends_nothing_and_reads_no_catcher_under_check_mode_on_production_or_with_mail_off() {
+    let cases = [
+        (
+            "under --check",
+            Case {
+                host: "authentik-local",
+                mail_on: true,
+                check: true,
+                catcher: fresh_catcher(),
+                api_url_override: true,
+            },
+        ),
+        (
+            "on a production inventory",
+            Case {
+                host: "authentik-prod",
+                mail_on: true,
+                check: false,
+                catcher: fresh_catcher(),
+                api_url_override: true,
+            },
+        ),
+        (
+            "with mail off",
+            Case {
+                host: "authentik-local",
+                mail_on: false,
+                check: false,
+                catcher: fresh_catcher(),
+                api_url_override: true,
+            },
+        ),
+    ];
+    for (label, case) in cases {
+        let run = run_proof(&case);
+        assert!(run.ok, "{label}: {}", run.out);
+        assert_eq!(run.sent, None, "{label}: {}", run.out);
+        assert_eq!(run.reads, 0, "{label}: {}", run.out);
+        assert!(run.out.contains("SENTINEL reached"), "{label}: {}", run.out);
+    }
 }

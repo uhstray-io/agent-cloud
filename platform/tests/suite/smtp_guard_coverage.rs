@@ -17,9 +17,10 @@
 //!   (c) it has, inside a Jinja block, `from_service` followed by a colon and the quoted literal `'smtp'` or `"smtp"`.
 //!   Jinja comments (`{# #}`) are removed first.
 //! - A reading play's first task, in run order, is the guard. That is the first task of `pre_tasks` when that list is present
-//!   and not empty, else the first task of `tasks`. It must be `ansible.builtin.include_tasks` or `ansible.builtin.import_tasks`
-//!   (or `include_tasks` or `import_tasks`) whose value is exactly `tasks/assert-smtp-settings.yml`. Play vars are evaluated
-//!   lazily, so "before the first read" can only be checked as "first task".
+//!   and not empty, else the first task of `tasks`. It must be an include of `tasks/assert-smtp-settings.yml`, read by
+//!   `credential_leaks::include_target` under `include_tasks` or `import_tasks` in any spelling that module reads (bare,
+//!   `ansible.builtin.` or `ansible.legacy.`), with the path as its value or as the `file` of a mapping. Play vars are
+//!   evaluated lazily, so "before the first read" can only be checked as "first task".
 //!
 //! Ceiling, for review rather than this test: the scan reads a play's own text only. It does not follow the task files a play
 //! includes, nor the templates it renders (`templates/env.j2` is covered by `suite/authentik_mail.rs`). It does not see a name
@@ -27,6 +28,7 @@
 //! after it is not seen. It does not read `roles:`, which Ansible runs before `tasks:`. A guard that is first but carries a
 //! `when:` passes, as the rule is written.
 
+use crate::credential_leaks::{INCLUDE_SHORTS, include_target};
 use agent_cloud_tests::repo;
 use agent_cloud_tests::yaml::{self, Node};
 use regex::Regex;
@@ -51,13 +53,6 @@ const BARE_KEYS: [&str; 6] = [
 ];
 /// The guard, as an include names it: relative to a playbook's directory.
 const GUARD: &str = "tasks/assert-smtp-settings.yml";
-/// The actions that include a file of tasks, in their long and short spellings.
-const INCLUDES: [&str; 4] = [
-    "ansible.builtin.include_tasks",
-    "ansible.builtin.import_tasks",
-    "include_tasks",
-    "import_tasks",
-];
 const DEPLOY_AUTHENTIK: &str = "platform/playbooks/deploy-authentik.yml";
 const BOOTSTRAP: &str = "platform/playbooks/bootstrap-local-dev.yml";
 const MAILPIT: &str = "platform/playbooks/deploy-mailpit.yml";
@@ -127,13 +122,13 @@ fn reads_in(node: &Node, bare: bool) -> bool {
 
 /// Whether a play reads a mail setting, by the rules of the module doc. The play's whole value is read, so every task,
 /// handler and nested block counts.
-pub fn reads_mail(play: &Node) -> bool {
+fn reads_mail(play: &Node) -> bool {
     reads_in(play, false)
 }
 
 /// Whether a play's first task, in run order, is the guard: the first of `pre_tasks` when that list is present and not
 /// empty, else the first of `tasks`.
-pub fn first_task_is_guard(play: &Node) -> bool {
+fn first_task_is_guard(play: &Node) -> bool {
     let pre_tasks = play
         .get("pre_tasks")
         .and_then(Node::as_seq)
@@ -145,14 +140,7 @@ pub fn first_task_is_guard(play: &Node) -> bool {
             .and_then(Node::as_seq)
             .and_then(|items| items.first()),
     };
-    first.is_some_and(is_guard_include)
-}
-
-/// Whether a task includes the guard file: one of the include actions, with exactly the guard's path as its value.
-fn is_guard_include(task: &Node) -> bool {
-    INCLUDES
-        .iter()
-        .any(|action| task.get(action).and_then(Node::as_str) == Some(GUARD))
+    first.is_some_and(|task| include_target(task, &INCLUDE_SHORTS) == Some(GUARD))
 }
 
 /// The name of a play, for a message.
@@ -179,15 +167,6 @@ fn repo_plays() -> Vec<(String, Node)> {
     plays
 }
 
-/// The reading plays of the repository, as (file, play name).
-fn reading_plays() -> Vec<(String, String)> {
-    repo_plays()
-        .into_iter()
-        .filter(|(_, play)| reads_mail(play))
-        .map(|(file, play)| (file, name_of(&play).to_owned()))
-        .collect()
-}
-
 /// The one play of the YAML list `body` holds, after the name and `hosts` keys this helper adds. `body` starts with a line
 /// break and holds the play's keys at two spaces, as a playbook's are.
 fn play(body: &str) -> Node {
@@ -209,30 +188,23 @@ fn task_play(task: &str) -> Node {
 
 #[test]
 fn every_play_that_reads_a_mail_setting_starts_with_the_guard() {
-    // Arrange
+    // Arrange: the repository's playbooks are parsed once, and every check below reads this one list.
     let plays = repo_plays();
+    let reading: Vec<&(String, Node)> = plays.iter().filter(|(_, play)| reads_mail(play)).collect();
 
-    // Act
-    let offenders: Vec<String> = plays
+    // Act and Assert: every reading play starts with the guard.
+    let offenders: Vec<String> = reading
         .iter()
-        .filter(|(_, play)| reads_mail(play) && !first_task_is_guard(play))
+        .filter(|(_, play)| !first_task_is_guard(play))
         .map(|(file, play)| format!("{file}: {}", name_of(play)))
         .collect();
-
-    // Assert
     assert!(
         offenders.is_empty(),
         "a play reads an SMTP setting without the guard as its first task (AC-1124); include {GUARD} first:\n{}",
         offenders.join("\n")
     );
-}
 
-#[test]
-fn the_real_scan_finds_the_authentik_reading_plays_and_no_bootstrap_or_mailpit_play() {
-    // Arrange
-    let reading = reading_plays();
-
-    // Act and Assert: the scan finds the two Authentik plays that read a setting, or it is broken
+    // The scan is not vacuous: it finds the two Authentik plays that read a setting.
     for name in [
         "Phase 1: Place repo + manage authentik secrets",
         "Phase 3: Verify authentik",
@@ -240,16 +212,16 @@ fn the_real_scan_finds_the_authentik_reading_plays_and_no_bootstrap_or_mailpit_p
         assert!(
             reading
                 .iter()
-                .any(|(file, play)| file.as_str() == DEPLOY_AUTHENTIK && play == name),
+                .any(|(file, play)| file.as_str() == DEPLOY_AUTHENTIK && name_of(play) == name),
             "{DEPLOY_AUTHENTIK}: `{name}` is not found reading a mail setting; the scan is broken"
         );
     }
 
-    // The bootstrap and mail catcher plays name `mailpit_smtp_port` or INI text, never a setting
+    // The bootstrap and mail catcher plays name `mailpit_smtp_port` or INI text, never a setting.
     let stray: Vec<String> = reading
         .iter()
         .filter(|(file, _)| file.as_str() == BOOTSTRAP || file.as_str() == MAILPIT)
-        .map(|(file, play)| format!("{file}: {play}"))
+        .map(|(file, play)| format!("{file}: {}", name_of(play)))
         .collect();
     assert!(
         stray.is_empty(),
@@ -258,183 +230,172 @@ fn the_real_scan_finds_the_authentik_reading_plays_and_no_bootstrap_or_mailpit_p
     );
 }
 
-// Counting: each of these reads a mail setting.
+// Counting: each of these reads a mail setting. Each row is (label, fixture); the label names the form in the failure.
 
 #[test]
-fn a_when_that_names_a_setting_reads_mail() {
-    let p = task_play("when: smtp_host is defined");
-    assert!(reads_mail(&p));
-}
-
-#[test]
-fn a_bare_list_item_naming_a_setting_reads_mail() {
-    let p = task_play("ansible.builtin.assert:\n  that: [smtp_starttls | bool]");
-    assert!(reads_mail(&p));
-}
-
-#[test]
-fn a_jinja_block_naming_a_setting_reads_mail() {
-    let p = play(
-        r#"
+fn the_scan_counts_each_form_that_reads_a_mail_setting() {
+    let reads: Vec<(&str, Node)> = vec![
+        (
+            "a when that names a setting",
+            task_play("when: smtp_host is defined"),
+        ),
+        (
+            "a bare list item naming a setting",
+            task_play("ansible.builtin.assert:\n  that: [smtp_starttls | bool]"),
+        ),
+        (
+            "a Jinja block naming a setting",
+            play(
+                r#"
   vars:
     _port: "{{ smtp_port }}"
   tasks: []
 "#,
-    );
-    assert!(reads_mail(&p));
-}
-
-#[test]
-fn a_from_service_smtp_mapping_key_reads_mail() {
-    let p = play(
-        r#"
+            ),
+        ),
+        (
+            "a from_service smtp mapping key",
+            play(
+                r#"
   vars:
     _reads:
       - from_service: smtp
         read_keys: [authentik_smtp_token]
   tasks: []
 "#,
-    );
-    assert!(reads_mail(&p));
-}
-
-#[test]
-fn a_from_service_smtp_literal_in_a_block_reads_mail() {
-    let p = play(
-        r#"
+            ),
+        ),
+        (
+            "a from_service smtp literal in a block",
+            play(
+                r#"
   vars:
     _shared: "{{ [{'from_service': 'smtp', 'read_keys': ['x']}] }}"
   tasks: []
 "#,
-    );
-    assert!(reads_mail(&p));
-}
-
-#[test]
-fn a_double_quoted_from_service_smtp_literal_in_a_block_reads_mail() {
-    let p = play(
-        r#"
+            ),
+        ),
+        (
+            "a double-quoted from_service smtp literal in a block",
+            play(
+                r#"
   vars:
     _shared: '{{ {"from_service": "smtp"} }}'
   tasks: []
 "#,
-    );
-    assert!(reads_mail(&p));
+            ),
+        ),
+    ];
+    for (label, p) in &reads {
+        assert!(reads_mail(p), "{label} must read a mail setting");
+    }
 }
 
-// Not counting: each near-miss fails for one reason only, and sits where every other rule would count it.
+// Not counting: each near-miss fails for one reason only, and sits where every other rule would count it. Each row is
+// (label, fixture); the label names the near-miss in the failure.
 
 #[test]
-fn a_name_extended_on_the_left_does_not_read() {
-    let p = task_play("when: my_smtp_host is defined");
-    assert!(!reads_mail(&p));
-    let q = play(
-        r#"
+fn the_scan_does_not_count_a_near_miss_of_a_mail_setting() {
+    let does_not_read: Vec<(&str, Node)> = vec![
+        (
+            "a name extended on the left in a when (my_smtp_host)",
+            task_play("when: my_smtp_host is defined"),
+        ),
+        (
+            "a name extended on the left in a default (mailpit_smtp_port)",
+            play(
+                r#"
   tasks:
     - name: fixture task
       when: mailpit_smtp_port | default(1025)
 "#,
-    );
-    assert!(!reads_mail(&q));
-}
-
-#[test]
-fn a_name_extended_on_the_right_does_not_read() {
-    let p = task_play("when: smtp_hostname is defined");
-    assert!(!reads_mail(&p));
-}
-
-#[test]
-fn ini_text_outside_a_jinja_block_does_not_read() {
-    let p = play(
-        r#"
+            ),
+        ),
+        (
+            "a name extended on the right (smtp_hostname)",
+            task_play("when: smtp_hostname is defined"),
+        ),
+        (
+            "INI text outside a Jinja block",
+            play(
+                r#"
   vars:
     _inv: "smtp_host=mailpit\nsmtp_port=1025\nsmtp_from_address=agent-cloud@{{ _dev_zone }}"
   tasks: []
 "#,
-    );
-    assert!(!reads_mail(&p));
-}
-
-#[test]
-fn a_comment_naming_a_setting_does_not_read() {
-    let p = task_play(r#"when: "{# smtp_host #} true""#);
-    assert!(!reads_mail(&p));
-}
-
-#[test]
-fn a_mapping_key_naming_a_setting_does_not_read() {
-    let p = play(
-        r#"
+            ),
+        ),
+        (
+            "a comment naming a setting",
+            task_play(r#"when: "{# smtp_host #} true""#),
+        ),
+        (
+            "a mapping key naming a setting",
+            play(
+                r#"
   vars:
     smtp_host: mailpit
     smtp_port: 1025
   tasks: []
 "#,
-    );
-    assert!(!reads_mail(&p));
-}
-
-#[test]
-fn numeric_mapping_keys_load_and_do_not_read() {
-    let p = play(
-        r#"
+            ),
+        ),
+        (
+            "numeric mapping keys",
+            play(
+                r#"
   vars:
     2: refused its input
     3: "a status other than 200"
   tasks: []
 "#,
-    );
-    assert!(!reads_mail(&p));
-}
-
-#[test]
-fn from_service_with_a_longer_value_does_not_read() {
-    let p = play(
-        r#"
+            ),
+        ),
+        (
+            "from_service with a longer value (smtpx)",
+            play(
+                r#"
   vars:
     _reads:
       from_service: smtpx
   tasks: []
 "#,
-    );
-    assert!(!reads_mail(&p));
-}
-
-#[test]
-fn from_service_with_a_longer_value_in_a_block_does_not_read() {
-    let p = play(
-        r#"
+            ),
+        ),
+        (
+            "from_service with a longer value in a block (smtp_relay)",
+            play(
+                r#"
   vars:
     _shared: "{{ [{'from_service': 'smtp_relay'}] }}"
   tasks: []
 "#,
-    );
-    assert!(!reads_mail(&p));
-}
-
-#[test]
-fn a_from_service_with_a_longer_name_does_not_read() {
-    let p = play(
-        r#"
+            ),
+        ),
+        (
+            "a from_service with a longer name (x_from_service)",
+            play(
+                r#"
   vars:
     _shared: "{{ {'x_from_service': 'smtp'} }}"
   tasks: []
 "#,
-    );
-    assert!(!reads_mail(&p));
-}
-
-#[test]
-fn from_service_smtp_outside_a_block_does_not_read() {
-    let p = play(
-        r#"
+            ),
+        ),
+        (
+            "from_service smtp outside a block",
+            play(
+                r#"
   vars:
     _note: "from_service: 'smtp'"
   tasks: []
 "#,
-    );
-    assert!(!reads_mail(&p));
+            ),
+        ),
+    ];
+    for (label, p) in &does_not_read {
+        assert!(!reads_mail(p), "{label} must not read a mail setting");
+    }
 }
 
 // The first task: the guard, in run order.

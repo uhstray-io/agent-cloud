@@ -8,7 +8,7 @@
 # Phase 2: deploy.sh — container lifecycle (pull, up postgres+redis+server+
 #          worker, wait healthy; first boot migrates + applies blueprints).
 # Phase 3: Verify the server is healthy + the API answers.
-#          Locally, it also sends Authentik's test mail and finds it in the mail catcher.
+#          Locally, it also sends Authentik's test mail and finds it in the mail catcher, after the other checks.
 #
 # Step result: workflow step oidc-config (platform/workflows/service-onboarding/registry.yml),
 # in check mode too. Phase 3 decides it from the two live checks — every custom blueprint
@@ -458,33 +458,6 @@
       until: _ak_api.rc == 0
       check_mode: false
 
-    # Local mail proof (plan 29, S4): local-dev only, real run only. The worker sends flow mail, so the test mail
-    # is sent from the worker; ak test_email sends synchronously and exits 1 when the send fails. Its subject is
-    # fixed, and the catcher is shared, so only a message created at or after the time taken just before the send
-    # counts. Production sends nothing here: its first test mail is the rollout's (unit S9).
-    - name: "Local mail proof: send Authentik's test mail and find it in the catcher"
-      when:
-        - (smtp_host | default('', true) | string) | length > 0
-        - groups['all'] | local_dev_inventory
-        - not ansible_check_mode
-      block:
-        - name: "Local mail proof: note the time just before the send"
-          ansible.builtin.set_fact:
-            _authentik_mail_since: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
-
-        - name: "Local mail proof: send Authentik's test mail from the worker"
-          ansible.builtin.command:
-            argv: ["{{ _engine }}", "exec", "authentik-worker", "ak", "test_email", "{{ smtp_from_address }}"]
-          changed_when: false
-
-        - name: "Local mail proof: the test mail reached the catcher"
-          ansible.builtin.include_tasks: tasks/assert-mail-captured.yml
-          vars:
-            mail_captured_api_url: "{{ authentik_mail_catcher_url | default('http://' ~ smtp_host ~ ':8025') }}"
-            mail_captured_recipient: "{{ smtp_from_address }}"
-            mail_captured_subject: "authentik Test-Email"
-            mail_captured_since: "{{ _authentik_mail_since }}"
-
     # ── Outpost permissions (AC-1135): converge before the forward_auth probe ───
     - name: "Outpost permissions: the Phase 1 app list and catalog have the expected shape"
       # The script below reads both from Phase 1 (host facts persist across plays). A missing or
@@ -664,6 +637,35 @@
       ansible.builtin.fail:
         msg: "{{ _oidc_errors | join('; ') if _oidc_errors else 'another authentik host failed its verify' }}"
       when: _oidc_group_errors | length > 0
+
+    # Local mail proof (plan 29, S4): local-dev only, real run only. It runs after the other verify checks, so a proof
+    # failure does not skip the outpost convergence or the OIDC verdict, but it still stops the play before the report
+    # and the service-deploy record. The worker sends flow mail, so the test mail is sent from the worker; ak test_email
+    # sends synchronously and exits 1 when the send fails. Its subject is fixed, and the catcher is shared, so only a
+    # message created at or after the time taken just before the send counts. Production sends nothing here: its first
+    # test mail is the rollout's (unit S9).
+    - name: "Local mail proof: send Authentik's test mail and find it in the catcher"
+      when:
+        - (smtp_host | default('', true) | string) | length > 0
+        - groups['all'] | local_dev_inventory
+        - not ansible_check_mode
+      block:
+        - name: "Local mail proof: note the time just before the send"
+          ansible.builtin.set_fact:
+            _authentik_mail_since: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+
+        - name: "Local mail proof: send Authentik's test mail from the worker"
+          ansible.builtin.command:
+            argv: ["{{ _engine }}", "exec", "authentik-worker", "ak", "test_email", "{{ smtp_from_address }}"]
+          changed_when: false
+
+        - name: "Local mail proof: the test mail reached the catcher"
+          ansible.builtin.include_tasks: tasks/assert-mail-captured.yml
+          vars:
+            mail_captured_api_url: "{{ mail_catcher_api_url | default('http://' ~ smtp_host ~ ':8025') }}"
+            mail_captured_recipient: "{{ smtp_from_address }}"
+            mail_captured_subject: "authentik Test-Email"
+            mail_captured_since: "{{ _authentik_mail_since }}"
 
     - name: "Report"
       ansible.builtin.debug:

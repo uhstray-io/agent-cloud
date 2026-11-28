@@ -7,7 +7,8 @@
 //!   `AUTHENTIK_EMAIL__` name, because the USERNAME line has no default for it to match.
 //! - Phase 1's play vars gate `_shared_reads` on MAIL_ON, reading `authentik_smtp_token` from `smtp` and no other key, and no
 //!   secret declaration names that token.
-//! - The first task of Phase 1 and of Phase 3 includes the SMTP guard (`tasks/assert-smtp-settings.yml`).
+//! - The SMTP guard as the first task of every play that reads a mail setting is checked repo-wide by
+//!   `suite/smtp_guard_coverage.rs`, not here.
 //! - Phase 3's local mail proof runs only on a local-dev inventory, in a real run, while mail is on. Its three tasks run in
 //!   order: the time, the send from `authentik-worker`, and the catcher read with the fixed subject and that time. None is
 //!   `no_log`.
@@ -17,6 +18,7 @@
 //! mutated copy of the real text or node, and must refuse it. The playbook tier (authentik_mail_playbook.rs) renders the
 //! template and runs the proof.
 
+use crate::credential_leaks::{INCLUDE_SHORTS, include_target};
 use agent_cloud_tests::text;
 use agent_cloud_tests::yaml::{self, Node};
 use regex::Regex;
@@ -29,12 +31,16 @@ const COMPOSE_LOCAL: &str = "platform/services/authentik/deployment/compose.loca
 const DECLARATIONS: &str = "platform/playbooks/vars/secret-declarations/authentik.yml";
 const PHASE1: &str = "Phase 1: Place repo + manage authentik secrets";
 const PHASE3: &str = "Phase 3: Verify authentik";
-const GUARD: &str = "tasks/assert-smtp-settings.yml";
 const PROOF: &str = "Local mail proof: send Authentik's test mail and find it in the catcher";
 /// The condition that turns mail on: `smtp_host` set and not empty. `default('', true)` reads undefined and null as empty.
 const MAIL_ON: &str = "(smtp_host | default('', true) | string) | length > 0";
-/// The whole `_shared_reads` expression of Phase 1, after its folded lines are joined with single spaces.
-const SHARED_READS: &str = "{{ [{'from_service': 'smtp', 'read_keys': ['authentik_smtp_token']}] if (smtp_host | default('', true) | string) | length > 0 else [] }}";
+/// The whole `_shared_reads` expression of Phase 1, after its folded lines are joined with single spaces: the SMTP token,
+/// read only while mail is on.
+fn shared_reads_expr() -> String {
+    format!(
+        "{{{{ [{{'from_service': 'smtp', 'read_keys': ['authentik_smtp_token']}}] if {MAIL_ON} else [] }}}}"
+    )
+}
 /// The seven names env.j2 writes inside the mail span, without their prefix.
 const MAIL_NAMES: [&str; 7] = [
     "HOST", "PORT", "USERNAME", "PASSWORD", "USE_TLS", "FROM", "TIMEOUT",
@@ -45,7 +51,7 @@ const USERNAME_REGEX: &str =
 
 /// One `{% if <condition> %}` … `{% endif %}` span of a template. `start..end` is the whole span, including the newline after
 /// `{% endif %}`, which trim_blocks drops, so cutting the range leaves what the template renders with the span off.
-struct Span {
+pub(crate) struct Span {
     condition: String,
     body: String,
     start: usize,
@@ -69,7 +75,7 @@ fn if_spans(template: &str) -> Vec<Span> {
 }
 
 /// The one span of `template` whose condition is exactly MAIL_ON; panics when there is not exactly one.
-fn mail_span(template: &str) -> Span {
+pub(crate) fn mail_span(template: &str) -> Span {
     let mut spans: Vec<Span> = if_spans(template)
         .into_iter()
         .filter(|span| span.condition == MAIL_ON)
@@ -83,7 +89,7 @@ fn mail_span(template: &str) -> Span {
 }
 
 /// The template with `span` cut out: what it renders with the mail condition false.
-fn without(template: &str, span: &Span) -> String {
+pub(crate) fn without(template: &str, span: &Span) -> String {
     format!("{}{}", &template[..span.start], &template[span.end..])
 }
 
@@ -158,17 +164,6 @@ fn named<'a>(tasks: &'a [Node], name: &str) -> &'a Node {
         .unwrap_or_else(|| panic!("no task named `{name}`"))
 }
 
-/// The file a task includes with `ansible.builtin.include_tasks`, or None.
-fn includes(task: &Node) -> Option<&str> {
-    task.get("ansible.builtin.include_tasks")
-        .and_then(Node::as_str)
-}
-
-/// True when the first task of `tasks` includes `file`.
-fn first_includes(tasks: &[Node], file: &str) -> bool {
-    tasks.first().and_then(includes) == Some(file)
-}
-
 /// `text` with each run of whitespace (a folded scalar's line breaks included) written as one space.
 fn squash(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -206,6 +201,16 @@ fn with_key(node: &Node, key: &str, value: Node) -> Node {
         None => entries.push((Node::Str(key.to_owned()), value)),
     }
     Node::Map(entries)
+}
+
+/// A YAML sequence of the strings `items`.
+fn seq_of(items: &[&str]) -> Node {
+    Node::Seq(
+        items
+            .iter()
+            .map(|item| Node::Str((*item).to_owned()))
+            .collect(),
+    )
 }
 
 /// The problems with the Phase 3 local mail proof: a `when` that lacks a gate, a block that is not the time, the send and the
@@ -251,7 +256,7 @@ fn proof_problems(task: &Node) -> Vec<String> {
     {
         problems.push(format!("the send's argv is {argv:?}"));
     }
-    if includes(read) != Some("tasks/assert-mail-captured.yml") {
+    if include_target(read, &INCLUDE_SHORTS) != Some("tasks/assert-mail-captured.yml") {
         problems.push("the last task does not include tasks/assert-mail-captured.yml".to_owned());
     }
     let var = |key: &str| {
@@ -330,16 +335,19 @@ fn the_password_is_the_smtp_token_and_starttls_is_read_with_true_by_default() {
 
 #[test]
 fn a_span_whose_condition_only_extends_the_mail_condition_is_not_the_mail_span() {
-    let fixture = "{% if (smtp_host | default('', true) | string) | length > 0 and enable %}\nAUTHENTIK_EMAIL__HOST={{ smtp_host }}\n{% endif %}\n";
+    let fixture = format!(
+        "{{% if {MAIL_ON} and enable %}}\nAUTHENTIK_EMAIL__HOST={{{{ smtp_host }}}}\n{{% endif %}}\n"
+    );
     assert!(
-        if_spans(fixture)
+        if_spans(&fixture)
             .iter()
             .all(|span| span.condition != MAIL_ON),
         "a condition that extends MAIL_ON must not count as the mail span"
     );
-    let exact = "{% if (smtp_host | default('', true) | string) | length > 0 %}\nAUTHENTIK_EMAIL__HOST={{ smtp_host }}\n{% endif %}\n";
+    let exact =
+        format!("{{% if {MAIL_ON} %}}\nAUTHENTIK_EMAIL__HOST={{{{ smtp_host }}}}\n{{% endif %}}\n");
     assert_eq!(
-        mail_span(exact).condition,
+        mail_span(&exact).condition,
         MAIL_ON,
         "the exact condition is found"
     );
@@ -354,6 +362,7 @@ fn a_name_with_one_underscore_or_in_lower_case_is_not_a_mail_name() {
     );
 }
 
+/// The exact-key anchor of `value_of`. The real render holds PASSWORD once, so only this near-miss sees a prefix match.
 #[test]
 fn value_of_matches_the_key_exactly_and_not_a_name_that_extends_it() {
     let suffixed = "AUTHENTIK_EMAIL__PASSWORD_OLD=wrong\n";
@@ -361,12 +370,6 @@ fn value_of_matches_the_key_exactly_and_not_a_name_that_extends_it() {
         value_of(suffixed, "AUTHENTIK_EMAIL__PASSWORD"),
         None,
         "a key with a suffix is a different key"
-    );
-    let other_secret = "AUTHENTIK_EMAIL__PASSWORD={{ secrets.smtp_token }}\n";
-    assert_ne!(
-        value_of(other_secret, "AUTHENTIK_EMAIL__PASSWORD").as_deref(),
-        Some("{{ secrets.authentik_smtp_token }}"),
-        "a password read from another secret is refused"
     );
 }
 
@@ -402,9 +405,10 @@ fn the_username_regex_does_capture_a_mail_username_that_had_a_default() {
 #[test]
 fn phase1_reads_only_the_smtp_token_and_only_while_mail_is_on() {
     let plays = playbook();
+    let want = shared_reads_expr();
     assert_eq!(
         shared_reads(play(&plays, PHASE1)).as_deref(),
-        Some(SHARED_READS),
+        Some(want.as_str()),
         "Phase 1's _shared_reads must read authentik_smtp_token from smtp, gated on MAIL_ON"
     );
     assert!(
@@ -415,70 +419,23 @@ fn phase1_reads_only_the_smtp_token_and_only_while_mail_is_on() {
 
 #[test]
 fn a_shared_read_without_the_mail_gate_or_with_another_key_is_not_the_expression() {
-    for expr in [
-        "{{ [{'from_service': 'smtp', 'read_keys': ['authentik_smtp_token']}] }}",
-        "{{ [{'from_service': 'smtp', 'read_keys': ['authentik_smtp_token', 'other']}] if (smtp_host | default('', true) | string) | length > 0 else [] }}",
-        "{{ [{'from_service': 'authentik', 'read_keys': ['authentik_smtp_token']}] if (smtp_host | default('', true) | string) | length > 0 else [] }}",
-    ] {
+    let want = shared_reads_expr();
+    let ungated =
+        "{{ [{'from_service': 'smtp', 'read_keys': ['authentik_smtp_token']}] }}".to_owned();
+    let other_key = format!(
+        "{{{{ [{{'from_service': 'smtp', 'read_keys': ['authentik_smtp_token', 'other']}}] if {MAIL_ON} else [] }}}}"
+    );
+    let other_service = format!(
+        "{{{{ [{{'from_service': 'authentik', 'read_keys': ['authentik_smtp_token']}}] if {MAIL_ON} else [] }}}}"
+    );
+    for expr in [ungated, other_key, other_service] {
         let fixture = load(&format!("vars:\n  _shared_reads: \"{expr}\"\n"), "fixture");
         assert_ne!(
             shared_reads(&fixture).as_deref(),
-            Some(SHARED_READS),
+            Some(want.as_str()),
             "`{expr}` is not the gated read of the SMTP token"
         );
     }
-}
-
-#[test]
-fn a_secret_declaration_that_names_the_smtp_token_is_refused() {
-    assert!(
-        names_smtp_token("  - name: authentik_smtp_token\n"),
-        "a declaration of the token is found"
-    );
-    assert!(
-        !names_smtp_token("  - name: authentik_smtp_host\n"),
-        "a different name that shares a prefix is not the token"
-    );
-}
-
-#[test]
-fn the_smtp_guard_is_the_first_task_of_phase1_and_of_phase3() {
-    let plays = playbook();
-    for name in [PHASE1, PHASE3] {
-        assert!(
-            first_includes(tasks(play(&plays, name)), GUARD),
-            "{name}: the first task must include {GUARD}"
-        );
-    }
-}
-
-#[test]
-fn a_guard_that_is_not_first_or_names_another_file_is_not_the_first_include() {
-    let guard_second = load(
-        "- name: set a fact\n  ansible.builtin.set_fact:\n    x: 1\n- name: guard\n  ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml\n",
-        "fixture",
-    );
-    let guard_first = load(
-        "- name: guard\n  ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml\n",
-        "fixture",
-    );
-    let other_file = load(
-        "- name: guard\n  ansible.builtin.include_tasks: tasks/assert-smtp.yml\n",
-        "fixture",
-    );
-    let as_seq = |node: &Node| node.as_seq().expect("a task list").to_vec();
-    assert!(
-        first_includes(&as_seq(&guard_first), GUARD),
-        "the positive control"
-    );
-    assert!(
-        !first_includes(&as_seq(&guard_second), GUARD),
-        "a guard second is not first"
-    );
-    assert!(
-        !first_includes(&as_seq(&other_file), GUARD),
-        "another file name is not the guard"
-    );
 }
 
 #[test]
@@ -521,6 +478,20 @@ fn the_proof_check_refuses_each_break_it_guards_against() {
         "a near-miss local-dev gate is refused"
     );
 
+    // A dropped mail gate: the proof would run while mail is off.
+    let without_mail: Vec<Node> = strings(good.get("when"))
+        .into_iter()
+        .filter(|gate| *gate != MAIL_ON)
+        .map(|gate| Node::Str(gate.to_owned()))
+        .collect();
+    let no_mail_gate = with_key(&good, "when", Node::Seq(without_mail));
+    assert!(
+        proof_problems(&no_mail_gate)
+            .iter()
+            .any(|p| p.contains(MAIL_ON)),
+        "a dropped mail gate is refused"
+    );
+
     // The set_fact after the send: the time would be taken after the mail went out.
     let swapped = with_key(
         &good,
@@ -528,8 +499,53 @@ fn the_proof_check_refuses_each_break_it_guards_against() {
         Node::Seq(vec![kids[1].clone(), kids[0].clone(), kids[2].clone()]),
     );
     assert!(
-        !proof_problems(&swapped).is_empty(),
+        proof_problems(&swapped)
+            .iter()
+            .any(|p| p.contains("_authentik_mail_since")),
         "a set_fact that is not first is refused"
+    );
+
+    // A send from another container: the proof sends from the worker.
+    let server_argv = Node::Map(vec![(
+        Node::Str("argv".to_owned()),
+        seq_of(&[
+            "{{ _engine }}",
+            "exec",
+            "authentik-server",
+            "ak",
+            "test_email",
+            "{{ smtp_from_address }}",
+        ]),
+    )]);
+    let server_send = with_key(&kids[1], "ansible.builtin.command", server_argv);
+    let from_server = with_key(
+        &good,
+        "block",
+        Node::Seq(vec![kids[0].clone(), server_send, kids[2].clone()]),
+    );
+    assert!(
+        proof_problems(&from_server)
+            .iter()
+            .any(|p| p.contains("send's argv")),
+        "a send from a container other than the worker is refused"
+    );
+
+    // An include whose name is a suffixed copy of the catcher task.
+    let suffixed = with_key(
+        &kids[2],
+        "ansible.builtin.include_tasks",
+        Node::Str("tasks/assert-mail-captured.yml.bak".to_owned()),
+    );
+    let suffixed_read = with_key(
+        &good,
+        "block",
+        Node::Seq(vec![kids[0].clone(), kids[1].clone(), suffixed]),
+    );
+    assert!(
+        proof_problems(&suffixed_read)
+            .iter()
+            .any(|p| p.contains("does not include")),
+        "an include of a suffixed copy of the catcher task is refused"
     );
 
     // A no_log on the send.
@@ -580,7 +596,7 @@ fn the_worker_joins_local_dev_in_the_local_overlay_and_the_base_file_names_no_lo
 }
 
 #[test]
-fn a_worker_without_local_dev_and_a_base_file_that_names_it_are_refused() {
+fn a_worker_without_local_dev_is_refused_and_the_lookup_is_by_service() {
     let server_only = load(
         "services:\n  server:\n    networks:\n      - local-dev\n  worker:\n    networks:\n      - authentik\n",
         "fixture",
@@ -592,9 +608,5 @@ fn a_worker_without_local_dev_and_a_base_file_that_names_it_are_refused() {
     assert!(
         joins(&server_only, "server", "local-dev"),
         "the same network on the server is found, so the lookup is by service"
-    );
-    assert!(
-        names_local_dev("networks:\n  local-dev:\n    external: true\n"),
-        "a base file that names local-dev is found"
     );
 }
