@@ -1593,7 +1593,10 @@ The enabled rollout needs these inputs, declared in site-config:
   5 minutes.
 - One `o11y-otlp-http-server` leaf declared on the step-ca host for this receiver host, with profile
   `server`, reload `none`, the deployment certificate directory, and the server name in its SANs. Issuance
-  is the Issue Internal Leaf lane, not this deploy.
+  is the Issue Internal Leaf lane, not this deploy. Declare the leaf and set `o11y_otlp_http_tls_enabled` in the same
+  site-config change, because the daily Renew Internal Certs run refuses a declared `o11y-otlp-http-server` leaf while
+  the switch is off, and once the switch is on it renews that leaf when due and proves it (by serial, on
+  `o11y_otlp_bind`:`o11y_otlp_http_tls_port`).
 
 The deploy checks these inputs before any file or container change. It then places the internal CA bundle
 beside the leaf, mounts the leaf read-only, and after the start checks that the live receiver publishes the

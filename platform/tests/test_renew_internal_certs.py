@@ -1802,6 +1802,130 @@ def test_the_skynet_refusal_names_the_declared_shape_word_for_word(world):
                              "SAN skynet_tls_server_name)")
 
 
+# ── The Proxmox metric listener leaf (o11y_svc: deploy-o11y.yml's o11y_otlp_http_tls listener) ──
+
+def _o11y_http_leaf(tmp: Path) -> dict:
+    """The o11y host's Proxmox metric listener leaf, at the path the deploy mounts it from (<deploy>/certs/<leaf>)."""
+    return {"name": "o11y-otlp-http-server", "host": "o11y",
+            "dir": str(tmp / "o11y-agent-cloud/platform/services/o11y/deployment/certs/o11y-otlp-http-server"),
+            "profile": "server", "sans": [f"otlp-http.{ZONE}"], "reload": "none"}
+
+
+def _o11y_http_host(tmp: Path, port, **over) -> dict:
+    """The o11y host's vars for the listener: the switch on, the declared server name, the shared bind
+    (o11y_otlp_bind) and the port (o11y_otlp_http_tls_port) that the proof must read, and the deploy dir under the
+    test root. The decoys on the prefixed names (o11y_otlp_http_bind, o11y_otlp_http_port) point at an address and a
+    port nothing serves, so a proof that ignored bind_var or port_var would fail here."""
+    host = {"o11y_otlp_http_tls_enabled": True, "o11y_otlp_http_tls_server_name": f"otlp-http.{ZONE}",
+            "o11y_otlp_bind": "127.0.0.1", "o11y_otlp_http_tls_port": str(port),
+            "o11y_otlp_http_bind": "::1", "o11y_otlp_http_port": str(refused_port()),
+            "local_monorepo_dir": str(tmp / "o11y-agent-cloud"),
+            "monorepo_deploy_path": "platform/services/o11y/deployment"}
+    return {**host, **over}
+
+
+def _o11y_http_listener(world, leaf, frozen=False):
+    """An Alloy-shaped listener: it serves `current` on each new connection (or, `frozen`, the leaf it started with)
+    and asks for no client certificate."""
+    scratch = world.tmp / "o11y-http-scratch"
+    scratch.mkdir(exist_ok=True)
+    return _thread(_gateway(world.ca, leaf, [], scratch, frozen, True))
+
+
+def test_an_o11y_otlp_http_server_leaf_is_admitted_renewed_and_proven_on_its_bind_and_port(world):
+    leaf = _o11y_http_leaf(world.tmp)
+    _place(world.ca, leaf, DUE)
+    world.place()
+    before = _current_serial(leaf)
+    with _o11y_http_listener(world, leaf) as listener:
+        rc, out = world.run(leaves=[*world.leaves.values(), leaf],
+                            host_over={"o11y_svc": {"o11y": _o11y_http_host(world.tmp, listener.server_port)}})
+    assert rc == 0, out
+    assert "o11y-otlp-http-server (o11y-otlp-http-server)" in out and "host renews" in out
+    assert "o11y OTLP/HTTP listener served the expected serial, verified by name against the bundle" in out
+    assert _current_serial(leaf) != before
+    assert [c["sans"] for c in world.signed()] == [[f"otlp-http.{ZONE}"]]
+    assert world.reloads() == [], "the listener re-reads its leaf itself: nothing is reloaded or restarted"
+    [run] = [s for s in world.streams() if s["stream"]["kind"] == "run"]
+    assert run["stream"]["status"] == "success"
+    assert json.loads(run["values"][0][1])["renewed"] == ["o11y-otlp-http-server"]
+
+
+def test_an_o11y_otlp_http_listener_still_serving_the_old_leaf_fails_the_run(world):
+    leaf = _o11y_http_leaf(world.tmp)
+    _place(world.ca, leaf, DUE)
+    world.place()
+    with _o11y_http_listener(world, leaf, frozen=True) as listener:
+        rc, out = world.run(leaves=[*world.leaves.values(), leaf], extra={"renew_proof_retries": 1},
+                            host_over={"o11y_svc": {"o11y": _o11y_http_host(world.tmp, listener.server_port)}})
+    assert rc != 0
+    assert "Prove OPA serves the new server leaf, and each other self-reloading listener its own" in out
+    runs = [s["stream"] for s in world.streams() if s["stream"]["kind"] == "run"]
+    assert runs == [{"job": "renew-internal-certs", "kind": "run", "status": "failure"}]
+
+
+@pytest.mark.parametrize("change,host_over", [
+    (lambda leaf, tmp: None, {"o11y_otlp_http_tls_enabled": False}),
+    (lambda leaf, tmp: leaf.update(reload="restart"), {}),
+    (lambda leaf, tmp: leaf.update(dir=str(tmp / "o11y-agent-cloud/elsewhere/o11y-otlp-http-server")), {}),
+    (lambda leaf, tmp: leaf.update(sans=[f"other.{ZONE}"]), {}),
+    (lambda leaf, tmp: leaf.update(name="o11y-otlp-http-alt",
+                                   dir=str(tmp / "o11y-agent-cloud/platform/services/o11y/deployment/certs"
+                                           "/o11y-otlp-http-alt")), {}),
+], ids=["o11y-http-off", "reload-restart", "dir-off-deploy", "name-not-in-sans", "wrong-leaf-name"])
+def test_an_o11y_otlp_http_server_leaf_outside_its_declared_shape_is_refused_before_issuance(world, change, host_over):
+    leaf = _o11y_http_leaf(world.tmp)
+    change(leaf, world.tmp)
+    _place(world.ca, leaf, DUE)
+    world.place()
+    rc, out = world.run(leaves=[*world.leaves.values(), leaf],
+                        host_over={"o11y_svc": {"o11y": _o11y_http_host(world.tmp, 4319, **host_over)}})
+    _refused(world, out, rc, "the o11y OTLP/HTTP server leaf is admitted only as the o11y_svc host's own")
+
+
+def test_the_o11y_otlp_http_refusal_names_the_declared_shape_word_for_word(world):
+    # Byte-identity pin for the listener's admission message, as the OPA, launch-gate and skynet pins above: a change
+    # to the tail of the message would pass the prefix-only refusal.
+    leaf = _o11y_http_leaf(world.tmp)
+    leaf.update(reload="restart")
+    _place(world.ca, leaf, DUE)
+    world.place()
+    rc, out = world.run(leaves=[*world.leaves.values(), leaf],
+                        host_over={"o11y_svc": {"o11y": _o11y_http_host(world.tmp, 4319)}})
+    _refused(world, out, rc, "o11y-otlp-http-server: the o11y OTLP/HTTP server leaf is admitted only as the o11y_svc "
+                             "host's own (o11y_otlp_http_tls_enabled on, o11y_otlp_http_server_leaf, reload none, "
+                             "dir <deploy>/certs/<leaf>, SAN o11y_otlp_http_tls_server_name)")
+
+
+def test_an_o11y_server_leaf_matching_neither_o11y_name_is_refused_by_the_listener_row(world):
+    # Neither the fixed receiver leaf nor the listener's own name: the row refuses it, and the receiver's refusal
+    # text (which the narrowed branch no longer reaches) must not appear.
+    leaf = _o11y_http_leaf(world.tmp)
+    leaf.update(name="o11y-metrics-server",
+                dir=str(world.tmp / "o11y-agent-cloud/platform/services/o11y/deployment/certs/o11y-metrics-server"))
+    _place(world.ca, leaf, DUE)
+    world.place()
+    rc, out = world.run(leaves=[*world.leaves.values(), leaf],
+                        host_over={"o11y_svc": {"o11y": _o11y_http_host(world.tmp, 4319)}})
+    _refused(world, out, rc, "o11y-metrics-server: the o11y OTLP/HTTP server leaf is admitted only as the o11y_svc "
+                             "host's own")
+    assert "admitted only as the fixed enabled receiver leaf" not in out
+
+
+def test_an_o11y_otlp_http_wildcard_bind_is_proven_on_loopback(world):
+    # The listener publishes on the wildcard 0.0.0.0 (o11y_otlp_bind); the proof connects to 127.0.0.1 for it, as the
+    # listener table does for every wildcard bind.
+    leaf = _o11y_http_leaf(world.tmp)
+    _place(world.ca, leaf, DUE)
+    world.place()
+    with _o11y_http_listener(world, leaf) as listener:
+        rc, out = world.run(leaves=[*world.leaves.values(), leaf],
+                            host_over={"o11y_svc": {"o11y": _o11y_http_host(world.tmp, listener.server_port,
+                                                                           o11y_otlp_bind="0.0.0.0")}})
+    assert rc == 0, out
+    assert "o11y OTLP/HTTP listener served the expected serial, verified by name against the bundle" in out
+
+
 # ── The listener table's fallbacks match each service's own compose default ──
 # A row's default_port is what the proof connects to when the host declares no port. If it drifted from
 # the port the service publishes, a host relying on the default would fail its proof every day, and the
@@ -1813,6 +1937,8 @@ _LISTENER_DEFAULTS = {
     "opa-server": ("platform/services/opa/deployment/compose.yml", "${OPA_PORT:-", "}"),
     "launch-gate-server": ("platform/services/launch-gate/deployment/compose.yml", "${LAUNCH_GATE_PORT:-", "}"),
     "skynet-server": ("platform/services/skynet/deployment/templates/env.j2", "skynet_port | default(", ")"),
+    "o11y-otlp-http-server": ("platform/services/o11y/deployment/compose.otlp-http-tls.yml",
+                              "${O11Y_OTLP_HTTP_TLS_PORT:-", "}"),
 }
 
 
