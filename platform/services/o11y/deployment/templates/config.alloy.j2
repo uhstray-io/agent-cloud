@@ -495,7 +495,7 @@ pyroscope.scrape "alloy_self_profile" {
 // Sender authentication is not possible: the plugin presents no client certificate,
 // so this listener cannot tell a Proxmox node from another client. Forged series for
 // storages that are not declared are dropped by the storage relabel below. The
-// firewall admit-list (U16c) is the sender control: it admits only the Proxmox nodes.
+// host firewall's admit-list (Apply Firewall) is the sender control: it admits only the Proxmox nodes.
 otelcol.receiver.otlp "proxmox" {
   http {
     endpoint = "0.0.0.0:{{ o11y_otlp_http_tls_port | default(4319) }}"

@@ -4230,6 +4230,8 @@ probe = next(task for task in verify if task.get('name') == 'Prove the Proxmox m
 argv = probe['ansible.builtin.command']['argv']
 for flag in ('-sS', '-w', '%{http_code}', '--cacert', '--resolve', '-X', 'POST', '--data', '{}'):
     assert flag in argv, flag
+# A hung connect must not hold each of the six tries open without bound.
+assert argv[argv.index('--max-time') + 1] == '10'
 assert any(str(item).endswith('/v1/metrics') for item in argv)
 assert probe['until'] == "_o11y_http_probe.rc == 0 and (_o11y_http_probe.stdout | trim) in ['200', '400']"
 assert 'no_log' not in probe and probe['check_mode'] is False and probe['retries'] == 6
@@ -4269,7 +4271,7 @@ assert not re.fullmatch(regex, 'ds1xalpha') and not re.fullmatch(regex, 'ds2-ext
 
 header = on[:on.index('otelcol.receiver.otlp "proxmox"')]
 for phrase in ('Sender authentication is not possible', 'Forged series for',
-               'storages that are not declared are dropped', 'firewall admit-list (U16c)'):
+               'storages that are not declared are dropped', 'firewall\'s admit-list (Apply Firewall)'):
     assert phrase in header, phrase
 PY
 }
