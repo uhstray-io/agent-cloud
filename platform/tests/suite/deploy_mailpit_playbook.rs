@@ -5,6 +5,9 @@
 //!
 //! - A host not named `<name>-local` refuses the play, and the refusal names that host.
 //! - Several hosts with one of them not named `<name>-local` refuse the play, and the refusal names only the host that is not.
+//! - A host name that only extends `<name>-local`, such as `mailpit-localx`, is refused and named in the refusal.
+//! - A host name that only contains `<name>-local`, such as `prod@mailpit-local`, refuses the play and is named in the
+//!   refusal.
 //! - A host on a connection other than `local`, set in the inventory, refuses the play on the connection guard, and the
 //!   refusal names the connection.
 //! - A `<name>-local` host on the local connection passes both guards, so the run goes on to place the monorepo.
@@ -82,6 +85,44 @@ fn one_host_not_named_local_refuses_the_whole_play_and_only_that_host_is_named()
     assert!(!out.ok, "{}", out.out);
     assert!(out.out.contains(HOST_REFUSAL), "{}", out.out);
     assert!(out.out.contains("are not: mailpit-prod."), "{}", out.out);
+    assert!(!out.out.contains(PLACEMENT), "{}", out.out);
+}
+
+#[test]
+fn a_host_name_that_only_extends_name_local_is_refused_and_named() {
+    // Arrange: one host whose name extends the wanted `<name>-local` suffix past its end, on the local connection.
+    // The name ends in `x`, so it matches only if the end anchor `\Z` is missing from the host guard
+    // (deploy-mailpit.yml:53) or from its refusal message (deploy-mailpit.yml:57).
+    let hosts = json!({"mailpit-localx": {"ansible_connection": "local"}});
+
+    // Act
+    let out = run(hosts);
+
+    // Assert: red on the host guard, naming the host, and the placement never started.
+    assert!(!out.ok, "{}", out.out);
+    assert!(out.out.contains(HOST_REFUSAL), "{}", out.out);
+    assert!(out.out.contains("are not: mailpit-localx."), "{}", out.out);
+    assert!(!out.out.contains(PLACEMENT), "{}", out.out);
+}
+
+#[test]
+fn a_host_name_that_only_contains_name_local_is_refused_and_named() {
+    // Arrange: one host whose name has `@` before the `<name>-local` suffix, on the local connection. `@` is outside
+    // the class `[A-Za-z0-9._-]`, so the name matches only if the pattern is searched with no start anchor `^`, which
+    // would find the suffix at the end of the name.
+    let hosts = json!({"prod@mailpit-local": {"ansible_connection": "local"}});
+
+    // Act
+    let out = run(hosts);
+
+    // Assert: red on the host guard, naming the host, and the placement never started.
+    assert!(!out.ok, "{}", out.out);
+    assert!(out.out.contains(HOST_REFUSAL), "{}", out.out);
+    assert!(
+        out.out.contains("are not: prod@mailpit-local."),
+        "{}",
+        out.out
+    );
     assert!(!out.out.contains(PLACEMENT), "{}", out.out);
 }
 

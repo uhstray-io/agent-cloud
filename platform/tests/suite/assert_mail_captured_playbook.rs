@@ -8,7 +8,8 @@
 //!   subject matches as text, so a `+` in it is a plus sign, not a pattern.
 //! - With `mail_captured_since` set, a message created before that second does not match, and one created at or after
 //!   it does, to the second.
-//! - A malformed input is refused before any read, and the refusal names the input.
+//! - A malformed input is refused before any read, and the refusal names the input. A URL that only contains `http://`
+//!   after another scheme, and a since-time with text after its `Z`, are refused too.
 //! - A message that arrives on a later read is found, within the retries.
 //! - The read runs under `--check`, so a dry run also sees a message the catcher holds.
 //!
@@ -349,6 +350,11 @@ fn a_malformed_input_is_refused_before_any_read_and_the_refusal_names_it() {
             "mail_captured_api_url must be",
         ),
         (
+            "mail_captured_api_url",
+            json!("ws://proxy.example.test/http://mail.example.test"),
+            "mail_captured_api_url must be",
+        ),
+        (
             "mail_captured_recipient",
             json!(""),
             "mail_captured_recipient must be a non-empty address",
@@ -366,6 +372,11 @@ fn a_malformed_input_is_refused_before_any_read_and_the_refusal_names_it() {
         (
             "mail_captured_since",
             json!("2026-11-28T01:38:00Z\n"),
+            "mail_captured_since must be an ISO 8601 UTC time",
+        ),
+        (
+            "mail_captured_since",
+            json!("2026-11-28T01:38:00Zjunk"),
             "mail_captured_since must be an ISO 8601 UTC time",
         ),
     ];
