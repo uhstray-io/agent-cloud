@@ -117,6 +117,7 @@ and why.
 | 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) | False-green test | 1 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) |
 | 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
+| 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts | False-green coverage claim | 1 | Test (per-part cases for #1245's patterns); class Convention |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -3629,6 +3630,38 @@ several top-level compound statements.
 
 **Enforced by.** Test for this instance (`platform/tests/suite/authentik_outpost_perms.rs` pins
 `ak shell -c 'import sys; exec(sys.stdin.read())'` on both tasks). The class: Convention.
+
+### 2.43 A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two expressions by their equality
+
+**Occurrences: 1** — 2026-11-28
+
+**What happened.** PR #1245 (AC-1147) was returned twice for conditions of its checks with no test. Batch v0.18.0
+decision 38 then asked for every condition of every assert, refusal and alert rule, each with the test that pins
+it, a mutation and a red result. The sweep posted on `fc91e167c` listed 202 conditions, 199 of them red, and the
+pull request said every condition was pinned. The third review, on `1dc19539a`, mutated parts the sweep had not
+listed and each stayed green: the storage ID length bound `{0,63}` and first-character class in
+`platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml:57`, the `regex_escape` and the escaped dot of the site
+suffix check at `:42`, and the server name's leading character class at `:41`. The warning and critical usage
+expressions (`platform/services/o11y/deployment/templates/alerts.yml.j2:1045`, `:1051`) were pinned only by
+`critical expr == warning expr` (`platform/tests/test_service_o11y.bats:4148`), so dropping `100 *` or
+`/ proxmox_storage_total` from both stayed green, while sweep rows A143 and A144 recorded them red. That was the
+pull request's third return, and it went back to the operator (decision 39).
+
+**Root cause.** The sweep's unit of a condition was a line of the check, or the end anchor of a pattern, so one
+row stood for a whole regular expression whose other character classes, bounds and escapes no input tested. Two
+rules built from one expression were checked against each other, which proves they agree and nothing about what
+either says. The brief that cut the sweep said "every condition" without saying what a condition is inside a
+pattern or an expression, and the count read as complete because every row it held was red.
+
+**The rule.** A sweep or a coverage claim over a pattern counts each part as its own condition: every character
+class, both bounds of every quantifier, every escape, every anchor, every alternation branch and every optional
+group, each with an input that only that part decides, accepted at the bound and refused one past it. An
+expression that an alert, a query or a rule renders is pinned by its exact rendered text, never only by being
+equal to another rendered expression. A part that no input can decide is marked equivalent only after its mutant
+was run and the check that decides first is named.
+
+**Enforced by.** For #1245's patterns and expressions, the per-part cases in `platform/tests/test_service_o11y.bats`
+(`o11y: Proxmox listener assert pins each part of the server name and site suffix patterns`, `... of the storage ID pattern`, `... of the threshold patterns`, `... of the port pattern`, and the exact expression asserts in `o11y: Proxmox storage alerts render inventory thresholds and storages, and are deleted when off`) and the per-part sweep table posted on the pull request. For the class, Convention.
 
 ## 3. Acting on live state
 
