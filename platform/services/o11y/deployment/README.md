@@ -1571,6 +1571,42 @@ inventory-marker rows. The shared Loki writer also adds `cluster` and
 This source contract does not prove a live receipt or Loki readback. Local
 development keeps the loopback direct-Loki path.
 
+## Proxmox storage metrics
+
+With `o11y_otlp_http_tls_enabled` set, Alloy listens for the Proxmox OpenTelemetry metric plugin on the
+TCP port `o11y_otlp_http_tls_port` (default 4319), bound to `o11y_otlp_bind`, over TLS. This listener is
+separate from the controller conformance receiver on port 4318, and it does not request a client
+certificate. Alloy keeps only the `proxmox_storage_total`, `proxmox_storage_used`, and
+`proxmox_storage_avail` gauges and writes them to Prometheus. The plugin also sends node, QEMU, and LXC
+metrics; those are dropped before Prometheus.
+
+The enabled rollout needs these inputs, declared in site-config:
+
+- `o11y_otlp_http_tls_server_name`: the DNS name the listener serves. It must end in the site DNS suffix.
+- `o11y_backup_storages`: a non-empty list of Proxmox storage IDs whose use is alerted. Each entry is 1 to 64
+  characters from letters, digits, dot, underscore, and hyphen, starting with a letter or digit.
+- `o11y_backup_storage_warn_percent` (default 80) and `o11y_backup_storage_critical_percent` (default 90):
+  the warning fires above the first value for 15 minutes, and the critical fires above the second for
+  5 minutes.
+- One `o11y-otlp-http-server` leaf declared on the step-ca host for this receiver host, with profile
+  `server`, reload `none`, the deployment certificate directory, and the server name in its SANs. Issuance
+  is the Issue Internal Leaf lane, not this deploy.
+
+The deploy checks these inputs before any file or container change. It then places the internal CA bundle
+beside the leaf, mounts the leaf read-only, and after the start checks that the live receiver publishes the
+port on the declared bind and answers over the verified TLS name. The alert rules are withdrawn when the
+switch is off.
+
+Three steps happen outside this deploy, in lane order:
+
+1. Issue Internal Leaf for `o11y-otlp-http-server`.
+2. Apply Firewall, admitting the Proxmox nodes to TCP on the listener port, 4319 by default.
+3. Deploy o11y.
+
+The Proxmox metric server, which declares this listener as the plugin's destination, is a later unit
+(AC-1149). Trust of the internal CA on each Proxmox node is AC-1151. Until both exist, no storage metrics
+arrive, and `o11y_proxmox_storage_metrics_absent` fires.
+
 ## Receiver-host journal collector positions volume
 
 The `Deploy o11y Journal Collector (Dev)` workflow runs the collector in its own
