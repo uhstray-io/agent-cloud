@@ -225,17 +225,18 @@ name or site label (site-config values, chosen by Joe).
    variables. It separates a host's name from the host's declaration, so moving a
    service between hosts would mean editing two places that nothing ties together.
 
-   **Amended 2026-11-21 (the operator; recorded 2026-11-28, AC-1033).** A machine this
-   repository does not manage but reaches only through its certificates-only account may be an
-   inventory host of its own group instead of a `dns_records_only_hosts` entry. Its records
-   then move to its host entry (`dns_hostname`, `dns_address`, `dns_instances`), and it leaves
-   the list. The protection is the account's key boundary, not absence from the inventory:
-   another play that targets the group connects with Semaphore's own key, which the account
-   does not admit (declared by dgx-spark, not checked by this repository). The guard still
-   refuses a hostname that is both an inventory host and a list entry. A machine with no
-   certificates-only account (the hypervisor nodes, a GPU node not yet given one) stays a list
-   entry. Source: `plan/development/openspec/changes/production-internal-ca/design.md:610-628`
-   (decision (c), 2026-11-21).
+   **Amended 2026-11-21 (the operator; recorded 2026-11-28, AC-1033).** A machine this repository
+   does not manage but reaches only through its certificates-only account may be an inventory host
+   of its own group instead of a `dns_records_only_hosts` entry. Its records then move to its host
+   entry (`dns_hostname`, `dns_address`, `dns_mgmt_address` where distinct, `dns_instances`), and it
+   leaves the list. This qualifies the rule stated above at lines 198 and 211-212. The protection is
+   the account's key boundary, not absence from the inventory: another play that targets the group
+   connects with Semaphore's own key, which the account does not admit (declared by dgx-spark, not
+   checked by this repository). The guard of task 2.2, not built yet, is to refuse a hostname that
+   is both an inventory host and a list entry. A machine without a certificates-only account stays a
+   list entry (task 1.4). Source:
+   `plan/development/openspec/changes/production-internal-ca/design.md:610-629` (decision (c),
+   2026-11-21).
 
 10. **NetBox records the host name, and a read-only reconcile proves the two agree.** Each
     host address in NetBox carries `dns_name` = `<hostname>.host.<site>.<zone>`, and each

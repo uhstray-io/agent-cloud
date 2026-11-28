@@ -91,12 +91,14 @@ a wildcard record.
 - THEN the render fails, and a query for an undeclared name under `<site>.<zone>` answers
   NXDOMAIN
 
-### Requirement: Machines this repository does not manage are declared as records only
+### Requirement: Machines this repository does not manage are records only, unless reached through a certificates-only account
 Machines that no playbook in this repository manages SHALL be declared as entries in the
 `dns_records_only_hosts` variables list, never as inventory hosts or groups, so that no
-play's host pattern can match them, except that a machine reached only through its
-certificates-only account MAY be an inventory host of its own group, with its records on
-its host entry. The render MUST produce the same host, instance and reverse records for a
+play's host pattern can match them. A machine reached only through its certificates-only
+account MAY instead be an inventory host of its own group, with its records on its host
+entry; for such a host the account's key boundary, not absence from the inventory, keeps
+other plays from connecting (declared by dgx-spark, not checked by this repository). The
+render MUST produce the same host, instance and reverse records for a
 list entry as for a managed host, and MUST refuse a hostname that is both a list entry and
 an inventory host.
 
