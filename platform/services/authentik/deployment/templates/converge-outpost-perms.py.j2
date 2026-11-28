@@ -19,6 +19,10 @@
 # OUTPOST_PERMS_MODE is "repair" for the one run that may write. Any other value, or none, is
 # check: the grant is read, and nothing is written.
 #
+# The repair runs Authentik's own update path for the embedded outpost, outpost_send_update. It
+# grants the permissions, then pushes an update so the outpost reloads its providers. The probe
+# looks up the service account by name and never creates it, so a missing account reads as no grant.
+#
 {# The forward_auth providers this environment declares: the same selection zz-sso-bindings.yaml.j2
    makes when it attaches them to the embedded outpost. The playbook passes authentik_apps in
    from Phase 1, because it is undefined in Phase 3 when the inventory does not set it. #}
@@ -34,6 +38,7 @@ import sys
 
 from authentik.core.models import User
 from authentik.outposts.models import Outpost
+from authentik.outposts.tasks import outpost_send_update
 from authentik.providers.proxy.models import ProxyProvider
 
 PERM = "authentik_providers_proxy.view_proxyprovider"
@@ -53,9 +58,12 @@ if not_attached:
 
 
 def grants():
-    # A fresh user object for each read: has_perm caches on the instance, so a read after the
-    # grant must not reuse an object that was read before it.
-    user = User.objects.get(pk=outpost.user.pk)
+    # A fresh user lookup for each read: has_perm caches on the instance, so a read after the
+    # grant must not reuse an object that was read before it. The lookup never creates the
+    # account: when it does not exist yet, nothing is granted, and the repair creates it.
+    user = User.objects.filter(username=outpost.user_identifier).first()
+    if user is None:
+        return {name: False for name in EXPECTED}
     providers = {p.name: p for p in ProxyProvider.objects.filter(name__in=EXPECTED)}
     # Indexed by EXPECTED, so a provider that is not a proxy provider raises instead of being
     # left out of the state, where all() would read the missing entry as converged.
@@ -70,7 +78,7 @@ if MODE != "repair":
     print("outpost-perms: would repair " + json.dumps(state, sort_keys=True))
     sys.exit(0)
 
-outpost.build_user_permissions(outpost.user)
+outpost_send_update(outpost)
 
 state = grants()
 print("outpost-perms: REPAIRED " + json.dumps(state, sort_keys=True))

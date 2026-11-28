@@ -160,6 +160,25 @@ fn repair_runs_only_outside_check_mode_on_a_reported_gap_and_reports_its_repair(
 }
 
 #[test]
+fn probe_and_repair_fail_the_play_on_a_nonzero_exit_other_than_75() {
+    // The probe retries exit 75 through its `until`; both tasks fail the play on any other
+    // nonzero exit, and the repair's exit 4 (a grant still missing) is one of those.
+    let tasks = phase3_tasks();
+    let probe = &tasks[index_of(&tasks, PROBE)];
+    let repair = &tasks[index_of(&tasks, REPAIR)];
+    assert_eq!(
+        str_field(probe, "failed_when"),
+        "_outpost_perms_probe.rc != 0",
+        "{PROBE}: failed_when must fail the play on any nonzero exit"
+    );
+    assert_eq!(
+        str_field(repair, "failed_when"),
+        "_outpost_perms_repair.rc != 0",
+        "{REPAIR}: failed_when must fail the play on any nonzero exit, including exit 4"
+    );
+}
+
+#[test]
 fn script_is_rendered_once_in_memory_and_both_steps_send_it_without_no_log() {
     let text = read(PLAYBOOK);
     assert!(
@@ -227,6 +246,18 @@ fn script_takes_its_mode_from_the_environment_and_repairs_only_when_told_to() {
         text.contains(r#"if MODE != "repair":"#),
         "{TEMPLATE}: every mode other than repair must stop before the repair"
     );
+    let mode_guard = text
+        .find(r#"if MODE != "repair":"#)
+        .unwrap_or_else(|| panic!("{TEMPLATE}: no mode guard"));
+    let repair_call = text
+        .find("\noutpost_send_update(outpost)")
+        .unwrap_or_else(|| {
+            panic!("{TEMPLATE}: the repair does not call outpost_send_update(outpost)")
+        });
+    assert!(
+        mode_guard < repair_call,
+        "{TEMPLATE}: the mode guard (offset {mode_guard}) must come before the repair call (offset {repair_call})"
+    );
     assert!(
         !text.contains("ansible_check_mode"),
         "{TEMPLATE}: the mode is set per run by the playbook, not by the Ansible check flag"
@@ -254,21 +285,56 @@ fn script_refuses_without_the_grant_and_rereads_after_the_repair() {
         text.contains("sys.exit(4)"),
         "{TEMPLATE}: no sys.exit(4) for a grant still missing"
     );
+    assert!(
+        text.contains("from authentik.outposts.tasks import outpost_send_update"),
+        "{TEMPLATE}: the repair must import Authentik's own outpost_send_update"
+    );
     let call = text
-        .find(".build_user_permissions(")
-        .unwrap_or_else(|| panic!("{TEMPLATE}: the repair does not call build_user_permissions"));
+        .find("\noutpost_send_update(outpost)")
+        .unwrap_or_else(|| {
+            panic!("{TEMPLATE}: the repair does not call outpost_send_update(outpost)")
+        });
     let after_repair = &text[call..];
     assert!(
         after_repair.contains("state = grants()"),
         "{TEMPLATE}: after the repair the state must be read again"
     );
-    let reader = text
+    let reader_at = text
         .find("def grants():")
-        .map(|at| &text[at..call])
-        .unwrap_or_else(|| panic!("{TEMPLATE}: no grants() reader before the repair"));
+        .unwrap_or_else(|| panic!("{TEMPLATE}: no grants() reader"));
+    let reader_end = text[reader_at..]
+        .find("\nstate = grants()")
+        .map(|at| reader_at + at)
+        .unwrap_or_else(|| panic!("{TEMPLATE}: grants() is not followed by its first read"));
+    let reader = &text[reader_at..reader_end];
     assert!(
-        reader.contains("User.objects.get(") && reader.contains("has_perm("),
-        "{TEMPLATE}: grants() must read has_perm through a fresh user object"
+        reader.contains("User.objects.filter(username=outpost.user_identifier)")
+            && reader.contains("has_perm(")
+            && reader.contains("if user is None:"),
+        "{TEMPLATE}: grants() must look the account up by name, read has_perm, and grant nothing \
+         when the account does not exist"
+    );
+    assert!(
+        !reader.contains("outpost.user.") && !reader.contains("outpost.user)"),
+        "{TEMPLATE}: grants() must not touch the outpost.user property, which creates the account"
+    );
+    assert!(
+        !text.contains("outpost.user.pk"),
+        "{TEMPLATE}: the script must not read outpost.user.pk"
+    );
+    let still_list = text
+        .find("\nstill = [")
+        .unwrap_or_else(|| panic!("{TEMPLATE}: no list of missing grants"));
+    let still_if = text
+        .find("\nif still:")
+        .unwrap_or_else(|| panic!("{TEMPLATE}: no `if still:` check"));
+    let exit4 = text
+        .find("\n    sys.exit(4)")
+        .unwrap_or_else(|| panic!("{TEMPLATE}: no exit 4 on the line after the check"));
+    assert!(
+        still_list < still_if && still_if < exit4,
+        "{TEMPLATE}: exit 4 must sit under `if still:`, which follows the list of missing grants \
+         (offsets: list {still_list}, check {still_if}, exit {exit4})"
     );
     let lower = text.to_lowercase();
     assert!(

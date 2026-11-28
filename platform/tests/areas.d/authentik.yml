@@ -4,5 +4,6 @@
 paths:
   - "platform/playbooks/deploy-authentik.yml"
   - "platform/services/authentik/deployment/**"
-tiers:
-  static: [authentik_outpost_perms]
+# Its module is in `always` (ledger 2.42 cites it); the paths stay, so a change here is classified
+# (it selects the security set) rather than unclassified (which runs everything).
+tiers: {}

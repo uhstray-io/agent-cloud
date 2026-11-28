@@ -2972,6 +2972,8 @@ template, and the test did not render it. The check now matches block syntax onl
 pre-placement source read, not at the binding (recorded as 1.32 occurrence 2). The binding bug itself stands; it
 was found offline by rendering the template.
 
+**Widened 2026-11-28 by 2.42.** A stand-in interpreter in an end-to-end check is a fixture too, and it must run the program the playbook runs, not only match a response shape.
+
 ### 2.23 Tightened the check under test, left the fixtures, and three negative cases went vacuous
 
 **What happened.** PR #195 (commit 446bac9) made an ARP hit count as a VM's own only when one

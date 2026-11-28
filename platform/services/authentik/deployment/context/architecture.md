@@ -166,8 +166,11 @@ observed after it.
 So Phase 3 of `deploy-authentik.yml` converges it before the `forward_auth` probe. A read-only
 probe runs `deployment/templates/converge-outpost-perms.py.j2` inside `authentik-server`
 (rendered in memory and sent on stdin, so nothing is written to the host). It waits until every
-enabled `forward_auth` provider is attached to the embedded outpost, then reads the grant. Only
-when a grant is missing does a second run call Authentik's own `build_user_permissions` and read
+enabled `forward_auth` provider is attached to the embedded outpost, then reads the grant without
+creating the service account; a missing account reads as no grant. Only when a grant is missing
+does a second run call Authentik's own update path, `outpost_send_update`, which grants the
+permissions and then tells the outpost to reload its providers. Granting alone left an outpost that
+had loaded no providers serving 404 until its own refresh, so the repair does both. That run reads
 the grant back; it fails, naming the providers, if one is still missing, and it never runs under
 `--check`. On a converged instance the probe reports `converged` and nothing changes. It refuses
 to guess a repair if the running image has no `build_user_permissions`. It prints provider names
