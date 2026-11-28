@@ -73,7 +73,7 @@ and why.
 | 1.41 | Reported a state carried across a context compaction without reading it again (a mutation result in #1190's description) | Unverified claim | 1 | Convention |
 | 1.42 | Read a send's message id as delivery | Unverified claim | 2 | Convention |
 | 1.43 | Wrote a time into the batch record without reading the clock | Unverified claim | 3 | Convention; guard proposed (count 3, AC-1085) |
-| 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15) | Unverified claim | 2 | Convention; proof-sentence table proposed (AC-1088) |
+| 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15) | Unverified claim | 3 | Convention; proof-sentence table proposed (AC-1088) |
 | 1.45 | Counted a pull request's undismissed reviews from the first page of an API list, then "corrected" a right ledger line from that read (widens 1.35) | Unverified claim | 1 | Convention |
 | 2.1 | Test compiled a pattern as raw file text, not as the runtime decodes it | False-green test | 1 | Test |
 | 2.2 | Test pinned the vulnerable form of a security check in place | False-green test | 1 | Test |
@@ -203,6 +203,7 @@ and why.
 | 5.48 | A hold on pushes was sent without reading whether a push was running; a passing push was stopped | Process | 1 | Convention |
 | 5.49 | A plan reused a Linux playbook for new host kinds from its header alone; the third return of the 2026-11-26 work on #535 | Process | 1 | Convention |
 | 5.50 | A batch checked its own registry for who held a pull request, not the live sessions (widens 6.10); a takeover was planned and approved over a session already working it | Process | 1 | Convention |
+| 5.51 | A reviewer was dispatched with a `$(cat file)` prompt, which the Agent tool does not expand; the review ran without the contract it was to check | Process | 1 | Convention |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -2066,7 +2067,7 @@ by measurement); this is the reverse, a capability assumed without the documenta
 
 ### 1.44 A coverage sentence said a check proves more than its fixtures show (widens 1.15)
 
-**Occurrences: 2** — 2026-11-20, 2026-11-21 to 2026-11-26
+**Occurrences: 3** — 2026-11-20, 2026-11-21 to 2026-11-26, 2026-11-27 to 2026-11-28
 
 **What happened.** For S9's second cut (#1213, AC-977), the coordinator sent its owner a wording line for what the lane guard covers. The reviewer returned the pull request on it (return 1 of cut 2, 2026-11-20): no test in the pull request exercised the form the line said was covered (coordinator's record; the return's text was not re-read for this entry).
 
@@ -2077,6 +2078,8 @@ by measurement); this is the reverse, a capability assumed without the documenta
 **Enforced by.** Convention. Proposed: a proof-sentence table as a required comment on plan and design pull requests (AC-1088).
 
 **Occurrence 2 — 2026-11-21 to 2026-11-26.** #1218 recorded the design for four internal-CA leaves on the DGX Spark nodes. Three returns found sentences saying a leaf was proven while the check behind them read something weaker. Return 1 (CodeRabbit, head `6525ec4d`): a gateway leaf with reload `none` had no proof of the leaf the gateway process held, and a Phase B deploy skipped its real run on an empty dry run. Return 2 (independent review, head `50483ca4`, issue comment 7194962329, 2026-11-26T14:32:16Z): the proof for each leaf rested on site-config switches that nothing ties to what the listener serves. Return 3 (head `cc7e75ab`, issue comment 7195258614, 14:44:36Z): the lead sentence of decision (b) still said "decision 8's proof applies unchanged" to all four leaves, and a claim about dgx-spark's launcher carried no attribution. The contract restatement of decision 39 and the owner's sweep (issue comment 7195169134, 14:40:56Z) fixed the sentences the returns named; the sweep missed the lead sentence of decision (b). Why the rule did not fire: 1.44 was written for a coverage sentence about a test guard and was not yet on `dev` when #1218's returns came, and each fix took the sentence named, not every sentence of the kind.
+
+**Occurrence 3 — 2026-11-27 to 2026-11-28.** #1238 (AC-1041) recorded the leaf build's decisions, its numbered launch list and tasks group 10. It was returned three times, each time for a sentence that said a check reads a state the cited check does not read. Return 1 (issue comment 7233101641, 2026-11-28T03:28:35Z, from CodeRabbit's review of `a47c4970`): the switch-off check passed on a closed connection, which a TLS 1.2 listener that requires a client certificate can send after its ServerHello. Return 2 (issue comment 7233607236, 04:01:21Z): the probe was said to dial a declared address through the no-certificate prover, which takes only a URL and dials its hostname (`platform/playbooks/renew-internal-certs.yml:585-598`). Return 3 (issue comment 7234015270, 04:24:28Z, on head `581151fc`): the probes dialled the declared bind from another host, where a wildcard bind means nothing (the existing proof maps it to 127.0.0.1 on its own host only, `:828-829`), and the launch list ignored the daily renewal schedule. A fourth sentence of the same kind went through all three rounds: launches 7 and 10 (d) were to run `Renew Internal Certs (Dev)` with `--tags verify`, which a Semaphore launch cannot set, because a template passes no arguments (`platform/semaphore/templates.yml:460`); the owner found it while cutting the work again, and task 10.10 now adds a survey input for it. The unit was cut in two (batch v0.18.0, index decision 29). Why the rule did not fire: 1.44 was on `dev`, and Addendum 1 of the batch brief turned it into a contract with a `contract sweep` table (issue comment 7233903323). The table gave the inputs of each kind 1 row's cited code, but a kind 2 row, a check the build makes, carried none: row 23 sent the gateway host's handshake to a declared bind without asking what a bind means on another host. Rows 31 and 34 cited `--tags verify` without asking how a launch would set it. The reviewer of return 3 never received the table (5.51). The count is now 3. The guard stays the proof-sentence table proposed in AC-1088. The sweep tables on #1238 and its two successors apply it by hand. From this occurrence on, a kind 2 row also names the inputs the planned check takes and where it runs, and a launch row names the template input that sets each value.
 
 ### 1.45 Counted a pull request's undismissed reviews from the first page of an API list (widens 1.35)
 
@@ -6194,6 +6197,16 @@ Windows task 6.6's one-line "Extend the scheduled stock template" came from `346
 **Root cause.** The registry lists only what batches claim. Work dispatched outside a batch, by a review session or by the operator, appears only in the live session list.
 
 **The rule.** Before a batch claims a pull request or a branch, it reads both the batch registry and the live session list (`orca worktree ps --json`, with no `--limit` or `--since`, checking the `scope:` line for hosts not covered, which its help says an empty answer does not clear), and names any session working that pull request in the question it asks the operator. 6.10 asks a named peer session for its in-flight work; this entry widens it to a peer session nobody has named yet. Related: 5.10 and 5.44 (two sessions on one checkout or one unit).
+
+**Enforced by.** Convention.
+
+### 5.51 A reviewer prompt carried a shell substitution, and the review ran without its contract
+
+**What happened.** On 2026-11-28 the final review round of #1238 was to check the pull request against the `contract sweep` table and the contract text of the batch brief's Addendum 1. The owner session dispatched `pr-reviewer` with a prompt holding `$(cat review-prompt.md)`. The Agent tool passes a prompt as written; nothing expands it. The reviewer received the literal text, worked out its scope from the diff and the pull request comments, and returned the pull request a third time without having seen the table (return 3, issue comment 7234015270, process note).
+
+**Root cause.** The prompt was composed as if it were a shell command line. An agent prompt is a string handed to a model, and no shell stands between the call and the agent.
+
+**The rule.** Write an agent prompt's full text into the call. When the text lives in a file, read the file and put its text in the prompt. Before dispatching, check the prompt holds no `$(`, backtick substitution or `@file` reference meant to be expanded.
 
 **Enforced by.** Convention.
 
