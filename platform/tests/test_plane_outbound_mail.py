@@ -1,11 +1,15 @@
 """Plane's outbound mail (AC-1127), tested from deploy-plane.yml itself.
 
 The expressions and tasks below are read from the playbook's YAML, never copied, so a red test
-names the playbook's own text. Jinja runs under ansible-playbook on localhost through harness_sandbox.
-Three things are stubbed: the worker listing (a `_plane_ps` play var stands in for `podman ps`), the
-test-mail command (its argv is replaced by printf), and the mail catcher (not called here). Every value
-is a placeholder: example.test addresses and a fake token. Nothing here reaches a container, a mail
-server or the network.
+names the playbook's own text. They run under ansible-playbook on localhost through harness_sandbox,
+and each group of cases is one run: every case is a host with its own inventory vars, each host
+writes what its tasks render to a file in the run's out directory, and a test reads only its own
+host's file, so a red case still names itself.
+
+Three things are stubbed: the worker listing (a `_plane_ps` host var stands in for `podman ps`), the
+test-mail command (a `send_argv` host var replaces its argv with printf or sh), and the mail catcher
+(not called here). Every value is a placeholder: example.test addresses and a fake token. Nothing
+here reaches a container, a mail server or the network.
 """
 
 import copy
@@ -43,6 +47,8 @@ MAIL_ON_WHEN = [
 ]
 FAKE_TOKEN = "tok-example-not-real"
 UNSET = object()
+# What the mail-settings host renders: the Phase 3 expression, as the playbook writes it.
+MAIL_EXPR = "{{ _plane_mail_settings | to_json }}"
 
 # The five inventory names as local-dev sets them, with a mail host that is on.
 MAIL = {
@@ -53,8 +59,72 @@ MAIL = {
     "smtp_from_address": "noreply@example.test",
 }
 MAIL_OTHER = {k: v for k, v in MAIL.items() if k != "smtp_host"}
-OFF_HOST_VARS = [{}, {"smtp_host": False}, {"smtp_host": 0}, {"smtp_host": ""}, {"smtp_host": None}]
+NO_STARTTLS = {k: v for k, v in MAIL.items() if k != "smtp_starttls"}
+# The eight settings mail on writes. Every value is a string, so the port is "587", never 587.
+MAIL_SETTINGS = {
+    "ENABLE_SMTP": "1",
+    "EMAIL_HOST": "mail.example.test",
+    "EMAIL_PORT": "587",
+    "EMAIL_HOST_USER": "plane-mail@example.test",
+    "EMAIL_HOST_PASSWORD": FAKE_TOKEN,
+    "EMAIL_USE_TLS": "1",
+    "EMAIL_USE_SSL": "0",
+    "EMAIL_FROM": "noreply@example.test",
+}
 AUTH = {"plane_authentik_base": "https://auth.example.test:8443"}
+# The inventory vars the converge stdin reads, besides the mail names.
+CONVERGE_BASE = {
+    "plane_public_url": "https://plane.example.test",
+    "plane_automation_email": "automation@example.test",
+    "plane_company_name": "Example Co",
+    "plane_workspace_slug": "example",
+    "plane_workspace_name": "Example",
+}
+
+
+# Group (a), Phase 3: mail is off for every spelling of "not set", and on for the rest.
+MAIL_OFF_HOSTS = {
+    "off-unset": {},
+    "off-false": {"smtp_host": False},
+    "off-zero": {"smtp_host": 0},
+    "off-blank": {"smtp_host": ""},
+    "off-null": {"smtp_host": None},
+}
+# smtp_starttls as the inventory gives it (UNSET: not given), and the EMAIL_USE_TLS it must map to.
+STARTTLS_HOSTS = {
+    "starttls-bool-true": (True, "1"),
+    "starttls-str-true": ("true", "1"),
+    "starttls-str-capitalised-true": ("True", "1"),
+    "starttls-unset": (UNSET, "1"),
+    "starttls-bool-false": (False, "0"),
+    "starttls-str-false": ("false", "0"),
+    "starttls-str-capitalised-false": ("False", "0"),
+}
+
+
+def _starttls_host(tls) -> dict:
+    return dict(NO_STARTTLS) if tls is UNSET else {**NO_STARTTLS, "smtp_starttls": tls}
+
+
+MAIL_HOSTS = {
+    **{host: {**MAIL_OTHER, **extra} for host, extra in MAIL_OFF_HOSTS.items()},
+    "on": MAIL,
+    "port-int": {**MAIL, "smtp_port": 1025},
+    "port-str": {**MAIL, "smtp_port": "1025"},
+    **{host: _starttls_host(tls) for host, (tls, _) in STARTTLS_HOSTS.items()},
+}
+# Group (a), converge: the stdin the converge task sends, rendered for a host with the base Plane vars.
+CONVERGE_HOSTS = {
+    "converge-mail-on": {**CONVERGE_BASE, **MAIL},
+    "converge-mail-off": {**CONVERGE_BASE},
+}
+# Group (b): the listed reads for each combination of authentik and mail, as (authentik, mail).
+SHARED_READ_CASES = {
+    "authentik-off-mail-off": (False, False),
+    "authentik-off-mail-on": (False, True),
+    "authentik-on-mail-off": (True, False),
+    "authentik-on-mail-on": (True, True),
+}
 
 
 def _play(name: str) -> dict:
@@ -71,133 +141,113 @@ def _phase3_vars() -> dict:
     return {**_play(PHASE3)["vars"], "_shared": {"plane_smtp_token": FAKE_TOKEN}}
 
 
-def _run(tmp: Path, host_vars: dict, play_vars: dict, tasks: list, host: str = "plane"):
-    inv = {"all": {"hosts": {host: {"ansible_connection": "local", **host_vars}}}}
-    (tmp / "inv.yml").write_text(yaml.safe_dump(inv))
-    (tmp / "play.yml").write_text(
-        yaml.safe_dump([{"hosts": "all", "gather_facts": False, "vars": play_vars, "tasks": tasks}])
-    )
-    return harness_sandbox.run(
-        ["ansible-playbook", "-i", str(tmp / "inv.yml"), str(tmp / "play.yml")],
-        tmp,
-        cwd=REPO,
-        env=harness_sandbox.env_for(tmp),
-    )
+def _host(case: str) -> str:
+    """A plain host name for a case: its label in lower case, each run of other characters a hyphen."""
+    return re.sub(r"[^a-z0-9]+", "-", case.lower()).strip("-")
 
 
-def _value(tmp: Path, expr: str, host_vars: dict, play_vars: dict, host: str = "plane"):
-    """The JSON value of a Jinja expression, evaluated by ansible-playbook on a real play."""
-    out = tmp / "value.json"
-    copy_task = {"ansible.builtin.copy": {"content": expr, "dest": str(out)}}
-    r = _run(tmp, host_vars, play_vars, [copy_task], host)
-    assert r.returncode == 0, r.stdout + r.stderr
-    return json.loads(out.read_text())
+def _emit(content: str) -> dict:
+    """A task that writes `content`, rendered for this host, to the run's out directory as <host>.json."""
+    return {"ansible.builtin.copy": {"content": content, "dest": "{{ out_dir }}/{{ inventory_hostname }}.json"}}
 
 
-def _mail_settings(tmp: Path, host_vars: dict) -> dict:
-    return _value(tmp, "{{ _plane_mail_settings | to_json }}", host_vars, _phase3_vars())
+class _Batch:
+    """A finished run: the output of ansible-playbook, and the JSON each host wrote to the out directory."""
+
+    def __init__(self, out: Path, run) -> None:
+        self.out = out
+        self.run = run
+
+    def result(self, host: str):
+        path = self.out / f"{host}.json"
+        assert path.exists(), f"host {host} wrote no result\n{self.run.stdout}{self.run.stderr}"
+        return json.loads(path.read_text())
+
+
+def _batch(tmp: Path, hosts: dict, play_vars: dict, tasks: list) -> _Batch:
+    """One ansible-playbook run of one play over every host. A host's own vars are its case; the play
+    vars and the tasks are shared. The exit status is not asserted here: a host that failed writes no
+    result, and its own case reports that with the run's output."""
+    out = tmp / "out"
+    out.mkdir()
+    inventory = {"all": {"hosts": {name: {"ansible_connection": "local", **hv} for name, hv in hosts.items()}}}
+    (tmp / "inv.yml").write_text(yaml.safe_dump(inventory))
+    play = {"hosts": "all", "gather_facts": False, "vars": {**play_vars, "out_dir": str(out)}, "tasks": tasks}
+    (tmp / "play.yml").write_text(yaml.safe_dump([play]))
+    run = harness_sandbox.run_playbook(tmp / "play.yml", tmp, inventory=tmp / "inv.yml")
+    return _Batch(out, run)
 
 
 # ── What Plane is told (Phase 3) ─────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("host_vars", OFF_HOST_VARS)
-def test_mail_is_off_when_smtp_host_is_unset_false_zero_blank_or_null(tmp_path, host_vars):
-    assert _mail_settings(tmp_path, {**MAIL_OTHER, **host_vars}) == {}
+@pytest.fixture(scope="module")
+def mail_batch(tmp_path_factory):
+    """Group (a): every Phase 3 mail case and both converge stdins, one run."""
+    stdin = _task(_play(PHASE3), CONVERGE)["ansible.builtin.command"]["stdin"]
+    hosts = {host: {**hv, "_probe": MAIL_EXPR} for host, hv in MAIL_HOSTS.items()}
+    hosts |= {host: {**hv, "_probe": stdin} for host, hv in CONVERGE_HOSTS.items()}
+    play_vars = {**_phase3_vars(), "_resolved": {"plane_automation_password": "pw-example-not-real"}}
+    return _batch(tmp_path_factory.mktemp("mail-settings"), hosts, play_vars, [_emit("{{ _probe }}")])
 
 
-def test_mail_on_writes_exactly_the_eight_settings_and_every_value_is_a_string(tmp_path):
-    got = _mail_settings(tmp_path, MAIL)
-    assert got == {
-        "ENABLE_SMTP": "1",
-        "EMAIL_HOST": "mail.example.test",
-        "EMAIL_PORT": "587",
-        "EMAIL_HOST_USER": "plane-mail@example.test",
-        "EMAIL_HOST_PASSWORD": FAKE_TOKEN,
-        "EMAIL_USE_TLS": "1",
-        "EMAIL_USE_SSL": "0",
-        "EMAIL_FROM": "noreply@example.test",
-    }
-    assert all(isinstance(v, str) for v in got.values())
+@pytest.mark.parametrize("host", list(MAIL_OFF_HOSTS))
+def test_mail_is_off_when_smtp_host_is_unset_false_zero_blank_or_null(mail_batch, host):
+    assert mail_batch.result(host) == {}
 
 
-@pytest.mark.parametrize("port", [1025, "1025"])
-def test_the_port_is_a_string_whether_the_inventory_gives_an_int_or_a_string(tmp_path, port):
-    assert _mail_settings(tmp_path, {**MAIL, "smtp_port": port})["EMAIL_PORT"] == "1025"
+def test_mail_on_writes_exactly_the_eight_settings_and_every_value_is_a_string(mail_batch):
+    assert mail_batch.result("on") == MAIL_SETTINGS
 
 
-@pytest.mark.parametrize(
-    ("starttls", "expected"),
-    [
-        (True, "1"),
-        ("true", "1"),
-        ("True", "1"),
-        (UNSET, "1"),
-        (False, "0"),
-        ("false", "0"),
-        ("False", "0"),
-    ],
-)
-def test_starttls_maps_to_tls_as_a_string_for_every_spelling(tmp_path, starttls, expected):
-    host = {k: v for k, v in MAIL.items() if k != "smtp_starttls"}
-    if starttls is not UNSET:
-        host["smtp_starttls"] = starttls
-    got = _mail_settings(tmp_path, host)
-    assert got["EMAIL_USE_TLS"] == expected
+@pytest.mark.parametrize("host", ["port-int", "port-str"])
+def test_the_port_is_a_string_whether_the_inventory_gives_an_int_or_a_string(mail_batch, host):
+    assert mail_batch.result(host)["EMAIL_PORT"] == "1025"
+
+
+@pytest.mark.parametrize(("host", "tls"), [pytest.param(h, tls, id=h) for h, (_, tls) in STARTTLS_HOSTS.items()])
+def test_starttls_maps_to_tls_as_a_string_for_every_spelling(mail_batch, host, tls):
+    got = mail_batch.result(host)
+    assert got["EMAIL_USE_TLS"] == tls
     # SSL is never on: Plane's TLS and SSL are exclusive, and the catcher and the relay both use STARTTLS.
     assert got["EMAIL_USE_SSL"] == "0"
 
 
-def test_the_converge_stdin_carries_the_oidc_settings_combined_with_the_mail_settings(tmp_path):
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("converge-mail-on", {"IS_OIDC_ENABLED": "0", **MAIL_SETTINGS}),
+        ("converge-mail-off", {"IS_OIDC_ENABLED": "0"}),
+    ],
+)
+def test_the_converge_stdin_carries_the_oidc_settings_and_the_mail_settings_only_while_mail_is_on(
+    mail_batch, host, expected
+):
     task = _task(_play(PHASE3), CONVERGE)
     assert "_plane_oidc_settings | combine(_plane_mail_settings)" in task["ansible.builtin.command"]["stdin"]
-    base = {
-        "plane_public_url": "https://plane.example.test",
-        "plane_automation_email": "automation@example.test",
-        "plane_company_name": "Example Co",
-        "plane_workspace_slug": "example",
-        "plane_workspace_name": "Example",
-    }
-    play_vars = {**_phase3_vars(), "_resolved": {"plane_automation_password": "pw-example-not-real"}}
-    got = _value(tmp_path, task["ansible.builtin.command"]["stdin"], {**base, **MAIL}, play_vars)["settings"]
-    combined = _value(
-        tmp_path,
-        "{{ (_plane_oidc_settings | combine(_plane_mail_settings)) | to_json }}",
-        {**base, **MAIL},
-        play_vars,
-    )
-    assert got == combined
-    assert got["ENABLE_SMTP"] == "1" and got["IS_OIDC_ENABLED"] == "0"
-
-
-def test_with_mail_off_the_converge_stdin_sends_no_mail_key(tmp_path):
-    task = _task(_play(PHASE3), CONVERGE)
-    base = {
-        "plane_public_url": "https://plane.example.test",
-        "plane_automation_email": "automation@example.test",
-        "plane_company_name": "Example Co",
-        "plane_workspace_slug": "example",
-        "plane_workspace_name": "Example",
-    }
-    play_vars = {**_phase3_vars(), "_resolved": {"plane_automation_password": "pw-example-not-real"}}
-    got = _value(tmp_path, task["ansible.builtin.command"]["stdin"], base, play_vars)["settings"]
-    assert got == {"IS_OIDC_ENABLED": "0"}
+    assert mail_batch.result(host)["settings"] == expected
 
 
 # ── What the deploy reads (Phase 1) ──────────────────────────────────────────
 
 
-@pytest.mark.parametrize("auth", [False, True])
-@pytest.mark.parametrize("mail", [False, True])
-def test_the_token_is_a_listed_read_only_while_mail_is_on(tmp_path, auth, mail):
-    host_vars = {**(AUTH if auth else {}), **(MAIL if mail else {})}
-    shared_reads = _play(PHASE1)["vars"]["_shared_reads"]
-    got = _value(tmp_path, "{{ _shared_reads | to_json }}", host_vars, {"_shared_reads": shared_reads})
+@pytest.fixture(scope="module")
+def shared_batch(tmp_path_factory):
+    """Group (b): the Phase 1 listed reads for every combination of authentik and mail, one run."""
+    hosts = {
+        host: {**(AUTH if auth else {}), **(MAIL if mail else {})} for host, (auth, mail) in SHARED_READ_CASES.items()
+    }
+    play_vars = {"_shared_reads": _play(PHASE1)["vars"]["_shared_reads"]}
+    return _batch(tmp_path_factory.mktemp("shared-reads"), hosts, play_vars, [_emit("{{ _shared_reads | to_json }}")])
+
+
+@pytest.mark.parametrize("host", list(SHARED_READ_CASES))
+def test_the_token_is_a_listed_read_only_while_mail_is_on(shared_batch, host):
+    auth, mail = SHARED_READ_CASES[host]
+    got = shared_batch.result(host)
     authentik = [e for e in got if e["from_service"] == "authentik"]
     smtp = [e for e in got if e["from_service"] == "smtp"]
-    assert authentik == (
-        [{"from_service": "authentik", "read_keys": ["plane_oidc_client_secret"]}] if auth else []
-    )
+    assert authentik == ([{"from_service": "authentik", "read_keys": ["plane_oidc_client_secret"]}] if auth else [])
     assert smtp == ([{"from_service": "smtp", "read_keys": ["plane_smtp_token"]}] if mail else [])
     assert len(got) == int(auth) + int(mail)
 
@@ -235,14 +285,32 @@ WORKER_CASES = [
 ]
 
 
-@pytest.mark.parametrize(("label", "containers", "passes", "names"), WORKER_CASES, ids=[c[0] for c in WORKER_CASES])
-def test_exactly_one_worker_is_selected_by_its_compose_service_label(tmp_path, label, containers, passes, names):
-    play_vars = {**_play(PHASE4)["vars"], "_plane_ps": {"stdout": json.dumps(containers)}}
-    assert _value(tmp_path, "{{ _plane_worker_names | to_json }}", {}, play_vars) == names
-    r = _run(tmp_path, {}, play_vars, [_task(_play(PHASE4), WORKER_ASSERT)])
-    assert (r.returncode == 0) is passes, r.stdout + r.stderr
+@pytest.fixture(scope="module")
+def worker_batch(tmp_path_factory):
+    """Group (c): the real worker selection and the real assert, one host per container listing, one run."""
+    hosts = {
+        _host(label): {"_plane_ps": {"stdout": json.dumps(containers)}} for label, containers, _, _ in WORKER_CASES
+    }
+    assertion = _task(_play(PHASE4), WORKER_ASSERT)
+    assertion |= {"register": "_plane_assert", "ignore_errors": True}
+    probe = (
+        "{{ {'names': _plane_worker_names,"
+        " 'failed': _plane_assert is failed,"
+        " 'msg': _plane_assert.msg | default('')} | to_json }}"
+    )
+    return _batch(tmp_path_factory.mktemp("worker"), hosts, _play(PHASE4)["vars"], [assertion, _emit(probe)])
+
+
+@pytest.mark.parametrize(
+    ("host", "passes", "names"),
+    [pytest.param(_host(label), passes, names, id=label) for label, _, passes, names in WORKER_CASES],
+)
+def test_exactly_one_worker_is_selected_by_its_compose_service_label(worker_batch, host, passes, names):
+    got = worker_batch.result(host)
+    assert got["names"] == names
+    assert (not got["failed"]) is passes, got
     if not passes:
-        assert f"found {len(names)}" in r.stdout
+        assert f"found {len(names)}" in got["msg"], got
 
 
 SEND_CASES = [
@@ -269,20 +337,30 @@ SEND_CASES = [
 ]
 
 
-@pytest.mark.parametrize(("label", "argv", "passes"), SEND_CASES, ids=[c[0] for c in SEND_CASES])
-def test_the_test_mail_is_judged_by_its_exact_success_line_and_its_exit_status(tmp_path, label, argv, passes):
-    task = _task(_play(PHASE4), SEND)
-    task["ansible.builtin.command"] = {"argv": argv}
-    r = _run(tmp_path, {}, {}, [task])
-    assert (r.returncode == 0) is passes, r.stdout + r.stderr
+@pytest.fixture(scope="module")
+def send_batch(tmp_path_factory):
+    """Group (d): the real send task judged on each stub, and the time the mail check marks, one run."""
+    hosts = {_host(label): {"send_argv": argv} for label, argv, _ in SEND_CASES}
+    send = _task(_play(PHASE4), SEND)
+    send["ansible.builtin.command"] = {"argv": "{{ send_argv }}"}
+    send |= {"ignore_errors": True}
+    probe = "{{ {'failed': _plane_test_mail is failed, 'since': _plane_mail_since} | to_json }}"
+    tasks = [_task(_play(PHASE4), MARK), send, _emit(probe)]
+    return _batch(tmp_path_factory.mktemp("send"), hosts, {}, tasks)
 
 
-def test_the_since_time_is_the_fixed_utc_form_the_catcher_check_accepts(tmp_path):
-    out = tmp_path / "since.txt"
-    copy_task = {"ansible.builtin.copy": {"content": "{{ _plane_mail_since }}", "dest": str(out)}}
-    r = _run(tmp_path, {}, _play(PHASE4)["vars"], [_task(_play(PHASE4), MARK), copy_task])
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", out.read_text())
+@pytest.mark.parametrize(
+    ("host", "passes"),
+    [pytest.param(_host(label), passes, id=label) for label, _, passes in SEND_CASES],
+)
+def test_the_test_mail_is_judged_by_its_exact_success_line_and_its_exit_status(send_batch, host, passes):
+    assert (not send_batch.result(host)["failed"]) is passes
+
+
+def test_the_since_time_is_the_fixed_utc_form_the_catcher_check_accepts(send_batch):
+    for label, _, _ in SEND_CASES:
+        since = send_batch.result(_host(label))["since"]
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", since), since
 
 
 # ── Static: the shape of the plays and the block ─────────────────────────────
