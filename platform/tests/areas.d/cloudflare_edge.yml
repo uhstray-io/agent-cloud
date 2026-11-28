@@ -3,7 +3,9 @@
 # apply playbooks, the Semaphore templates and the o11y tasks file as text and YAML. The playbook
 # tier runs the apply playbook's dry run against a missing or stale backend config, and its tofu run
 # with a fake tofu (init and show failures, guard receipts). The cli tier runs the mail plan guard
-# script on hand-written record and plan payloads. The tests that import the plan guard or
+# script on hand-written record and plan payloads. The mail tests (AC-1129) read mail.tf and the
+# playbook's mail tasks, run the mail tofu path with a fake tofu, and run the record-id lookup
+# against a fake Cloudflare API. The tests that import the plan guard or
 # the step-result module in-process stay in Python.
 paths:
   - "platform/infra/cloudflare/**"
@@ -13,12 +15,17 @@ paths:
   - "platform/playbooks/apply-cloudflare-grafana-api-tofu.yml"
   - "platform/playbooks/files/cloudflare_grafana_plan_guard.py"
   - "platform/playbooks/files/cloudflare_mail_plan_guard.py"
+  - "platform/playbooks/tasks/read-cloudflare-record-ids.yml"
   - "platform/semaphore/templates.yml"
   - "plan/development/openspec/changes/o11y-signal-labeling-profiling-alerting/tasks.md"
   # ansible.cfg loads every filter plugin into every playbook run (lanes test
   # every_playbook_module_runs_when_ansible_cfg_or_a_filter_plugin_changes).
   - "platform/playbooks/filter_plugins/**"
 tiers:
-  static: [cloudflare_mcp_edge, cloudflare_grafana_plan_guard, edge_dns_step_result]
+  static: [cloudflare_mcp_edge, cloudflare_grafana_plan_guard, edge_dns_step_result, cloudflare_mail_static]
   cli: [cloudflare_mail_plan_guard]
-  playbook: [cloudflare_dry_run_backend_playbook, edge_dns_tofu_run_playbook]
+  playbook:
+    - cloudflare_dry_run_backend_playbook
+    - edge_dns_tofu_run_playbook
+    - cloudflare_mail_tofu_run_playbook
+    - cloudflare_mail_record_ids_playbook

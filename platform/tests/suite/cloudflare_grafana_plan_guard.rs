@@ -152,7 +152,7 @@ fn apply_is_bound_to_the_saved_plan_and_digest_is_a_survey_input() {
     assert_eq!(
         argv(&tasks[apply_i]).last().map(String::as_str),
         Some(
-            "{{ _tf_planfile if _cloudflare_grafana_guard | default(false) else '-auto-approve' }}"
+            "{{ _tf_planfile if (_cloudflare_grafana_guard | default(false) or _mail_declared | bool) else '-auto-approve' }}"
         ),
     );
     let validate_i = position_of(tasks, "Validate the exact Grafana ruleset plan");

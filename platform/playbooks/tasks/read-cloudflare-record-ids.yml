@@ -1,0 +1,62 @@
+---
+# read-cloudflare-record-ids.yml — match each declared mail record to its live Cloudflare record id.
+#
+# Why: platform/infra/cloudflare/mail.tf adopts the zone's existing mail records, and OpenTofu
+# 1.11.0 accepts only literal import blocks for that. This file reads the live records and hands
+# them to platform/playbooks/files/cloudflare_mail_plan_guard.py (`ids`), which validates every
+# declaration, matches each key to exactly one live record and renders the import blocks.
+#
+# Inputs: _cf_api, _zone_id, _cf.api_token, _mail_records (the declared map), _mail_guard_script.
+# Output: _mail_ids = {ok, keys, refused, imports_hcl}; the run fails here unless ok is true.
+#
+# The bearer token rides only in no_log tasks. No visible task loops over or prints a register of
+# this file: the lookup loops over the clean input and the script reads its results by index.
+
+- name: "Read the live Cloudflare records for each declared mail record"
+  ansible.builtin.uri:
+    url: >-
+      {{ _cf_api }}/zones/{{ _zone_id }}/dns_records?type={{ item.value.type | urlencode
+      }}&name={{ item.value.name | urlencode }}&per_page=100
+    method: GET
+    headers:
+      Authorization: "Bearer {{ _cf.api_token }}"
+    status_code: [200]
+  loop: "{{ _mail_records | dict2items }}"
+  register: _mail_lookup
+  no_log: true
+  check_mode: false
+  changed_when: false
+
+- name: "Match the declared mail records to live record ids"
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", "{{ _mail_guard_script }}", ids]
+    stdin: >-
+      {%- set live = {} -%}
+      {%- for i in range(_mail_lookup.results | length) -%}
+      {%- set _ = live.update({_mail_lookup.results[i].item.key:
+                               _mail_lookup.results[i].json.result | default([])}) -%}
+      {%- endfor -%}
+      {{ {'zone_id': _zone_id, 'declared': _mail_records, 'live': live} | to_json }}
+    stdin_add_newline: false
+  register: _mail_ids_raw
+  no_log: true
+  check_mode: false
+  changed_when: false
+  failed_when: false
+
+- name: "Unpack the mail record lookup result"
+  block:
+    - name: "Parse the mail record lookup result"
+      ansible.builtin.set_fact:
+        _mail_ids: "{{ _mail_ids_raw.stdout | from_json }}"
+      no_log: true
+  rescue:
+    - name: "Refuse an unreadable mail record lookup result"
+      ansible.builtin.fail:
+        msg: "Cloudflare mail record lookup returned no readable result."
+
+- name: "Require every declared mail record to match one live record"
+  ansible.builtin.assert:
+    that:
+      - _mail_ids.ok | bool
+    fail_msg: "Cloudflare mail record lookup refused: {{ _mail_ids.refused }}"

@@ -287,10 +287,13 @@ fn saved_plans_are_removed_and_shown_inside_the_no_log_boundary() {
         .get("always")
         .and_then(Node::as_seq)
         .expect("the OpenTofu run block's always list");
-    let cleanup = match always {
-        [one] => one,
-        other => panic!("the always list: expected one task, found {}", other.len()),
-    };
+    let cleanup = always
+        .iter()
+        .find(|t| name_of(t) == Some("Remove the saved plan files"))
+        .unwrap_or_else(|| {
+            let names: Vec<Option<&str>> = always.iter().map(name_of).collect();
+            panic!("the always list has no \"Remove the saved plan files\": {names:?}")
+        });
     assert_eq!(
         cleanup
             .get("ansible.builtin.file")

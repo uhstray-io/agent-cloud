@@ -17,6 +17,13 @@
 #   tfstate_bucket (optional) R2 state bucket; default uhstray-tfstate
 # Launch overrides: -e cloudflare_zone=... -e cloudflare_tfstate_bucket=...
 #
+# Inventory var (site-config only, refused as an extra var), optional; absent or empty = no mail:
+#   cloudflare_mail_dns_records:
+#     <key>: {type: MX|TXT|CNAME, name: <fqdn>, content: <value>, ttl: <n>,
+#             priority: <n, MX only>, comment: <optional>, private_routing: <optional bool>}
+# Declared records are adopted by platform/infra/cloudflare/mail.tf through a generated,
+# gitignored mail-imports.tf, and cloudflare_mail_plan_guard.py refuses any plan that changes one.
+#
 # tofu state lives in Cloudflare R2. See platform/infra/cloudflare/ +
 # plan/development/13-cloudflare-iac.md.
 # Usage (Semaphore): survey var tofu_action = plan (default, read-only) |
@@ -41,6 +48,11 @@
     _tf_planfile: .terraform/edge-dns.tfplan
     _tf_verify_planfile: .terraform/edge-dns-verify.tfplan
     _tf_guard_script: "{{ playbook_dir }}/files/cloudflare_grafana_plan_guard.py"
+    _mail_records: "{{ cloudflare_mail_dns_records | default({}, true) }}"
+    # A string after templating: always read it with `| bool`.
+    _mail_declared: "{{ (cloudflare_mail_dns_records | default({}, true) | length) > 0 }}"
+    _mail_guard_script: "{{ playbook_dir }}/files/cloudflare_mail_plan_guard.py"
+    _mail_imports_file: mail-imports.tf
 
   tasks:
     - name: "Pre-flight validation"
@@ -49,6 +61,37 @@
           - tofu_action in ['plan', 'apply']
           - _bao_url | length > 0
         fail_msg: "Pass tofu_action=plan|apply and ensure openbao_addr (or OPENBAO_ADDR) + AppRole creds are set."
+
+    - name: "Refuse the mail record map as an extra var"
+      ansible.builtin.assert:
+        that: "'cloudflare_mail_dns_records' not in ('' | extra_var_names)"
+        fail_msg: "cloudflare_mail_dns_records is declared in inventory only (site-config), never as an extra var."
+
+    - name: "Require the mail record map to be a mapping"
+      ansible.builtin.assert:
+        that: "cloudflare_mail_dns_records | default({}, true) is mapping"
+        fail_msg: "cloudflare_mail_dns_records must be a mapping of record key to record."
+
+    # mail-imports.tf is generated per run; one left by an earlier run would import stale ids.
+    - name: "Remove a stale generated mail imports file"
+      ansible.builtin.file:
+        path: "{{ _tf_dir }}/{{ _mail_imports_file }}"
+        state: absent
+      when: not ansible_check_mode
+
+    - name: "Dry run: look for a stale generated mail imports file"
+      ansible.builtin.stat:
+        path: "{{ _tf_dir }}/{{ _mail_imports_file }}"
+      register: _mail_imports_stale
+      when: ansible_check_mode
+
+    - name: "Dry run: refuse a stale generated mail imports file"
+      ansible.builtin.assert:
+        that: "not _mail_imports_stale.stat.exists"
+        fail_msg: >-
+          A generated mail-imports.tf from an earlier run is present in the tofu root. A real run
+          with tofu_action=plan clears it.
+      when: ansible_check_mode
 
     - name: "Refuse a cleartext secret-store endpoint"
       # The AppRole secret_id, the token, and the Cloudflare API token all cross
@@ -127,6 +170,19 @@
       ansible.builtin.set_fact:
         _zone_id: "{{ _cf_zone.json.result[0].id }}"
 
+    - name: "Read the live ids of the declared mail records"
+      ansible.builtin.include_tasks: tasks/read-cloudflare-record-ids.yml
+      when: _mail_declared | bool
+
+    - name: "Write the generated mail imports file"
+      ansible.builtin.copy:
+        dest: "{{ _tf_dir }}/{{ _mail_imports_file }}"
+        content: "{{ _mail_ids.imports_hcl }}"
+        mode: "0644"
+      when:
+        - not ansible_check_mode
+        - _mail_declared | bool
+
     # Templated backend config (nested `endpoints` object is unreliable via the
     # -backend-config KEY=VALUE CLI form). Runner's ephemeral workspace only;
     # gitignored, never committed.
@@ -201,7 +257,9 @@
               'AWS_SECRET_ACCESS_KEY': _cf.r2_secret_access_key,
               'CLOUDFLARE_API_TOKEN': _cf.api_token,
               'TF_VAR_zone_id': _zone_id,
-              'TF_VAR_caddy_origin_ip': _caddy_ip} }}
+              'TF_VAR_caddy_origin_ip': _caddy_ip}
+             | combine({'TF_VAR_mail_dns_records': _mail_records | to_json,
+                        'AC_MAIL_IMPORTS': _mail_ids.imports_hcl} if (_mail_declared | bool) else {}) }}
       no_log: true
 
     - name: "OpenTofu run"
@@ -215,6 +273,12 @@
             cmd: |
               root=$(mktemp -d) || exit 1
               trap 'rm -rf "$root"' EXIT
+              if [ -n "${AC_MAIL_IMPORTS:-}" ]; then
+                mkdir "$root/cfg" && cp ./*.tf .terraform.lock.hcl backend.hcl "$root/cfg/" &&
+                  rm -f "$root/cfg/mail-imports.tf" &&
+                  printf '%s' "$AC_MAIL_IMPORTS" > "$root/cfg/mail-imports.tf" &&
+                  cd "$root/cfg" || exit 1
+              fi
               export TF_DATA_DIR="$root/data"
               plan= show=
               tofu init -input=false -no-color -reconfigure -lockfile=readonly -backend-config=backend.hcl \
@@ -289,7 +353,9 @@
           when:
             - not ansible_check_mode
             - _tf_init.rc == 0
-            - tofu_action == 'plan' or (_cloudflare_grafana_guard | default(false) and tofu_action == 'apply')
+            - >-
+              tofu_action == 'plan' or ((_cloudflare_grafana_guard | default(false) or _mail_declared | bool)
+              and tofu_action == 'apply')
 
         # The saved plan as JSON, for the resource addresses and actions the visible report
         # shows. The JSON also holds every before/after value (the origin address among them),
@@ -307,6 +373,54 @@
           when:
             - _tf_plan is not skipped
             - _tf_plan.rc in [0, 2]
+
+        # Every declared mail record must be a no-op import or no-op; the receipt names keys,
+        # actions and attribute names only.
+        - name: "Check the saved mail records plan"
+          ansible.builtin.command:
+            argv:
+              - "{{ ansible_playbook_python }}"
+              - "{{ _mail_guard_script }}"
+              - plan
+              - --declared-keys
+              - "{{ _mail_ids['keys'] | to_json }}"
+            stdin: "{{ _tf_dry_result.show.stdout if ansible_check_mode else _tf_show_plan.stdout }}"
+            stdin_add_newline: false
+          register: _mail_plan_guard_raw
+          changed_when: false
+          failed_when: false
+          check_mode: false
+          no_log: true
+          when:
+            - _mail_declared | bool
+            - (ansible_check_mode and (_tf_dry_result.show.rc | default(1) | int) == 0) or
+              (not ansible_check_mode and _tf_show_plan is not skipped and _tf_show_plan.rc == 0)
+
+        - name: "Unpack the saved mail plan receipt"
+          when:
+            - _mail_declared | bool
+            - _mail_plan_guard_raw is not skipped
+          block:
+            - name: "Parse the saved mail plan receipt"
+              ansible.builtin.set_fact:
+                _mail_plan_guard: "{{ _mail_plan_guard_raw.stdout | from_json }}"
+              no_log: true
+          rescue:
+            - name: "Refuse a missing or malformed saved mail plan receipt"
+              ansible.builtin.fail:
+                msg: "Cloudflare mail plan guard refused: its receipt is missing or malformed."
+
+        - name: "Require the saved mail records plan to change nothing"
+          ansible.builtin.assert:
+            that:
+              - _mail_plan_guard.safe | bool
+            fail_msg: >-
+              Cloudflare mail plan guard refused: {{ _mail_plan_guard.refused }}. A refusal naming an
+              attribute means: declare that attribute in cloudflare_mail_dns_records; never edit the
+              live record.
+          when:
+            - _mail_declared | bool
+            - _mail_plan_guard_raw is not skipped
 
         # Keep the plan JSON inside this boundary. The helper emits only fixed receipt fields.
         - name: "Validate the exact Grafana ruleset plan"
@@ -371,7 +485,7 @@
         - name: "OpenTofu apply"
           ansible.builtin.command:
             chdir: "{{ _tf_dir }}"
-            argv: [tofu, apply, -input=false, -no-color, "{{ _tf_planfile if _cloudflare_grafana_guard | default(false) else '-auto-approve' }}"]
+            argv: [tofu, apply, -input=false, -no-color, "{{ _tf_planfile if (_cloudflare_grafana_guard | default(false) or _mail_declared | bool) else '-auto-approve' }}"]
           environment: "{{ _tf_env }}"
           register: _tf_apply
           changed_when: "'Apply complete' in (_tf_apply.stdout | default(''))"
@@ -412,6 +526,52 @@
           when:
             - _tf_verify is not skipped
             - _tf_verify.rc in [0, 2]
+
+        - name: "Check the post-apply mail records plan"
+          ansible.builtin.command:
+            argv:
+              - "{{ ansible_playbook_python }}"
+              - "{{ _mail_guard_script }}"
+              - plan
+              - --declared-keys
+              - "{{ _mail_ids['keys'] | to_json }}"
+            stdin: "{{ _tf_show_verify.stdout }}"
+            stdin_add_newline: false
+          register: _mail_verify_guard_raw
+          changed_when: false
+          failed_when: false
+          check_mode: false
+          no_log: true
+          when:
+            - _mail_declared | bool
+            - _tf_show_verify is not skipped
+            - _tf_show_verify.rc == 0
+
+        - name: "Unpack the post-apply mail plan receipt"
+          when:
+            - _mail_declared | bool
+            - _mail_verify_guard_raw is not skipped
+          block:
+            - name: "Parse the post-apply mail plan receipt"
+              ansible.builtin.set_fact:
+                _mail_verify_guard: "{{ _mail_verify_guard_raw.stdout | from_json }}"
+              no_log: true
+          rescue:
+            - name: "Refuse a missing or malformed post-apply mail plan receipt"
+              ansible.builtin.fail:
+                msg: "Cloudflare mail plan guard refused: its receipt is missing or malformed."
+
+        - name: "Require the post-apply mail records plan to change nothing"
+          ansible.builtin.assert:
+            that:
+              - _mail_verify_guard.safe | bool
+            fail_msg: >-
+              Cloudflare mail plan guard refused: {{ _mail_verify_guard.refused }}. A refusal naming an
+              attribute means: declare that attribute in cloudflare_mail_dns_records; never edit the
+              live record.
+          when:
+            - _mail_declared | bool
+            - _mail_verify_guard_raw is not skipped
 
         - name: "Validate the post-apply zero-diff plan"
           ansible.builtin.command:
@@ -477,6 +637,11 @@
           loop:
             - "{{ _tf_planfile }}"
             - "{{ _tf_verify_planfile }}"
+
+        - name: "Remove the generated mail imports file"
+          ansible.builtin.file:
+            path: "{{ _tf_dir }}/{{ _mail_imports_file }}"
+            state: absent
 
     # Visible and credential-free: exit codes and counts only, extracted from the protected
     # registers by value (never the register itself, never a loop over it).
