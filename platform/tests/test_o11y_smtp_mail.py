@@ -197,6 +197,8 @@ def test_contact_file_renders_each_known_uid_on_its_gate_and_deletes_the_rest(re
     assert deleted == deleted_expected, name
     # Every known uid sits in exactly one list: the union is the known set, with no duplicate.
     assert sorted(rendered + deleted) == sorted(ALL_UIDS), name
+    # The play renders this file with SECRETS in scope; the verify reads it visibly, so it must hold none of them.
+    assert not any(value in text for value in SECRETS.values()), name
     assert ("contactPoints" in doc) is bool(rendered), name
     assert ("deleteContactPoints" in doc) is bool(deleted), name
     for cp in doc.get("contactPoints", []):
@@ -266,7 +268,8 @@ def _phase(prefix):
 
 def _verify_block():
     verify = _phase("Phase 3: Verify o11y")["tasks"]
-    return next(task for task in verify if task.get("name") == "Verify Grafana alert provisioning after every real deploy")["block"]
+    name = "Verify Grafana alert provisioning after every real deploy"
+    return next(task for task in verify if task.get("name") == name)["block"]
 
 
 def _reads_smtp(task):
@@ -304,7 +307,8 @@ def shared_reads(tmp_path_factory):
     cases = {"on": SMTP_ON, "undefined": {}, "false": {"smtp_host": False}, "zero": {"smtp_host": 0},
              "empty": {"smtp_host": ""}, "null": {"smtp_host": None}}
     plays = [_play({**host, "_probe_enabled": False, "_shared_reads": raw},
-                   [{"ansible.builtin.copy": {"content": "{{ _shared_reads | to_json }}", "dest": str(tmp / f"{name}.json")}}])
+                   [{"ansible.builtin.copy": {"content": "{{ _shared_reads | to_json }}",
+                                              "dest": str(tmp / f"{name}.json")}}])
              for name, host in cases.items()]
     rc, output = _run_plays(tmp, plays)
     assert rc == 0, output
@@ -336,13 +340,16 @@ def test_local_test_send_has_its_three_gates_in_one_when_list():
 
 def test_local_test_send_reads_the_catcher_by_its_marker_and_recipient():
     inner = _send_block()["block"]
-    include = next(task for task in inner if task.get("ansible.builtin.include_tasks") == "tasks/assert-mail-captured.yml")
+    include = next(task for task in inner
+                   if task.get("ansible.builtin.include_tasks") == "tasks/assert-mail-captured.yml")
     assert include["vars"] == {"mail_captured_api_url": "http://mailpit:8025",
                                "mail_captured_recipient": "{{ _o11y_mail_recipient }}",
                                "mail_captured_subject": "{{ _o11y_mail_marker }}"}
-    exec_task = next(task for task in inner if task.get("name") == "Send the test mail through Grafana's email receiver integration")
+    exec_task = next(task for task in inner
+                     if task.get("name") == "Send the test mail through Grafana's email receiver integration")
     assert exec_task["no_log"] is True
-    assert "/api/alertmanager/grafana/config/api/v1/receivers/test" in " ".join(exec_task["ansible.builtin.command"]["argv"])
+    argv = " ".join(exec_task["ansible.builtin.command"]["argv"])
+    assert "/api/alertmanager/grafana/config/api/v1/receivers/test" in argv
 
 
 def test_every_task_that_reads_live_contact_points_is_no_log_and_the_asserts_read_only_derived_lists():
@@ -356,8 +363,9 @@ def test_every_task_that_reads_live_contact_points_is_no_log_and_the_asserts_rea
 
 def test_contact_file_slurp_is_visible_and_reads_the_rendered_path():
     slurp = next(task for task in _verify_block()
-                 if "ansible.builtin.slurp" in task and task["ansible.builtin.slurp"]["src"].endswith("/alerting/contact.yml"))
-    assert slurp["ansible.builtin.slurp"]["src"].endswith("/config/grafana/provisioning/alerting/contact.yml")
+                 if "ansible.builtin.slurp" in task
+                 and task["ansible.builtin.slurp"]["src"].endswith("/alerting/contact.yml"))
+    assert slurp["ansible.builtin.slurp"]["src"] == "{{ _deploy_dir }}/config/grafana/provisioning/alerting/contact.yml"
     assert "no_log" not in slurp
 
 
@@ -396,18 +404,20 @@ def _verify_host_vars(rendered, deleted, live):
             {"uid": uid, "type": "email" if uid == EMAIL else "discord"} for uid in rendered]}]
     if deleted:
         doc["deleteContactPoints"] = [{"orgId": 1, "uid": uid} for uid in deleted]
-    return {"ansible_connection": "local", "ansible_python_interpreter": sys.executable,
-            "_provisioned_contact_file": {"content": base64.b64encode(yaml.safe_dump(doc).encode()).decode()},
-            "_active_contacts": {"stdout": json.dumps([{"uid": uid, "name": uid} for uid in live])}}
+    return {"_provisioned_contact_file": {"content": base64.b64encode(yaml.safe_dump(doc).encode()).decode()},
+        "_active_contacts": {"stdout": json.dumps([{"uid": uid, "name": uid} for uid in live])}}
 
 
 VERIFY_CASES = [
     ("both rendered and both live", [DISCORD, EMAIL], [], [DISCORD, EMAIL], None),
     ("email deleted and not live", [DISCORD], [EMAIL], [DISCORD], None),
-    ("email rendered and missing live", [DISCORD, EMAIL], [], [DISCORD], f"Rendered o11y contact point {EMAIL} {RENDER_ONCE}"),
-    ("email rendered and live twice", [DISCORD, EMAIL], [], [DISCORD, EMAIL, EMAIL], f"Rendered o11y contact point {EMAIL} {RENDER_ONCE}"),
+    ("email rendered and missing live", [DISCORD, EMAIL], [], [DISCORD],
+     f"Rendered o11y contact point {EMAIL} {RENDER_ONCE}"),
+    ("email rendered and live twice", [DISCORD, EMAIL], [], [DISCORD, EMAIL, EMAIL],
+     f"Rendered o11y contact point {EMAIL} {RENDER_ONCE}"),
     ("discord rendered and not live", [DISCORD], [EMAIL], [], f"Rendered o11y contact point {DISCORD} {RENDER_ONCE}"),
-    ("email deleted but still live", [DISCORD], [EMAIL], [DISCORD, EMAIL], f"Deleted o11y contact point {EMAIL} {DELETED_LIVE}"),
+    ("email deleted but still live", [DISCORD], [EMAIL], [DISCORD, EMAIL],
+     f"Deleted o11y contact point {EMAIL} {DELETED_LIVE}"),
     ("near miss o11y_ops_email2 does not count as email", [DISCORD, EMAIL], [], [DISCORD, "o11y_ops_email2"],
      f"Rendered o11y contact point {EMAIL} {RENDER_ONCE}"),
     ("near miss o11y_ops_email2 live does not block a delete", [DISCORD], [EMAIL], [DISCORD, "o11y_ops_email2"], None),
@@ -426,11 +436,11 @@ def verify_runs(tmp_path_factory):
     inventory = tmp / "inventory.yml"
     inventory.write_text(yaml.safe_dump({"all": {"hosts": {
         host: _verify_host_vars(rendered, deleted, live)
-        for host, (_, rendered, deleted, live, _) in zip(hosts, VERIFY_CASES)}}}), encoding="utf-8")
+        for host, (_, rendered, deleted, live, _) in zip(hosts, VERIFY_CASES, strict=True)}}}), encoding="utf-8")
     tasks = {task["name"]: task for task in _verify_block()}
     _, output = _run_plays(tmp, [_play({}, [tasks[name] for name in VERIFY_TASKS], hosts="all")], inventory=inventory)
     results = {}
-    for host, (name, *_) in zip(hosts, VERIFY_CASES):
+    for host, (name, *_) in zip(hosts, VERIFY_CASES, strict=True):
         recap = re.search(rf"^{host}\s+:.*\bfailed=(\d+)", output, re.M)
         assert recap, output
         results[name] = (int(recap.group(1)), [line for line in output.splitlines() if f"[{host}]" in line])
@@ -438,8 +448,9 @@ def verify_runs(tmp_path_factory):
 
 
 @needs_ansible
-@pytest.mark.parametrize("name,rendered,deleted,live,failure", VERIFY_CASES, ids=[case[0] for case in VERIFY_CASES])
-def test_verify_passes_for_the_live_set_the_file_names_and_fails_for_the_rest(verify_runs, name, rendered, deleted, live, failure):
+@pytest.mark.parametrize("name,failure", [(case[0], case[4]) for case in VERIFY_CASES],
+                         ids=[case[0] for case in VERIFY_CASES])
+def test_verify_passes_for_the_live_set_the_file_names_and_fails_for_the_rest(verify_runs, name, failure):
     failed, lines = verify_runs[name]
     if failure is None:
         assert failed == 0, lines

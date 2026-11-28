@@ -2005,7 +2005,8 @@
             fail_msg: "The o11y Discord contact point does not match the configured alert gate."
 
         # AC-1128: the receivers to check are read back from the rendered file, so the email gate has one definition,
-        # in the template. The Discord rule above is kept as it was. The file names no secret, so this read is visible.
+        # in the template; the Discord count above still checks that receiver against the alert switch on its own.
+        # The file names no secret, so this read is visible.
         - name: Read the rendered Grafana contact points file
           ansible.builtin.slurp:
             src: "{{ _deploy_dir }}/config/grafana/provisioning/alerting/contact.yml"
