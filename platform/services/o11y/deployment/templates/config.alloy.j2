@@ -499,6 +499,9 @@ pyroscope.scrape "alloy_self_profile" {
 otelcol.receiver.otlp "proxmox" {
   http {
     endpoint = "0.0.0.0:{{ o11y_otlp_http_tls_port | default(4319) }}"
+    // Capped at 10MiB, which admits the Proxmox plugin's default otel-max-body-size of 10,000,000 bytes.
+    // A plugin host that raises its limit above 10MiB sends requests this cap refuses.
+    max_request_body_size = "10MiB"
     tls {
       cert_file = "/certs/otlp-http-server/current/cert.pem"
       key_file = "/certs/otlp-http-server/current/key.pem"
@@ -510,7 +513,9 @@ otelcol.receiver.otlp "proxmox" {
   }
 }
 
-// The listener's memory is bounded the way the gateway and conformance receivers' is.
+// The request body is capped at 10MiB (max_request_body_size above). The memory limiter then bounds
+// what reaches the pipeline. Alloy v1.5 sets no read timeout on this receiver, so a slow sender and
+// concurrent senders are bounded only by the firewall admit-list (Apply Firewall).
 otelcol.processor.memory_limiter "proxmox" {
   check_interval = "1s"
   limit = {{ _o11y_otlp_memory_limit | to_json }}

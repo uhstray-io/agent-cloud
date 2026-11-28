@@ -55,6 +55,8 @@
       - o11y_backup_storages is not string
       - o11y_backup_storages | length > 0
       - o11y_backup_storages | map('string') | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') | list | length == o11y_backup_storages | length
+      # The anchored pattern above still accepts one trailing newline (Python's $ matches before it), so refuse any padding.
+      - o11y_backup_storages | map('string') | map('trim') | list == o11y_backup_storages | map('string') | list
     fail_msg: >-
       The enabled Proxmox listener needs o11y_backup_storages as a non-empty list of Proxmox storage
       IDs, each 1 to 64 characters from letters, digits, dot, underscore and hyphen, starting with a

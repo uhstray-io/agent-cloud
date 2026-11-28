@@ -1603,8 +1603,7 @@ The deploy refuses bad inputs before any container change. It checks the leaf de
 the threshold pair, and the port first. It then places the public internal CA bundle beside the leaf, before
 it checks the staged leaf, so a refusal for a missing or unsafe leaf comes after the bundle is written. Once
 the staged leaf passes, the deploy mounts the leaf read-only and, after the start, checks that the live
-receiver publishes the port on the declared bind and answers over the verified TLS name. The alert rules are
-withdrawn when the switch is off.
+receiver publishes the port on the declared bind and answers over the verified TLS name.
 
 Three steps happen outside this deploy, in lane order:
 
@@ -1626,6 +1625,8 @@ issued" and renews no leaf. Do these steps in order:
 2. In one site-config change, remove the `o11y-otlp-http-server` declaration and set
    `o11y_otlp_http_tls_enabled` off.
 3. Deploy o11y. The alert rules are withdrawn when the switch is off.
+
+Run step 2 right after step 1. While the leaf is still declared with the switch on, the daily Renew Internal Certs run issues it again, so if a renewal runs between the two steps, repeat step 1 before step 2.
 
 ## Receiver-host journal collector positions volume
 

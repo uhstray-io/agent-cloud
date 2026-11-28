@@ -4021,6 +4021,7 @@ assert 'endpoint = "0.0.0.0:4319"' in block
 assert 'cert_file = "/certs/otlp-http-server/current/cert.pem"' in block
 assert 'key_file = "/certs/otlp-http-server/current/key.pem"' in block
 assert 'reload_interval = "1m"' in block
+assert 'max_request_body_size = "10MiB"' in block
 assert 'client_ca_file' not in block
 assert 'metrics = [otelcol.processor.memory_limiter.proxmox.input]' in block
 assert 'logs' not in block and 'traces' not in block
@@ -4130,7 +4131,6 @@ assert absent['for'] == '5m'
 absent_expr = absent['data'][0]['model']['expr']
 assert absent_expr == ('absent_over_time(proxmox_storage_total{storage="ds1.alpha"}[30m]) or '
                        'absent_over_time(proxmox_storage_total{storage="ds2"}[30m])'), absent_expr
-assert absent_expr.count('absent_over_time(') == 2
 assert absent['annotations']['summary'] == 'A declared Proxmox storage has reported no metrics for 30 minutes.'
 for rule in group['rules']:
     assert rule['noDataState'] == 'OK'
@@ -4249,6 +4249,45 @@ YAML
   run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_backup_storage_critical_percent": 101}'
   [ "$status" -ne 0 ]
   assert_contains "$output" "needs o11y_backup_storage_warn_percent (default 80) and o11y_backup_storage_critical_percent (default 90) as plain numbers"
+  refute_contains "$output" "Read the root and intermediate from the CA"
+}
+
+@test "o11y: Proxmox listener assert refuses a storage ID padded with whitespace, including a trailing newline" {
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
+  local deploy_dir="$BATS_TEST_TMPDIR/deploy"
+  mkdir -p "$deploy_dir"
+  cat > "$BATS_TEST_TMPDIR/inventory.yml" <<'YAML'
+all:
+  children:
+    o11y_svc:
+      hosts:
+        o11y-probe:
+          ansible_connection: local
+    step_ca_svc:
+      hosts:
+        o11y-probe: {}
+YAML
+  cat > "$BATS_TEST_TMPDIR/listener-guard.yml" <<YAML
+- hosts: o11y_svc
+  gather_facts: false
+  vars:
+    _deploy_dir: "$deploy_dir"
+    dns_site: site
+    dns_zone: example.test
+    o11y_otlp_http_tls_enabled: true
+    o11y_otlp_http_tls_server_name: o11y-otlp-http.site.example.test
+    o11y_backup_storages: ["ds1.alpha", "ds2"]
+  pre_tasks:
+    - name: Declare the listener leaf for this host
+      ansible.builtin.set_fact:
+        internal_leaves: "{{ test_leaves | default([{'name': 'o11y-otlp-http-server', 'host': inventory_hostname, 'dir': _deploy_dir ~ '/certs/o11y-otlp-http-server', 'profile': 'server', 'sans': ['o11y-otlp-http.site.example.test'], 'reload': 'none'}]) }}"
+  tasks:
+    - name: Run the listener assert
+      ansible.builtin.include_tasks: "$REPO_ROOT/platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml"
+YAML
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_backup_storages": ["pve\n"]}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "needs o11y_backup_storages as a non-empty list of Proxmox storage IDs"
   refute_contains "$output" "Read the root and intermediate from the CA"
 }
 
