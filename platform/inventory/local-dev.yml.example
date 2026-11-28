@@ -16,6 +16,16 @@ all:
     local_mode: true
     monorepo_repo: "https://github.com/uhstray-io/agent-cloud.git"
     openbao_addr: "http://127.0.0.1:8200"
+    # SMTP settings for the services' outbound mail (AGENTS.md, secrets layout, secret/services/smtp). The local mail
+    # catcher is plain SMTP and accepts any login, so STARTTLS is off here and nowhere else; tasks/assert-smtp-settings.yml
+    # refuses smtp_starttls: false on any inventory that is not local-dev. The bootstrap copy of these values is the
+    # [all:vars] section of bootstrap-local-dev.yml's _inv_ini; keep the two in step.
+    smtp_host: mailpit
+    smtp_port: 1025
+    smtp_starttls: false
+    smtp_username: local-dev
+    smtp_from_address: "agent-cloud@agent-cloud.test"
+    o11y_alert_email: "alerts@agent-cloud.test"
     # Mac-side port the local Semaphore is published on (container side stays 3000).
     # Change it in the gitignored working copy when another local app holds
     # 127.0.0.1:3000; an integer 1024-65535. Re-run `make local-bootstrap` to apply.

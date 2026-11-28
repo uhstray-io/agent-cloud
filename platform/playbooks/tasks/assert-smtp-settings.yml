@@ -1,0 +1,58 @@
+---
+# assert-smtp-settings.yml — refuse an SMTP setting that would send a service's mail token somewhere it must not go (AC-1124).
+#
+# The services' outbound mail takes its host, port, login and sender from the inventory, and its token from
+# secret/services/smtp. Include this file first, in every play that renders those settings. It holds four rules:
+#   1. The five SMTP names (smtp_host, smtp_port, smtp_starttls, smtp_username, smtp_from_address) are never set on the
+#      command line. An extra var outranks the inventory, so `-e smtp_host=<other>` would send the token to a host the
+#      inventory does not name. The check reads the NAMES of the extra vars (filter_plugins/extra_var_names.py), and it
+#      matches each name exactly: smtp_hostname and my_smtp_host are not refused.
+#   2. Mail is off when smtp_host is undefined or exactly an empty string. Then nothing else here runs, and the deploy
+#      renders no mail settings. Otherwise each of smtp_host, smtp_port, smtp_from_address and smtp_username must be
+#      defined and non-blank. A blank value is refused as malformed, never read as off.
+#   3. smtp_starttls may be false only on a local-dev inventory (filter_plugins/local_dev.py), because the local mail
+#      catcher is plain SMTP. A token must not leave a production host in clear.
+#   4. Each check reads its values inline, in the assertion, with no register, no set_fact and no task vars. A templated
+#      value renders afresh at each read, so a stored copy could differ from the value the work uses (docs/MISTAKES.md
+#      1.15). No task here handles a secret, so no task is no_log: the guard stays visible in the run output.
+#
+# Expects no variables. It reads only the extra-var names, `groups` and the five SMTP names. Do not include it with
+# `meta:`: an end_* inside an included task ends the CALLER's play, not this one. "Mail off" is expressed with `when:`.
+
+- name: "Refuse an SMTP setting given on the command line"
+  ansible.builtin.assert:
+    that:
+      - (['smtp_host', 'smtp_port', 'smtp_starttls', 'smtp_username', 'smtp_from_address'] | intersect('' | extra_var_names)) | length == 0
+    fail_msg: >-
+      Refusing: set on the command line, not in the inventory: {{ (['smtp_host', 'smtp_port', 'smtp_starttls', 'smtp_username', 'smtp_from_address'] | intersect('' | extra_var_names)) | join(', ') }}.
+      An extra var outranks the inventory, so it would send the mail token to a host the inventory does not name.
+      Set the value in the inventory instead. Nothing changed.
+    quiet: true
+
+- name: "Refuse SMTP settings that are missing or blank while mail is on"
+  ansible.builtin.assert:
+    that:
+      - smtp_host is defined and (smtp_host | string | trim | length > 0)
+      - smtp_port is defined and (smtp_port | string | trim | length > 0)
+      - smtp_from_address is defined and (smtp_from_address | string | trim | length > 0)
+      - smtp_username is defined and (smtp_username | string | trim | length > 0)
+    fail_msg: >-
+      Refusing: mail is on, but these SMTP settings are missing or blank:
+      {% set missing = [] %}{% for n in ['smtp_host', 'smtp_port', 'smtp_from_address',
+      'smtp_username'] %}{% if not (hostvars[inventory_hostname][n] is defined and
+      (hostvars[inventory_hostname][n] | string | trim | length > 0)) %}{% set _ = missing.append(n) %}{% endif %}{% endfor %}{{ missing | join(', ') }}.
+      Mail is on because smtp_host is set. Set each of these to a non-blank value, or leave smtp_host unset to turn mail off.
+      Nothing changed.
+    quiet: true
+  when: (smtp_host | default('') | string) | length > 0
+
+- name: "Refuse STARTTLS off outside a local-dev inventory"
+  ansible.builtin.assert:
+    that:
+      - (smtp_starttls | default(true) | bool) or (groups['all'] | local_dev_inventory)
+    fail_msg: >-
+      Refusing: smtp_starttls is off, which only a local-dev inventory may set. The local mail catcher is plain SMTP,
+      but a production host must keep STARTTLS on, or the mail token crosses the network in clear.
+      Nothing changed.
+    quiet: true
+  when: (smtp_host | default('') | string) | length > 0
