@@ -414,6 +414,22 @@ def test_the_catcher_check_reads_the_mailpit_api_and_this_runs_since_the_mark():
     assert catcher["vars"]["mail_captured_subject"] == "Test email"
 
 
+def test_the_catcher_inputs_are_set_only_as_the_include_vars_of_the_catcher_check():
+    # assert-mail-captured.yml takes its inputs as include vars or play vars. Here they are include
+    # vars of the one catcher task and nothing else defines them: a play var, a block var, a set_fact
+    # or a register would be a second source the shared task's own extra-var refusal does not cover.
+    found = set()
+    for node in playbook_yaml.tasks(playbook_yaml.load(DEPLOY)):
+        sources = [node.get("vars") or {}, node.get("register") or ""]
+        sources += [node.get(module) or {} for module in playbook_yaml.SET_FACT]
+        for source in sources:
+            for name in [source] if isinstance(source, str) else source:
+                if str(name).startswith("mail_captured_"):
+                    found.add((node.get("name"), name))
+    expected = {"mail_captured_api_url", "mail_captured_recipient", "mail_captured_subject", "mail_captured_since"}
+    assert found == {(CATCHER, name) for name in expected}
+
+
 def test_the_local_worker_joins_the_local_dev_network_for_the_catcher():
     compose = yaml.safe_load(COMPOSE_LOCAL.read_text())
     assert "local-dev" in compose["services"]["worker"]["networks"]
