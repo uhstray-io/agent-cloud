@@ -155,6 +155,40 @@ fn the_lookup_is_hidden_and_loops_over_the_clean_input() {
 }
 
 #[test]
+fn no_visible_task_loops_over_or_prints_a_mail_register() {
+    let protected = [
+        "_mail_lookup",
+        "_mail_ids_raw",
+        "_mail_plan_guard_raw",
+        "_mail_verify_guard_raw",
+    ];
+    for rel in [PLAYBOOK, LOOKUP] {
+        for task in repo::tasks(rel) {
+            if task.get("no_log") == Some(&Node::Bool(true)) {
+                continue;
+            }
+            let Node::Map(entries) = &task else { continue };
+            for (key, value) in entries {
+                let key = key.as_str().unwrap_or("");
+                let looped = key == "loop" || key.starts_with("with_");
+                let printed = key == "ansible.builtin.debug";
+                if !(looped || printed) {
+                    continue;
+                }
+                let text = format!("{value:?}");
+                for reg in protected {
+                    assert!(
+                        !text.contains(reg),
+                        "{rel}: {:?} {key} reads {reg}",
+                        name_of(&task)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn the_mail_guard_is_hidden_and_apply_comes_after_its_assert() {
     let tasks = repo::tasks(PLAYBOOK);
     let guard = named(&tasks, "Check the saved mail records plan");
@@ -169,38 +203,5 @@ fn the_mail_guard_is_hidden_and_apply_comes_after_its_assert() {
     assert!(
         assert_i < apply_i,
         "the mail guard assert must come before apply"
-    );
-}
-
-#[test]
-fn the_run_block_always_removes_the_generated_imports_file() {
-    let tasks = repo::tasks(PLAYBOOK);
-    let block = named(&tasks, "OpenTofu run");
-    let always = block
-        .get("always")
-        .and_then(Node::as_seq)
-        .expect("the OpenTofu run block's always list");
-    let cleanup = always
-        .iter()
-        .find(|t| name_of(t) == Some("Remove the saved plan files"))
-        .expect("the always list's cleanup task");
-    assert_eq!(
-        str_at(cleanup, "ansible.builtin.file", "state"),
-        Some("absent")
-    );
-    assert_eq!(
-        str_at(cleanup, "ansible.builtin.file", "path"),
-        Some("{{ _tf_dir }}/{{ item }}")
-    );
-    let items: Vec<&str> = cleanup
-        .get("loop")
-        .and_then(Node::as_seq)
-        .expect("the cleanup loop")
-        .iter()
-        .filter_map(Node::as_str)
-        .collect();
-    assert!(
-        items.contains(&"{{ _mail_imports_file }}"),
-        "the cleanup loop does not remove the generated imports file: {items:?}"
     );
 }

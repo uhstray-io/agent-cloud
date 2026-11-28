@@ -355,7 +355,8 @@
           when:
             - not ansible_check_mode
             - _tf_init.rc == 0
-            - tofu_action == 'plan' or (_tf_saved_plan | bool and tofu_action == 'apply')
+            # tofu_action is plan or apply (asserted first), so a saved-plan run plans in either.
+            - tofu_action == 'plan' or _tf_saved_plan | bool
 
         # The saved plan as JSON, for the resource addresses and actions the visible report
         # shows. The JSON also holds every before/after value (the origin address among them),
@@ -632,7 +633,7 @@
       # removal is only simulated under --check and there is nothing for it to remove. The
       # generated mail-imports.tf (real runs with mail records only) goes with them.
       always:
-        - name: "Remove the saved plan files"
+        - name: "Remove the saved plan files and the generated mail imports file"
           ansible.builtin.file:
             path: "{{ _tf_dir }}/{{ item }}"
             state: absent

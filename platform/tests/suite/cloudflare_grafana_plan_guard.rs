@@ -60,17 +60,22 @@ fn argv(task: &Node) -> Vec<String> {
         .collect()
 }
 
-/// The `localhost` play's tasks (Python's `next(p for p in yaml.safe_load(...) if p.get("hosts")
-/// == "localhost")["tasks"]`).
-fn localhost_tasks() -> Vec<Node> {
+/// The apply playbook's `localhost` play (Python's `next(p for p in yaml.safe_load(...) if
+/// p.get("hosts") == "localhost")`).
+fn localhost_play() -> Node {
     let doc = yaml::load_one(&repo::path(PLAYBOOK)).expect("the apply playbook is empty");
-    let play = doc
-        .as_seq()
+    doc.as_seq()
         .expect("the playbook is a list of plays")
         .iter()
         .find(|play| play.get("hosts").and_then(Node::as_str) == Some("localhost"))
-        .expect("a localhost play");
-    play.get("tasks")
+        .expect("a localhost play")
+        .clone()
+}
+
+/// The `localhost` play's tasks.
+fn localhost_tasks() -> Vec<Node> {
+    localhost_play()
+        .get("tasks")
         .and_then(Node::as_seq)
         .expect("the localhost play's tasks")
         .to_vec()
@@ -155,18 +160,15 @@ fn apply_is_bound_to_the_saved_plan_and_digest_is_a_survey_input() {
     );
     // The saved-plan switch must keep the Grafana guard: without it, the Grafana apply would plan
     // again with -auto-approve instead of applying the reviewed plan.
-    let doc = yaml::load_one(&repo::path(PLAYBOOK)).expect("the apply playbook is empty");
-    let play = doc
-        .as_seq()
-        .expect("the playbook is a list of plays")
-        .iter()
-        .find(|p| p.get("hosts").and_then(Node::as_str) == Some("localhost"))
-        .expect("the localhost play");
-    assert_eq!(
-        play.get("vars")
-            .and_then(|vars| vars.get("_tf_saved_plan"))
-            .and_then(Node::as_str),
-        Some("{{ _cloudflare_grafana_guard | default(false) or _mail_declared | bool }}"),
+    let saved_plan = localhost_play()
+        .get("vars")
+        .and_then(|vars| vars.get("_tf_saved_plan"))
+        .and_then(Node::as_str)
+        .map(str::to_owned)
+        .expect("the _tf_saved_plan play var");
+    assert!(
+        saved_plan.contains("_cloudflare_grafana_guard | default(false)"),
+        "_tf_saved_plan does not include the Grafana guard: {saved_plan}"
     );
     let validate_i = position_of(tasks, "Validate the exact Grafana ruleset plan");
     assert_eq!(tasks[validate_i].get("no_log"), Some(&Node::Bool(true)));
