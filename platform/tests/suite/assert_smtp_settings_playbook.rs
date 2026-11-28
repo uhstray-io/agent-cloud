@@ -97,6 +97,9 @@ fn with_each(vars: &Vars, names: &[&'static str], value: Value) -> Vars {
 /// A whitespace-only value, quoted in the INI so the inventory keeps the spaces.
 const BLANK: &str = "\"  \"";
 
+/// The phrase the required-names refusal prints just before the names of the missing or blank settings.
+const MISSING_OR_BLANK: &str = "missing or blank:";
+
 struct Run {
     ok: bool,
     out: String,
@@ -350,10 +353,7 @@ fn a_non_local_stub_refuses_starttls_off_and_each_missing_or_blank_name_and_pass
             "mail-d-prod",
             with(&local_set(), "smtp_starttls", json!("no")),
         ),
-        (
-            "mail-e-prod",
-            with(&local_set(), "smtp_starttls", json!("true")),
-        ),
+        ("mail-e-prod", single.clone()),
         ("mail-f-prod", without(&local_set(), "smtp_starttls")),
         (
             "mail-g-prod",
@@ -431,14 +431,14 @@ fn a_non_local_stub_refuses_starttls_off_and_each_missing_or_blank_name_and_pass
         "three names missing",
         &out,
         "mail-i-prod",
-        "missing or blank:",
+        MISSING_OR_BLANK,
         &["smtp_port", "smtp_from_address", "smtp_username"],
     );
     refused_naming(
         "four names blank, the whitespace-only one included",
         &out,
         "mail-j-prod",
-        "missing or blank:",
+        MISSING_OR_BLANK,
         &[
             "smtp_host",
             "smtp_port",
@@ -455,7 +455,7 @@ fn a_non_local_stub_refuses_starttls_off_and_each_missing_or_blank_name_and_pass
         ("mail-port-blank-prod", "smtp_port"),
         ("mail-host-blank-prod", "smtp_host"),
     ] {
-        refused_naming(name, &out, host, "missing or blank:", &[name]);
+        refused_naming(name, &out, host, MISSING_OR_BLANK, &[name]);
     }
 }
 
@@ -528,7 +528,7 @@ fn a_null_smtp_host_is_mail_off_and_a_null_starttls_is_refused_off_on_a_non_loca
         "control: a string smtp_host, smtp_port absent",
         &out,
         "mail-k-prod",
-        "missing or blank:",
+        MISSING_OR_BLANK,
         &["smtp_port"],
     );
     refused(
@@ -578,7 +578,7 @@ fn a_null_required_name_is_refused_and_named_and_a_null_starttls_passes_on_local
         "three required names null",
         &out,
         "mail-m-local",
-        "missing or blank:",
+        MISSING_OR_BLANK,
         &["smtp_port", "smtp_from_address", "smtp_username"],
     );
     passed("null smtp_starttls, local-dev", &out, "mail-n-local", true);
@@ -588,7 +588,7 @@ fn a_null_required_name_is_refused_and_named_and_a_null_starttls_passes_on_local
         ("mail-from-null-local", "smtp_from_address"),
         ("mail-port-null-local", "smtp_port"),
     ] {
-        refused_naming(name, &out, host, "missing or blank:", &[name]);
+        refused_naming(name, &out, host, MISSING_OR_BLANK, &[name]);
     }
 }
 

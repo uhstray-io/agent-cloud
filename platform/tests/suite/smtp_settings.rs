@@ -18,6 +18,7 @@
 use agent_cloud_tests::{playbook, text};
 use regex::Regex;
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 const BOOTSTRAP: &str = "platform/playbooks/bootstrap-local-dev.yml";
 const EXAMPLE: &str = "platform/inventory/local-dev.yml.example";
@@ -323,4 +324,47 @@ fn the_guard_is_three_quiet_asserts_in_order_with_no_state_no_secret_and_no_deli
         starttls.contains("local_dev_inventory"),
         "the STARTTLS check asks the local-dev identity"
     );
+}
+
+#[test]
+fn the_required_check_and_its_refusal_list_name_the_same_fields() {
+    // Arrange: the required-names check is the guard's second task. Its `that` expressions and the list its fail_msg
+    // loops over are two copies of one set of names, and no register links them, so this test holds them together.
+    let guard = doc(GUARD);
+    let task = &guard.as_array().expect("a task list")[1];
+
+    // Act: the name each `that` expression requires. The pattern is anchored, so a name mentioned later in an
+    // expression does not count.
+    let requires = Regex::new(r"^(smtp_\w+) is defined").expect("the requirement pattern compiles");
+    let from_that: BTreeSet<String> = that_items(task)
+        .iter()
+        .map(|expression| {
+            requires
+                .captures(expression)
+                .unwrap_or_else(|| panic!("a that expression requires no name: {expression}"))[1]
+                .to_owned()
+        })
+        .collect();
+
+    // Act: the names in the list the fail_msg loops over. The folded scalar joins the list's two lines with a space.
+    let fail_msg = module(task, "assert").expect("an assert task")["fail_msg"]
+        .as_str()
+        .expect("a fail_msg");
+    let list = Regex::new(r"for n in \[([^\]]*)\]")
+        .expect("the loop pattern compiles")
+        .captures(fail_msg)
+        .expect("the fail_msg loops over the names")[1]
+        .to_owned();
+    let from_fail: BTreeSet<String> = list
+        .split(',')
+        .map(|item| item.trim().trim_matches('\'').to_owned())
+        .collect();
+
+    // Assert: the `that` expressions, the refusal list and REQUIRED name one set of fields.
+    let required: BTreeSet<String> = REQUIRED.iter().map(|name| (*name).to_owned()).collect();
+    assert_eq!(
+        from_that, required,
+        "the names the that expressions require"
+    );
+    assert_eq!(from_fail, required, "the names the fail_msg loop lists");
 }
