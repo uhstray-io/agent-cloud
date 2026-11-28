@@ -97,7 +97,7 @@ and why.
 | 2.20 | Idempotency proven on the wrong steady state: the route retire tool refused the adopted-into-managed case, and a `changed_when` parse hid its message | False-green test | 1 | Test (adopted-state case + rc-guarded parse) |
 | 2.21 | A new deploy playbook shipped without the zero-hosts pre-flight; the orchestrator recorded success with nothing deployed — **x2** | Wrong-reason pass | 2 | Test (`test_deploy_playbooks_preflight.bats` + ratchet) |
 | 2.22 | The controller fixture returned `secrets: []` where live Semaphore omits an empty secret list — **x4** (2026-11-08: positions fixtures wrote only Alloy's one-cursor file; a fresh journal source writes `positions: {}`, and the first production cohort apply rolled back; 2026-11-10: the availability candidate fixture used Docker Compose's long volume form, `podman-compose config` keeps the short form, and the first real enabled o11y deploy refused; 2026-11-10: the post-apply Alloy binding was tested on a hand-written config, and the rendered enabled config's `module = ...` attribute refused every enabled deploy) | False-green fixture | 4 | Shared filter test + playbook fixture + real `podman-compose` output fixture + rendered Alloy config in the binding test; class guard proposed (CI runs pinned `podman-compose config`) |
-| 2.23 | Tightened the check under test and left its fixtures alone; three negative cases passed whatever the filters did | Vacuous test | 1 | Convention (this instance: mutation-checked) |
+| 2.23 | Tightened the check under test and left its fixtures alone; three negative cases passed whatever the filters did — **x2** (2026-11-28: merged per-field SMTP guard cases into multi-invalid hosts, #1246) | Vacuous test | 2 | Convention (each instance: mutation-checked) |
 | 2.24 | A local run proved a playbook the production controller or host could not run — **x3** (widened by 2.31) | Wrong-reason pass | 3 | Image references: `test_compose_image_qualified.py`; class: proposal in 2.31 |
 | 2.25 | The zero-hosts pre-flight rule named deploy playbooks only; 60 other group-targeting playbooks lack it (widens 2.21) | Wrong-reason pass | 1 | Test (`mount-caddy-certs.yml`); fleet-wide allow-list proposed |
 | 2.26 | A fixture placed an inventory variable where production does not; the planning play saw it in tests and nothing in prod (widens 2.22) | False-green fixture | 1 | Test (one playbook); class Convention |
@@ -2987,6 +2987,8 @@ was found offline by rendering the template.
 
 ### 2.23 Tightened the check under test, left the fixtures, and three negative cases went vacuous
 
+**Occurrences: 2** — 2026-09-25, 2026-11-28
+
 **What happened.** PR #195 (commit 446bac9) made an ARP hit count as a VM's own only when one
 of that VM's NIC MACs matches, read from a new Proxmox config fetch. The BATS helper
 `judge()` in `platform/tests/test_address_steps.bats` gained a third argument for that config,
@@ -3006,6 +3008,19 @@ once to watch its case go red.
 
 **Enforced by.** Convention. This instance: the helper now defaults to a matching NIC, and
 removing the vmid, name or running filter each turns the suite red (mutation-checked).
+
+**Occurrence 2 — 2026-11-28.** Pull request #1246 (AC-1124) added a shared SMTP guard whose
+second assert requires four names, one `that` line each. Its refusal message builds the list of
+missing names in its own Jinja loop, separate from those lines. A `/simplify` efficiency finding
+cut the playbook tier from 37 runs to 7 by putting several invalid names on each stub host, and
+the owner's brief to the executor asked only that each name appear in the refusal. Every
+required-name host then had two or more invalid names, so deleting any one `that` line left the
+host refused by another line, and the loop still printed the full list: no test went red.
+CodeRabbit's review of `921a44d48` found it. The rule did not fire because the cases were not
+written as new negative cases. They were existing single-field cases merged for speed, and the
+merge removed the condition the rule asks for: every other term true. Fixed by one host per
+name and kind (missing, blank, null) with that name alone invalid; deleting each of the four
+`that` lines turns its host red (mutation-checked).
 
 ### 2.24 A local run proved a playbook the production Ansible could not run
 
