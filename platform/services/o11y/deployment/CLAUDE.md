@@ -26,8 +26,11 @@ stack and waits for Grafana to report healthy. Outside local mode it adds
   the Discord contact point).
 - **Secrets** come from OpenBao `secret/services/o11y` through `tasks/manage-secrets.yml`:
   the Grafana admin password, and `alert_discord_webhook_url` (read only when alerts are
-  enabled). The synthetic probe's key is a shared read rendered to its own 0600
-  `probe/inference-probe.env`, never to `.env`, which Grafana loads.
+  enabled). While mail is on (`smtp_host` set), Phase 1 also reads `grafana_smtp_token`
+  from `secret/services/smtp` through `_shared_reads` and renders the `GF_SMTP_*` lines
+  into `.env`; see README, "Grafana SMTP and the alert email receiver". The synthetic
+  probe's key is a shared read rendered to its own 0600 `probe/inference-probe.env`, never
+  to `.env`, which Grafana loads.
 - **Private values** (addresses, binds, enable flags) live in site-config inventory. The
   production Semaphore inventory is a copy of it; sync it before a deploy relies on a new
   value (README, "production Semaphore inventory").
@@ -171,6 +174,7 @@ All default off, so declaring a value alone never starts a scrape or pages anyon
 | `o11y_inference_probe_client_leaf` | With the probe enabled, sends it straight to the gateway's mutual-TLS listener as a gateway client identity, presenting this declared internal-CA client leaf; places the CA bundle beside the leaf and maps the gateway's name on this host (README, "Gateway client identity") |
 | `o11y_otlp_tls_enabled` | Defaults false. Enables mTLS on the existing OTLP gRPC listener only after the fixed receiver server leaf, same-host journal client leaf, authoritative CA bundle, and required `o11y_otlp_tls_server_name` are issued and validated. The journal collector must migrate with the receiver; source support is not live activation evidence. |
 | `o11y_alerts_enabled` | Unpauses the rendered rules and routes them to the Discord contact point, except the `benchmark-gate` placeholder, which stays paused and unrouted (`templates/alerts.yml.j2:340-349,428-432`) |
+| `o11y_alert_email` | The address of the email receiver `o11y_ops_email` on `agent-cloud-ops`. The receiver renders only with alerts enabled, mail on (`smtp_host` set), a non-blank address, and not during the drill canary; otherwise its uid is deleted. Commented out in the production inventory; the local-dev inventory sets it to a `.test` address |
 | `o11y_expected_metrics_targets_reviewed` | Defaults false; enables production per-target missing-telemetry rules only with alerts enabled and a reviewed bounded five-label target declaration. See README, “Expected metrics target contract.” |
 | `o11y_gateway_span_logs_enabled` | Also writes one Loki line per gateway span |
 | `o11y_inference_queue_waiting_warn` | Threshold (default 6) for the `inference_queue_depth_high` warning: requests waiting on vLLM for 10 minutes. A number, not a switch; the rule renders only with `dgx_spark_scrape_enabled` |
