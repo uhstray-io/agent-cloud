@@ -130,11 +130,15 @@
     # Grafana's generic_oauth secret matches the provider blueprint. The probe's
     # API key is read the same way from the service that owns it (an agentgateway
     # client identity by default), never copied into secret/services/o11y.
+    # Grafana's SMTP token (plan 29, AC-1128) is read only while mail is on; the guard in the first tasks checks
+    # the settings it is rendered from. Read-only, from secret/services/smtp, never stored back by this deploy.
     _shared_reads: >-
       {{ [{'from_service': 'authentik', 'read_keys': ['grafana_oidc_client_secret']}] +
          ([{'from_service': o11y_inference_probe_key_service | default('agentgateway'),
             'read_keys': [o11y_inference_probe_key_field | default('')]}]
-          if _probe_enabled | bool else []) }}
+          if _probe_enabled | bool else []) +
+         ([{'from_service': 'smtp', 'read_keys': ['grafana_smtp_token']}]
+          if (smtp_host | default('', true) | string) | length > 0 else []) }}
     # The probe key goes to its own 0600 file, not .env: Grafana loads .env as its
     # env_file and must not hold the inference key.
     _env_templates: >-
@@ -145,6 +149,10 @@
   tasks:
     - name: Refuse an unverified profile pilot operation before o11y mutation
       ansible.builtin.include_tasks: tasks/assert-o11y-profile-pilot-operation.yml
+
+    # Second, after the profile-pilot refusal and before any task that reads or renders SMTP settings (AC-1128).
+    - name: Refuse SMTP settings that would send the mail token to the wrong host before o11y mutation
+      ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml
 
     - name: Prepare the bounded private availability source projection
       ansible.builtin.import_tasks: tasks/prepare-o11y-availability.yml
@@ -1995,6 +2003,118 @@
           ansible.builtin.assert:
             that: _o11y_contact_count | int == (1 if o11y_alerts_enabled | default(false) | bool else 0)
             fail_msg: "The o11y Discord contact point does not match the configured alert gate."
+
+        # The rendered file is the one gate definition (AC-1128): its receivers and deletions are read back from it,
+        # and this play holds no copy of the gate expression. The file names no secret, so this read is visible.
+        - name: Read the rendered Grafana contact points file
+          ansible.builtin.slurp:
+            src: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}/{{ monorepo_deploy_path }}/config/grafana/provisioning/alerting/contact.yml"
+          register: _provisioned_contact_file
+
+        - name: Derive the rendered and deleted contact point uids from the rendered file
+          ansible.builtin.set_fact:
+            _o11y_contact_rendered_uids: >-
+              {{ (_provisioned_contact_file.content | b64decode | from_yaml).contactPoints | default([], true)
+                 | map(attribute='receivers') | flatten | map(attribute='uid') | list }}
+            _o11y_contact_deleted_uids: >-
+              {{ (_provisioned_contact_file.content | b64decode | from_yaml).deleteContactPoints | default([], true)
+                 | map(attribute='uid') | list }}
+
+        # Live contact points carry webhook settings, so only their uids are kept, in a no_log task.
+        - name: Derive the live contact point uids without displaying their settings
+          ansible.builtin.set_fact:
+            _o11y_contact_live_uids: "{{ _active_contacts.stdout | from_json | map(attribute='uid') | list }}"
+          no_log: true
+
+        - name: Require the rendered file to render or delete each o11y contact point exactly once
+          ansible.builtin.assert:
+            that:
+              - (_o11y_contact_rendered_uids + _o11y_contact_deleted_uids) | sort | list == ['o11y_ops_discord', 'o11y_ops_email']
+            fail_msg: "The rendered Grafana contact points file must render or delete each of o11y_ops_discord and o11y_ops_email exactly once."
+            quiet: true
+
+        - name: Require each rendered o11y contact point to be live exactly once
+          ansible.builtin.assert:
+            that:
+              - _o11y_contact_live_uids | select('equalto', item) | list | length == 1
+            fail_msg: "Rendered o11y contact point {{ item }} is not live in Grafana exactly once."
+            quiet: true
+          loop: "{{ _o11y_contact_rendered_uids }}"
+
+        - name: Require each deleted o11y contact point to be live nowhere
+          ansible.builtin.assert:
+            that:
+              - _o11y_contact_live_uids | select('equalto', item) | list | length == 0
+            fail_msg: "Deleted o11y contact point {{ item }} is still live in Grafana."
+            quiet: true
+          loop: "{{ _o11y_contact_deleted_uids }}"
+
+    # Local-only (AC-1128): one test mail through Grafana's SMTP settings, read back from the local catcher. The
+    # three gates in the when list are: a real run, a local-dev inventory, and mail on. Production sends nothing here.
+    - name: Send one local test mail through Grafana's SMTP settings and read it back from the catcher
+      when:
+        - not ansible_check_mode
+        - groups['all'] | local_dev_inventory
+        - (smtp_host | default('', true) | string) | length > 0
+      block:
+        - name: Choose this run's test mail recipient and marker
+          ansible.builtin.set_fact:
+            _o11y_mail_recipient: "o11y-verify@{{ o11y_zone | default('agent-cloud.test') }}"
+            _o11y_mail_marker: "o11y-mail-verify-{{ now(utc=true, fmt='%Y%m%dT%H%M%S') }}-{{ 999999 | random }}"
+
+        - name: Build the test mail request body
+          ansible.builtin.set_fact:
+            _o11y_mail_body:
+              receivers:
+                - name: agent-cloud-ops
+                  grafana_managed_receiver_configs:
+                    - name: agent-cloud-ops
+                      type: email
+                      settings:
+                        addresses: "{{ _o11y_mail_recipient }}"
+                        subject: "{{ _o11y_mail_marker }}"
+
+        - name: Send the test mail through Grafana's email receiver integration
+          ansible.builtin.command:
+            argv:
+              - "{{ _engine }}"
+              - exec
+              - o11y-grafana
+              - sh
+              - -c
+              - >-
+                printf 'user = "admin:%s"\n' "$GF_SECURITY_ADMIN_PASSWORD" |
+                curl -fsS --config - -H 'Content-Type: application/json' -X POST
+                http://127.0.0.1:3000/api/alertmanager/grafana/config/api/v1/receivers/test -d "$1"
+              - sh
+              - "{{ _o11y_mail_body | to_json }}"
+          register: _o11y_mail_test
+          changed_when: false
+          no_log: true
+
+        # Each configured receiver reports its own status in the response; only those strings are kept.
+        - name: Derive the delivery status of each test mail receiver without displaying the response
+          ansible.builtin.set_fact:
+            _o11y_mail_statuses: >-
+              {{ (_o11y_mail_test.stdout | from_json).receivers | default([], true)
+                 | map(attribute='grafana_managed_receiver_configs') | flatten
+                 | map(attribute='status', default='missing') | list }}
+          no_log: true
+
+        - name: Require every test mail receiver to report delivery
+          ansible.builtin.assert:
+            that:
+              - _o11y_mail_statuses | length > 0
+              - _o11y_mail_statuses | select('equalto', 'ok') | list | length == _o11y_mail_statuses | length
+            fail_msg: "Grafana's test mail did not report delivery: at least one receiver must answer, and each must answer ok."
+            quiet: true
+
+        - name: Require the local catcher to hold this run's test mail
+          ansible.builtin.include_tasks: tasks/assert-mail-captured.yml
+          vars:
+            mail_captured_api_url: http://mailpit:8025
+            mail_captured_recipient: "{{ _o11y_mail_recipient }}"
+            mail_captured_subject: "{{ _o11y_mail_marker }}"
 
     - name: Report the verified alert rule count without identities
       ansible.builtin.debug:
