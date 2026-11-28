@@ -1027,8 +1027,14 @@ groups:
 {% set _warn = o11y_backup_storage_warn_percent | default(80) %}
 {% set _critical = o11y_backup_storage_critical_percent | default(90) %}
 {# Storage IDs are checked against the NAME pattern by the deploy assert (tasks/assert-o11y-otlp-http-tls.yml),
-   which runs before this template renders; each dot is escaped for the regex. #}
+   which runs before this template renders; each dot is escaped for the regex, and the equality
+   matchers of the absent rule need no escaping. #}
 {% set _storage_re = o11y_backup_storages | map('replace', '.', '\\.') | join('|') %}
+{# One absent_over_time per declared storage: a single absent over every storage stays silent while any one reports. #}
+{% set _absent_storage = namespace(parts=[]) %}
+{% for storage in o11y_backup_storages %}
+{% set _absent_storage.parts = _absent_storage.parts + ['absent_over_time(proxmox_storage_total{storage="' ~ storage ~ '"}[30m])'] %}
+{% endfor %}
   - orgId: 1
     name: proxmox-backup-storage
     folder: agent-cloud
@@ -1048,9 +1054,9 @@ groups:
      'Free space or extend capacity on the named Proxmox backup storage now; backups to it may fail.') }}
 {{ backup_storage_rule('o11y_proxmox_storage_metrics_absent',
      'Proxmox storage metrics absent',
-     'absent_over_time(proxmox_storage_total[30m])',
+     _absent_storage.parts | join(' or '),
      0.5, 1800, '5m', 'warning',
-     'No Proxmox storage metrics have arrived for 30 minutes.',
+     'A declared Proxmox storage has reported no metrics for 30 minutes.',
      'Check the Proxmox metric server, the listener on the declared port, and the firewall admission for the Proxmox nodes before trusting the storage alerts.') }}
 {% endif %}
 {# Expected-target retirement stays as a generic inert tombstone; it is never

@@ -4012,6 +4012,7 @@ prod = {'local_mode': False, 'o11y_cluster': 'prod-west', 'o11y_environment': 'p
         '_o11y_forbidden_metric_label_names_regex': 'x'}
 off = env.from_string(template).render(**prod)
 assert 'otelcol.receiver.otlp "proxmox"' not in off and 'proxmox_storage' not in off
+assert 'memory_limiter "proxmox"' not in off
 assert 'prometheus.remote_write "local"' not in off
 
 on = env.from_string(template).render(**prod, o11y_otlp_http_tls_enabled=True, o11y_backup_storages=['ds1.alpha', 'ds2'])
@@ -4021,8 +4022,17 @@ assert 'cert_file = "/certs/otlp-http-server/current/cert.pem"' in block
 assert 'key_file = "/certs/otlp-http-server/current/key.pem"' in block
 assert 'reload_interval = "1m"' in block
 assert 'client_ca_file' not in block
-assert 'metrics = [otelcol.exporter.prometheus.proxmox.input]' in block
+assert 'metrics = [otelcol.processor.memory_limiter.proxmox.input]' in block
 assert 'logs' not in block and 'traces' not in block
+limiter = re.search(r'otelcol\.processor\.memory_limiter "proxmox" \{.*?\n\}', on, re.S).group()
+conformance_limiter = re.search(r'otelcol\.processor\.memory_limiter "conformance" \{.*?\n\}', on, re.S).group()
+assert 'check_interval = "1s"' in limiter and 'limit = "384MiB"' in limiter and 'spike_limit = "64MiB"' in limiter
+assert 'metrics = [otelcol.exporter.prometheus.proxmox.input]' in limiter
+assert 'logs' not in limiter and 'traces' not in limiter
+for key in ('check_interval = ', 'limit = ', 'spike_limit = '):
+    mine = [line.strip() for line in limiter.splitlines() if line.strip().startswith(key)]
+    shared = [line.strip() for line in conformance_limiter.splitlines() if line.strip().startswith(key)]
+    assert mine and mine == shared, key
 exporter = re.search(r'otelcol\.exporter\.prometheus "proxmox" \{.*?\n\}', on, re.S).group()
 assert 'add_metric_suffixes = false' in exporter
 assert 'include_target_info = false' in exporter
@@ -4116,7 +4126,12 @@ assert absent['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'gt'
 assert warning['title'] == 'Proxmox backup storage above 70% used'
 assert warning['for'] == '15m' and warning['labels']['severity'] == 'warning'
 assert critical['for'] == '5m' and critical['labels']['severity'] == 'critical'
-assert absent['for'] == '5m' and absent['data'][0]['model']['expr'] == 'absent_over_time(proxmox_storage_total[30m])'
+assert absent['for'] == '5m'
+absent_expr = absent['data'][0]['model']['expr']
+assert absent_expr == ('absent_over_time(proxmox_storage_total{storage="ds1.alpha"}[30m]) or '
+                       'absent_over_time(proxmox_storage_total{storage="ds2"}[30m])'), absent_expr
+assert absent_expr.count('absent_over_time(') == 2
+assert absent['annotations']['summary'] == 'A declared Proxmox storage has reported no metrics for 30 minutes.'
 for rule in group['rules']:
     assert rule['noDataState'] == 'OK'
     assert rule['isPaused'] is False
@@ -4192,6 +4207,49 @@ YAML
   run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_backup_storages": ["ds1.alpha"]}'
   assert_contains "$output" "Read the root and intermediate from the CA"
   refute_contains "$output" "needs o11y_backup_storages"
+}
+
+@test "o11y: Proxmox listener assert refuses backup storage thresholds that are not a warning below a critical of at most 100" {
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
+  local deploy_dir="$BATS_TEST_TMPDIR/deploy"
+  mkdir -p "$deploy_dir"
+  cat > "$BATS_TEST_TMPDIR/inventory.yml" <<'YAML'
+all:
+  children:
+    o11y_svc:
+      hosts:
+        o11y-probe:
+          ansible_connection: local
+    step_ca_svc:
+      hosts:
+        o11y-probe: {}
+YAML
+  cat > "$BATS_TEST_TMPDIR/listener-guard.yml" <<YAML
+- hosts: o11y_svc
+  gather_facts: false
+  vars:
+    _deploy_dir: "$deploy_dir"
+    dns_site: site
+    dns_zone: example.test
+    o11y_otlp_http_tls_enabled: true
+    o11y_otlp_http_tls_server_name: o11y-otlp-http.site.example.test
+    o11y_backup_storages: ["ds1.alpha", "ds2"]
+  pre_tasks:
+    - name: Declare the listener leaf for this host
+      ansible.builtin.set_fact:
+        internal_leaves: "{{ test_leaves | default([{'name': 'o11y-otlp-http-server', 'host': inventory_hostname, 'dir': _deploy_dir ~ '/certs/o11y-otlp-http-server', 'profile': 'server', 'sans': ['o11y-otlp-http.site.example.test'], 'reload': 'none'}]) }}"
+  tasks:
+    - name: Run the listener assert
+      ansible.builtin.include_tasks: "$REPO_ROOT/platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml"
+YAML
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_backup_storage_warn_percent": 90, "o11y_backup_storage_critical_percent": 80}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "needs o11y_backup_storage_warn_percent (default 80) and o11y_backup_storage_critical_percent (default 90) as plain numbers"
+  refute_contains "$output" "Read the root and intermediate from the CA"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_backup_storage_critical_percent": 101}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "needs o11y_backup_storage_warn_percent (default 80) and o11y_backup_storage_critical_percent (default 90) as plain numbers"
+  refute_contains "$output" "Read the root and intermediate from the CA"
 }
 
 @test "o11y: Proxmox listener wiring asserts first, counts and checks its mount, reads its port, and proves the live listener" {

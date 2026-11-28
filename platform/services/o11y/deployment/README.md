@@ -1590,7 +1590,8 @@ The enabled rollout needs these inputs, declared in site-config:
   characters from letters, digits, dot, underscore, and hyphen, starting with a letter or digit.
 - `o11y_backup_storage_warn_percent` (default 80) and `o11y_backup_storage_critical_percent` (default 90):
   the warning fires above the first value for 15 minutes, and the critical fires above the second for
-  5 minutes.
+  5 minutes. Each must be a plain number, with the warning above 0 and below the critical, and the critical
+  at most 100; the deploy refuses other values.
 - One `o11y-otlp-http-server` leaf declared on the step-ca host for this receiver host, with profile
   `server`, reload `none`, the deployment certificate directory, and the server name in its SANs. Issuance
   is the Issue Internal Leaf lane, not this deploy. Declare the leaf and set `o11y_otlp_http_tls_enabled` in the same
@@ -1598,10 +1599,12 @@ The enabled rollout needs these inputs, declared in site-config:
   the switch is off, and once the switch is on it renews that leaf when due and proves it (by serial, on
   `o11y_otlp_bind`:`o11y_otlp_http_tls_port`).
 
-The deploy checks these inputs before any file or container change. It then places the internal CA bundle
-beside the leaf, mounts the leaf read-only, and after the start checks that the live receiver publishes the
-port on the declared bind and answers over the verified TLS name. The alert rules are withdrawn when the
-switch is off.
+The deploy refuses bad inputs before any container change. It checks the leaf declaration, the storage list,
+the threshold pair, and the port first. It then places the public internal CA bundle beside the leaf, before
+it checks the staged leaf, so a refusal for a missing or unsafe leaf comes after the bundle is written. Once
+the staged leaf passes, the deploy mounts the leaf read-only and, after the start, checks that the live
+receiver publishes the port on the declared bind and answers over the verified TLS name. The alert rules are
+withdrawn when the switch is off.
 
 Three steps happen outside this deploy, in lane order:
 
@@ -1612,6 +1615,17 @@ Three steps happen outside this deploy, in lane order:
 The Proxmox metric server, which declares this listener as the plugin's destination, is a later unit
 (AC-1149). Trust of the internal CA on each Proxmox node is AC-1151. Until both exist, no storage metrics
 arrive, and `o11y_proxmox_storage_metrics_absent` fires.
+
+To turn the listener off, take the leaf away before its declaration. While an `o11y-otlp-http-server` leaf stays
+declared with `o11y_otlp_http_tls_enabled` off, the daily Renew Internal Certs run refuses with "Nothing was
+issued" and renews no leaf. Do these steps in order:
+
+1. Run the Issue Internal Leaf lane for `o11y-otlp-http-server` with `leaf_action=remove`, while the leaf is
+   still declared. It deletes only what issuance created for that leaf, then the leaf's directory if that is
+   empty.
+2. In one site-config change, remove the `o11y-otlp-http-server` declaration and set
+   `o11y_otlp_http_tls_enabled` off.
+3. Deploy o11y. The alert rules are withdrawn when the switch is off.
 
 ## Receiver-host journal collector positions volume
 

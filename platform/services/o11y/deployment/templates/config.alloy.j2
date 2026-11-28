@@ -506,6 +506,17 @@ otelcol.receiver.otlp "proxmox" {
     }
   }
   output {
+    metrics = [otelcol.processor.memory_limiter.proxmox.input]
+  }
+}
+
+// The listener's memory is bounded the way the gateway and conformance receivers' is.
+otelcol.processor.memory_limiter "proxmox" {
+  check_interval = "1s"
+  limit = {{ _o11y_otlp_memory_limit | to_json }}
+  spike_limit = {{ _o11y_otlp_memory_spike | to_json }}
+
+  output {
     metrics = [otelcol.exporter.prometheus.proxmox.input]
   }
 }

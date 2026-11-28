@@ -1,7 +1,8 @@
 ---
 # Proxmox metric listener contract (o11y_otlp_http_tls_enabled). Caller supplies _deploy_dir.
-# Nothing here changes a container: it checks the declaration and the storage list, places the
-# CA bundle beside the listener leaf, and proves the staged leaf before rendering or apply.
+# Nothing here changes a container: it checks the declaration, the storage list, the storage
+# thresholds and the port, places the CA bundle beside the listener leaf, and proves the staged
+# leaf before rendering or apply.
 - name: Require one internal CA for the o11y OTLP/HTTP listener
   ansible.builtin.assert:
     that: groups.get('step_ca_svc', []) | length == 1
@@ -58,6 +59,20 @@
       The enabled Proxmox listener needs o11y_backup_storages as a non-empty list of Proxmox storage
       IDs, each 1 to 64 characters from letters, digits, dot, underscore and hyphen, starting with a
       letter or digit. No files or containers were changed.
+    quiet: true
+
+- name: Require backup storage thresholds with warning below critical
+  ansible.builtin.assert:
+    that:
+      - (o11y_backup_storage_warn_percent | default(80)) | string is match('^[0-9]+(\.[0-9]+)?$')
+      - (o11y_backup_storage_critical_percent | default(90)) | string is match('^[0-9]+(\.[0-9]+)?$')
+      - (o11y_backup_storage_warn_percent | default(80)) | float > 0
+      - (o11y_backup_storage_warn_percent | default(80)) | float < (o11y_backup_storage_critical_percent | default(90)) | float
+      - (o11y_backup_storage_critical_percent | default(90)) | float <= 100
+    fail_msg: >-
+      The enabled Proxmox listener needs o11y_backup_storage_warn_percent (default 80) and
+      o11y_backup_storage_critical_percent (default 90) as plain numbers, with the warning above 0 and
+      below the critical, and the critical at most 100. No files or containers were changed.
     quiet: true
 
 - name: Require a listener port the host can publish and that does not reuse the gRPC or conformance ports
