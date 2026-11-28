@@ -9,7 +9,8 @@
 //! - The guard has three asserts, in order. The first has no `when`; the second and third carry the same literal `when`.
 //!   Each assert is `quiet: true`, and no task holds `no_log`, `register`, `set_fact`, `meta` or task `vars`. No `that`
 //!   or `when` holds a template delimiter. Each expression names the values it reads: the five names for the first, the
-//!   four for the second, and the local-dev identity for the third.
+//!   four for the second, and the local-dev identity for the third. The second refuses a null as it refuses a blank: each
+//!   of its four names holds `is not none`.
 //!
 //! Structural only: the files are read as text and as YAML. The playbook tier (assert_smtp_settings_playbook.rs) runs the
 //! guard and proves what these checks cannot: that each expression refuses what it names.
@@ -50,8 +51,9 @@ const REQUIRED: [&str; 4] = [
     "smtp_username",
 ];
 
-/// The literal `when` of the second and third checks: mail is on when `smtp_host` is set to something.
-const MAIL_ON: &str = "(smtp_host | default('') | string) | length > 0";
+/// The literal `when` of the second and third checks: mail is on when `smtp_host` is set to something. `default('', true)`
+/// turns a null `smtp_host` into the empty string, so a null reads as off, as an unset one does.
+const MAIL_ON: &str = "(smtp_host | default('', true) | string) | length > 0";
 
 /// The three token fields of the `smtp` seed spec.
 const TOKEN_FIELDS: [&str; 3] = [
@@ -319,6 +321,10 @@ fn the_guard_is_three_quiet_asserts_in_order_with_no_state_no_secret_and_no_deli
         assert!(
             required.contains(&format!("{name} is defined")),
             "the required-names check does not require {name}"
+        );
+        assert!(
+            required.contains(&format!("{name} is not none")),
+            "the required-names check does not refuse a null {name}"
         );
     }
     assert!(
