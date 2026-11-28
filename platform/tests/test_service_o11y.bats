@@ -4561,12 +4561,15 @@ YAML
   local id64 id65
   id64=$(printf 'd%.0s' $(seq 64))
   id65=$(printf 'd%.0s' $(seq 65))
-  # One character from each range of the first class, every member of the second, and the 64-character maximum.
-  listener_part_run "{\"o11y_backup_storages\": [\"a\", \"A\", \"0\", \"ds1.Alpha_x-9\", \"$id64\"]}"
+  # Both endpoints of each range of the first class alone, both endpoints of each range and each punctuation
+  # member of the second, and the 64-character maximum.
+  listener_part_run "{\"o11y_backup_storages\": [\"a\", \"z\", \"A\", \"Z\", \"0\", \"9\", \"xaz.AZ_09-\", \"ds1.Alpha_x-9\", \"$id64\"]}"
   assert_listener_passed "$threshold_task" "$id_pattern"
   local case
-  # A leading dot, underscore or hyphen; each character the second class refuses; and one character too many.
-  for case in '-ds1' '.ds1' '_ds1' 'ds|1' 'ds`1' 'ds\"1' 'ds\\1' 'ds*1' 'ds 1' 'ds/1' 'dsé1' 'ds1!' "$id65"; do
+  # A leading dot, underscore or hyphen; the character one past each range endpoint, first and later; each
+  # other character the second class refuses; and one character too many.
+  for case in '-ds1' '.ds1' '_ds1' '@ds1' '[ds1' '`ds1' '{ds1' '/ds1' ':ds1' \
+              'ds@1' 'ds[1' 'ds{1' 'ds:1' 'ds|1' 'ds`1' 'ds\"1' 'ds\\1' 'ds*1' 'ds 1' 'ds/1' 'dsé1' 'ds1!' "$id65"; do
     echo "case: $case" >&2
     listener_part_run "{\"o11y_backup_storages\": [\"ds2\", \"$case\"]}"
     assert_listener_refused_by "$storage_task" "$id_pattern" "$threshold_task"
@@ -4727,6 +4730,25 @@ YAML
     assert_contains "$output" "TASK [Require the staged current link to resolve to a contained issued-serial directory]"
     refute_contains "$output" "TASK [Read staged listener certificate metadata]"
   done
+  # The character one past each range endpoint of the serial class, inside a serial that resolves in place.
+  for serial in AB@12 AB:12; do
+    echo "case: $serial" >&2
+    stage; mv "$leaf/AB12" "$leaf/$serial"; rm "$leaf/current"; ln -s -- "$serial" "$leaf/current"
+    verify_staged
+    [ "$status" -ne 0 ]
+    assert_contains "$output" "TASK [Require the staged current link to resolve to a contained issued-serial directory]"
+    refute_contains "$output" "TASK [Read staged listener certificate metadata]"
+  done
+  # A link that names the serial with a trailing "/", the character just before 0.
+  stage; rm "$leaf/current"; ln -s AB12/ "$leaf/current"
+  verify_staged
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "TASK [Require the staged current link to resolve to a contained issued-serial directory]"
+  refute_contains "$output" "TASK [Read staged listener certificate metadata]"
+  # A serial made only of the class's range endpoints is accepted.
+  stage; mv "$leaf/AB12" "$leaf/09AF"; rm "$leaf/current"; ln -s 09AF "$leaf/current"
+  verify_staged
+  [ "$status" -eq 0 ]
   stage; rm "$leaf/current"; ln -s AB12/. "$leaf/current"
   verify_staged
   [ "$status" -ne 0 ]

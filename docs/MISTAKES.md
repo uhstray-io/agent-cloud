@@ -3643,7 +3643,7 @@ listed and each stayed green: the storage ID length bound `{0,63}` and first-cha
 `platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml:57`, the `regex_escape` and the escaped dot of the site
 suffix check at `:42`, and the server name's leading character class at `:41`. The warning and critical usage
 expressions (`platform/services/o11y/deployment/templates/alerts.yml.j2:1045`, `:1051`) were pinned only by
-`critical expr == warning expr` (`platform/tests/test_service_o11y.bats:4148`), so dropping `100 *` or
+`critical expr == warning expr` (`platform/tests/test_service_o11y.bats:4148` at `1dc19539a`), so dropping `100 *` or
 `/ proxmox_storage_total` from both stayed green, while sweep rows A143 and A144 recorded them red. That was the
 pull request's third return, and it went back to the operator (decision 39).
 
