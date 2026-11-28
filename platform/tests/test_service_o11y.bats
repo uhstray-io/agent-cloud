@@ -25,6 +25,66 @@ run_o11y_guard() {
     ansible-playbook "$@"
 }
 
+# The Proxmox listener assert as a play whose every input defaults to a passing value; one -e overrides it.
+write_listener_part_guard() {
+  local deploy_dir="$BATS_TEST_TMPDIR/deploy"
+  mkdir -p "$deploy_dir"
+  cat > "$BATS_TEST_TMPDIR/inventory.yml" <<'YAML'
+all:
+  children:
+    o11y_svc:
+      hosts:
+        o11y-probe:
+          ansible_connection: local
+    step_ca_svc:
+      hosts:
+        o11y-probe: {}
+YAML
+  cat > "$BATS_TEST_TMPDIR/listener-guard.yml" <<YAML
+- hosts: o11y_svc
+  gather_facts: false
+  vars:
+    _deploy_dir: "$deploy_dir"
+    dns_site: site
+    dns_zone: example.test
+    o11y_otlp_http_tls_enabled: true
+    o11y_backup_storages: ["ds1.alpha", "ds2"]
+  pre_tasks:
+    - name: Declare the listener leaf for this host under the case's server name
+      ansible.builtin.set_fact:
+        o11y_otlp_http_tls_server_name: "{{ leaf_name | default('o11y-otlp-http.site.example.test') }}"
+        internal_leaves:
+          - name: o11y-otlp-http-server
+            host: "{{ inventory_hostname }}"
+            dir: "{{ _deploy_dir ~ '/certs/o11y-otlp-http-server' }}"
+            profile: server
+            sans: ["{{ leaf_name | default('o11y-otlp-http.site.example.test') }}"]
+            reload: none
+  tasks:
+    - name: Run the listener assert
+      ansible.builtin.include_tasks: "$REPO_ROOT/platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml"
+YAML
+}
+
+listener_part_run() {
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e "$1"
+}
+
+# A refusal by one visible assert: its task ran, the named condition is the one that failed, and the next task never ran.
+# The condition is matched up to its pattern only, so a mutated pattern still matches the same condition.
+assert_listener_refused_by() {
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "TASK [$1]"
+  assert_contains "$output" "\"assertion\": \"$2"
+  refute_contains "$output" "TASK [$3]"
+}
+
+# Acceptance by one assert: the next task ran and the condition did not fail.
+assert_listener_passed() {
+  assert_contains "$output" "TASK [$1]"
+  refute_contains "$output" "\"assertion\": \"$2"
+}
+
 @test "o11y: webhook provisioning requires an exact reviewed revision before OpenBao access" {
   command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
   cat > "$BATS_TEST_TMPDIR/inventory.yml" <<'YAML'
@@ -4045,6 +4105,17 @@ assert 'source_labels = ["__name__"]' in relabel
 assert 'regex         = "proxmox_storage_(total|used|avail)"' in relabel
 assert 'action        = "keep"' in relabel
 assert re.search(r'source_labels = \["__name__"\]\n\s*regex\s*= "proxmox_storage_\(total\|used\|avail\)"\n\s*action\s*= "keep"', relabel), relabel
+name_rule = re.search(r'source_labels = \["__name__"\]\n\s*regex\s*= "([^"]*)"\n\s*action\s*= "keep"', relabel)
+assert name_rule and name_rule.group(1) == 'proxmox_storage_(total|used|avail)', relabel
+# Alloy anchors a relabel regex at both ends, as fullmatch does.
+for name in ('proxmox_storage_total', 'proxmox_storage_used', 'proxmox_storage_avail'):
+    assert re.fullmatch(name_rule.group(1), name), name
+for name in ('proxmox_storage_totalx', 'proxmox_storage_free', 'proxmox_cpu_total', 'proxmox_storage_'):
+    assert not re.fullmatch(name_rule.group(1), name), name
+storage_rule = re.search(r'source_labels = \["storage"\]\n\s*regex\s*= `([^`]*)`\n\s*action\s*= "keep"', relabel)
+assert storage_rule and storage_rule.group(1) == r'ds1\.alpha|ds2', relabel
+assert re.fullmatch(storage_rule.group(1), 'ds1.alpha') and re.fullmatch(storage_rule.group(1), 'ds2')
+assert not re.fullmatch(storage_rule.group(1), 'ds1xalpha') and not re.fullmatch(storage_rule.group(1), 'ds3')
 assert 'prometheus.remote_write "local"' in on
 assert on.count('0.0.0.0:4318') == 1 and on.count('0.0.0.0:4319') == 1
 conformance = re.search(r'otelcol\.receiver\.otlp "conformance" \{.*?\n\}', on, re.S).group()
@@ -4146,6 +4217,10 @@ regex = re.search(r'storage=~`([^`]*)`', expr).group(1)
 assert re.fullmatch(regex, 'ds1.alpha') and re.fullmatch(regex, 'ds2')
 assert not re.fullmatch(regex, 'ds1xalpha') and not re.fullmatch(regex, 'ds3')
 assert critical['data'][0]['model']['expr'] == expr
+usage_expr = ('max by (storage) (100 * proxmox_storage_used{storage=~`ds1\\.alpha|ds2`} / '
+              'proxmox_storage_total{storage=~`ds1\\.alpha|ds2`})')
+assert warning['data'][0]['model']['expr'] == usage_expr, warning['data'][0]['model']['expr']
+assert critical['data'][0]['model']['expr'] == usage_expr, critical['data'][0]['model']['expr']
 
 defaults = yaml.safe_load(env.from_string(template).render(**dict(base, o11y_otlp_http_tls_enabled=True,
                                                                  o11y_backup_storages=['ds1'])))
@@ -4446,6 +4521,109 @@ YAML
   refute_contains "$output" "Read the root and intermediate from the CA"
 }
 
+@test "o11y: Proxmox listener assert pins each part of the server name and site suffix patterns" {
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
+  write_listener_part_guard
+  local name_task="Require the declared listener leaf before any trust-file write"
+  local storage_task="Require the Proxmox storage list before any file or container change"
+  local case
+  # One-character and two-character labels, digits at each end, and an inner hyphen, in the first label and in later ones.
+  for case in o11y-otlp-http.site.example.test a.site.example.test ab.site.example.test 0z-9.a.0-z.ab.a1b.x9.site.example.test; do
+    echo "case: $case" >&2
+    listener_part_run "{\"leaf_name\": \"$case\"}"
+    assert_contains "$output" "TASK [$storage_task]"
+  done
+  # Each name differs from an accepted one in one place that only one part of the two patterns refuses.
+  # The declaration assert is hidden, so each refusal is shown by the run stopping before the storage-list task.
+  for case in -o11y.site.example.test O11y.site.example.test _o11y.site.example.test \
+              o1Y1y.site.example.test o1_1y.site.example.test \
+              o11y-.site.example.test o11Y.site.example.test o11y_.site.example.test \
+              o11y.-x.site.example.test o11y.Xy.site.example.test o11y._x.site.example.test \
+              o11y.xYz.site.example.test o11y.x_z.site.example.test \
+              o11y.x-.site.example.test o11y.xY.site.example.test o11y.x_.site.example.test \
+              x_y.site.example.test a.b_c.site.example.test \
+              o11y-otlp-http.badsite.example.test o11y-otlp-http.sitexexample.test; do
+    echo "case: $case" >&2
+    listener_part_run "{\"leaf_name\": \"$case\"}"
+    [ "$status" -ne 0 ]
+    assert_contains "$output" "TASK [$name_task]"
+    assert_contains "$output" "censored"
+    refute_contains "$output" "TASK [$storage_task]"
+  done
+}
+
+@test "o11y: Proxmox listener assert pins each part of the storage ID pattern" {
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
+  write_listener_part_guard
+  local storage_task="Require the Proxmox storage list before any file or container change"
+  local threshold_task="Require backup storage thresholds with warning below critical"
+  local id_pattern="o11y_backup_storages | map('string') | select('match', "
+  local id64 id65
+  id64=$(printf 'd%.0s' $(seq 64))
+  id65=$(printf 'd%.0s' $(seq 65))
+  # One character from each range of the first class, every member of the second, and the 64-character maximum.
+  listener_part_run "{\"o11y_backup_storages\": [\"a\", \"A\", \"0\", \"ds1.Alpha_x-9\", \"$id64\"]}"
+  assert_listener_passed "$threshold_task" "$id_pattern"
+  local case
+  # A leading dot, underscore or hyphen; each character the second class refuses; and one character too many.
+  for case in '-ds1' '.ds1' '_ds1' 'ds|1' 'ds`1' 'ds\"1' 'ds\\1' 'ds*1' 'ds 1' 'ds/1' 'dsé1' 'ds1!' "$id65"; do
+    echo "case: $case" >&2
+    listener_part_run "{\"o11y_backup_storages\": [\"ds2\", \"$case\"]}"
+    assert_listener_refused_by "$storage_task" "$id_pattern" "$threshold_task"
+  done
+}
+
+@test "o11y: Proxmox listener assert pins each part of the threshold patterns" {
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
+  write_listener_part_guard
+  local threshold_task="Require backup storage thresholds with warning below critical"
+  local port_task="Require a listener port the host can publish and that does not reuse the gRPC or conformance ports"
+  local warn_pattern="(o11y_backup_storage_warn_percent | default(80)) | string is match("
+  local critical_pattern="(o11y_backup_storage_critical_percent | default(90)) | string is match("
+  local case
+  # Each pattern accepts one digit, three digits, and a fraction of one or two digits, present and absent.
+  for case in '{"o11y_backup_storage_warn_percent": "80", "o11y_backup_storage_critical_percent": "90.5"}' \
+              '{"o11y_backup_storage_warn_percent": "5.25", "o11y_backup_storage_critical_percent": "100"}' \
+              '{"o11y_backup_storage_warn_percent": "8.5", "o11y_backup_storage_critical_percent": "9"}' \
+              '{"o11y_backup_storage_warn_percent": "8", "o11y_backup_storage_critical_percent": "95.25"}'; do
+    echo "case: $case" >&2
+    listener_part_run "$case"
+    assert_listener_passed "$port_task" "$warn_pattern"
+    refute_contains "$output" "\"assertion\": \"$critical_pattern"
+  done
+  # Every value here converts to a number the range checks accept, so only the pattern refuses it.
+  for case in '8_0' '+80' ' 80' '٨٠' '.5' '80.' '80.5_5' '80.٥' '80.5 ' '1_5'; do
+    echo "case: warning $case" >&2
+    listener_part_run "{\"o11y_backup_storage_warn_percent\": \"$case\"}"
+    assert_listener_refused_by "$threshold_task" "$warn_pattern" "$port_task"
+  done
+  for case in '9_5' '+95' ' 95' '٩٥' '.5' '95.' '95.5_5' '95.٥' '95.5 '; do
+    echo "case: critical $case" >&2
+    listener_part_run "{\"o11y_backup_storage_warn_percent\": \"0.1\", \"o11y_backup_storage_critical_percent\": \"$case\"}"
+    assert_listener_refused_by "$threshold_task" "$critical_pattern" "$port_task"
+  done
+}
+
+@test "o11y: Proxmox listener assert pins each part of the port pattern" {
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
+  write_listener_part_guard
+  local port_task="Require a listener port the host can publish and that does not reuse the gRPC or conformance ports"
+  local next_task="Distribute the authoritative internal CA bundle beside the Proxmox listener leaf"
+  local port_pattern="(o11y_otlp_http_tls_port | default(4319) | string) is match("
+  local case
+  for case in 1024 4319 65535; do
+    echo "case: $case" >&2
+    listener_part_run "{\"o11y_otlp_http_tls_port\": \"$case\"}"
+    assert_listener_passed "$next_task" "$port_pattern"
+  done
+  # Each value converts to 4319, so only the pattern refuses it.
+  for case in '+4319' ' 4319' '4_319' '٤٣١٩'; do
+    echo "case: $case" >&2
+    listener_part_run "{\"o11y_otlp_http_tls_port\": \"$case\"}"
+    assert_listener_refused_by "$port_task" "$port_pattern" "$next_task"
+  done
+}
+
 @test "o11y: Proxmox listener assert proves the staged leaf link, files, chain, name, and key before rendering" {
   command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
   command -v openssl >/dev/null 2>&1 || skip "openssl not available"
@@ -4534,6 +4712,22 @@ YAML
   assert_contains "$output" "The o11y-otlp-http-server leaf has not been issued on this host."
   # A link whose target is not an upper-case hex serial, and a serial that resolves outside the leaf directory.
   stage; mv "$leaf/AB12" "$leaf/ab12"; rm "$leaf/current"; ln -s ab12 "$leaf/current"
+  verify_staged
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "TASK [Require the staged current link to resolve to a contained issued-serial directory]"
+  refute_contains "$output" "TASK [Read staged listener certificate metadata]"
+  # Each serial below resolves inside the leaf directory, so only the serial pattern refuses it: a letter past F,
+  # each separator character, a character before the serial, and a link that names the serial with a trailing "/.".
+  local serial
+  for serial in ABG2 AB-12 AB_12 AB.12 -AB12; do
+    echo "case: $serial" >&2
+    stage; mv "$leaf/AB12" "$leaf/$serial"; rm "$leaf/current"; ln -s -- "$serial" "$leaf/current"
+    verify_staged
+    [ "$status" -ne 0 ]
+    assert_contains "$output" "TASK [Require the staged current link to resolve to a contained issued-serial directory]"
+    refute_contains "$output" "TASK [Read staged listener certificate metadata]"
+  done
+  stage; rm "$leaf/current"; ln -s AB12/. "$leaf/current"
   verify_staged
   [ "$status" -ne 0 ]
   assert_contains "$output" "TASK [Require the staged current link to resolve to a contained issued-serial directory]"
