@@ -56,10 +56,12 @@ ABSENT = object()
 
 # origin/dev's render of alert-contact.yml.j2 with o11y_alerts_enabled: true, byte for byte (read from
 # origin/dev on 2026-11-28). The receiver text must survive the change unchanged.
-ORIGIN_ON_RENDER = (
+HEADER = (
     "# Grafana resolves this variable from its OpenBao-rendered .env at startup.\n"
     "# The webhook value never enters this provisioned file or the repository.\n"
     "apiVersion: 1\n"
+)
+ORIGIN_ON_RENDER = HEADER + (
     "contactPoints:\n"
     "  - orgId: 1\n"
     "    name: agent-cloud-ops\n"
@@ -73,11 +75,6 @@ ORIGIN_ON_RENDER = (
     "            {{ range .Alerts.Firing }}o11y-delivery-status=firing service={{ index .Labels \"service\" }}\n"
     "            {{ end }}\n"
     "            {{ template \"default.message\" . }}\n"
-)
-HEADER = (
-    "# Grafana resolves this variable from its OpenBao-rendered .env at startup.\n"
-    "# The webhook value never enters this provisioned file or the repository.\n"
-    "apiVersion: 1\n"
 )
 DELETE_EMAIL = "deleteContactPoints:\n  - orgId: 1\n    uid: o11y_ops_email\n"
 DELETE_BOTH = ("deleteContactPoints:\n  - orgId: 1\n    uid: o11y_ops_discord\n"
@@ -150,19 +147,22 @@ def _smtp_lines(policy):
             f"GF_SMTP_STARTTLS_POLICY={policy}"]
 
 
-def _run_plays(tmp_path, plays):
+def _run_plays(tmp_path, plays, inventory="localhost,"):
+    """One ansible-playbook run of `plays`; the caller decides what its exit status means."""
     playbook = tmp_path / "plays.yml"
     playbook.write_text(yaml.safe_dump(plays), encoding="utf-8")
-    result = harness_sandbox.run(
-        ["ansible-playbook", "-i", "localhost,", "-c", "local", str(playbook)], tmp_path, cwd=REPO,
-        env={**harness_sandbox.env_for(tmp_path), "ANSIBLE_PYTHON_INTERPRETER": sys.executable})
-    assert result.returncode == 0, result.stdout + result.stderr
+    result = harness_sandbox.run_playbook(playbook, tmp_path, "-c", "local", inventory=inventory,
+                                          env={"ANSIBLE_PYTHON_INTERPRETER": sys.executable})
+    return result.returncode, result.stdout + result.stderr
 
 
-def _template_play(host, src, dest_name, secrets_too=True):
-    host = dict(host, **({"secrets": SECRETS} if secrets_too else {}))
-    return {"hosts": "localhost", "gather_facts": False, "vars": host, "tasks": [
-        {"ansible.builtin.template": {"src": str(src), "dest": dest_name, "mode": "0644"}}]}
+def _play(host_vars, tasks, hosts="localhost"):
+    return {"hosts": hosts, "gather_facts": False, "vars": host_vars, "tasks": tasks}
+
+
+def _template_play(host, src, dest_name):
+    return _play({**host, "secrets": SECRETS},
+                 [{"ansible.builtin.template": {"src": str(src), "dest": dest_name, "mode": "0644"}}])
 
 
 @pytest.fixture(scope="module")
@@ -172,24 +172,21 @@ def renders(tmp_path_factory):
     plays, names = [], {}
     for index, (name, host, rendered, deleted) in enumerate(_contact_cases()):
         dest = str(tmp / f"contact-{index}.yml")
-        plays.append(_template_play(host, CONTACT, dest, secrets_too=False))
+        plays.append(_template_play(host, CONTACT, dest))
         names[name] = ("contact", dest, rendered, deleted)
     for index, (name, host, lines) in enumerate(_env_cases()):
         dest = str(tmp / f"env-{index}.env")
         # local_mode gives the scrape-limit filter its local defaults; the SMTP block does not depend on it.
         plays.append(_template_play({**host, "local_mode": True}, ENV, dest))
         names[name] = ("env", dest, lines, None)
-    _run_plays(tmp, plays)
+    rc, output = _run_plays(tmp, plays)
+    assert rc == 0, output
     return {name: ((tmp / dest).read_text(encoding="utf-8"), kind, expected, extra)
             for name, (kind, dest, expected, extra) in names.items()}
 
 
-def _contact_render_cases():
-    return [name for name, *_ in _contact_cases()]
-
-
 @needs_ansible
-@pytest.mark.parametrize("name", _contact_render_cases())
+@pytest.mark.parametrize("name", [name for name, *_ in _contact_cases()])
 def test_contact_file_renders_each_known_uid_on_its_gate_and_deletes_the_rest(renders, name):
     text, kind, rendered_expected, deleted_expected = renders[name]
     assert kind == "contact"
@@ -306,13 +303,11 @@ def shared_reads(tmp_path_factory):
     raw = _phase("Phase 1:")["vars"]["_shared_reads"]
     cases = {"on": SMTP_ON, "undefined": {}, "false": {"smtp_host": False}, "zero": {"smtp_host": 0},
              "empty": {"smtp_host": ""}, "null": {"smtp_host": None}}
-    plays = []
-    for name, host in cases.items():
-        plays.append({"hosts": "localhost", "gather_facts": False,
-                      "vars": {**host, "_probe_enabled": False, "_shared_reads": raw}, "tasks": [
-                          {"ansible.builtin.copy": {"content": "{{ _shared_reads | to_json }}",
-                                                    "dest": str(tmp / f"{name}.json")}}]})
-    _run_plays(tmp, plays)
+    plays = [_play({**host, "_probe_enabled": False, "_shared_reads": raw},
+                   [{"ansible.builtin.copy": {"content": "{{ _shared_reads | to_json }}", "dest": str(tmp / f"{name}.json")}}])
+             for name, host in cases.items()]
+    rc, output = _run_plays(tmp, plays)
+    assert rc == 0, output
     return {name: json.loads((tmp / f"{name}.json").read_text(encoding="utf-8")) for name in cases}
 
 
@@ -367,7 +362,8 @@ def test_contact_file_slurp_is_visible_and_reads_the_rendered_path():
 
 
 def test_email_gate_reads_the_canary_flag_first_in_the_contact_template():
-    text = CONTACT.read_text(encoding="utf-8")
+    # Whitespace is normalised: the gate spans lines in the template.
+    text = " ".join(CONTACT.read_text(encoding="utf-8").split())
     assert ("{% set _email_on = (not (o11y_canary_preserve_env | default(false) | bool)) and _discord_on and "
             "((smtp_host | default('', true) | string) | length > 0) and "
             "((o11y_alert_email | default('', true) | string | trim) | length > 0) %}") in text
@@ -393,24 +389,16 @@ DELETED_LIVE = "is still live in Grafana."
 FILE_ONCE = "must render or delete each of o11y_ops_discord and o11y_ops_email exactly once."
 
 
-def _verify_run(tmp_path, rendered, deleted, live):
+def _verify_host_vars(rendered, deleted, live):
     doc = {}
     if rendered:
         doc["contactPoints"] = [{"orgId": 1, "name": "agent-cloud-ops", "receivers": [
             {"uid": uid, "type": "email" if uid == EMAIL else "discord"} for uid in rendered]}]
     if deleted:
         doc["deleteContactPoints"] = [{"orgId": 1, "uid": uid} for uid in deleted]
-    tasks = {task["name"]: task for task in _verify_block()}
-    play = {"hosts": "localhost", "gather_facts": False, "connection": "local", "vars": {
-        "_provisioned_contact_file": {"content": base64.b64encode(yaml.safe_dump(doc).encode()).decode()},
-        "_active_contacts": {"stdout": json.dumps([{"uid": uid, "name": uid} for uid in live])}},
-        "tasks": [tasks[name] for name in VERIFY_TASKS]}
-    playbook = tmp_path / "verify.yml"
-    playbook.write_text(yaml.safe_dump([play]), encoding="utf-8")
-    result = harness_sandbox.run(
-        ["ansible-playbook", "-i", "localhost,", str(playbook)], tmp_path, cwd=REPO,
-        env={**harness_sandbox.env_for(tmp_path), "ANSIBLE_PYTHON_INTERPRETER": sys.executable})
-    return result.returncode, result.stdout + result.stderr
+    return {"ansible_connection": "local", "ansible_python_interpreter": sys.executable,
+            "_provisioned_contact_file": {"content": base64.b64encode(yaml.safe_dump(doc).encode()).decode()},
+            "_active_contacts": {"stdout": json.dumps([{"uid": uid, "name": uid} for uid in live])}}
 
 
 VERIFY_CASES = [
@@ -429,12 +417,32 @@ VERIFY_CASES = [
 ]
 
 
+@pytest.fixture(scope="module")
+def verify_runs(tmp_path_factory):
+    """Every verify case in one ansible run, one inventory host per case, so a failing case drops only its own host:
+    {case name: (failed task count, its output lines)}."""
+    tmp = tmp_path_factory.mktemp("smtp-verify")
+    hosts = [f"case{index}" for index in range(len(VERIFY_CASES))]
+    inventory = tmp / "inventory.yml"
+    inventory.write_text(yaml.safe_dump({"all": {"hosts": {
+        host: _verify_host_vars(rendered, deleted, live)
+        for host, (_, rendered, deleted, live, _) in zip(hosts, VERIFY_CASES)}}}), encoding="utf-8")
+    tasks = {task["name"]: task for task in _verify_block()}
+    _, output = _run_plays(tmp, [_play({}, [tasks[name] for name in VERIFY_TASKS], hosts="all")], inventory=inventory)
+    results = {}
+    for host, (name, *_) in zip(hosts, VERIFY_CASES):
+        recap = re.search(rf"^{host}\s+:.*\bfailed=(\d+)", output, re.M)
+        assert recap, output
+        results[name] = (int(recap.group(1)), [line for line in output.splitlines() if f"[{host}]" in line])
+    return results
+
+
 @needs_ansible
 @pytest.mark.parametrize("name,rendered,deleted,live,failure", VERIFY_CASES, ids=[case[0] for case in VERIFY_CASES])
-def test_verify_passes_for_the_live_set_the_file_names_and_fails_for_the_rest(tmp_path, name, rendered, deleted, live, failure):
-    rc, output = _verify_run(tmp_path, rendered, deleted, live)
+def test_verify_passes_for_the_live_set_the_file_names_and_fails_for_the_rest(verify_runs, name, rendered, deleted, live, failure):
+    failed, lines = verify_runs[name]
     if failure is None:
-        assert rc == 0, output
+        assert failed == 0, lines
     else:
-        assert rc != 0, name
-        assert failure in output, output
+        assert failed > 0, name
+        assert any(failure in line for line in lines), lines

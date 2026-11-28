@@ -2004,21 +2004,21 @@
             that: _o11y_contact_count | int == (1 if o11y_alerts_enabled | default(false) | bool else 0)
             fail_msg: "The o11y Discord contact point does not match the configured alert gate."
 
-        # The rendered file is the one gate definition (AC-1128): its receivers and deletions are read back from it,
-        # and this play holds no copy of the gate expression. The file names no secret, so this read is visible.
+        # AC-1128: the receivers to check are read back from the rendered file, so the email gate has one definition,
+        # in the template. The Discord rule above is kept as it was. The file names no secret, so this read is visible.
         - name: Read the rendered Grafana contact points file
           ansible.builtin.slurp:
-            src: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}/{{ monorepo_deploy_path }}/config/grafana/provisioning/alerting/contact.yml"
+            src: "{{ _deploy_dir }}/config/grafana/provisioning/alerting/contact.yml"
           register: _provisioned_contact_file
 
         - name: Derive the rendered and deleted contact point uids from the rendered file
+          vars:
+            _contact_doc: "{{ _provisioned_contact_file.content | b64decode | from_yaml }}"
           ansible.builtin.set_fact:
             _o11y_contact_rendered_uids: >-
-              {{ (_provisioned_contact_file.content | b64decode | from_yaml).contactPoints | default([], true)
+              {{ _contact_doc.contactPoints | default([], true)
                  | map(attribute='receivers') | flatten | map(attribute='uid') | list }}
-            _o11y_contact_deleted_uids: >-
-              {{ (_provisioned_contact_file.content | b64decode | from_yaml).deleteContactPoints | default([], true)
-                 | map(attribute='uid') | list }}
+            _o11y_contact_deleted_uids: "{{ _contact_doc.deleteContactPoints | default([], true) | map(attribute='uid') | list }}"
 
         # Live contact points carry webhook settings, so only their uids are kept, in a no_log task.
         - name: Derive the live contact point uids without displaying their settings
