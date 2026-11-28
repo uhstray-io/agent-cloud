@@ -94,9 +94,11 @@ a wildcard record.
 ### Requirement: Machines this repository does not manage are declared as records only
 Machines that no playbook in this repository manages SHALL be declared as entries in the
 `dns_records_only_hosts` variables list, never as inventory hosts or groups, so that no
-play's host pattern can match them. The render MUST produce the same host, instance and
-reverse records for a list entry as for a managed host, and MUST refuse a hostname that
-is both a list entry and an inventory host.
+play's host pattern can match them, except that a machine reached only through its
+certificates-only account MAY be an inventory host of its own group, with its records on
+its host entry. The render MUST produce the same host, instance and reverse records for a
+list entry as for a managed host, and MUST refuse a hostname that is both a list entry and
+an inventory host.
 
 #### Scenario: Records-only machines are never inventory hosts
 - WHEN `<gpu-head>` and `<gpu-worker>` are declared in `dns_records_only_hosts` and the DNS deploy
@@ -104,6 +106,13 @@ is both a list entry and an inventory host.
 - THEN their host and instance records are rendered, a play whose host pattern is `all`
   matches none of them, and a render in which one of those hostnames is also an
   inventory host fails naming it
+
+#### Scenario: A certificates-only inventory host renders its records
+- WHEN `<gpu-head>` is an inventory host of its own group reached only through its
+  certificates-only account, its instances on its host entry, and not a
+  `dns_records_only_hosts` entry
+- THEN its host, instance and reverse records are rendered as for a managed host, and a
+  render in which `<gpu-head>` is also a `dns_records_only_hosts` entry fails naming it
 
 ### Requirement: Host and management names carry reverse records
 Every host address and every distinct management address SHALL have one PTR record naming

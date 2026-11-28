@@ -32,11 +32,18 @@ and `<site>` stay placeholders in this repository; their values live in site-con
       address, and a management address only where it is distinct). They are list
       entries, never inventory hosts or a group, so no `hosts:` pattern (including `all`
       or a `target_service` survey value) can reach them
+      2026-11-28 (AC-1033): a GPU node reached only through its certificates-only account is
+      instead an inventory host of its own group with its records on its host entry (design
+      decision 9, amendment); the production-internal-ca change declares the two GPU nodes
+      that way (its design decision (c) of 2026-11-21).
 - [ ] 1.4 Confirm no GPU or hypervisor node is an inventory host in the Semaphore
       inventory; any that is gets moved into the list by this change. Checked 2026-09-29
       against site-config `main`: the GPU nodes are not inventory hosts (a list variable on
       the o11y host), but the hypervisor nodes are (the `servers` group). Every consumer of
       that group is checked before any move
+      2026-11-28 (AC-1033): "moved into the list" applies to a machine with no
+      certificates-only account; a GPU node with one may stay an inventory host (design
+      decision 9, amendment).
 - [ ] 1.5 `platform/inventory/local-dev.yml.example` gains the same variables with
       placeholder values and a local site label, beside the existing `dns_records`
 - [ ] 1.6 Declare the site's concrete record map in site-config: which hosts carry which
@@ -58,8 +65,11 @@ and `<site>` stay placeholders in this repository; their values live in site-con
       before its first template task, so a refusal writes no file: label pattern, 253
       character limit, reserved service labels (`host`, `mgmt`, `ns`, `_*`, every
       `dns_sites` entry), names outside `<site>.<zone>`, duplicates, a CNAME owner with
-      other data, retired ordinals, a wildcard when `local_mode` is false. Each refusal
-      names the offending label or record and prints no other inventory value
+      other data, retired ordinals, a hostname that is both an inventory host and a
+      `dns_records_only_hosts` entry (design decision 9), a wildcard when `local_mode` is
+      false. Each refusal names the offending label or record and prints no other inventory
+      value. A certificates-only inventory host's records on its host entry are read like any
+      managed host's.
 - [ ] 2.3 `zone.local-dev.j2` (or a production sibling rendered from the same record set,
       never a fork of the logic) writes the record set with per-record TTLs; the SOA
       minimum is asserted at or below the smallest service TTL (design decision 7)
@@ -71,8 +81,11 @@ and `<site>` stay placeholders in this repository; their values live in site-con
       check per guard: remove the guard, watch its test fail, restore it (the mutation
       rule of `CONTRIBUTING.md` "Writing BATS Tests", applied to pytest);
       it also proves a hostname that is both an inventory host and a
-      `dns_records_only_hosts` entry is refused, and a list entry produces the same host,
-      instance and PTR records a managed host would
+      `dns_records_only_hosts` entry is refused, a list entry produces the same host,
+      instance and PTR records a managed host would, and a certificates-only inventory host
+      (records on its host entry, not in the list) renders the same host, instance and PTR
+      records as a managed host, and the same hostname also declared in
+      `dns_records_only_hosts` is refused
 - [ ] 2.5a The declared split-horizon list (design decision 15, amended 2026-09-29): the
       builder reads the site-config list (proposed name `dns_split_horizon`), renders each
       entry as its own single-name Primary zone answered only to the declared clients,
@@ -84,7 +97,8 @@ and `<site>` stay placeholders in this repository; their values live in site-con
       load-balanced service points at the load balancer", "A non-serving member is named
       but not pooled", "Moving the front door is one record", "A role move changes one
       CNAME" (these two by diffing the rendered zone before and after the change) and
-      "Records-only machines are never inventory hosts" and "A public name outside the
+      "Records-only machines are never inventory hosts", "A certificates-only inventory host
+      renders its records" and "A public name outside the
       split-horizon list is refused"
 
 ## 3. Live behaviour in local-dev
