@@ -1141,7 +1141,6 @@ def _verify_availability_effective_compose(
                 # this run's list. It publishes its own unprivileged tcp port unchanged, and only once.
                 proxmox_port = (
                     "compose.otlp-http-tls.yml" in overlays
-                    and target not in {4317, 4318}
                     and target == published
                     and 1024 <= target <= 65535
                 )
