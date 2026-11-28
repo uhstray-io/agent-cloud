@@ -676,18 +676,18 @@ open to review.
 AC-1157. Completes decision (g) of 2026-11-21 with the numbered launch list. Every launch follows
 (g)'s rules.
 
-Release scope: launches 0 to 6 and the reply to dgx-spark ship in milestone v0.18.0 (tasks 10.5
-and 10.6). Launches 7, 8 and 10 wait on dgx-spark serving TLS, and launch 9 on dgx-spark's Phase A
+Release scope: launches 0 to 6 and the reply to dgx-spark ship in milestone v0.18.0 (tasks 10.5 and
+10.6). Launches 7, 8 and 10 wait on dgx-spark serving TLS, and launch 9 on dgx-spark's Phase A
 window. The switch values `vllm_tls`, `image_server_tls` and `vllm_tls_require_client` are declared
-by the operator in the site-config inventory. Launches 2 to 7 need tasks 10.1 to 10.4 merged
-first. Task 10.4's declaration is synced only after tasks 10.1 to 10.3 have merged, because the
-daily `Renew Internal Certs (Dev)` run (`platform/semaphore/templates.yml:930-931`) re-issues every
-leaf on a host where one declared leaf has no current certificate
-(`platform/playbooks/renew-internal-certs.yml:8-11`). Launch 9 must run in dgx-spark's Phase A
-window together with the head node's launch 7, because a plain-HTTP caller fails from the moment
-vLLM serves TLS only (decision (f) of 2026-11-21). Launch 8 must run after launch 7 on both nodes
-and after launch 9. Launch 10 must run last. The numbers name the launches; after launch 6 they are
-not the order.
+by the operator in the site-config inventory. Launches 2 to 7 need tasks 10.1 to 10.4 merged first,
+and launch 7 also needs task 10.10. Task 10.4's declaration is synced only after tasks 10.1 to 10.3
+have merged, because the daily `Renew Internal Certs (Dev)` run
+(`platform/semaphore/templates.yml:930-931`) re-issues every leaf on a host where one declared leaf
+has no current certificate (`platform/playbooks/renew-internal-certs.yml:8-11`). Launch 9 must run
+in dgx-spark's Phase A window together with the head node's launch 7, because a plain-HTTP caller
+fails from the moment vLLM serves TLS only (decision (f) of 2026-11-21). Launch 8 must run after
+launch 7 on both nodes and after launch 9. Launch 10 must run last. The numbers name the launches;
+after launch 6 they are not the order.
 
 0. Operator-side inventory sync, `scripts/semaphore-sync-inventory.py`, not a template.
    - Inputs: the operator token on stdin; a preview run first, then `--apply`.
@@ -703,8 +703,9 @@ not the order.
    - Pass: after `--apply`, a second preview prints `Inventory check completed; the existing
      record already matches.`
 1. `Deploy step-ca (Dev)`, dry run then real run.
-   - Inputs: survey `service_branch` at its default `dev` (`platform/semaphore/templates.yml:847`),
-     after task 10.4's declaration is synced (launch 0).
+   - Inputs: survey `service_branch` at its default `dev`
+     (`platform/semaphore/templates.yml:852-856`), after task 10.4's declaration is synced
+     (launch 0).
    - Changes: the CA's name policy, built from every SAN in `internal_leaves`
      (`platform/playbooks/vars/step-ca-issuance.yml:26-28`), so that the six new names (the SANs
      of the four leaves in the table at lines 516-519: five node SANs and
@@ -719,7 +720,7 @@ not the order.
    `leaf_action=inspect`.
    - Inputs: survey `target_service` the leaf's group, `leaf_name=vllm-server`, `leaf_action`
      `issue` then `inspect`, `leaf_reissue` at its default `false`
-     (`platform/semaphore/templates.yml:887`). The node hosts need tasks 10.1 and 10.2 merged.
+     (`platform/semaphore/templates.yml:887-922`). The node hosts need tasks 10.1 and 10.2 merged.
    - Changes: the real run makes the key and request on the head node and has the CA host sign
      them (`platform/playbooks/tasks/issue-internal-leaf.yml:129`, `:182`); `inspect` changes
      nothing.
@@ -731,7 +732,8 @@ not the order.
 4. The same as launch 2 for `leaf_name=image-server` on the second node.
 5. The same as launch 2 for `leaf_name=agw-upstream` on the gateway host.
 6. `Renew Internal Certs (Dev)` in check mode.
-   - Inputs: survey `renew_threshold` at its default (`platform/semaphore/templates.yml:927`).
+   - Inputs: survey `renew_threshold` left empty, which means one third
+     (`platform/semaphore/templates.yml:933-936`).
    - Changes: nothing; check mode reads and decides and writes nothing
      (`platform/playbooks/renew-internal-certs.yml:105-106`).
    - Read: the `renewal` stats (status, check_mode, threshold, leaves, certs, errors)
@@ -766,13 +768,14 @@ not the order.
    - Read: each run's output; the gateway run's last line `deploy-result: recreated (...)` or
      `deploy-result: unchanged` (`platform/services/agentgateway/deployment/deploy.sh:270`).
    - Pass: task 10.10.
-10. Phase B, in order:
+10. Phase B, in order, with (a) to (c) done before dgx-spark's Phase B starts (its task 4.1),
+    because Phase B follows only after every caller holds its leaf (decision (f) of 2026-11-21):
     (a) task 10.9: the scrape's client leaf named with its renewal proof class and declared, launch
     0, `Deploy step-ca (Dev)` dry run then real run (pass as launch 1), and `Issue Internal Leaf
     (Dev)` for it on the o11y host's group (dry run, real run, `leaf_action=inspect`; read as launch
     2);
     (b) task 10.11's drill recorded;
-    (c) before dgx-spark's mutual-TLS restart (its task 4.3): the site-config change setting
+    (c) the site-config change setting
     `agw-upstream`'s reload to `restart` and launch 0; `Deploy agentgateway (Dev)`, which must be a
     real run whatever its dry run shows, because a dry run skips `deploy.sh`
     (`platform/playbooks/deploy-agentgateway.yml:914-926`) and only `deploy.sh` compares the

@@ -457,14 +457,16 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
 ## 10. Certificates-only consumers on the DGX Spark nodes (2026-11-21, launch list 2026-11-28)
 
 - [ ] 10.1 Code: the per-host connection key for certificates-only consumers (decision (c) of
-      2026-11-21) in `issue-internal-leaf.yml` and `renew-internal-certs.yml`, one shared task,
+      2026-11-21) in `issue-internal-leaf.yml` and `renew-internal-certs.yml`, one shared task
+      that wires the existing `tasks/materialise-ssh-key.yml` and `tasks/remove-ssh-key.yml`,
       with tests that the key is removed in `always:`, is used for those hosts only, and that the
       signing step delegated to the CA host still connects with the CA host's own credentials
       (AC-1042).
 - [ ] 10.2 Code: the bundle written by issuance and renewal on a certificates-only host (decision
       (c) of 2026-11-21).
-- [ ] 10.3 Code, in `renew-internal-certs.yml` and `vars/renew-listener-servers.yml` (decisions
-      of 2026-11-28, launch list recorded 2026-11-28 in design.md). This task builds:
+- [ ] 10.3 Code, in `renew-internal-certs.yml` and `vars/renew-listener-servers.yml` (decision
+      (b) of 2026-11-21, with its open build points settled on 2026-11-28 as listed here,
+      AC-1041). This task builds:
       (a) the two node listener rows, admitted while their switch is off, with no `default_port`,
       refused at admission when `<prefix>_bind` or `<prefix>_port` is undeclared;
       (b) while a node's switch is off, a TLS check run on the leaf's own host against the declared
@@ -487,13 +489,19 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       node to its own listener;
       (f) the gateway upstream class taking reload `restart` from Phase B, with its proof:
       readiness after the restart; a handshake from the gateway host to the host and port of
-      `agw_upstream_base_url`, presenting the new files and verifying `vllm-primary.<site>.<zone>`,
-      through the listener prover (`renew-internal-certs.yml:393-395`); and the container's
-      `.State.StartedAt` later than a swap time recorded on the gateway host;
+      `agw_upstream_base_url`, presenting the new files and verifying `vllm-primary.<site>.<zone>`;
+      and the container's `.State.StartedAt` later than a swap time recorded on the gateway host.
+      Every handshake in (c), (e) and (f) that presents a client leaf sends a request and reads
+      the answer after the handshake, as the no-certificate prover does
+      (`renew-internal-certs.yml:603-611`), because the listener prover returns as soon as the
+      handshake does and reads nothing (`renew-internal-certs.yml:400-402`), so a rejection of the
+      client leaf that arrives after the handshake returns would not be seen;
       (g) a leaf of the new classes with no current certificate is skipped and reported, not
-      issued, by the renewal; first issuance stays with `Issue Internal Leaf`.
+      issued, by the renewal, and does not count toward its host's renewal trigger
+      (`renew-internal-certs.yml:8-11`); first issuance stays with `Issue Internal Leaf`.
       Tests for each refusal, for the switch-off check's outcomes, for the probe's three results,
-      and for the skip.
+      for a client leaf refused after the handshake, and for the skip, including that a skipped
+      leaf does not trigger its host's renewal.
 - [ ] 10.4 site-config: the two consumer hosts and groups, the connection key var, the two node
       rows' bind and port values, and the four `internal_leaves` entries with every switch off
       (and `vllm_tls_require_client` off). Merged by the operator after tasks 10.1 to 10.3 have
