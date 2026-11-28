@@ -599,12 +599,12 @@ def summarize(data):
     config = {c.get("storage"): c for c in data["storage_config"]}
     jobs = [j for j in data["jobs"] if j.get("type", "vzdump") == "vzdump"]
     job_guests = [(job, *_job_guests(job, existing)) for job in jobs]  # (job, selects, guests)
-    node_rows, node_remove = _vzdump_defaults(data.get("vzdump_defaults_reads"))
     # A job naming no storage writes to its node's /etc/vzdump.conf storage, else `local`, or to a dump directory when
     # one is set (pve-manager PVE/VZDump.pm:74-79 and :646-648 at e5ac6d6f). This survey does not resolve which, so
     # on each storage those guests could write to (placed below) they are treated like a non-pruning job's guests.
     unplaced = {vmid for job, _, guests in job_guests if not job.get("storage") and _enabled(job)
                 for vmid in guests if vmid in existing}
+    node_rows, node_remove = _vzdump_defaults(data.get("vzdump_defaults_reads"))
     # Raw uri results: content reads loop over plan reads, prune reads over (read, retention).
     _at("reads")
     reads = {}
@@ -763,7 +763,8 @@ def summarize(data):
             shared_backends.append({"storages": [a["storage"], b["storage"]], "reason": reason,
                                     "combined_unaccounted_gib": unaccounted})
 
-    # The job rows and the guest list take no step: no input reaches a caught class in them (_retention raises Refusal).
+    # The job rows and the guest list set no step and run under the last one: no input reaches a caught class in them
+    # (_retention raises Refusal).
     job_rows = []
     for job, selects, guests in job_guests:
         job_rows.append({"id": job.get("id"), "enabled": _enabled(job),

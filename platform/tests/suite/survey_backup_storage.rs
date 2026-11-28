@@ -18,15 +18,20 @@ use tempfile::TempDir;
 
 const HELPER: &str = "platform/playbooks/files/survey_backup_storage.py";
 
-/// Runs `summarize` on `payload` and returns its stdout. The helper must exit 0.
-fn summarize(payload: &str) -> String {
-    let out = run("summarize", payload);
+/// Runs the helper in `mode` on `stdin` and returns its stdout. The helper must exit 0.
+fn accepted_text(mode: &str, stdin: &str) -> String {
+    let out = run(mode, stdin);
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
     String::from_utf8(out.stdout).expect("utf-8 stdout")
+}
+
+/// Runs `summarize` on `payload` and returns its stdout. The helper must exit 0.
+fn summarize(payload: &str) -> String {
+    accepted_text("summarize", payload)
 }
 
 #[test]
@@ -200,13 +205,7 @@ fn run(mode: &str, stdin: &str) -> std::process::Output {
 
 /// The output of a payload the helper must accept in `mode` (exit 0), parsed.
 fn accepted(mode: &str, payload: &Value) -> Value {
-    let out = run(mode, &payload.to_string());
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    serde_json::from_slice(&out.stdout).expect("the output is JSON")
+    serde_json::from_str(&accepted_text(mode, &payload.to_string())).expect("the output is JSON")
 }
 
 /// The receipt of a payload the helper must summarize (exit 0), parsed.
