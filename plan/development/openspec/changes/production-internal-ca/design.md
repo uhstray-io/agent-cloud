@@ -725,10 +725,14 @@ Launch 10 must run last. The numbers name the launches; after launch 6 they are 
      `issue` then `inspect`, `leaf_reissue` at its default `false`
      (`platform/semaphore/templates.yml:887-922`). The node hosts need tasks 10.1 and 10.2 merged.
    - Changes: the real run makes the key and request on the head node and has the CA host sign
-     them (`platform/playbooks/tasks/issue-internal-leaf.yml:129`, `:182`); `inspect` changes
-     nothing.
-   - Read: the inspect output, which reports serial, expiry, SANs and key usage
-     (`platform/playbooks/issue-internal-leaf.yml:276-286`); the assert that refuses a leaf unless
+     them (`platform/playbooks/tasks/issue-internal-leaf.yml:129`, `:182`). `inspect` writes
+     nothing: after the extra-var guard (`platform/playbooks/issue-internal-leaf.yml:23-24`),
+     every task it reaches is an assert, a `set_fact`, a `debug` or a command with
+     `changed_when: false` (`:27-37`, `:191-312`), and issuance (`:247-253`) and removal
+     (`:318-336`) run only for their own `leaf_action`.
+   - Read: the inspect output, printed by the task "Report the leaf"
+     (`platform/playbooks/issue-internal-leaf.yml:288-294`), which reports serial, expiry, SANs
+     and extended key usage (`:117-126`); the assert that refuses a leaf unless
      the key matches, is mode 0600 and the certificate verifies against its profile's root is at
      `:298-312`.
    - Pass: the inspect run succeeds and shows the leaf's declared SANs.
@@ -779,8 +783,12 @@ Launch 10 must run last. The numbers name the launches; after launch 6 they are 
 9. In dgx-spark's Phase A window (its task 3.3), with the head node's launch 7, after the Phase A
    inventory values and launch 0.
    - Inputs: `Deploy agentgateway (Dev)`, `Manage Caddy Sites (Dev)` and `Deploy o11y (Dev)`, each
-     dry run first, then real run; `Deploy o11y (Dev)` with its required survey field
-     `expected_repository_sha` set to the reviewed `dev` commit
+     dry run first, then real run; `Deploy agentgateway (Dev)` with its survey field
+     `service_branch` at its default, which the `(Dev)` variant sets to `dev`
+     (`platform/semaphore/templates.yml:835-840`, `platform/semaphore/setup-templates.yml:79`);
+     `Manage Caddy Sites (Dev)` with its survey field `target_service` at its default `caddy_svc`
+     (`platform/semaphore/templates.yml:3173-3178`); `Deploy o11y (Dev)` with its required
+     survey field `expected_repository_sha` set to the reviewed `dev` commit
      (`platform/semaphore/templates.yml:70-74`); `Rollback Inference Route (Dev)` with its survey
      field `mode` at `gateway-config` (`:3191-3196`), as a dry run only, once route task 6.2's run
      5370 is read.
@@ -810,8 +818,8 @@ Launch 10 must run last. The numbers name the launches; after launch 6 they are 
     of its output as in launch 9 (this addresses CodeRabbit thread
     `PRRT_kwDOMLqEhM66cMKs`); `Manage Caddy Sites (Dev)` with the `caddy` leaf on the `/health`
     transport and on the transport Rollback Inference Route's `direct` mode uses; and `Deploy o11y
-    (Dev)` with the scrape's client leaf and `expected_repository_sha`; each dry run first; read and
-    pass as launch 9;
+    (Dev)` with the scrape's client leaf and `expected_repository_sha`; each dry run first, with
+    the inputs of launch 9; read and pass as launch 9;
     (d) after dgx-spark's 4.3: the `vllm_tls_require_client` change, launch 0, `Renew Internal
     Certs (Dev)` with the survey input of task 10.10 set to `renew_verify_only=true`; pass, by
     class: `vllm-server` passes task 10.3 (c)'s proof presenting the `vllm-lifecycle` leaf, and

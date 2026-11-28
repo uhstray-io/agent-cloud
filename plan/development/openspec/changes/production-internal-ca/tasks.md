@@ -485,9 +485,14 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       declared bind and port through the same mapping, which must read SERVED with that switch off
       and REFUSED with it on, and fails on anything else; the admission refusal of
       `vllm_tls_require_client` on with `vllm_tls` off;
-      (e) the node client class and the gateway upstream class (decision (b) of 2026-11-21), each
-      gated on its own switch, not on the gateway's listener TLS
-      (`renew-internal-certs.yml:343-352`); the node client proof's handshake made from the head
+      (e) the node client class and the gateway upstream class (decision (b) of 2026-11-21): a leaf
+      of either class is renewed with its host while `vllm_tls_require_client` is off, and no proof
+      runs for it in that state; its proof runs only with that switch on. Neither class is gated
+      on the gateway's listener TLS, which on the base decides whether a leaf outside the Caddy,
+      o11y and listener classes is renewed at all: such a leaf is in the renewal list only when
+      `_gw_tls`, the gateway host's `agw_listener_tls` (`renew-internal-certs.yml:337`), is true
+      (`:343-352`), and the trigger (`:666-668`) and the re-issue (`:688-698`) read only that
+      list. The node client proof's handshake is made from the head
       node to its own declared bind and port through the same mapping;
       (f) the gateway upstream class taking reload `restart` from Phase B, with its proof:
       readiness after the restart; a handshake from the gateway host to the host and port of
@@ -495,7 +500,7 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       and the container's `.State.StartedAt` later than a swap time recorded on the gateway host.
       Every handshake in (c), (e) and (f) that presents a client leaf sends a request and reads
       the answer after the handshake, as the no-certificate prover does
-      (`renew-internal-certs.yml:603-611`); the listener prover reads nothing after the handshake
+      (`renew-internal-certs.yml:611-618`); the listener prover reads nothing after the handshake
       (`renew-internal-certs.yml:400-402`);
       (g) a leaf of the new classes with no current certificate is skipped and reported, not
       issued, by the renewal, and does not count toward its host's renewal trigger, which today is
