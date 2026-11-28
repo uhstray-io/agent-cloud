@@ -413,14 +413,14 @@
         - name: "Require the saved mail records plan to change nothing"
           ansible.builtin.assert:
             that:
-              - _mail_plan_guard.safe | bool
+              - _mail_plan_guard.safe | default(false) | bool
             fail_msg: >-
-              Cloudflare mail plan guard refused: {{ _mail_plan_guard.refused }}. A refusal naming an
-              attribute means: declare that attribute in cloudflare_mail_dns_records; never edit the
-              live record.
+              Cloudflare mail plan guard refused:
+              {{ _mail_plan_guard.refused | default('no receipt: the plan or its JSON did not come back') }}.
+              A refusal naming an attribute means: declare that attribute in
+              cloudflare_mail_dns_records; never edit the live record.
           when:
             - _mail_declared | bool
-            - _mail_plan_guard_raw is not skipped
 
         # Keep the plan JSON inside this boundary. The helper emits only fixed receipt fields.
         - name: "Validate the exact Grafana ruleset plan"
@@ -564,14 +564,15 @@
         - name: "Require the post-apply mail records plan to change nothing"
           ansible.builtin.assert:
             that:
-              - _mail_verify_guard.safe | bool
+              - _mail_verify_guard.safe | default(false) | bool
             fail_msg: >-
-              Cloudflare mail plan guard refused: {{ _mail_verify_guard.refused }}. A refusal naming an
-              attribute means: declare that attribute in cloudflare_mail_dns_records; never edit the
-              live record.
+              Cloudflare mail plan guard refused:
+              {{ _mail_verify_guard.refused | default('no receipt: the plan or its JSON did not come back') }}.
+              A refusal naming an attribute means: declare that attribute in
+              cloudflare_mail_dns_records; never edit the live record.
           when:
             - _mail_declared | bool
-            - _mail_verify_guard_raw is not skipped
+            - _tf_apply is not skipped
 
         - name: "Validate the post-apply zero-diff plan"
           ansible.builtin.command:

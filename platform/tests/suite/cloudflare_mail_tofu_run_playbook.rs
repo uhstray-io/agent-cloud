@@ -62,7 +62,7 @@ case "$1" in
     exit 0 ;;
   show)
     printf '%s\n' "$FAKE_SHOW_JSON"
-    exit 0 ;;
+    exit "${FAKE_SHOW_RC:-0}" ;;
   apply)
     echo "Apply complete! Resources: 0 added, 0 changed, 0 destroyed."
     exit 0 ;;
@@ -136,6 +136,7 @@ struct Opts {
     mail: bool,
     show: String,
     stale: bool,
+    show_rc: i32,
 }
 
 struct Call {
@@ -253,7 +254,8 @@ fn tofu_run(tmp: &Path, opts: &Opts) -> Run {
     cmd.env("PATH", path_var)
         .env("ANSIBLE_SHOW_CUSTOM_STATS", "1")
         .env("FAKE_TOFU_LOG", &log)
-        .env("FAKE_SHOW_JSON", &opts.show);
+        .env("FAKE_SHOW_JSON", &opts.show)
+        .env("FAKE_SHOW_RC", opts.show_rc.to_string());
     if opts.check {
         cmd.arg("--check");
     }
@@ -305,6 +307,7 @@ fn opts(check: bool, action: &'static str, mail: bool, show: String) -> Opts {
         mail,
         show,
         stale: false,
+        show_rc: 0,
     }
 }
 
@@ -462,4 +465,24 @@ fn a_dry_run_with_no_mail_records_runs_in_the_tofu_root() {
         assert!(!call.imports && !call.ac_mail && call.tf_vars == 2);
     }
     assert_eq!(run.before, run.after);
+}
+
+#[test]
+fn a_failed_show_with_mail_records_fails_closed_before_apply() {
+    let tmp = TempDir::new().unwrap();
+    let mut o = opts(false, "apply", true, noop_show());
+    o.show_rc = 1;
+    let run = tofu_run(tmp.path(), &o);
+    assert!(!run.success, "{}", run.out);
+    assert!(
+        run.out
+            .contains("no receipt: the plan or its JSON did not come back"),
+        "{}",
+        run.out
+    );
+    assert!(
+        !run.calls.iter().any(|c| c.command == "apply"),
+        "apply ran: {:?}",
+        args(&run)
+    );
 }
