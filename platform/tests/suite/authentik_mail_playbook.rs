@@ -12,7 +12,7 @@
 //! Each proof run ends with a debug line, so a pass shows that the play reached its last task, and a skip cannot be
 //! mistaken for a stop that hid a failure. The fixtures use `example.test` addresses and a stub token, and no real address.
 
-use crate::authentik_mail::{mail_span, without};
+use crate::authentik_mail::{ENV, PHASE3, PLAYBOOK, PROOF, mail_span, without};
 use agent_cloud_tests::http::{Mock, Server, matchers};
 use agent_cloud_tests::{playbook, process, repo, seed};
 use regex::Regex;
@@ -21,11 +21,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use tempfile::TempDir;
 
-const PLAYBOOK: &str = "platform/playbooks/deploy-authentik.yml";
-const ENV: &str = "platform/services/authentik/deployment/templates/env.j2";
 const TASKS_DIR: &str = "platform/playbooks/tasks";
-const PHASE3: &str = "Phase 3: Verify authentik";
-const PROOF: &str = "Local mail proof: send Authentik's test mail and find it in the catcher";
 const LIST: &str = "/api/v1/messages";
 const RECIPIENT: &str = "proof@example.test";
 const SUBJECT: &str = "authentik Test-Email";
@@ -428,47 +424,50 @@ fn without_an_override_the_proof_reads_the_default_catcher_and_fails_when_it_doe
     assert_eq!(run.reads, 0, "{}", run.out);
 }
 
-/// The cases that send nothing and read no catcher: a check-mode run, a production inventory, and mail off. Each must
-/// still reach its last task, so a skip cannot pass as a stop.
+/// A case that must send nothing and read no catcher. It must still reach its last task, so a skip cannot pass as a stop.
+fn sends_nothing_and_reads_no_catcher(label: &str, case: &Case) {
+    let run = run_proof(case);
+    assert!(run.ok, "{label}: {}", run.out);
+    assert_eq!(run.sent, None, "{label}: {}", run.out);
+    assert_eq!(run.reads, 0, "{label}: {}", run.out);
+    assert!(run.out.contains("SENTINEL reached"), "{label}: {}", run.out);
+}
+
+/// A check-mode run of the proof sends nothing and reads no catcher.
 #[test]
-fn the_proof_sends_nothing_and_reads_no_catcher_under_check_mode_on_production_or_with_mail_off() {
-    let cases = [
-        (
-            "under --check",
-            Case {
-                host: "authentik-local",
-                mail_on: true,
-                check: true,
-                catcher: fresh_catcher(),
-                api_url_override: true,
-            },
-        ),
-        (
-            "on a production inventory",
-            Case {
-                host: "authentik-prod",
-                mail_on: true,
-                check: false,
-                catcher: fresh_catcher(),
-                api_url_override: true,
-            },
-        ),
-        (
-            "with mail off",
-            Case {
-                host: "authentik-local",
-                mail_on: false,
-                check: false,
-                catcher: fresh_catcher(),
-                api_url_override: true,
-            },
-        ),
-    ];
-    for (label, case) in cases {
-        let run = run_proof(&case);
-        assert!(run.ok, "{label}: {}", run.out);
-        assert_eq!(run.sent, None, "{label}: {}", run.out);
-        assert_eq!(run.reads, 0, "{label}: {}", run.out);
-        assert!(run.out.contains("SENTINEL reached"), "{label}: {}", run.out);
-    }
+fn under_check_mode_nothing_is_sent_and_no_catcher_is_read() {
+    let case = Case {
+        host: "authentik-local",
+        mail_on: true,
+        check: true,
+        catcher: fresh_catcher(),
+        api_url_override: true,
+    };
+    sends_nothing_and_reads_no_catcher("under --check", &case);
+}
+
+/// A production inventory sends nothing and reads no catcher, even with mail on.
+#[test]
+fn a_production_inventory_sends_nothing_and_reads_no_catcher() {
+    let case = Case {
+        host: "authentik-prod",
+        mail_on: true,
+        check: false,
+        catcher: fresh_catcher(),
+        api_url_override: true,
+    };
+    sends_nothing_and_reads_no_catcher("on a production inventory", &case);
+}
+
+/// With mail off, the proof sends nothing and reads no catcher.
+#[test]
+fn with_mail_off_nothing_is_sent_and_no_catcher_is_read() {
+    let case = Case {
+        host: "authentik-local",
+        mail_on: false,
+        check: false,
+        catcher: fresh_catcher(),
+        api_url_override: true,
+    };
+    sends_nothing_and_reads_no_catcher("with mail off", &case);
 }

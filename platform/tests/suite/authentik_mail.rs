@@ -24,14 +24,15 @@ use agent_cloud_tests::yaml::{self, Node};
 use regex::Regex;
 use std::collections::BTreeSet;
 
-const PLAYBOOK: &str = "platform/playbooks/deploy-authentik.yml";
-const ENV: &str = "platform/services/authentik/deployment/templates/env.j2";
+pub(crate) const PLAYBOOK: &str = "platform/playbooks/deploy-authentik.yml";
+pub(crate) const ENV: &str = "platform/services/authentik/deployment/templates/env.j2";
 const COMPOSE: &str = "platform/services/authentik/deployment/compose.yml";
 const COMPOSE_LOCAL: &str = "platform/services/authentik/deployment/compose.local.yml";
 const DECLARATIONS: &str = "platform/playbooks/vars/secret-declarations/authentik.yml";
 const PHASE1: &str = "Phase 1: Place repo + manage authentik secrets";
-const PHASE3: &str = "Phase 3: Verify authentik";
-const PROOF: &str = "Local mail proof: send Authentik's test mail and find it in the catcher";
+pub(crate) const PHASE3: &str = "Phase 3: Verify authentik";
+pub(crate) const PROOF: &str =
+    "Local mail proof: send Authentik's test mail and find it in the catcher";
 /// The condition that turns mail on: `smtp_host` set and not empty. `default('', true)` reads undefined and null as empty.
 const MAIL_ON: &str = "(smtp_host | default('', true) | string) | length > 0";
 /// The whole `_shared_reads` expression of Phase 1, after its folded lines are joined with single spaces: the SMTP token,
