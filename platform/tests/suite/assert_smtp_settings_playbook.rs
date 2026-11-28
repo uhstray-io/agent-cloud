@@ -14,17 +14,22 @@
 //!   on a non-local inventory and passes on a local-dev one.
 //!
 //! Each test runs the guard file, unchanged, through ansible-playbook on localhost, included from a wrapper play written to
-//! a temporary directory. Each run uses an inventory of two hosts: `localhost`, and one host named `mail-local` (local-dev,
-//! by the name rule of filter_plugins/local_dev.py) or `mail-prod` (not local-dev). The INI stub's variables sit in its
-//! `[all:vars]` section, and each value is typed as ansible-inventory types it (probed on this checkout):
-//! `smtp_port=1025` is an int, `smtp_starttls=false` and `smtp_starttls=true` are strings, `smtp_starttls=False` is a
-//! bool, `smtp_starttls=0` is an int, `smtp_starttls=no` is a string, and a bare blank value is stripped to an empty
-//! string, so a whitespace-only value is written quoted. Command-line names are passed with `-e`.
+//! a temporary directory. The wrapper's hosts are `all:!localhost`, so one run is one inventory whose every host is a case:
+//! a host's result is read from its own `fatal:` or `ok:` line and from its PLAY RECAP line. Each host carries its own
+//! variables on its INI line or in its YAML entry, so an absent name is left off that host alone. An inventory is one
+//! identity: local-dev needs every host but localhost named `*-local` (filter_plugins/local_dev.py), so the local-dev hosts
+//! (`mail-*-local`) and the non-local hosts (`mail-*-prod`) run in separate inventories. Command-line names are passed with
+//! `-e`, which applies to every host of its run, so each command-line case has its own run.
+//!
+//! Each INI value is typed as ansible-inventory types it (probed on this checkout): `smtp_port=1025` is an int,
+//! `smtp_starttls=false` and `smtp_starttls=true` are strings, `smtp_starttls=False` is a bool, `smtp_starttls=0` is an
+//! int, `smtp_starttls=no` is a string, and a bare blank value is stripped to an empty string, so a whitespace-only value is
+//! written quoted.
 //!
 //! The null cases run on a YAML stub (`run_yaml`): a JSON document written as `inv.yml`, whose values are JSON values, so
 //! `Value::Null` reaches the guard as a null and not as a missing name. Before the guard runs, `run_yaml` checks that the
 //! inventory parsed. An unparsed inventory leaves only localhost, every name is undefined, mail is off, and the guard passes
-//! for no reason.
+//! for no reason. The non-local YAML inventory holds a control host, whose refusal by smtp_port proves its variables loaded.
 //!
 //! Stub names only: the fixtures use `example.test` addresses and no real address. The tier proves the expressions
 //! refuse what they name; the static tier (suite/smtp_settings.rs) proves the file's shape.
@@ -36,26 +41,16 @@ use tempfile::TempDir;
 
 const GUARD: &str = "platform/playbooks/tasks/assert-smtp-settings.yml";
 
-/// The variables of an INI stub's `[all:vars]` section, as the INI text each value takes.
-type Vars = Vec<(&'static str, &'static str)>;
+/// The variables of one host. Each value is the JSON value a YAML inventory reads, so `Value::Null` is a null. The INI
+/// writer prints a string as it is and any other value as its JSON text, so `1025` is an int and `false` a string there.
+type Vars = Vec<(&'static str, Value)>;
 
-/// The variables of a YAML stub: each value is the JSON value a YAML inventory reads, so `Value::Null` is a null.
-type YamlVars = Vec<(&'static str, Value)>;
+/// The hosts of one inventory, each with its variables. `localhost` is added to every inventory.
+type Hosts = Vec<(&'static str, Vars)>;
 
-/// The six local-dev values, in the shape bootstrap-local-dev.yml's `[all:vars]` section writes them, on the `example.test` zone.
+/// The six local-dev values, in the shape bootstrap-local-dev.yml's `[all:vars]` section writes them, on the `example.test`
+/// zone: the port an integer, STARTTLS a boolean.
 fn local_set() -> Vars {
-    vec![
-        ("smtp_host", "mailpit"),
-        ("smtp_port", "1025"),
-        ("smtp_starttls", "false"),
-        ("smtp_username", "local-dev"),
-        ("smtp_from_address", "agent-cloud@example.test"),
-        ("o11y_alert_email", "alerts@example.test"),
-    ]
-}
-
-/// The six local-dev values as a YAML inventory holds them: the port an integer, STARTTLS a boolean.
-fn local_yaml() -> YamlVars {
     vec![
         ("smtp_host", json!("mailpit")),
         ("smtp_port", json!(1025)),
@@ -70,28 +65,13 @@ fn local_yaml() -> YamlVars {
 fn without(vars: &Vars, name: &str) -> Vars {
     vars.iter()
         .filter(|(key, _)| *key != name)
-        .copied()
-        .collect()
-}
-
-/// `vars` with `name` set to `value`, replacing a value it already has.
-fn with(vars: &Vars, name: &'static str, value: &'static str) -> Vars {
-    let mut out = without(vars, name);
-    out.push((name, value));
-    out
-}
-
-/// `vars` with `name` removed.
-fn without_yaml(vars: &YamlVars, name: &str) -> YamlVars {
-    vars.iter()
-        .filter(|(key, _)| *key != name)
         .cloned()
         .collect()
 }
 
 /// `vars` with `name` set to `value`, replacing a value it already has.
-fn with_yaml(vars: &YamlVars, name: &'static str, value: Value) -> YamlVars {
-    let mut out = without_yaml(vars, name);
+fn with(vars: &Vars, name: &'static str, value: Value) -> Vars {
+    let mut out = without(vars, name);
     out.push((name, value));
     out
 }
@@ -104,54 +84,80 @@ struct Run {
     out: String,
 }
 
-/// Runs the guard on localhost, with the INI stub inventory of `host` and `vars`, and each `-e name=value` of `extra`.
-fn run(host: &str, vars: &Vars, extra: &[(&str, &str)]) -> Run {
-    let tmp = TempDir::new().unwrap();
-    let mut ini = format!(
-        "localhost ansible_connection=local\n{host} ansible_connection=local\n\n[all:vars]\n"
-    );
-    for (key, value) in vars {
-        ini.push_str(&format!("{key}={value}\n"));
-    }
-    let inv = tmp.path().join("inv.ini");
-    std::fs::write(&inv, ini).unwrap();
-    execute(&tmp, &inv, extra)
-}
-
-/// Runs the guard on the YAML stub inventory of `host` and `vars`, and each `-e name=value` of `extra`. A null is
-/// `Value::Null`. Panics when the inventory did not parse: ansible then falls back to localhost alone, and the guard would
-/// pass for no reason. A parsed inventory prints neither warning.
-fn run_yaml(host: &str, vars: &YamlVars, extra: &[(&str, &str)]) -> Run {
-    let tmp = TempDir::new().unwrap();
-    let mut hosts = Map::new();
-    hosts.insert(
+/// The `hosts` map of an inventory: `localhost`, then each host with its variables. Every host runs locally.
+fn scaffold(hosts: &Hosts) -> Map<String, Value> {
+    let mut map = Map::new();
+    map.insert(
         "localhost".to_owned(),
         json!({"ansible_connection": "local"}),
     );
-    hosts.insert(host.to_owned(), json!({"ansible_connection": "local"}));
-    let mut values = Map::new();
-    for (key, value) in vars {
-        values.insert((*key).to_owned(), value.clone());
+    for (name, vars) in hosts {
+        let mut entry = Map::new();
+        entry.insert("ansible_connection".to_owned(), json!("local"));
+        for (key, value) in vars {
+            entry.insert((*key).to_owned(), value.clone());
+        }
+        map.insert((*name).to_owned(), Value::Object(entry));
     }
+    map
+}
+
+/// A variable as the text an INI line holds: a string as it is, any other value as its JSON text.
+fn scalar(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The INI text of a `hosts` map: one line per host, its name, then each variable as `key=value`.
+fn ini_text(hosts: &Map<String, Value>) -> String {
+    hosts
+        .iter()
+        .map(|(name, entry)| {
+            let mut line = name.clone();
+            for (key, value) in entry.as_object().expect("a host entry is an object") {
+                line.push_str(&format!(" {key}={}", scalar(value)));
+            }
+            line.push('\n');
+            line
+        })
+        .collect()
+}
+
+/// Runs the guard on the INI stub inventory of `hosts`, and each `-e name=value` of `extra`.
+fn run(hosts: &Hosts, extra: &[(&str, &str)]) -> Run {
+    let tmp = TempDir::new().unwrap();
+    let inv = tmp.path().join("inv.ini");
+    std::fs::write(&inv, ini_text(&scaffold(hosts))).unwrap();
+    execute(&tmp, &inv, extra)
+}
+
+/// Runs the guard on the YAML stub inventory of `hosts`, and each `-e name=value` of `extra`. A null is `Value::Null`.
+/// Panics when the inventory did not parse: ansible then falls back to localhost alone, and the guard would pass for no
+/// reason. A parsed inventory prints neither warning.
+fn run_yaml(hosts: &Hosts, extra: &[(&str, &str)]) -> Run {
+    let tmp = TempDir::new().unwrap();
     let inv = playbook::write(
         tmp.path(),
         "inv.yml",
-        &json!({"all": {"hosts": hosts, "vars": values}}),
+        &json!({"all": {"hosts": scaffold(hosts)}}),
     );
     let result = execute(&tmp, &inv, extra);
     assert!(
         !result.out.contains("as an inventory source")
             && !result.out.contains("No inventory was parsed"),
-        "{host}: the YAML inventory did not parse\n{}",
+        "the YAML inventory did not parse\n{}",
         result.out
     );
     result
 }
 
-/// Runs the guard, unchanged, from a wrapper play written to `tmp`, against the inventory `inv`, with each `-e` of `extra`.
+/// Runs the guard, unchanged, from a wrapper play written to `tmp`, on every host of `inv` but localhost, with each `-e`
+/// of `extra`.
 fn execute(tmp: &TempDir, inv: &Path, extra: &[(&str, &str)]) -> Run {
     let play = json!([{
-        "hosts": "localhost",
+        "hosts": "all:!localhost",
         "gather_facts": false,
         "connection": "local",
         "tasks": [{
@@ -175,172 +181,213 @@ fn execute(tmp: &TempDir, inv: &Path, extra: &[(&str, &str)]) -> Run {
     }
 }
 
-/// The run passed.
-fn passes(label: &str, run: &Run) {
-    assert!(run.ok, "{label}: expected a pass\n{}", run.out);
+/// The line ansible printed for `host` with `status` (`fatal` or `ok`), or None. Ansible prints a failure on one line,
+/// msg included, so a `fatal` line holds the refusal of that host alone. The closing bracket makes the match exact.
+fn host_line<'a>(out: &'a str, status: &str, host: &str) -> Option<&'a str> {
+    let head = format!("{status}: [{host}]");
+    out.lines().find(|line| line.starts_with(&head))
 }
 
-/// The run was refused, and the refusal is the one that `phrase` names.
-fn refused(label: &str, run: &Run, phrase: &str) {
-    assert!(!run.ok, "{label}: expected a refusal\n{}", run.out);
+/// The PLAY RECAP line of `host`, or None. The first token of a recap line is the host name.
+fn recap<'a>(out: &'a str, host: &str) -> Option<&'a str> {
+    out.lines()
+        .skip_while(|line| !line.starts_with("PLAY RECAP"))
+        .find(|line| line.split_whitespace().next() == Some(host))
+}
+
+/// `host` passed: ansible printed no failure for it, it ran a task, and its PLAY RECAP reads failed=0 and unreachable=0.
+fn passed(label: &str, run: &Run, host: &str) {
     assert!(
-        run.out.contains(phrase),
-        "{label}: refused, but not by `{phrase}`\n{}",
+        host_line(&run.out, "fatal", host).is_none(),
+        "{label}: {host} failed\n{}",
         run.out
     );
-}
-
-#[test]
-fn mail_off_passes_on_both_inventories_and_an_empty_host_is_off() {
-    // Arrange: no SMTP name at all, and smtp_host set to exactly an empty string with the others that would refuse
-    // on a non-local inventory (STARTTLS off, no login).
-    let empty_host: Vars = vec![("smtp_host", ""), ("smtp_starttls", "false")];
-
-    // Act + Assert: green on the local-dev stub, the non-local stub, and the empty-host case.
-    passes("no SMTP name, local-dev", &run("mail-local", &vec![], &[]));
-    passes("no SMTP name, non-local", &run("mail-prod", &vec![], &[]));
-    passes(
-        "empty smtp_host, non-local",
-        &run("mail-prod", &empty_host, &[]),
+    assert!(
+        host_line(&run.out, "ok", host).is_some(),
+        "{label}: {host} ran no task\n{}",
+        run.out
     );
-}
-
-#[test]
-fn a_complete_local_set_passes_on_the_local_dev_stub() {
-    // Act + Assert
-    passes(
-        "the local set on local-dev",
-        &run("mail-local", &local_set(), &[]),
-    );
-}
-
-#[test]
-fn a_missing_required_name_is_refused_and_named() {
-    // Arrange: mail is on (smtp_host is set), and one of the three names is removed. smtp_host is not among them: it
-    // is the switch, and unset it turns mail off, which the mail-off test covers.
-    for name in ["smtp_port", "smtp_from_address", "smtp_username"] {
-        let vars = without(&local_set(), name);
-
-        // Act
-        let out = run("mail-local", &vars, &[]);
-
-        // Assert
-        refused(name, &out, &format!("missing or blank: {name}."));
-    }
-}
-
-#[test]
-fn a_whitespace_only_required_name_is_refused_as_malformed() {
-    // Arrange: each of the four names, whitespace-only, with the rest of the local set.
-    for name in [
-        "smtp_host",
-        "smtp_port",
-        "smtp_from_address",
-        "smtp_username",
-    ] {
-        let vars = with(&local_set(), name, BLANK);
-
-        // Act
-        let out = run("mail-local", &vars, &[]);
-
-        // Assert: refused, and named as blank, not passed as off.
-        refused(name, &out, &format!("missing or blank: {name}."));
-    }
-}
-
-#[test]
-fn starttls_off_is_refused_on_a_non_local_inventory_and_named() {
-    // Arrange: the four spellings the plan names: the string "false", the bool False, the int 0, the string "no".
-    for spelling in ["false", "False", "0", "no"] {
-        let vars = with(&local_set(), "smtp_starttls", spelling);
-
-        // Act
-        let out = run("mail-prod", &vars, &[]);
-
-        // Assert
-        refused(
-            spelling,
-            &out,
-            "smtp_starttls is off, which only a local-dev inventory may set",
+    let line = recap(&run.out, host)
+        .unwrap_or_else(|| panic!("{label}: no PLAY RECAP line for {host}\n{}", run.out));
+    for count in ["failed=0", "unreachable=0"] {
+        assert!(
+            line.split_whitespace().any(|token| token == count),
+            "{label}: {host} recap `{line}` lacks {count}"
         );
     }
 }
 
-#[test]
-fn starttls_off_passes_on_the_local_dev_inventory() {
-    // Arrange: the same four spellings on the local-dev stub, where the catcher is plain SMTP.
-    for spelling in ["false", "False", "0", "no"] {
-        let vars = with(&local_set(), "smtp_starttls", spelling);
-
-        // Act + Assert
-        passes(spelling, &run("mail-local", &vars, &[]));
-    }
-}
-
-#[test]
-fn starttls_on_or_unset_passes_on_a_non_local_inventory() {
-    // Arrange: STARTTLS true, and STARTTLS undefined (the default is true).
-    let on = with(&local_set(), "smtp_starttls", "true");
-    let unset = without(&local_set(), "smtp_starttls");
-
-    // Act + Assert
-    passes("smtp_starttls true, non-local", &run("mail-prod", &on, &[]));
-    passes(
-        "smtp_starttls unset, non-local",
-        &run("mail-prod", &unset, &[]),
+/// `host` was refused, and its failure line holds `phrase`.
+fn refused(label: &str, run: &Run, host: &str, phrase: &str) {
+    let line = host_line(&run.out, "fatal", host)
+        .unwrap_or_else(|| panic!("{label}: {host} was not refused\n{}", run.out));
+    assert!(
+        line.contains(phrase),
+        "{label}: {host} refused, but not by `{phrase}`\n{line}"
     );
 }
 
-#[test]
-fn each_command_line_name_is_refused_and_named_with_smtp_host_unset() {
-    // Arrange: no inventory SMTP name, so smtp_host is unset in every case; the one name goes on the command line.
-    for name in [
-        "smtp_host",
-        "smtp_port",
-        "smtp_starttls",
-        "smtp_username",
-        "smtp_from_address",
-    ] {
-        // Act
-        let out = run("mail-local", &vec![], &[(name, "x")]);
+/// The names a refusal lists after `lead`, sorted: the text up to the first `. ` after `lead`, split at each `, `.
+fn listed<'a>(line: &'a str, lead: &str) -> Vec<&'a str> {
+    let (_, rest) = line
+        .split_once(lead)
+        .unwrap_or_else(|| panic!("no `{lead}` in the refusal: {line}"));
+    let list = rest.split(". ").next().unwrap_or_default().trim();
+    let mut names: Vec<&str> = list.split(", ").collect();
+    names.sort_unstable();
+    names
+}
 
-        // Assert
-        refused(name, &out, &format!("not in the inventory: {name}."));
+/// `host` was refused by `lead`, and its refusal lists exactly `names`: each name is checked against the refusal's own
+/// list, not against the output of another host.
+fn refused_naming(label: &str, run: &Run, host: &str, lead: &str, names: &[&str]) {
+    let line = host_line(&run.out, "fatal", host)
+        .unwrap_or_else(|| panic!("{label}: {host} was not refused\n{}", run.out));
+    assert!(
+        line.contains(lead),
+        "{label}: {host} refused, but not by `{lead}`\n{line}"
+    );
+    let mut want: Vec<&str> = names.to_vec();
+    want.sort_unstable();
+    assert_eq!(
+        listed(line, lead),
+        want,
+        "{label}: {host} names other settings than it should\n{line}"
+    );
+}
+
+/// The run passed, every host of it.
+fn passes(label: &str, run: &Run) {
+    assert!(run.ok, "{label}: expected a pass\n{}", run.out);
+}
+
+#[test]
+fn the_local_dev_stub_passes_its_full_set_mail_off_and_every_starttls_spelling() {
+    // Arrange: one local-dev inventory of only passing hosts: the complete local set, no SMTP name (mail off), and the
+    // four STARTTLS spellings the plan names, the string "false", the bool False, the int 0, the string "no".
+    let hosts: Hosts = vec![
+        ("mail-a-local", local_set()),
+        ("mail-b-local", vec![]),
+        (
+            "mail-c-local",
+            with(&local_set(), "smtp_starttls", json!("false")),
+        ),
+        (
+            "mail-d-local",
+            with(&local_set(), "smtp_starttls", json!("False")),
+        ),
+        (
+            "mail-e-local",
+            with(&local_set(), "smtp_starttls", json!("0")),
+        ),
+        (
+            "mail-f-local",
+            with(&local_set(), "smtp_starttls", json!("no")),
+        ),
+    ];
+
+    // Act
+    let out = run(&hosts, &[]);
+
+    // Assert: the run passed, and each host passed on its own lines.
+    passes("the local-dev stub", &out);
+    for (host, _) in &hosts {
+        passed("local-dev stub", &out, host);
     }
 }
 
 #[test]
-fn a_command_line_name_is_refused_even_when_the_inventory_sets_it() {
-    // Arrange: the complete local set, with smtp_port on the command line too: the inventory's value is outranked.
-    let out = run("mail-local", &local_set(), &[("smtp_port", "2525")]);
+fn a_non_local_stub_refuses_starttls_off_and_each_missing_or_blank_name_and_passes_the_rest() {
+    // Arrange: one non-local inventory. The four STARTTLS spellings off, STARTTLS true and unset, mail off with an empty
+    // smtp_host (STARTTLS off, no login), mail off with no SMTP name, three names missing, and four names blank.
+    let hosts: Hosts = vec![
+        (
+            "mail-a-prod",
+            with(&local_set(), "smtp_starttls", json!("false")),
+        ),
+        (
+            "mail-b-prod",
+            with(&local_set(), "smtp_starttls", json!("False")),
+        ),
+        (
+            "mail-c-prod",
+            with(&local_set(), "smtp_starttls", json!("0")),
+        ),
+        (
+            "mail-d-prod",
+            with(&local_set(), "smtp_starttls", json!("no")),
+        ),
+        (
+            "mail-e-prod",
+            with(&local_set(), "smtp_starttls", json!("true")),
+        ),
+        ("mail-f-prod", without(&local_set(), "smtp_starttls")),
+        (
+            "mail-g-prod",
+            vec![("smtp_host", json!("")), ("smtp_starttls", json!(false))],
+        ),
+        ("mail-h-prod", vec![]),
+        (
+            "mail-i-prod",
+            ["smtp_port", "smtp_from_address", "smtp_username"]
+                .into_iter()
+                .fold(local_set(), |vars, name| without(&vars, name)),
+        ),
+        (
+            "mail-j-prod",
+            [
+                "smtp_host",
+                "smtp_port",
+                "smtp_from_address",
+                "smtp_username",
+            ]
+            .into_iter()
+            .fold(local_set(), |vars, name| with(&vars, name, json!(BLANK))),
+        ),
+    ];
 
-    // Assert
-    refused(
-        "smtp_port on both",
+    // Act
+    let out = run(&hosts, &[]);
+
+    // Assert: the four spellings are refused and named as off on this inventory; the rest pass.
+    for host in ["mail-a-prod", "mail-b-prod", "mail-c-prod", "mail-d-prod"] {
+        refused(
+            "STARTTLS off, non-local",
+            &out,
+            host,
+            "smtp_starttls is off, which only a local-dev inventory may set",
+        );
+    }
+    for host in ["mail-e-prod", "mail-f-prod", "mail-g-prod", "mail-h-prod"] {
+        passed("passes on a non-local inventory", &out, host);
+    }
+    refused_naming(
+        "three names missing",
         &out,
-        "not in the inventory: smtp_port.",
+        "mail-i-prod",
+        "missing or blank:",
+        &["smtp_port", "smtp_from_address", "smtp_username"],
+    );
+    refused_naming(
+        "four names blank, the whitespace-only one included",
+        &out,
+        "mail-j-prod",
+        "missing or blank:",
+        &[
+            "smtp_host",
+            "smtp_port",
+            "smtp_from_address",
+            "smtp_username",
+        ],
     );
 }
 
 #[test]
-fn names_that_only_contain_a_smtp_name_pass() {
-    // Arrange: a name that holds an SMTP name as a part, on a non-local inventory with mail off.
-    // Act + Assert: exact name matching means neither is refused.
-    passes(
-        "smtp_hostname",
-        &run("mail-prod", &vec![], &[("smtp_hostname", "x")]),
-    );
-    passes(
-        "my_smtp_host",
-        &run("mail-prod", &vec![], &[("my_smtp_host", "x")]),
-    );
-}
-
-#[test]
-fn a_null_smtp_host_is_mail_off_and_a_string_host_in_the_same_shape_is_not() {
-    // Arrange: a null smtp_host with every other name null, and with every other name absent. Mail is off either way, so
-    // the guard passes on a non-local inventory.
-    let all_null: YamlVars = [
+fn a_null_smtp_host_is_mail_off_and_a_null_starttls_is_refused_off_on_a_non_local_stub() {
+    // Arrange: one YAML non-local inventory. A null smtp_host with every other name null, a null smtp_host with the others
+    // absent, a control, and a null STARTTLS with the rest of the local set.
+    let all_null: Vars = [
+        "smtp_host",
         "smtp_port",
         "smtp_starttls",
         "smtp_username",
@@ -348,61 +395,135 @@ fn a_null_smtp_host_is_mail_off_and_a_string_host_in_the_same_shape_is_not() {
     ]
     .into_iter()
     .map(|name| (name, Value::Null))
-    .chain(std::iter::once(("smtp_host", Value::Null)))
     .collect();
-    let host_only: YamlVars = vec![("smtp_host", Value::Null)];
+    let hosts: Hosts = vec![
+        ("mail-i-prod", all_null),
+        ("mail-j-prod", vec![("smtp_host", Value::Null)]),
+        // The control: smtp_host a string and smtp_port absent. Its refusal by smtp_port proves this inventory's
+        // variables loaded, so the null hosts pass for the reason they name.
+        (
+            "mail-k-prod",
+            with(
+                &without(&local_set(), "smtp_port"),
+                "smtp_starttls",
+                json!(true),
+            ),
+        ),
+        (
+            "mail-l-prod",
+            with(&local_set(), "smtp_starttls", Value::Null),
+        ),
+    ];
 
-    // Act + Assert
-    passes(
-        "null smtp_host, the others null, non-local",
-        &run_yaml("mail-prod", &all_null, &[]),
-    );
-    passes(
-        "null smtp_host, the others absent, non-local",
-        &run_yaml("mail-prod", &host_only, &[]),
-    );
+    // Act
+    let out = run_yaml(&hosts, &[]);
 
-    // Control: the same YAML shape with smtp_host a string and smtp_port absent. It must be refused by smtp_port. That
-    // proves this shape's host and variables loaded, so the null cases above pass for the reason they name.
-    let control = with_yaml(
-        &without_yaml(&local_yaml(), "smtp_port"),
-        "smtp_starttls",
-        json!(true),
-    );
-    refused(
+    // Assert
+    passed("null smtp_host, the others null", &out, "mail-i-prod");
+    passed("null smtp_host, the others absent", &out, "mail-j-prod");
+    refused_naming(
         "control: a string smtp_host, smtp_port absent",
-        &run_yaml("mail-prod", &control, &[]),
-        "missing or blank: smtp_port.",
+        &out,
+        "mail-k-prod",
+        "missing or blank:",
+        &["smtp_port"],
     );
-}
-
-#[test]
-fn a_null_required_name_is_refused_and_named_as_a_blank_one_is() {
-    // Arrange: mail is on (smtp_host is a string), and one of the three names is null with the rest of the local set.
-    for name in ["smtp_port", "smtp_from_address", "smtp_username"] {
-        let vars = with_yaml(&local_yaml(), name, Value::Null);
-
-        // Act
-        let out = run_yaml("mail-local", &vars, &[]);
-
-        // Assert: refused, and named as missing or blank, not passed because a null reads as the text "None".
-        refused(name, &out, &format!("missing or blank: {name}."));
-    }
-}
-
-#[test]
-fn a_null_starttls_is_not_on_so_it_is_refused_off_local_and_passes_on_local() {
-    // Arrange: the full local set with smtp_starttls null.
-    let vars = with_yaml(&local_yaml(), "smtp_starttls", Value::Null);
-
-    // Act + Assert: a production-shaped host refuses it as off, and the local-dev host passes it, as it passes false.
     refused(
         "null smtp_starttls, non-local",
-        &run_yaml("mail-prod", &vars, &[]),
+        &out,
+        "mail-l-prod",
         "smtp_starttls is off, which only a local-dev inventory may set",
     );
-    passes(
-        "null smtp_starttls, local-dev",
-        &run_yaml("mail-local", &vars, &[]),
+}
+
+#[test]
+fn a_null_required_name_is_refused_and_named_and_a_null_starttls_passes_on_local() {
+    // Arrange: one YAML local-dev inventory. Three required names null with the rest of the local set (mail is on, since
+    // smtp_host is a string), and a null STARTTLS with the rest of the local set.
+    let three_null = ["smtp_port", "smtp_from_address", "smtp_username"]
+        .into_iter()
+        .fold(local_set(), |vars, name| with(&vars, name, Value::Null));
+    let hosts: Hosts = vec![
+        ("mail-m-local", three_null),
+        (
+            "mail-n-local",
+            with(&local_set(), "smtp_starttls", Value::Null),
+        ),
+    ];
+
+    // Act
+    let out = run_yaml(&hosts, &[]);
+
+    // Assert: refused and named as missing or blank, not passed because a null reads as the text "None"; and the
+    // local-dev host passes the null STARTTLS, as it passes false.
+    refused_naming(
+        "three required names null",
+        &out,
+        "mail-m-local",
+        "missing or blank:",
+        &["smtp_port", "smtp_from_address", "smtp_username"],
     );
+    passed("null smtp_starttls, local-dev", &out, "mail-n-local");
+}
+
+#[test]
+fn each_command_line_name_is_refused_and_named_with_smtp_host_unset() {
+    // Arrange: no inventory SMTP name, so smtp_host is unset; all five names go on the command line in one run.
+    let hosts: Hosts = vec![("mail-local", vec![])];
+    let extra = [
+        ("smtp_host", "x"),
+        ("smtp_port", "x"),
+        ("smtp_starttls", "x"),
+        ("smtp_username", "x"),
+        ("smtp_from_address", "x"),
+    ];
+
+    // Act
+    let out = run(&hosts, &extra);
+
+    // Assert: refused, and the refusal names each of the five.
+    refused_naming(
+        "five command-line names",
+        &out,
+        "mail-local",
+        "not in the inventory:",
+        &[
+            "smtp_host",
+            "smtp_port",
+            "smtp_starttls",
+            "smtp_username",
+            "smtp_from_address",
+        ],
+    );
+}
+
+#[test]
+fn a_command_line_name_is_refused_even_when_the_inventory_sets_it() {
+    // Arrange: the complete local set, with smtp_port on the command line too: the inventory's value is outranked.
+    let hosts: Hosts = vec![("mail-local", local_set())];
+
+    // Act
+    let out = run(&hosts, &[("smtp_port", "2525")]);
+
+    // Assert
+    refused_naming(
+        "smtp_port on both",
+        &out,
+        "mail-local",
+        "not in the inventory:",
+        &["smtp_port"],
+    );
+}
+
+#[test]
+fn names_that_only_contain_a_smtp_name_pass() {
+    // Arrange: two names that hold an SMTP name as a part, on a non-local inventory with mail off.
+    let hosts: Hosts = vec![("mail-prod", vec![])];
+
+    // Act
+    let out = run(&hosts, &[("smtp_hostname", "x"), ("my_smtp_host", "x")]);
+
+    // Assert: exact name matching means neither is refused.
+    passes("smtp_hostname and my_smtp_host", &out);
+    passed("smtp_hostname and my_smtp_host", &out, "mail-prod");
 }

@@ -24,7 +24,8 @@ const EXAMPLE: &str = "platform/inventory/local-dev.yml.example";
 const PRODUCTION: &str = "platform/inventory/production.yml";
 const GUARD: &str = "platform/playbooks/tasks/assert-smtp-settings.yml";
 
-/// The six inventory names of the plan's unit S3, in the plan's order.
+/// The six inventory names of the plan's unit S3, in the plan's order. The first five are the names the command line may
+/// not set (the first check of the guard): `&SIX[..5]`.
 const SIX: [&str; 6] = [
     "smtp_host",
     "smtp_port",
@@ -32,15 +33,6 @@ const SIX: [&str; 6] = [
     "smtp_username",
     "smtp_from_address",
     "o11y_alert_email",
-];
-
-/// The five names the command line may not set (the first check of the guard).
-const COMMAND_LINE: [&str; 5] = [
-    "smtp_host",
-    "smtp_port",
-    "smtp_starttls",
-    "smtp_username",
-    "smtp_from_address",
 ];
 
 /// The four names the second check requires once mail is on.
@@ -75,17 +67,6 @@ fn find_key<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
             .or_else(|| map.values().find_map(|child| find_key(child, key))),
         Value::Array(items) => items.iter().find_map(|child| find_key(child, key)),
         _ => None,
-    }
-}
-
-/// Whether `key` is a key of any mapping anywhere in `v`.
-fn has_key(v: &Value, key: &str) -> bool {
-    match v {
-        Value::Object(map) => {
-            map.contains_key(key) || map.values().any(|child| has_key(child, key))
-        }
-        Value::Array(items) => items.iter().any(|child| has_key(child, key)),
-        _ => false,
     }
 }
 
@@ -156,7 +137,7 @@ fn the_example_and_the_bootstrap_inventory_define_the_six_names_once_with_the_sa
         .as_object()
         .expect("the example's all.vars");
     let bootstrap_text = text::read(BOOTSTRAP);
-    let bootstrap = doc(BOOTSTRAP);
+    let bootstrap = playbook::loads(&bootstrap_text);
     let ini = find_key(&bootstrap, "_inv_ini")
         .and_then(Value::as_str)
         .expect("bootstrap _inv_ini");
@@ -230,10 +211,10 @@ fn the_production_template_names_none_of_the_six_uncommented() {
     // Arrange: a commented line is not in the document, so a key the document holds is an uncommented definition.
     let production = doc(PRODUCTION);
 
-    // Act + Assert
+    // Act + Assert: find_key returns Some for a key whose value is null too, so a null is a definition.
     for name in SIX {
         assert!(
-            !has_key(&production, name),
+            find_key(&production, name).is_none(),
             "{PRODUCTION} defines {name} uncommented; its values live in site-config"
         );
     }
@@ -269,7 +250,7 @@ fn the_guard_is_three_quiet_asserts_in_order_with_no_state_no_secret_and_no_deli
         let name = task["name"].as_str().unwrap_or("<unnamed>");
 
         // No task holds a secret, a stored value, a task variable or a meta action.
-        for key in ["no_log", "register", "vars", "meta", "block"] {
+        for key in ["no_log", "register", "vars", "block"] {
             assert!(task.get(key).is_none(), "{name}: holds {key}");
         }
         for short in ["set_fact", "meta"] {
@@ -305,7 +286,7 @@ fn the_guard_is_three_quiet_asserts_in_order_with_no_state_no_secret_and_no_deli
 
     // Each expression names the values it reads.
     let command_line = that_items(&tasks[0]).join(" ");
-    for name in COMMAND_LINE {
+    for name in &SIX[..5] {
         assert!(
             command_line.contains(&format!("'{name}'")),
             "the command-line check does not name {name}"
