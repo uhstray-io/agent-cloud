@@ -11,7 +11,6 @@
 //! proves the playbook's Jinja and task order only (L-021), not that Cloudflare accepts an import.
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use agent_cloud_tests::{playbook, process, repo};
@@ -45,8 +44,7 @@ const LIFTED: [&str; 13] = [
 /// $FAKE_SHOW_JSON. Each call logs, `|`-separated: the command, its physical working directory,
 /// whether mail-imports.tf is there, the number of TF_VAR_ variables, whether AC_MAIL_IMPORTS is
 /// set, and its arguments. A present mail-imports.tf is copied beside the log, one per call.
-const FAKE_TOFU: &str = r##"#!/bin/sh
-d="${TF_DATA_DIR:-.terraform}"
+const FAKE_TOFU: &str = r##"d="${TF_DATA_DIR:-.terraform}"
 n=$(wc -l < "$FAKE_TOFU_LOG" 2>/dev/null | tr -d ' ')
 if [ -f mail-imports.tf ]; then imp=yes; cp mail-imports.tf "$FAKE_TOFU_LOG.${n:-0}"; else imp=no; fi
 if [ -n "${AC_MAIL_IMPORTS+x}" ]; then ac=yes; else ac=no; fi
@@ -172,10 +170,8 @@ fn walk(base: &Path, dir: &Path, into: &mut BTreeMap<String, String>) {
 }
 
 fn tofu_run(tmp: &Path, opts: &Opts) -> Run {
-    let bin_dir = tmp.join("bin");
     let tf_dir = tmp.join("tf");
     let log = tmp.join("tofu.log");
-    std::fs::create_dir(&bin_dir).unwrap();
     std::fs::create_dir(&tf_dir).unwrap();
     for (name, text) in ROOT_FILES {
         std::fs::write(tf_dir.join(name), text).unwrap();
@@ -183,9 +179,7 @@ fn tofu_run(tmp: &Path, opts: &Opts) -> Run {
     if opts.stale {
         std::fs::write(tf_dir.join("mail-imports.tf"), "# stale\n").unwrap();
     }
-    let tofu = bin_dir.join("tofu");
-    std::fs::write(&tofu, FAKE_TOFU).unwrap();
-    std::fs::set_permissions(&tofu, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path_var = process::fake_bin(tmp, &[("tofu", FAKE_TOFU)]);
 
     let plays = playbook::plays(PLAYBOOK);
     assert_eq!(plays.len(), 1, "the playbook holds one play");
@@ -248,9 +242,6 @@ fn tofu_run(tmp: &Path, opts: &Opts) -> Run {
     walk(&tf_dir, &tf_dir, &mut before);
     let path = playbook::write(tmp, "p.yml", &harness);
     let mut cmd = process::ansible_playbook(tmp, "localhost,", &path.display().to_string());
-    let mut path_var = bin_dir.into_os_string();
-    path_var.push(":");
-    path_var.push(std::env::var_os("PATH").unwrap_or_default());
     cmd.env("PATH", path_var)
         .env("ANSIBLE_SHOW_CUSTOM_STATS", "1")
         .env("FAKE_TOFU_LOG", &log)

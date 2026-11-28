@@ -53,6 +53,8 @@
     _mail_declared: "{{ (cloudflare_mail_dns_records | default({}, true) | length) > 0 }}"
     _mail_guard_script: "{{ playbook_dir }}/files/cloudflare_mail_plan_guard.py"
     _mail_imports_file: mail-imports.tf
+    # Apply only the run's saved plan when a plan guard has read it (Grafana rule or mail records).
+    _tf_saved_plan: "{{ _cloudflare_grafana_guard | default(false) or _mail_declared | bool }}"
 
   tasks:
     - name: "Pre-flight validation"
@@ -353,9 +355,7 @@
           when:
             - not ansible_check_mode
             - _tf_init.rc == 0
-            - >-
-              tofu_action == 'plan' or ((_cloudflare_grafana_guard | default(false) or _mail_declared | bool)
-              and tofu_action == 'apply')
+            - tofu_action == 'plan' or (_tf_saved_plan | bool and tofu_action == 'apply')
 
         # The saved plan as JSON, for the resource addresses and actions the visible report
         # shows. The JSON also holds every before/after value (the origin address among them),
@@ -485,7 +485,7 @@
         - name: "OpenTofu apply"
           ansible.builtin.command:
             chdir: "{{ _tf_dir }}"
-            argv: [tofu, apply, -input=false, -no-color, "{{ _tf_planfile if (_cloudflare_grafana_guard | default(false) or _mail_declared | bool) else '-auto-approve' }}"]
+            argv: [tofu, apply, -input=false, -no-color, "{{ _tf_planfile if _tf_saved_plan | bool else '-auto-approve' }}"]
           environment: "{{ _tf_env }}"
           register: _tf_apply
           changed_when: "'Apply complete' in (_tf_apply.stdout | default(''))"
@@ -629,7 +629,8 @@
             - tofu_action == 'apply'
       # The real run's plan files sit in tofu's own .terraform/ (gitignored), which init
       # already writes. A dry run saves its plan inside the throwaway root instead, so this
-      # removal is only simulated under --check and there is nothing for it to remove.
+      # removal is only simulated under --check and there is nothing for it to remove. The
+      # generated mail-imports.tf (real runs with mail records only) goes with them.
       always:
         - name: "Remove the saved plan files"
           ansible.builtin.file:
@@ -638,11 +639,7 @@
           loop:
             - "{{ _tf_planfile }}"
             - "{{ _tf_verify_planfile }}"
-
-        - name: "Remove the generated mail imports file"
-          ansible.builtin.file:
-            path: "{{ _tf_dir }}/{{ _mail_imports_file }}"
-            state: absent
+            - "{{ _mail_imports_file }}"
 
     # Visible and credential-free: exit codes and counts only, extracted from the protected
     # registers by value (never the register itself, never a loop over it).

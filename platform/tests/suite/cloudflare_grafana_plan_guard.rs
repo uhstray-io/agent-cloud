@@ -151,9 +151,22 @@ fn apply_is_bound_to_the_saved_plan_and_digest_is_a_survey_input() {
     assert!(gate_i < apply_i, "the gate must come before apply");
     assert_eq!(
         argv(&tasks[apply_i]).last().map(String::as_str),
-        Some(
-            "{{ _tf_planfile if (_cloudflare_grafana_guard | default(false) or _mail_declared | bool) else '-auto-approve' }}"
-        ),
+        Some("{{ _tf_planfile if _tf_saved_plan | bool else '-auto-approve' }}"),
+    );
+    // The saved-plan switch must keep the Grafana guard: without it, the Grafana apply would plan
+    // again with -auto-approve instead of applying the reviewed plan.
+    let doc = yaml::load_one(&repo::path(PLAYBOOK)).expect("the apply playbook is empty");
+    let play = doc
+        .as_seq()
+        .expect("the playbook is a list of plays")
+        .iter()
+        .find(|p| p.get("hosts").and_then(Node::as_str) == Some("localhost"))
+        .expect("the localhost play");
+    assert_eq!(
+        play.get("vars")
+            .and_then(|vars| vars.get("_tf_saved_plan"))
+            .and_then(Node::as_str),
+        Some("{{ _cloudflare_grafana_guard | default(false) or _mail_declared | bool }}"),
     );
     let validate_i = position_of(tasks, "Validate the exact Grafana ruleset plan");
     assert_eq!(tasks[validate_i].get("no_log"), Some(&Node::Bool(true)));
