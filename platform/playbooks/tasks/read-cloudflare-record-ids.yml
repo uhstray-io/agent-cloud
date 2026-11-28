@@ -11,6 +11,10 @@
 #
 # The bearer token rides only in no_log tasks. No visible task loops over or prints a register of
 # this file: the lookup loops over the clean input and the script reads its results by index.
+#
+# A lookup is passed on only when result_info.total_count is an integer no larger than the rows
+# returned; a missing or larger count (a result page that is not the whole answer) is passed as
+# the string 'incomplete', which the script refuses as incomplete_lookup.
 
 - name: "Read the live Cloudflare records for each declared mail record"
   ansible.builtin.uri:
@@ -33,8 +37,12 @@
     stdin: >-
       {%- set live = {} -%}
       {%- for i in range(_mail_lookup.results | length) -%}
+      {%- set body = _mail_lookup.results[i].json | default({}) -%}
+      {%- set rows = body.result | default([]) -%}
+      {%- set total = (body.result_info | default({})).total_count | default(none) -%}
+      {%- set complete = total is integer and rows is sequence and total <= (rows | length) -%}
       {%- set _ = live.update({_mail_lookup.results[i].item.key:
-                               _mail_lookup.results[i].json.result | default([])}) -%}
+                               rows if complete else 'incomplete'}) -%}
       {%- endfor -%}
       {{ {'zone_id': _zone_id, 'declared': _mail_records, 'live': live} | to_json }}
     stdin_add_newline: false

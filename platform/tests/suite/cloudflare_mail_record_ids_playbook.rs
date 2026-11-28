@@ -27,15 +27,22 @@ fn declared() -> Value {
     })
 }
 
+/// Serves `result` as the whole answer: `result_info.total_count` is its length.
 fn mount(server: &Server, record_type: &str, result: Value) {
+    let total = result.as_array().map_or(0, Vec::len);
+    mount_body(
+        server,
+        record_type,
+        json!({"success": true, "result": result, "result_info": {"total_count": total}}),
+    );
+}
+
+fn mount_body(server: &Server, record_type: &str, body: Value) {
     server.mount(
         Mock::given(matchers::method("GET"))
             .and(matchers::path(format!("/zones/{ZONE}/dns_records")))
             .and(matchers::query_param("type", record_type))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"success": true, "result": result})),
-            ),
+            .respond_with(ResponseTemplate::new(200).set_body_json(body)),
     );
 }
 
@@ -143,4 +150,38 @@ fn a_record_with_no_live_match_fails_naming_the_key_and_never_the_token() {
     assert!(run.out.contains("'key': 'spf'"), "{}", run.out);
     assert!(run.out.contains("no_match"), "{}", run.out);
     assert!(!run.out.contains(TOKEN), "{}", run.out);
+}
+
+#[test]
+fn a_lookup_that_is_not_the_whole_answer_fails_as_incomplete_naming_the_key() {
+    let spf =
+        json!([{"id": SPF_ID, "type": "TXT", "name": "example.test", "content": "v=spf1 -all"}]);
+    for (case, body) in [
+        (
+            "more records than returned",
+            json!({"success": true, "result": spf, "result_info": {"total_count": 2}}),
+        ),
+        ("no result_info", json!({"success": true, "result": spf})),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let server = Server::start();
+        mount(
+            &server,
+            "MX",
+            json!([{"id": MX_ID, "type": "MX", "name": "example.test", "content": "mx1.example.test",
+                    "priority": 10}]),
+        );
+        mount_body(&server, "TXT", body);
+        let run = run(tmp.path(), &server);
+        assert!(!run.success, "{case}: {}", run.out);
+        assert!(
+            run.out.contains("Cloudflare mail record lookup refused"),
+            "{case}: {}",
+            run.out
+        );
+        assert!(run.out.contains("'key': 'spf'"), "{case}: {}", run.out);
+        assert!(run.out.contains("incomplete_lookup"), "{case}: {}", run.out);
+        assert!(!run.out.contains("'key': 'mx1'"), "{case}: {}", run.out);
+        assert!(!run.out.contains(TOKEN), "{case}: {}", run.out);
+    }
 }

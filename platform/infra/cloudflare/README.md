@@ -50,7 +50,9 @@ exception covers the mail records only.
 
 The records come from the inventory variable `cloudflare_mail_dns_records`, which is read
 from site-config inventory only; the playbook refuses it as an extra var. The playbook passes
-it to tofu as `TF_VAR_mail_dns_records`.
+it to tofu as `TF_VAR_mail_dns_records`. Declare `cloudflare_mail_dns_records` under the
+inventory's `all` vars (or as `localhost` host vars): the play runs on localhost and does not
+read group vars, so a declaration on any other group is silently ignored.
 
 ```yaml
 cloudflare_mail_dns_records:

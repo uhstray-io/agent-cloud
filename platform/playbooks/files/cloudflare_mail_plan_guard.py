@@ -106,6 +106,9 @@ def run_ids(text):
             refused.append({"key": key, "reason": "invalid_declaration"})
             continue
         records = live.get(key)
+        if records == "incomplete":
+            refused.append({"key": key, "reason": "incomplete_lookup"})
+            continue
         if not isinstance(records, list):
             refused.append({"key": key, "reason": "no_match"})
             continue

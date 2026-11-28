@@ -41,7 +41,7 @@ const LIFTED: [&str; 13] = [
 ];
 
 /// A fake tofu: init fills the data directory, plan saves its -out file, show prints
-/// $FAKE_SHOW_JSON. Each call logs, `|`-separated: the command, its physical working directory,
+/// $FAKE_VERIFY_SHOW_JSON for the post-apply verify plan when that is set, else $FAKE_SHOW_JSON. Each call logs, `|`-separated: the command, its physical working directory,
 /// whether mail-imports.tf is there, the number of TF_VAR_ variables, whether AC_MAIL_IMPORTS is
 /// set, and its arguments. A present mail-imports.tf is copied beside the log, one per call.
 const FAKE_TOFU: &str = r##"d="${TF_DATA_DIR:-.terraform}"
@@ -59,7 +59,11 @@ case "$1" in
     echo "No changes."
     exit 0 ;;
   show)
-    printf '%s\n' "$FAKE_SHOW_JSON"
+    j="$FAKE_SHOW_JSON"
+    for a in "$@"; do
+      case "$a" in *edge-dns-verify.tfplan) [ -n "${FAKE_VERIFY_SHOW_JSON+x}" ] && j="$FAKE_VERIFY_SHOW_JSON" ;; esac
+    done
+    printf '%s\n' "$j"
     exit "${FAKE_SHOW_RC:-0}" ;;
   apply)
     echo "Apply complete! Resources: 0 added, 0 changed, 0 destroyed."
@@ -135,6 +139,8 @@ struct Opts {
     show: String,
     stale: bool,
     show_rc: i32,
+    /// What show prints for the post-apply verify plan; None prints `show`.
+    verify_show: Option<String>,
 }
 
 struct Call {
@@ -247,6 +253,9 @@ fn tofu_run(tmp: &Path, opts: &Opts) -> Run {
         .env("FAKE_TOFU_LOG", &log)
         .env("FAKE_SHOW_JSON", &opts.show)
         .env("FAKE_SHOW_RC", opts.show_rc.to_string());
+    if let Some(verify_show) = &opts.verify_show {
+        cmd.env("FAKE_VERIFY_SHOW_JSON", verify_show);
+    }
     if opts.check {
         cmd.arg("--check");
     }
@@ -299,6 +308,7 @@ fn opts(check: bool, action: &'static str, mail: bool, show: String) -> Opts {
         show,
         stale: false,
         show_rc: 0,
+        verify_show: None,
     }
 }
 
@@ -411,6 +421,33 @@ fn a_real_apply_with_mail_records_applies_only_the_saved_plan() {
     );
     assert!(!args(&run).iter().any(|a| a.contains("-auto-approve")));
     assert!(!tmp.path().join("tf/mail-imports.tf").exists());
+}
+
+#[test]
+fn a_post_apply_plan_that_would_still_change_a_mail_record_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let mut o = opts(false, "apply", true, noop_show());
+    o.verify_show = Some(show_json(vec![mail_entry(
+        "spf",
+        json!(["update"]),
+        Some(COMMENT_BEFORE),
+        COMMENT_AFTER,
+    )]));
+    let run = tofu_run(tmp.path(), &o);
+    assert!(!run.success, "{}", run.out);
+    assert!(
+        run.out.contains("Cloudflare mail plan guard refused"),
+        "{}",
+        run.out
+    );
+    assert!(run.out.contains("'key': 'spf'"), "{}", run.out);
+    assert!(!run.out.contains(COMMENT_AFTER), "{}", run.out);
+    assert!(!run.out.contains(COMMENT_BEFORE), "{}", run.out);
+    assert!(
+        run.calls.iter().any(|c| c.command == "apply"),
+        "the refusal came after apply: {}",
+        run.out
+    );
 }
 
 #[test]

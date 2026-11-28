@@ -121,6 +121,10 @@ fn a_stale_imports_file_is_removed_only_in_a_real_run_and_refused_in_a_dry_run()
     let tasks = repo::tasks(PLAYBOOK);
     let remove = named(&tasks, "Remove a stale generated mail imports file");
     assert_eq!(
+        str_at(remove, "ansible.builtin.file", "path"),
+        Some("{{ _tf_dir }}/{{ _mail_imports_file }}")
+    );
+    assert_eq!(
         str_at(remove, "ansible.builtin.file", "state"),
         Some("absent")
     );

@@ -1,12 +1,13 @@
 ---
 # apply-cloudflare-tofu.yml — run the Cloudflare OpenTofu root via Semaphore.
 #
-# OpenBao-wrapper: reads EVERYTHING it needs (secrets AND service config) from
-# OpenBao secret/services/cloudflare — matching the platform's service pattern
-# where config lives alongside secrets (e.g. secret/services/semaphore:url).
-# This makes it a self-contained `hosts: localhost` orchestration task: no
-# inventory group vars (which a localhost play cannot read) and no laptop-run
-# tofu. Secrets exist only in the task process env. Every tofu command is a
+# OpenBao-wrapper: reads its secrets AND service config from OpenBao
+# secret/services/cloudflare — matching the platform's service pattern where
+# config lives alongside secrets (e.g. secret/services/semaphore:url). It is a
+# self-contained `hosts: localhost` orchestration task with no laptop-run tofu.
+# Its one inventory input is cloudflare_mail_dns_records, declared at the `all`
+# level: a localhost play reads no inventory group vars. Secrets exist only in
+# the task process env. Every tofu command is a
 # no_log task; the run reports exit codes and change counts only (PR 436).
 #
 # OpenBao secret/services/cloudflare keys:

@@ -414,3 +414,12 @@ fn plan_unreadable_input_exits_2() {
         (0, json!({"safe": true, "checked": 0, "refused": []}))
     );
 }
+
+#[test]
+fn ids_refuses_an_incomplete_lookup_naming_the_key() {
+    let mut payload = one("spf", txt(), vec![rec(ID_A, &txt())]);
+    let (code, _, out) = ids(&payload);
+    assert_eq!(code, 0, "near miss: the whole answer resolves: {out}");
+    payload["live"]["spf"] = json!("incomplete");
+    refused_with(&payload, "spf", "incomplete_lookup");
+}
