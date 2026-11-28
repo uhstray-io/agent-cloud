@@ -31,7 +31,7 @@ and `<site>` stay placeholders in this repository; their values live in site-con
       `serves: false`) and the hypervisor nodes (host
       address, and a management address only where it is distinct). They are list
       entries, never inventory hosts or a group, so no `hosts:` pattern (including `all`
-      or a `target_service` survey value) can reach them, except a GPU node reached only
+      or a `target_service` survey value) can reach them, except a machine reached only
       through its certificates-only account: it is an inventory host of its own group, with
       its records on its host entry (design decision 9, amended 2026-11-21). The
       production-internal-ca design plans the two GPU nodes that way (its decision (c) of
