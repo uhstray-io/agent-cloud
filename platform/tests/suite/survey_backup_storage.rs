@@ -1449,6 +1449,50 @@ fn a_guest_a_storageless_job_backs_up_with_no_archive_here_is_listed_as_unknown(
 }
 
 #[test]
+fn a_storageless_jobs_guest_on_another_node_is_not_unknown_on_this_nodes_local_storage() {
+    // Arrange: node-local storage on n1; guest 900 lives on n2 and only a storage-less job backs it up.
+    let mut payload = backups_payload(
+        json!([{"vmid": 900, "name": "elsewhere", "node": "n2"}]),
+        json!([{"id": "j", "type": "vzdump", "vmid": "900", "prune-backups": "keep-last=1"}]),
+        &[],
+        vec![],
+        Some(json!([defaults_read("n1", 200, json!({"remove": 1}))])),
+    );
+    payload["plan"]["reads"][0]["status"]["shared"] = json!(0);
+
+    // Act
+    let out = receipt(&payload);
+
+    // Assert: that job writes to n2's storage, never to n1's local one.
+    assert_eq!(
+        out["storages"][0]["retention_need_unknown_guests"],
+        json!([]),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_disabled_storageless_job_leaves_its_guest_keeping_every_archive() {
+    // Arrange: guest 900's only job names no storage and is disabled.
+    let archives = [archive(900, 0, 1, false), archive(900, 1, 1, false)];
+    let payload = backups_payload(
+        json!([{"vmid": 900, "name": "loner", "node": "n1"}]),
+        json!([{"id": "j", "type": "vzdump", "vmid": "900", "enabled": 0, "prune-backups": "keep-last=1"}]),
+        &archives,
+        vec![],
+        Some(json!([defaults_read("n1", 200, json!({"remove": 1}))])),
+    );
+
+    // Act
+    let out = receipt(&payload);
+
+    // Assert: a disabled job prunes nothing and writes nothing, so both archives stay and the need is known.
+    let guest = guest_row(&out, 900);
+    assert_eq!(guest["retained_at_job_retention"], json!(2), "{out}");
+    assert_eq!(guest["gib_needed_at_job_retention"], json!(2.0), "{out}");
+}
+
+#[test]
 fn a_guest_a_storageless_job_also_backs_up_is_not_prunable_where_another_job_prunes_it() {
     // Arrange: guest 900 is backed up here by a keep-last=1 job whose preview removes its older archive, and also by
     // an enabled job that names no storage.
