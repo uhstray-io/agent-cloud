@@ -739,7 +739,7 @@ after launch 6 they are not the order.
    - Read: the `renewal` stats (status, check_mode, threshold, leaves, certs, errors)
      (`platform/playbooks/renew-internal-certs.yml:1066-1078`).
    - Pass: task 10.3's classes accept every new leaf and the run refuses none. The next scheduled
-     run would be the first real renewal.
+     run is the first run over the new leaves outside check mode.
 7. After dgx-spark serves TLS on a node: one site-config change turns that node's switch on
    (`vllm_tls` or `image_server_tls`; both nodes in one change when dgx-spark switches both in one
    window), then launch 0, then `Renew Internal Certs (Dev)`.
@@ -767,7 +767,9 @@ after launch 6 they are not the order.
    - Changes: what gateway task 6.3's items 1 to 4 list.
    - Read: each run's output; the gateway run's last line `deploy-result: recreated (...)` or
      `deploy-result: unchanged` (`platform/services/agentgateway/deployment/deploy.sh:270`).
-   - Pass: task 10.10.
+   - Pass: every real run ends with no failed task, and so does the rollback dry run. The gateway
+     run's pass includes its assert "Require a completion the upstream produced"
+     (`platform/playbooks/deploy-agentgateway.yml:1391-1399`), which a dry run skips.
 10. Phase B, in order, with (a) to (c) done before dgx-spark's Phase B starts (its task 4.1),
     because Phase B follows only after every caller holds its leaf (decision (f) of 2026-11-21):
     (a) task 10.9: the scrape's client leaf named with its renewal proof class and declared, launch
@@ -775,16 +777,16 @@ after launch 6 they are not the order.
     (Dev)` for it on the o11y host's group (dry run, real run, `leaf_action=inspect`; read as launch
     2);
     (b) task 10.11's drill recorded;
-    (c) the site-config change setting
-    `agw-upstream`'s reload to `restart` and launch 0; `Deploy agentgateway (Dev)`, which must be a
-    real run whatever its dry run shows, because a dry run skips `deploy.sh`
+    (c) for gateway task 6.3's item 5: the site-config change setting `agw-upstream`'s reload to
+    `restart` and launch 0; `Deploy agentgateway (Dev)`, which must be a real run whatever its dry
+    run shows, because a dry run skips `deploy.sh`
     (`platform/playbooks/deploy-agentgateway.yml:914-926`) and only `deploy.sh` compares the
     container's inputs label with the current inputs and recreates on a difference
     (`platform/services/agentgateway/deployment/deploy.sh:156`, `:182-201`), read on its last line
     (`platform/services/agentgateway/deployment/deploy.sh:270`) (this addresses CodeRabbit thread
     `PRRT_kwDOMLqEhM66cMKs`); `Manage Caddy Sites (Dev)` with the `caddy` leaf on the `/health`
     transport and on the transport Rollback Inference Route's `direct` mode uses; and `Deploy o11y
-    (Dev)` with the scrape's client leaf; each dry run first;
+    (Dev)` with the scrape's client leaf; each dry run first; read and pass as launch 9;
     (d) after dgx-spark's 4.3: the `vllm_tls_require_client` change, launch 0, `Renew Internal
     Certs (Dev)` with the survey input of task 10.10 set to `renew_verify_only=true`; pass: task
     10.3's `vllm-server` proof presenting the `vllm-lifecycle` leaf passes; then gateway task 6.4's
