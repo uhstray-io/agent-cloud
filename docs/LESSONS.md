@@ -159,3 +159,9 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 - **ACCEPTED:** #1246 (AC-1124).
 - **DERIVED:** A value in the local bootstrap's INI inventory reaches every `(Local)` template with the type `ansible-inventory --export` gives it, not the type a YAML inventory would. The bootstrap writes `_inv_ini`, exports it with `ansible-inventory --list --yaml --export`, and Semaphore stores that YAML (`platform/playbooks/bootstrap-local-dev.yml`, "Convert the local inventory to the static-yaml shape prod uses"). In the stored `local` inventory read on 2026-11-28, `smtp_port=1025` is an integer but `smtp_starttls=false` is the string `"false"`, which is truthy. So a playbook or template reads every boolean switch with `| bool`, and a test of a guard covers the INI string spellings (`"false"`, `"no"`) as well as YAML booleans.
 - **APPLIES TO:** playbooks and templates that read a boolean from the inventory, and their tests, such as the mail settings that plan 29 units S4, S6 and S7 render from `smtp_starttls`.
+
+### L-027 · 2026-11-28 · playbooks
+
+- **ACCEPTED:** #1247 (AC-1125).
+- **DERIVED:** On the pinned Authentik image (2024.12.3), flow mail is sent by the worker, and `ak test_email` sends from whichever container runs it; both were read in the running local Authentik on 2026-11-28 for this unit. So a mail proof runs `ak test_email` in `authentik-worker` (`platform/playbooks/deploy-authentik.yml:643`), and the local overlay joins the worker to the network the catcher is on (`platform/services/authentik/deployment/compose.local.yml:31`). A send from `authentik-server` would pass while the worker that sends enrollment and recovery mail cannot reach the catcher.
+- **APPLIES TO:** Authentik's mail settings, its local compose overlay and any check that proves Authentik mail, such as the enrollment and recovery flows of plan 29 unit S5.
