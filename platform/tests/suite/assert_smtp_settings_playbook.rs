@@ -4,7 +4,8 @@
 //!   non-local inventory. Mail off runs none of the other two checks.
 //! - With mail on, `smtp_port`, `smtp_from_address` and `smtp_username` must each be defined and non-blank. A missing one
 //!   is refused and named. A whitespace-only value is refused as malformed, not read as off, for each of the four names,
-//!   `smtp_host` included.
+//!   `smtp_host` included. Each of the four names also has a host where it alone is invalid, so deleting its line from the
+//!   guard turns a test red; `smtp_host` has only the blank case, since an unset or null one is mail off.
 //! - `smtp_starttls` may be false only on a local-dev inventory. Each false spelling is refused on a non-local one and
 //!   passes on a local-dev one; `true`, and an undefined value (the default is true), pass on a non-local one.
 //! - Each of the five names given on the command line is refused and named, with `smtp_host` unset too. A name that only
@@ -328,7 +329,10 @@ fn the_local_dev_stub_passes_its_full_set_mail_off_and_every_starttls_spelling()
 #[test]
 fn a_non_local_stub_refuses_starttls_off_and_each_missing_or_blank_name_and_passes_the_rest() {
     // Arrange: one non-local inventory. The four STARTTLS spellings off, STARTTLS true and unset, mail off with an empty
-    // smtp_host (STARTTLS off, no login), mail off with no SMTP name, three names missing, and four names blank.
+    // smtp_host (STARTTLS off, no login), mail off with no SMTP name, three names missing, four names blank, and six
+    // hosts that each break one required name alone. `single` is the local set with STARTTLS on, so each of those six is
+    // refused for its one name and for nothing else.
+    let single = with(&local_set(), "smtp_starttls", json!("true"));
     let hosts: Hosts = vec![
         (
             "mail-a-prod",
@@ -376,6 +380,30 @@ fn a_non_local_stub_refuses_starttls_off_and_each_missing_or_blank_name_and_pass
                 json!(BLANK),
             ),
         ),
+        (
+            "mail-username-missing-prod",
+            without(&single, "smtp_username"),
+        ),
+        (
+            "mail-from-missing-prod",
+            without(&single, "smtp_from_address"),
+        ),
+        (
+            "mail-username-blank-prod",
+            with(&single, "smtp_username", json!(BLANK)),
+        ),
+        (
+            "mail-from-blank-prod",
+            with(&single, "smtp_from_address", json!(BLANK)),
+        ),
+        (
+            "mail-port-blank-prod",
+            with(&single, "smtp_port", json!(BLANK)),
+        ),
+        (
+            "mail-host-blank-prod",
+            with(&single, "smtp_host", json!(BLANK)),
+        ),
     ];
 
     // Act
@@ -418,6 +446,17 @@ fn a_non_local_stub_refuses_starttls_off_and_each_missing_or_blank_name_and_pass
             "smtp_username",
         ],
     );
+    // Each of the six hosts breaks one required name alone, so its refusal names that name and no other.
+    for (host, name) in [
+        ("mail-username-missing-prod", "smtp_username"),
+        ("mail-from-missing-prod", "smtp_from_address"),
+        ("mail-username-blank-prod", "smtp_username"),
+        ("mail-from-blank-prod", "smtp_from_address"),
+        ("mail-port-blank-prod", "smtp_port"),
+        ("mail-host-blank-prod", "smtp_host"),
+    ] {
+        refused_naming(name, &out, host, "missing or blank:", &[name]);
+    }
 }
 
 #[test]
@@ -502,8 +541,9 @@ fn a_null_smtp_host_is_mail_off_and_a_null_starttls_is_refused_off_on_a_non_loca
 
 #[test]
 fn a_null_required_name_is_refused_and_named_and_a_null_starttls_passes_on_local() {
-    // Arrange: one YAML local-dev inventory. Three required names null with the rest of the local set (mail is on, since
-    // smtp_host is a string), and a null STARTTLS with the rest of the local set.
+    // Arrange: one YAML local-dev inventory. Three required names null together with the rest of the local set (mail is on,
+    // since smtp_host is a string); each of the same three names null alone, with the rest of the local set; and a null
+    // STARTTLS with the rest of the local set.
     let three_null = with_each(
         &local_set(),
         &["smtp_port", "smtp_from_address", "smtp_username"],
@@ -514,6 +554,18 @@ fn a_null_required_name_is_refused_and_named_and_a_null_starttls_passes_on_local
         (
             "mail-n-local",
             with(&local_set(), "smtp_starttls", Value::Null),
+        ),
+        (
+            "mail-username-null-local",
+            with(&local_set(), "smtp_username", Value::Null),
+        ),
+        (
+            "mail-from-null-local",
+            with(&local_set(), "smtp_from_address", Value::Null),
+        ),
+        (
+            "mail-port-null-local",
+            with(&local_set(), "smtp_port", Value::Null),
         ),
     ];
 
@@ -530,6 +582,14 @@ fn a_null_required_name_is_refused_and_named_and_a_null_starttls_passes_on_local
         &["smtp_port", "smtp_from_address", "smtp_username"],
     );
     passed("null smtp_starttls, local-dev", &out, "mail-n-local", true);
+    // Each of the three hosts nulls one required name alone, so its refusal names that name and no other.
+    for (host, name) in [
+        ("mail-username-null-local", "smtp_username"),
+        ("mail-from-null-local", "smtp_from_address"),
+        ("mail-port-null-local", "smtp_port"),
+    ] {
+        refused_naming(name, &out, host, "missing or blank:", &[name]);
+    }
 }
 
 #[test]
