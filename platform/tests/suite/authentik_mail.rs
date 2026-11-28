@@ -214,8 +214,17 @@ fn seq_of(items: &[&str]) -> Node {
     )
 }
 
-/// The problems with the Phase 3 local mail proof: a `when` that lacks a gate, a block that is not the time, the send and the
-/// catcher read in that order with the expected arguments, or a `no_log`. Empty when the task is as it must be.
+/// The four catcher inputs the proof's refusal names: each is an include var of the catcher read, which an extra var outranks.
+const CATCHER_INPUTS: [&str; 4] = [
+    "mail_captured_api_url",
+    "mail_captured_recipient",
+    "mail_captured_subject",
+    "mail_captured_since",
+];
+
+/// The problems with the Phase 3 local mail proof: a `when` that lacks a gate, a block that does not first refuse the catcher
+/// inputs and then take the time, send and read in that order with the expected arguments, or a `no_log`. Empty when the
+/// task is as it must be.
 fn proof_problems(task: &Node) -> Vec<String> {
     let mut problems = Vec::new();
     let when = strings(task.get("when"));
@@ -229,17 +238,45 @@ fn proof_problems(task: &Node) -> Vec<String> {
         }
     }
     let kids = children(task);
-    if kids.len() != 3 {
-        problems.push(format!("the block holds {} tasks, not 3", kids.len()));
+    if kids.len() != 4 {
+        problems.push(format!("the block holds {} tasks, not 4", kids.len()));
         return problems;
     }
-    let (since, send, read) = (&kids[0], &kids[1], &kids[2]);
+    let (refuse, since, send, read) = (&kids[0], &kids[1], &kids[2], &kids[3]);
+    if include_target(refuse, &INCLUDE_SHORTS) != Some("tasks/refuse-var-overrides.yml") {
+        problems.push("the first task does not include tasks/refuse-var-overrides.yml".to_owned());
+    }
+    // The loop names each catcher input exactly once and nothing else. The count is taken from the raw sequence, because
+    // `strings` skips an item that is not a string.
+    let names = strings(refuse.get("loop"));
+    let items = refuse
+        .get("loop")
+        .and_then(Node::as_seq)
+        .map_or(0, |items| items.len());
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    let mut want = CATCHER_INPUTS.to_vec();
+    want.sort_unstable();
+    if items != CATCHER_INPUTS.len() || sorted != want {
+        problems.push(format!(
+            "the refusal's `loop` is not exactly the four catcher inputs, each once: {names:?}"
+        ));
+    }
+    let loop_var = refuse
+        .get("loop_control")
+        .and_then(|control| control.get("loop_var"))
+        .and_then(Node::as_str);
+    if loop_var != Some("_rvo_name") {
+        problems.push(format!(
+            "the refusal's `loop_control.loop_var` is {loop_var:?}, not `_rvo_name`"
+        ));
+    }
     if since
         .get("ansible.builtin.set_fact")
         .and_then(|set| set.get("_authentik_mail_since"))
         .is_none()
     {
-        problems.push("the first task is not a set_fact of `_authentik_mail_since`".to_owned());
+        problems.push("the second task is not a set_fact of `_authentik_mail_since`".to_owned());
     }
     let argv = strings(
         send.get("ansible.builtin.command")
@@ -497,7 +534,12 @@ fn the_proof_check_refuses_each_break_it_guards_against() {
     let swapped = with_key(
         &good,
         "block",
-        Node::Seq(vec![kids[1].clone(), kids[0].clone(), kids[2].clone()]),
+        Node::Seq(vec![
+            kids[0].clone(),
+            kids[2].clone(),
+            kids[1].clone(),
+            kids[3].clone(),
+        ]),
     );
     assert!(
         proof_problems(&swapped)
@@ -518,11 +560,16 @@ fn the_proof_check_refuses_each_break_it_guards_against() {
             "{{ smtp_from_address }}",
         ]),
     )]);
-    let server_send = with_key(&kids[1], "ansible.builtin.command", server_argv);
+    let server_send = with_key(&kids[2], "ansible.builtin.command", server_argv);
     let from_server = with_key(
         &good,
         "block",
-        Node::Seq(vec![kids[0].clone(), server_send, kids[2].clone()]),
+        Node::Seq(vec![
+            kids[0].clone(),
+            kids[1].clone(),
+            server_send,
+            kids[3].clone(),
+        ]),
     );
     assert!(
         proof_problems(&from_server)
@@ -533,14 +580,19 @@ fn the_proof_check_refuses_each_break_it_guards_against() {
 
     // An include whose name is a suffixed copy of the catcher task.
     let suffixed = with_key(
-        &kids[2],
+        &kids[3],
         "ansible.builtin.include_tasks",
         Node::Str("tasks/assert-mail-captured.yml.bak".to_owned()),
     );
     let suffixed_read = with_key(
         &good,
         "block",
-        Node::Seq(vec![kids[0].clone(), kids[1].clone(), suffixed]),
+        Node::Seq(vec![
+            kids[0].clone(),
+            kids[1].clone(),
+            kids[2].clone(),
+            suffixed,
+        ]),
     );
     assert!(
         proof_problems(&suffixed_read)
@@ -550,11 +602,16 @@ fn the_proof_check_refuses_each_break_it_guards_against() {
     );
 
     // A no_log on the send.
-    let logged_send = with_key(&kids[1], "no_log", Node::Bool(true));
+    let logged_send = with_key(&kids[2], "no_log", Node::Bool(true));
     let logged = with_key(
         &good,
         "block",
-        Node::Seq(vec![kids[0].clone(), logged_send, kids[2].clone()]),
+        Node::Seq(vec![
+            kids[0].clone(),
+            kids[1].clone(),
+            logged_send,
+            kids[3].clone(),
+        ]),
     );
     assert!(
         proof_problems(&logged).iter().any(|p| p.contains("no_log")),
@@ -563,7 +620,7 @@ fn the_proof_check_refuses_each_break_it_guards_against() {
 
     // A subject that differs only in case.
     let subject = with_key(
-        &kids[2],
+        &kids[3],
         "vars",
         Node::Map(vec![(
             Node::Str("mail_captured_subject".to_owned()),
@@ -573,13 +630,116 @@ fn the_proof_check_refuses_each_break_it_guards_against() {
     let wrong_subject = with_key(
         &good,
         "block",
-        Node::Seq(vec![kids[0].clone(), kids[1].clone(), subject]),
+        Node::Seq(vec![
+            kids[0].clone(),
+            kids[1].clone(),
+            kids[2].clone(),
+            subject,
+        ]),
     );
     assert!(
         proof_problems(&wrong_subject)
             .iter()
             .any(|p| p.contains("authentik Test-Email")),
         "a subject that differs in case is refused"
+    );
+}
+
+/// The proof task with its first block child replaced by `refuse`; the three children after it are kept.
+fn with_refusal(good: &Node, refuse: Node) -> Node {
+    let kids = children(good);
+    with_key(
+        good,
+        "block",
+        Node::Seq(vec![
+            refuse,
+            kids[1].clone(),
+            kids[2].clone(),
+            kids[3].clone(),
+        ]),
+    )
+}
+
+/// Each anchor of the refusal has a near-miss: a loop that leaves out one catcher input, a loop that adds one name, a loop
+/// variable other than `_rvo_name`, a copied helper path, and no refusal at all. Each must be refused.
+#[test]
+fn the_proof_refusal_is_refused_unless_it_names_exactly_the_inputs_through_the_helper_and_var() {
+    let plays = playbook();
+    let good = named(tasks(play(&plays, PHASE3)), PROOF).clone();
+    let refuse = children(&good)[0].clone();
+
+    // The time filter is left out: an extra var could set it to "", and an older message would then pass.
+    let without_since = with_key(
+        &refuse,
+        "loop",
+        seq_of(&[
+            "mail_captured_api_url",
+            "mail_captured_recipient",
+            "mail_captured_subject",
+        ]),
+    );
+    assert!(
+        proof_problems(&with_refusal(&good, without_since))
+            .iter()
+            .any(|p| p.contains("`loop` is not exactly")),
+        "a refusal that leaves out mail_captured_since is refused"
+    );
+
+    // One more name than the proof passes: a probe would be left in a name the proof never reads.
+    let one_more = with_key(
+        &refuse,
+        "loop",
+        seq_of(&[
+            "mail_captured_api_url",
+            "mail_captured_recipient",
+            "mail_captured_subject",
+            "mail_captured_since",
+            "mail_captured_limit",
+        ]),
+    );
+    assert!(
+        proof_problems(&with_refusal(&good, one_more))
+            .iter()
+            .any(|p| p.contains("`loop` is not exactly")),
+        "a refusal with one name too many is refused"
+    );
+
+    // A loop variable other than `_rvo_name`: the helper reads `_rvo_name` and would then refuse nothing.
+    let other_var = with_key(
+        &refuse,
+        "loop_control",
+        Node::Map(vec![(
+            Node::Str("loop_var".to_owned()),
+            Node::Str("item".to_owned()),
+        )]),
+    );
+    assert!(
+        proof_problems(&with_refusal(&good, other_var))
+            .iter()
+            .any(|p| p.contains("`loop_control.loop_var`")),
+        "a refusal whose loop variable is not `_rvo_name` is refused"
+    );
+
+    // A suffixed copy of the helper: not the file the precedent includes.
+    let suffixed = with_key(
+        &refuse,
+        "ansible.builtin.include_tasks",
+        Node::Str("tasks/refuse-var-overrides.yml.bak".to_owned()),
+    );
+    assert!(
+        proof_problems(&with_refusal(&good, suffixed))
+            .iter()
+            .any(|p| p.contains("does not include tasks/refuse-var-overrides.yml")),
+        "an include of a suffixed copy of the helper is refused"
+    );
+
+    // No refusal: the first task is the time set_fact, so the inputs are read with nothing refusing them first.
+    let none = children(&good)[1].clone();
+    assert!(
+        proof_problems(&with_refusal(&good, none))
+            .iter()
+            .any(|p| p.contains("does not include tasks/refuse-var-overrides.yml")),
+        "a proof with no refusal first is refused"
     );
 }
 

@@ -7,7 +7,8 @@
 //!   are false), and the rest of the file is what the mail-off render is.
 //! - The proof: the Phase 3 task "Local mail proof: send Authentik's test mail and find it in the catcher", taken from the
 //!   deploy playbook unchanged, run in a wrapper play against a fake catcher and a fake `podman`. It sends and passes only on
-//!   a local-dev inventory, in a real run, with mail on, and it fails when the catcher holds only an older message.
+//!   a local-dev inventory, in a real run, with mail on, and it fails when the catcher holds only an older message. An extra
+//!   var that overrides one of the catcher read's four inputs is refused before any send or read.
 //!
 //! Each proof run ends with a debug line, so a pass shows that the play reached its last task, and a skip cannot be
 //! mistaken for a stop that hid a failure. The fixtures use `example.test` addresses and a stub token, and no real address.
@@ -269,6 +270,12 @@ fn proof_task() -> Value {
 }
 
 fn run_proof(case: &Case) -> Proof {
+    run_proof_with(case, None)
+}
+
+/// One proof run. `extra` is an object of extra vars: it is written to a file and passed as `-e @file`, so each value reaches
+/// the play as an extra var reaches it.
+fn run_proof_with(case: &Case, extra: Option<&Value>) -> Proof {
     let tmp = TempDir::new().expect("a temp dir");
     let catcher = Server::start();
     catcher.mount(
@@ -324,6 +331,10 @@ fn run_proof(case: &Case) -> Proof {
         &inv.display().to_string(),
         &path.display().to_string(),
     );
+    if let Some(extra) = extra {
+        let file = playbook::write(tmp.path(), "extra.json", extra);
+        cmd.arg("-e").arg(format!("@{}", file.display()));
+    }
     if case.check {
         cmd.arg("--check");
     }
@@ -470,4 +481,53 @@ fn with_mail_off_nothing_is_sent_and_no_catcher_is_read() {
         api_url_override: true,
     };
     sends_nothing_and_reads_no_catcher("with mail off", &case);
+}
+
+/// One catcher input overridden by an extra var, on a run that would otherwise send and read: the refusal must stop the run
+/// before any send or read, and name the input it refused.
+fn an_extra_var_override_is_refused(name: &str, forged: Value) {
+    let case = Case {
+        host: "authentik-local",
+        mail_on: true,
+        check: false,
+        catcher: fresh_catcher(),
+        api_url_override: true,
+    };
+    let mut overrides = serde_json::Map::new();
+    overrides.insert(name.to_owned(), forged);
+    let run = run_proof_with(&case, Some(&Value::Object(overrides)));
+    assert!(!run.ok, "{name}: {}", run.out);
+    assert!(
+        run.out
+            .contains(&format!("Refusing to run: {name} is internal")),
+        "{name}: the refusal names the input: {}",
+        run.out
+    );
+    assert_eq!(run.sent, None, "{name}: {}", run.out);
+    assert_eq!(run.reads, 0, "{name}: {}", run.out);
+    assert!(!run.out.contains("SENTINEL reached"), "{name}: {}", run.out);
+}
+
+/// An empty time filter would let an older message pass, so an extra var that empties it is refused.
+#[test]
+fn an_extra_var_override_of_mail_captured_since_is_refused_and_nothing_is_sent() {
+    an_extra_var_override_is_refused("mail_captured_since", json!(""));
+}
+
+#[test]
+fn an_extra_var_override_of_mail_captured_subject_is_refused_and_nothing_is_sent() {
+    an_extra_var_override_is_refused("mail_captured_subject", json!("a forged marker"));
+}
+
+#[test]
+fn an_extra_var_override_of_mail_captured_recipient_is_refused_and_nothing_is_sent() {
+    an_extra_var_override_is_refused("mail_captured_recipient", json!("forged@example.test"));
+}
+
+#[test]
+fn an_extra_var_override_of_mail_captured_api_url_is_refused_and_nothing_is_sent() {
+    an_extra_var_override_is_refused(
+        "mail_captured_api_url",
+        json!("http://forged.example.test:8025"),
+    );
 }
