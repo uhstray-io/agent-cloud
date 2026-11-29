@@ -185,7 +185,7 @@ def test_an_existing_private_bundle_directory_is_left_alone_only_with_keep_dir_m
     certs.mkdir()
     certs.chmod(0o700)
     consumer = {"_ca_bundle_dest": str(certs / "bundle.pem"), "_ca_engine": str(_engine(tmp_path, "local")),
-                **({"_ca_bundle_keep_dir_mode": True} if keep else {})}
+                "_ca_bundle_keep_dir_mode": keep}
     r = _run(tmp_path, consumer)
     assert r.returncode == 0, r.stdout + r.stderr
     assert (certs / "bundle.pem").read_text().count("-----BEGIN CERTIFICATE-----") == 2
