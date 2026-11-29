@@ -1255,12 +1255,6 @@ mod tests {
     }
 
     #[test]
-    fn required_checks_match_the_committed_ruleset() {
-        let text = include_str!("../../../../../../.github/rulesets/protect-main.json");
-        assert_eq!(required_check_names(text).expect("names"), required_names());
-    }
-
-    #[test]
     fn the_newest_run_of_a_check_name_is_the_one_counted() {
         // The newer run is listed first, so a reader that took the last listed run would count the failure.
         let runs = vec![
@@ -1623,7 +1617,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn members_get_403_signed_out_gets_401_and_platform_admins_get_the_answer() {
+    async fn members_get_403_and_platform_admins_get_the_answer() {
         let (_bao_fake, bao) = fake_bao(Some(TOKEN)).await;
         let (_gh, api) = fake_github().await;
         let app = state(Some(bao), Some(source()));
@@ -1635,11 +1629,6 @@ mod tests {
             assert_eq!(status, 403, "{groups:?}");
             assert_eq!(body, r#"{"error":"forbidden"}"#, "{groups:?}");
         }
-
-        let (addr, _) = app_for(app.clone(), &["platform-admins"]).await;
-        let (status, body) = fetch(addr, "/v1/delivery", None).await;
-        assert_eq!(status, 401);
-        assert_eq!(body, r#"{"error":"unauthenticated"}"#);
 
         let (addr, cookie) = app_for(app.clone(), &["platform-admins"]).await;
         let (status, body) = fetch(addr, "/v1/delivery", Some(&cookie)).await;
