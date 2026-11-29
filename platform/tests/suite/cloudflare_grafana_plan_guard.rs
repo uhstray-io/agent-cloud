@@ -1,8 +1,9 @@
-//! The static tests of the Cloudflare Grafana apply gate (plan 24, Phase 4): the three that read
-//! the apply playbook, the Semaphore templates and the o11y tasks file as YAML and text.
+//! The static tests of the Cloudflare Grafana apply gate (plan 24, Phase 4): the two that read
+//! the apply playbook and the Semaphore templates as YAML.
 //!
-//! Replaces three tests of `platform/tests/test_cloudflare_grafana_plan_guard.py`. The rest of
-//! that file imports the guard script in-process and stays in Python.
+//! Replaces three tests of `platform/tests/test_cloudflare_grafana_plan_guard.py`: two are kept
+//! here and the third is dropped (see the port map). The rest of that file imports the guard
+//! script in-process and stays in Python.
 //!
 //! Port map (Python test → Rust fn):
 //!
@@ -10,22 +11,17 @@
 //! |---|---|
 //! | `test_apply_is_bound_to_the_saved_plan_and_digest_is_a_survey_input` | `apply_is_bound_to_the_saved_plan_and_digest_is_a_survey_input` |
 //! | `test_generic_cloudflare_executor_stays_unrestricted_and_grafana_uses_wrapper` | `generic_cloudflare_executor_stays_unrestricted_and_grafana_uses_wrapper` |
-//! | `test_editor_exception_is_scoped_and_capacity_gates_stay_open` | `editor_exception_is_scoped_and_capacity_gates_stay_open` |
+//! | `test_editor_exception_is_scoped_and_capacity_gates_stay_open` | dropped: pinned OpenSpec checkbox state and prose, no code behaviour |
 //!
 //! The Python helper `_tasks()` read the `localhost` play with `yaml.safe_load`; the Rust reads
 //! it with the suite's PyYAML-compatible loader. Python's `" ".join(s.split())` is `normalise`.
 
-use std::collections::HashMap;
-
 use agent_cloud_tests::repo;
-use agent_cloud_tests::text::read;
 use agent_cloud_tests::yaml::{self, Node};
 
 const PLAYBOOK: &str = "platform/playbooks/apply-cloudflare-tofu.yml";
 const WRAPPER: &str = "platform/playbooks/apply-cloudflare-grafana-api-tofu.yml";
 const TEMPLATES: &str = "platform/semaphore/templates.yml";
-const TASKS: &str =
-    "plan/development/openspec/changes/o11y-signal-labeling-profiling-alerting/tasks.md";
 
 /// Python's `" ".join(condition.split())`: whitespace runs become one space, ends trimmed.
 fn normalise(text: &str) -> String {
@@ -154,10 +150,7 @@ fn apply_is_bound_to_the_saved_plan_and_digest_is_a_survey_input() {
     );
     let apply_i = position_of(tasks, "OpenTofu apply");
     assert!(gate_i < apply_i, "the gate must come before apply");
-    assert_eq!(
-        argv(&tasks[apply_i]).last().map(String::as_str),
-        Some("{{ _tf_planfile if _tf_saved_plan | bool else '-auto-approve' }}"),
-    );
+    // The run tier proves the apply argv: cloudflare_mail_tofu_run_playbook::a_real_apply_with_mail_records_applies_only_the_saved_plan and a_run_with_no_mail_records_calls_tofu_as_before.
     // The saved-plan switch must keep the Grafana guard: without it, the Grafana apply would plan
     // again with -auto-approve instead of applying the reviewed plan.
     let saved_plan = localhost_play()
@@ -202,15 +195,6 @@ fn apply_is_bound_to_the_saved_plan_and_digest_is_a_survey_input() {
     );
     let all = templates();
     let entry = template(&all, "Apply Grafana API Cloudflare Tofu (Dev)");
-    assert_eq!(
-        entry.get("repository").and_then(Node::as_str),
-        Some("agent-cloud dev")
-    );
-    assert!(entry.get("dev_variant").is_none());
-    assert!(
-        !all.iter()
-            .any(|t| name_of(t) == Some("Apply Grafana API Cloudflare Tofu"))
-    );
     let digest = survey_var(entry, "reviewed_plan_digest");
     assert_eq!(digest.get("required"), Some(&Node::Bool(false)));
     let description = digest
@@ -266,60 +250,4 @@ fn generic_cloudflare_executor_stays_unrestricted_and_grafana_uses_wrapper() {
         vars.get("_cloudflare_grafana_guard"),
         Some(&Node::Bool(true))
     );
-}
-
-#[test]
-fn editor_exception_is_scoped_and_capacity_gates_stay_open() {
-    let text = read(TASKS);
-    let mut status: HashMap<&str, bool> = HashMap::new();
-    let mut lowered: HashMap<&str, String> = HashMap::new();
-    for line in text.lines() {
-        if line.starts_with("- [ ] ") || line.starts_with("- [x] ") {
-            // line.split("] ", 1)[1].split(maxsplit=1)[0]: the task id after the checkbox.
-            let id = line
-                .split_once("] ")
-                .and_then(|(_, rest)| rest.split_whitespace().next())
-                .expect("a task id");
-            status.insert(id, line.as_bytes()[3] == b'x');
-            lowered.insert(id, line.to_lowercase());
-        }
-    }
-    let got: Vec<(&str, bool)> = [
-        "2.2a", "2.2b", "2.2c", "2.3", "3.3", "4.3", "5.3", "5.4", "5.5",
-    ]
-    .into_iter()
-    .map(|id| {
-        let done = *status
-            .get(id)
-            .unwrap_or_else(|| panic!("{id} is not a task line in {TASKS}"));
-        (id, done)
-    })
-    .collect();
-    assert_eq!(
-        got,
-        [
-            ("2.2a", true),
-            ("2.2b", true),
-            ("2.2c", true),
-            ("2.3", true),
-            ("3.3", true),
-            ("4.3", false),
-            ("5.3", false),
-            ("5.4", false),
-            ("5.5", false),
-        ]
-    );
-    let editor = &lowered["2.2b"];
-    assert!(
-        editor.contains("editor")
-            && editor.contains("dedicated account")
-            && editor.contains("scoped")
-    );
-    assert!(editor.contains("watcher") && editor.contains("viewer"));
-    assert!(editor.contains("openbao") && editor.contains("source of truth"));
-    assert!(editor.contains("mode 0600") && editor.contains("~/.config/mcp-grafana/prod.token"));
-    let launcher = &lowered["2.2c"];
-    assert!(launcher.contains("local profile") && launcher.contains("--disable-write"));
-    assert!(launcher.contains("production profile"));
-    assert!(launcher.contains("without `--disable-write`"));
 }

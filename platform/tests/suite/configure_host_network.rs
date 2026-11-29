@@ -12,7 +12,7 @@
 //!
 //! | BATS @test | Rust fn |
 //! |---|---|
-//! | network config: playbook exists and lints as a playbook | playbook_exists_and_lints_as_a_playbook |
+//! | network config: playbook exists and lints as a playbook | dropped: parsing only; every sibling panics on a missing file and CI runs ansible-lint |
 //! | network config: refuses to reconfigure a host that is not the intended one | refuses_to_reconfigure_a_host_that_is_not_the_intended_one (candidate: pins text) |
 //! | network config: the identity guard runs BEFORE anything is modified | the_identity_guard_runs_before_anything_is_modified |
 //! | network config: the revert is armed before the apply, disarmed only after proof | the_revert_is_armed_before_the_apply_and_disarmed_only_after_proof |
@@ -28,7 +28,7 @@
 //! | network config: a partial declaration is refused | a_partial_declaration_is_refused (candidate: pins text) |
 
 use agent_cloud_tests::repo;
-use agent_cloud_tests::yaml::{self, Node};
+use agent_cloud_tests::yaml::Node;
 use regex::Regex;
 
 const PB: &str = "platform/playbooks/configure-host-network.yml";
@@ -171,25 +171,6 @@ fn collect_dests<'a>(node: &'a Node, out: &mut Vec<&'a str>) {
         Node::Seq(items) => items.iter().for_each(|item| collect_dests(item, out)),
         Node::Str(_) | Node::Null | Node::Bool(_) => {}
     }
-}
-
-#[test]
-fn playbook_exists_and_lints_as_a_playbook() {
-    // Arrange
-    let path = repo::path(PB);
-
-    // Act
-    let doc = yaml::load_one(&path);
-
-    // Assert
-    let plays = doc
-        .as_ref()
-        .and_then(Node::as_seq)
-        .expect("the playbook is a sequence of plays");
-    assert!(
-        plays.iter().any(|p| p.get("name").is_some()),
-        "no play in {PB} has a name"
-    );
 }
 
 #[test]

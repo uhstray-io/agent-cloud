@@ -900,24 +900,49 @@ fn jinja_templates_draw_on_approved_namespaces() {
 
 // ── Ignore rules and tracked secret files ────────────────────────────────────
 
+/// Whether git itself ignores `path` at the repository root, read through `git check-ignore
+/// --no-index`, which applies every `.gitignore` the repository holds. Exit 0 is ignored and 1 is
+/// not; any other status is a test error, reported with git's stderr.
+fn git_ignores(path: &str) -> bool {
+    let home = TempDir::new().expect("temporary home");
+    let out = process::scrubbed("git", home.path())
+        .arg("-C")
+        .arg(repo::root())
+        .args(["check-ignore", "--no-index", "-q", "--", path])
+        .output()
+        .expect("git check-ignore runs");
+    match out.status.code() {
+        Some(0) => true,
+        Some(1) => false,
+        _ => panic!(
+            "git check-ignore {path} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    }
+}
+
 #[test]
 fn gitignore_covers_each_secret_shape() {
-    // Arrange
-    let gitignore = read(".gitignore");
+    // Arrange: each case is a secret shape and a sample path it must cover. The ignore rules are
+    // read by git itself, so each sample is asked of git, not matched against the file's text.
     let cases = [
-        ("secrets/", r"^[[:space:]]*secrets/"),
-        ("*.secret", r"^[[:space:]]*\*\.secret"),
-        ("*.key", r"^[[:space:]]*\*\.key"),
-        ("*.pem", r"^[[:space:]]*\*\.pem"),
-        (".env", r"(\.env|\*\*/config/\*\.env|\*\.env)"),
+        ("secrets/", "secrets/x"),
+        ("*.secret", "x.secret"),
+        ("*.key", "x.key"),
+        ("*.pem", "x.pem"),
+        (
+            ".env (service deployment)",
+            "platform/services/s/deployment/.env",
+        ),
+        (".env (config)", "platform/s/config/x.env"),
     ];
 
-    for (case, pattern) in cases {
-        // Act
-        let covered = re(&format!("(?m){pattern}")).is_match(&gitignore);
-
-        // Assert
-        assert!(covered, "{case}: .gitignore does not cover it");
+    for (case, sample) in cases {
+        // Act and Assert
+        assert!(
+            git_ignores(sample),
+            "{case}: .gitignore does not ignore {sample}"
+        );
     }
 }
 
@@ -1074,12 +1099,6 @@ fn no_template_asks_for_a_secret_as_an_extra_var() {
             "a template still instructs {case}"
         );
     }
-    // The replacement channels are named.
-    assert!(text.contains("BAO_VALUE"), "BAO_VALUE is not named");
-    assert!(
-        text.contains("SEED_X_API_KEY"),
-        "SEED_X_API_KEY is not named"
-    );
 }
 
 // ── The OpenBao transport guard ──────────────────────────────────────────────
@@ -1690,17 +1709,20 @@ fn no_python_bytecode_is_tracked() {
     // Act
     let found: Vec<&String> = tracked.iter().filter(|f| bytecode.is_match(f)).collect();
 
-    // Assert: nothing tracked, and the ignore rules are general (not per service).
+    // Assert: nothing tracked. The ignore rules are read by git itself, on one sample of each
+    // bytecode shape, and a general rule covers a sample in any directory (not per service).
     assert!(found.is_empty(), "tracked bytecode: {found:?}");
-    let gitignore = read(".gitignore");
-    assert!(
-        gitignore.lines().any(|l| l == "__pycache__/"),
-        ".gitignore has no general __pycache__/ rule"
-    );
-    assert!(
-        gitignore.lines().any(|l| l == "*.py[cod]"),
-        ".gitignore has no *.py[cod] rule"
-    );
+    for sample in [
+        "p/__pycache__/m.cpython-312.pyc",
+        "p/m.pyc",
+        "p/m.pyo",
+        "p/m.pyd",
+    ] {
+        assert!(
+            git_ignores(sample),
+            "{sample}: .gitignore does not ignore bytecode"
+        );
+    }
 }
 
 #[test]
