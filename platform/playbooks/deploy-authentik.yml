@@ -9,6 +9,7 @@
 #          worker, wait healthy; first boot migrates + applies blueprints).
 # Phase 3: Verify the server is healthy + the API answers.
 #          Locally, it also sends Authentik's test mail and finds it in the mail catcher, after the other checks.
+#          The workstation-direct genesis (local_compose_cmd set) skips that proof: the catcher is not deployed yet.
 #
 # Step result: workflow step oidc-config (platform/workflows/service-onboarding/registry.yml),
 # in check mode too. Phase 3 decides it from the two live checks — every custom blueprint
