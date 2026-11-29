@@ -23,6 +23,12 @@
 #
 # CHECK MODE. The read and the runner-local write run under --check too: a dry run connects
 # to the host, so it needs the key as much as the real run does.
+#
+# AFTER THE WIPE. The two connection facts stay set on the host when `always:` removes the key
+# file (a fact cannot be unset), so a later play of the same run that targets this host would
+# try the deleted file and fail to connect. Callers run the include in the last play that
+# reaches such a host: in renewal and issuance that is the consumer play, and a
+# certificates-only host is in its own group, which no later play of either playbook targets.
 
 - name: "Refuse connection_ssh_key set as an extra var"
   ansible.builtin.assert:
@@ -75,8 +81,10 @@
       ansible.builtin.assert:
         that: (_chk_key_len | int) > 0
         fail_msg: >-
-          No private_key at secret/data/services/ssh/<connection_ssh_key> for this host:
-          store the key there or remove connection_ssh_key from its inventory.
+          No private_key at secret/data/services/ssh/<connection_ssh_key> for this host, or
+          the store could not be read (the read ignores errors, so an unreachable store or a
+          failed OpenBao login lands here too). Store the key there, or remove
+          connection_ssh_key from the host's inventory.
         quiet: true
 
     - name: "Write the key to a runner-local file"
