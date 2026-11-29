@@ -3,12 +3,14 @@
 
 Three modes, JSON on stdin, JSON on stdout:
 
-  list       {nodes, vms, jobs, storage_config, plan, content_reads, pairs, confirm_delete, check_mode}
+  list       {nodes, vms, jobs, storage_config, plan, content_reads, pairs, exclusive_storages,
+              confirm_delete, check_mode}
              -> the archives the cleanup deletes, their sha256, what it keeps, and `delete`.
              Refused whole while any node is not online. Two sources only, backup volumes only:
-               gone      an archive whose vmid is not a guest of this cluster, on a storage no other
-                         cluster can write to (node-local, or CephFS on this cluster's own Ceph,
-                         taken on the operator's word);
+               gone      an archive whose vmid is not a guest of this cluster, on a storage named in
+                         `exclusive_storages` (site-config): the operator's statement that no other
+                         cluster writes to it. On any other storage it is counted (gone_not_exclusive)
+                         and kept unless declared as a pair;
                declared  an archive matching a declared (vmid, storage) pair, refused when an enabled
                          vzdump job on that storage still backs up that guest.
              A protected archive, an archive with no vmid, and every other archive are never listed,
@@ -111,6 +113,22 @@ def _pairs(raw, storages):
     return pairs
 
 
+def _exclusive(raw, storages):
+    """The declared exclusive storage IDs, validated; a set of str. A gone guest's archive is listed only on these."""
+    if raw is None:
+        return set()
+    if not isinstance(raw, list):
+        raise Refusal("proxmox_backup_exclusive_storages must be a list of storage IDs.")
+    names = set()
+    for storage in raw:
+        if not isinstance(storage, str) or not survey.NAME.match(storage):
+            raise Refusal("proxmox_backup_exclusive_storages has a malformed storage ID.")
+        if storage not in storages:
+            raise Refusal(f"Declared exclusive storage {storage} is not an active backup storage this run read.")
+        names.add(storage)
+    return names
+
+
 def _sha(volumes, shared):
     # `shared`: the storage IDs Proxmox reports as shared; any other storage's archives carry their node.
     rows = sorted([v["volid"], "" if v["storage"] in shared else v["node"], int(v["size"]), int(v["ctime"])]
@@ -145,6 +163,7 @@ def list_archives(data):
     existing = {int(v["vmid"]): v for v in data["vms"] if survey._is_vmid(v.get("vmid", ""))}
     storages = {r["storage"] for r in data["plan"]["reads"]}
     pairs = _pairs(data.get("pairs"), storages)
+    exclusive = _exclusive(data.get("exclusive_storages"), storages)
     for job in data["jobs"]:
         if job.get("type", "vzdump") != "vzdump" or not survey._enabled(job):
             continue
@@ -158,18 +177,15 @@ def list_archives(data):
         raise Refusal(f"Node {', '.join(offline)}: no archive is listed while a node is not online "
                       "(guest existence is not trusted and its local storages are not read).")
 
-    # A guest missing from this cluster is gone only on a storage no other cluster can write to:
-    # a node-local one, or CephFS on this cluster's own Ceph. On any other shared storage (NFS, CIFS,
-    # PBS, an external CephFS) the vmid may be another cluster's guest, so it is kept unless declared.
-    # An own CephFS having no outside writer is the operator's word (the playbook header says so).
+    # A gone guest's archive is listed only on a storage named in proxmox_backup_exclusive_storages
+    # (site-config): that declaration is the operator's statement that no other cluster writes to it.
+    # On any other storage the vmid may be another cluster's guest, so it is counted (gone_not_exclusive)
+    # and kept unless declared as a pair.
     config = {c.get("storage"): c for c in data.get("storage_config") or []}
-    # Unknown counts as shared: a status with no `shared` field is not taken as node-local.
-    own = {r["storage"] for r in data["plan"]["reads"]
-           if (r.get("status") or {}).get("shared") in (0, "0", False)
-           or survey._own_cephfs(config.get(r["storage"], {}))}
+    own = exclusive
     listed, kept = [], {}
     for node, storage, v in _backups(data["content_reads"]):
-        tally = kept.setdefault(storage, {"protected": [0, 0], "no_vmid": [0, 0], "gone_on_shared": [0, 0],
+        tally = kept.setdefault(storage, {"protected": [0, 0], "no_vmid": [0, 0], "gone_not_exclusive": [0, 0],
                                           "kept": [0, 0]})
         vmid = _vmid(v)
         size = int(v.get("size") or 0)
@@ -190,7 +206,7 @@ def list_archives(data):
                            "size": size, "ctime": int(v.get("ctime") or 0)})
             continue
         elif vmid not in existing:
-            bucket = "gone_on_shared"
+            bucket = "gone_not_exclusive"
         else:
             bucket = "kept"
         tally[bucket][0] += 1

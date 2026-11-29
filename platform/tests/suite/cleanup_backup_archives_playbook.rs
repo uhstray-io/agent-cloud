@@ -1,7 +1,8 @@
 //! The playbook tier of `platform/playbooks/cleanup-proxmox-backup-archives.yml`: the guards that live
 //! in the play, not in its helper.
 //!
-//! - The declared pairs are read from inventory and refused as an extra var (the play's first task).
+//! - The declared pairs and exclusive storages are read from inventory and refused as extra vars (the play's
+//!   first task).
 //! - The run happens only at the exact reviewed commit: the play imports the extra-var guard first,
 //!   then `require-reviewed-checkout.yml` with the files the run executes.
 //! - The delete block runs only for a confirmed real run: the helper's `delete` flag is true and
@@ -105,24 +106,37 @@ fn run_in(
 }
 
 #[test]
-fn the_cleanup_pairs_are_read_from_inventory_and_refused_as_an_extra_var() {
-    // Arrange: the play's own refusal task, and one declared pair.
+fn the_cleanup_declarations_are_read_from_inventory_and_refused_as_extra_vars() {
+    // Arrange: the play's own refusal task, and one value for each inventory declaration.
     let play = cleanup_play();
-    let refusal = task(&play, "Refuse the cleanup pairs as an extra var");
-    let pairs = json!({"proxmox_backup_cleanup_pairs": [{"vmid": 900, "storage": "backups"}]});
-
-    // Act
-    let from_inventory = run(vec![refusal.clone()], pairs.clone(), None, false);
-    let as_extra_var = run(vec![refusal], json!({}), Some(pairs), false);
-
-    // Assert: inventory passes; the same value as an extra var is refused with the task's message.
-    assert!(from_inventory.ok, "{}", from_inventory.out);
-    assert!(!as_extra_var.ok, "{}", as_extra_var.out);
-    assert!(
-        as_extra_var.out.contains("declared in inventory only"),
-        "{}",
-        as_extra_var.out
+    let refusal = task(
+        &play,
+        "Refuse the cleanup's inventory declarations as extra vars",
     );
+    let values = [
+        (
+            "proxmox_backup_cleanup_pairs",
+            json!([{"vmid": 900, "storage": "backups"}]),
+        ),
+        ("proxmox_backup_exclusive_storages", json!(["backups"])),
+    ];
+    for (name, value) in values {
+        let mut declared = json!({});
+        declared[name] = value;
+
+        // Act
+        let from_inventory = run(vec![refusal.clone()], declared.clone(), None, false);
+        let as_extra_var = run(vec![refusal.clone()], json!({}), Some(declared), false);
+
+        // Assert: inventory passes; the same value as an extra var is refused with the task's message.
+        assert!(from_inventory.ok, "{name}: {}", from_inventory.out);
+        assert!(!as_extra_var.ok, "{name}: {}", as_extra_var.out);
+        assert!(
+            as_extra_var.out.contains("declared in inventory only"),
+            "{name}: {}",
+            as_extra_var.out
+        );
+    }
 }
 
 #[test]
@@ -294,9 +308,9 @@ fn backup(vmid: i64) -> Value {
            "vmid": vmid, "size": 1_073_741_824_i64, "ctime": 1_790_000_001})
 }
 
-/// The list input of a confirmed real run: one online node, live guest 100, own CephFS `backups`
-/// holding `content`, the declared `pairs`. Returns the input with confirm_delete set to its sha256,
-/// and the first list.
+/// The list input of a confirmed real run: one online node, live guest 100, CephFS `backups` declared
+/// exclusive, holding `content`, the declared `pairs`. Returns the input with confirm_delete set to its
+/// sha256, and the first list.
 fn confirmed(content: Vec<Value>, pairs: Value) -> (Value, Value) {
     let mut input = json!({
         "nodes": [{"node": "n1", "status": "online"}],
@@ -307,6 +321,7 @@ fn confirmed(content: Vec<Value>, pairs: Value) -> (Value, Value) {
         "content_reads": [{"item": {"node": "n1", "storage": "backups"}, "status": 200,
                            "json": {"data": content}}],
         "pairs": pairs,
+        "exclusive_storages": ["backups"],
         "confirm_delete": "",
         "check_mode": true
     });
