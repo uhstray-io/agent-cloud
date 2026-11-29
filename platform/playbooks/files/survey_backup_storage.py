@@ -209,17 +209,16 @@ def plan(data):
             if not (_has_backup(row.get("content")) and _flag(row.get("active"))) \
                     or _flag(configs.get(storage, {}).get("disable")):
                 continue
-            key = storage if _flag(row.get("shared")) else f"{node}/{storage}"
+            shared = _flag(row.get("shared"))
+            key = storage if shared else f"{node}/{storage}"
             if key in seen:
                 continue
             seen.add(key)
             # Only the retentions of jobs on this storage are previewed; Proxmox errors on a preview with
             # no retention when the storage sets none, so the storage default is then never asked.
             # A node-local storage takes only the jobs that run on its node (a job naming no node runs on every one).
-            pairs = retentions.get(storage, set())
-            if not _flag(row.get("shared")):
-                pairs = {(retention, job_node) for retention, job_node in pairs if job_node in ("", node)}
-            wanted = {retention for retention, _ in pairs}
+            wanted = {retention for retention, job_node in retentions.get(storage, set())
+                      if shared or job_node in ("", node)}
             if not _storage_prunes(configs.get(storage)):
                 wanted = wanted - {DEFAULT_RETENTION}
             reads.append({"node": node, "storage": storage,
@@ -292,7 +291,7 @@ def _mount_point(cfg):
     value = cfg.get("is_mountpoint")
     if value is None:
         return None
-    text = ("1" if value else "0") if isinstance(value, bool) else str(value)
+    text = str(value)
     if BOOL_TRUE.fullmatch(text):
         return _path_of(cfg)
     if BOOL_FALSE.fullmatch(text):
@@ -473,9 +472,7 @@ def _cephfs(config, ceph_reads, capacity_reads):
                 if other is not row and other["filesystem"] == row["filesystem"])
     named = {pool for row in rows for pool in row["data_pools"]}
     # Proxmox sets bytes_used and percent_used only when ceph df has stats for the pool; without them both are unknown.
-    # percent_used is a percent on Ceph 12 or earlier (src/mon/PGMap.cc v12.2.13 :839, used * 100) and a fraction of 1
-    # on Ceph 13 or later (v13.2.0 :881, used), and Proxmox passes it on unscaled. So the release decides the scale
-    # (_percent_scale, read from the OSD tree), and where that release is unknown ceph_percent_used is null.
+    # percent_used's scale depends on the Ceph release; _percent_scale's docstring gives the rule and its sources.
     # bytes_used and percent_used are Ceph's own pool figures (ceph df). What they count depends on the Ceph release
     # and on whether every OSD reports per-pool stats, and Proxmox does not say which, so both keep Ceph's name in
     # the receipt and are not comparable with a storage's used_gib. size is Proxmox's
@@ -832,7 +829,8 @@ def summarize(data):
         files = {str(v.get("volid")).split(":", 1)[-1]: int(v.get("size") or 0) for v in volumes}
         measured.append((storages[-1], (total, used, files)))
 
-    cephfs = _cephfs(config, data.get("ceph_reads", []), data.get("ceph_capacity_reads", []))
+    capacity_reads = data.get("ceph_capacity_reads", [])
+    cephfs = _cephfs(config, data.get("ceph_reads", []), capacity_reads)
     cephfs_rows = {row["storage"]: row for row in cephfs["storages"]}
     shared_backends = []
     _at("shared-backends")
@@ -886,7 +884,7 @@ def summarize(data):
     return {"storages": storages, "shared_backends": shared_backends, "jobs": job_rows,
             "guests": _guests(storages),
             "cephfs": cephfs,
-            "ceph_capacity": _ceph_capacity(config, data.get("ceph_capacity_reads", [])),
+            "ceph_capacity": _ceph_capacity(config, capacity_reads),
             "disks": _disks(data.get("disk_reads", [])),
             "vzdump_defaults": node_rows}
 

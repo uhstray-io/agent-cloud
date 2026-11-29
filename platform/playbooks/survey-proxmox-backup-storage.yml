@@ -12,8 +12,8 @@
 #     not set, a job protects every archive, a job that does not prune backs the guest up (its
 #     remove is off, or its remove cannot be read), an enabled job that names no storage backs
 #     the guest up (it writes to its node's default storage, which is not resolved), or the guest
-#     has no archive there yet; a guest
-#     that no enabled job backs up keeps every archive, so its need is all its bytes; the storage
+#     has no archive there yet; a guest that no enabled job backs up keeps every archive, so its
+#     need is all its bytes; the storage
 #     total sums only the guests whose need is known;
 #   - bytes on the storage that no listed volume explains (partial files, foreign data);
 #   - for a PBS storage, sizes_are_logical: its snapshot sizes share chunks, so its unexplained
