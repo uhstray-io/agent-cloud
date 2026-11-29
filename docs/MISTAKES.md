@@ -3635,7 +3635,13 @@ narrowed to lower-case ratchet names passed while it skipped the tracked
 had run the old tests' mutations against the rewrites, as the batch coordinator asked, but only
 single-line edits of today's text and invented names: no mutant added a line or narrowed the
 pattern to a subset of the real files. Both tests are restored to their `dev` bodies in that PR
-and kept. Why the rule did not fire: it is worded for a port, and a prune rewrite also replaces a
+and kept. The second round, the one a regression allows, found two more in rewrites the first
+round had passed. The deploy move test of `platform/tests/suite/local_netbox.rs` took each brace
+of `${NETBOX_DOCKER_DIR}` as optional on its own, so an unbalanced `$NETBOX_DOCKER_DIR}`, which
+makes the deploy fail on that branch, passed. The ledger-citations entry test's `-p` argument
+class admitted `>`, so a redirect that discards the hook's output passed. Both are restored to
+their `dev` bodies too, leaving one rewrite in the PR: an assertion dropped because a playbook
+run proves the same failure. Why the rule did not fire: it is worded for a port, and a prune rewrite also replaces a
 test. A rewrite must fail on every mutation the test it replaces fails on; one that cannot is
 dropped and the original kept (batch prune-tests, index decision 10, 2026-11-29).
 

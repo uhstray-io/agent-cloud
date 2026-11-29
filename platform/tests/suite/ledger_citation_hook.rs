@@ -12,13 +12,12 @@
 //!
 //! | BATS @test | Rust fn |
 //! | --- | --- |
-//! | ledger citations hook: entry runs the citation test | `the_hook_entry_runs_the_citation_test` |
+//! | ledger citations hook: entry runs the citation test | `the_hook_entry_runs_the_citation_test` (pins the exact command; kept: a looser pattern let a redirect through, PR #1265 review round 2) |
 //! | ledger citations hook: files regex covers the ledger and its citation ratchet | `the_files_pattern_is_exactly_the_ledger_and_its_citation_ratchets` (pins the exact pattern; kept: no table of example paths refuses every narrowing it refuses) |
 //! | ledger citations hook: passes no filenames and prints its output when it passes | `the_hook_passes_no_filenames_and_prints_its_output_when_it_passes` |
 //! | ledger citations hook: a missing pytest skips with a message, a real failure still fails | `without_pytest_the_entry_skips_with_a_message_and_otherwise_execs_pytest` (pins text; cli-tier rewrite is AC-1269) |
 
 use agent_cloud_tests::repo;
-use agent_cloud_tests::text;
 use agent_cloud_tests::yaml::{self, Node};
 
 const HOOK_ID: &str = "ledger-citations";
@@ -52,23 +51,15 @@ fn entry() -> String {
 
 #[test]
 fn the_hook_entry_runs_the_citation_test() {
-    // Arrange: `python3 -m pytest`, then only output and plugin flags (`--co` would collect and run
-    // nothing), then the citation test by its path, which ends the single-quoted `sh -c` script
-    // and the entry: nothing chained after it (docs/MISTAKES.md 5.2)
+    // Arrange
     let entry = entry();
-    let pattern = format!(
-        r"(^|\s)python3\s+-m\s+pytest(\s+(-q|-v|-x|-p\s+[^\s;&|']+))*\s+{}'?$",
-        regex::escape(CITATION_TEST)
-    );
+    let command = format!("python3 -m pytest -q -p no:cacheprovider {CITATION_TEST}");
 
     // Act
-    let runs_citation_test = text::any_line(&entry, &pattern);
+    let runs_it = entry.contains(&command);
 
     // Assert
-    assert!(
-        runs_citation_test,
-        "the entry does not run pytest on {CITATION_TEST}: {entry}"
-    );
+    assert!(runs_it, "the entry does not run `{command}`: {entry}");
 }
 
 #[test]
