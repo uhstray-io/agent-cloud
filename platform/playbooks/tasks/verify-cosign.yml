@@ -27,7 +27,8 @@
 #   _cosign_issuer      the exact OIDC issuer (GitHub Actions: https://token.actions.githubusercontent.com)
 #   _cosign_auth_file   optional: the host's registry auth file, for private images
 # Optional:
-#   cosign_image        the cosign image, pinned by digest (default below)
+#   cosign_image        the cosign image, pinned by digest (default below); inventory only, an
+#                       extra var is refused
 #   container_engine    podman | docker (default podman)
 #
 # No secret passes through here (the auth file stays on the host, mounted by path), so nothing
@@ -35,6 +36,15 @@
 #
 # Under --check the verification is skipped (it runs a container), and so is everything the
 # caller does with the images; a dry run reports what it would verify.
+
+# The verifier is the check, so whoever chooses it chooses the verdict. An inventory may pin another
+# cosign image; a launch may not, because an extra var outranks the inventory and a Semaphore
+# launch can carry one.
+- name: "Refuse a cosign image chosen at launch"
+  ansible.builtin.assert:
+    that:
+      - "'cosign_image' not in ('' | extra_var_names)"
+    fail_msg: "cosign_image was passed as an extra var. The image that verifies signatures is set in inventory, never at launch."
 
 - name: "Resolve the cosign image"
   ansible.builtin.set_fact:
@@ -45,7 +55,7 @@
   ansible.builtin.assert:
     that:
       - _cosign_refs | default([]) | length > 0
-      - _cosign_refs | reject('match', '^[^@\\s]+@sha256:[0-9a-f]{64}$') | list | length == 0
+      - _cosign_refs | reject('match', '^[a-z0-9][^@\\s]*@sha256:[0-9a-f]{64}$') | list | length == 0
       - _cosign_identity | default('') | length > 0
       - _cosign_issuer | default('') is match('^https://')
       - _cosign_run_image is match('^[^@\\s]+@sha256:[0-9a-f]{64}$')
