@@ -108,7 +108,12 @@ fn refuses_to_reconfigure_a_host_that_is_not_the_intended_one() {
     // Act
     let same = run(one_play(tasks.clone(), json!({})), base.clone(), "h1");
     let other = run(one_play(tasks.clone(), json!({})), base, "intruder");
-    let declared = run(one_play(tasks, json!({})), expect, "real-name");
+    let declared = run(
+        one_play(tasks.clone(), json!({})),
+        expect.clone(),
+        "real-name",
+    );
+    let inventory_name = run(one_play(tasks, json!({})), expect, "h1");
 
     // Assert: only a name that differs from the expected one is refused, with the guard's message.
     assert!(same.ok, "{}", same.out);
@@ -119,6 +124,13 @@ fn refuses_to_reconfigure_a_host_that_is_not_the_intended_one() {
         other.out
     );
     assert!(declared.ok, "{}", declared.out);
+    // A declared name replaces the inventory name: a host answering `h1` is then refused.
+    assert!(!inventory_name.ok, "{}", inventory_name.out);
+    assert!(
+        inventory_name.out.contains("Refusing"),
+        "the guard's own message is missing: {}",
+        inventory_name.out
+    );
 }
 
 #[test]

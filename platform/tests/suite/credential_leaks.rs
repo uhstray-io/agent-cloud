@@ -929,11 +929,17 @@ fn git_ignored(paths: &[&str]) -> BTreeSet<String> {
 fn gitignore_covers_each_secret_shape() {
     // Arrange: each case is a secret shape and a sample path it must cover. The ignore rules are
     // read by git itself, so each sample is asked of git, not matched against the file's text.
+    // Each shape has a root sample and a nested one outside `platform/`, whose own `.gitignore`
+    // also lists `secrets/`; a rule anchored to the root, or one naming a literal file, then fails.
     let cases = [
         ("secrets/", "secrets/x"),
+        ("secrets/ (nested)", "scripts/a/secrets/y"),
         ("*.secret", "x.secret"),
+        ("*.secret (nested)", "scripts/a/y.secret"),
         ("*.key", "x.key"),
+        ("*.key (nested)", "scripts/a/y.key"),
         ("*.pem", "x.pem"),
+        ("*.pem (nested)", "scripts/a/y.pem"),
         (
             ".env (service deployment)",
             "platform/services/s/deployment/.env",
@@ -1717,16 +1723,17 @@ fn no_python_bytecode_is_tracked() {
     // Act
     let found: Vec<&String> = tracked.iter().filter(|f| bytecode.is_match(f)).collect();
 
-    // Assert: nothing tracked. The ignore rules are read by git itself, on one sample of each
-    // bytecode shape, and a general rule covers a sample in any directory (not per service).
-    // `p/__pycache__/lock` is not a `.py[cod]` name, so only the `__pycache__/` rule covers it.
+    // Assert: nothing tracked. The ignore rules are read by git itself, on samples of each
+    // bytecode shape in two nested directories outside `platform/` (where service `.gitignore`
+    // files repeat `__pycache__/`), so a rule narrowed to one directory or one name fails.
+    // `.../__pycache__/lock` is not a `.py[cod]` name, so only the `__pycache__/` rule covers it.
     assert!(found.is_empty(), "tracked bytecode: {found:?}");
     let samples = [
-        "p/__pycache__/lock",
-        "p/__pycache__/m.cpython-312.pyc",
-        "p/m.pyc",
-        "p/m.pyo",
-        "p/m.pyd",
+        "scripts/a/__pycache__/lock",
+        "docs/b/__pycache__/n.cpython-312.pyc",
+        "scripts/a/m.pyc",
+        "docs/b/n.pyo",
+        "scripts/a/m.pyd",
     ];
     let ignored = git_ignored(&samples);
     for sample in samples {
