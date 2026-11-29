@@ -2477,7 +2477,8 @@ templates:
     # by filesystem name; pool usage is Ceph's own figure, not comparable with a storage's), and each online node's disks and whether Proxmox marks each one in use, and each Ceph OSD's fill per host and the cluster's health check codes. It reads the whole cluster,
     # so the only input is the reviewed commit. Proxmox requests are GET only; a dry run reports the same.
 
-  # DESTRUCTIVE: deletes Proxmox backup archives of guests that no longer exist, and of the
+  # DESTRUCTIVE: deletes Proxmox backup archives of guests that no longer exist, on the storages declared
+  # in site-config's proxmox_backup_exclusive_storages only, and of the
   # (vmid, storage) pairs declared in site-config's proxmox_backup_cleanup_pairs. Dry run first: it
   # prints the list and its sha256 and deletes nothing; the real run deletes only when confirm_delete
   # equals that sha256.
