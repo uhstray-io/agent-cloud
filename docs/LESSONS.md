@@ -51,3 +51,123 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 - **ACCEPTED:** #1206 (AC-856).
 - **DERIVED:** A vmid that this cluster does not know is "gone" only on a storage no other cluster can write to: node-local storage, or CephFS on this cluster's own Ceph (no monitor list). On shared NFS, CIFS, PBS or an external CephFS the vmid may be another cluster's guest, and a storage whose sharing is unknown counts as shared. Work that deletes by "guest no longer exists" restricts itself the same way, or needs the operator to declare each pair. That no client outside this cluster's storage configuration mounts its own CephFS comes from the operator (operator, 2026-11-18), not from a Proxmox or Ceph read: no read the run makes shows such a mount, so the work states it as an assumption the operator confirms.
 - **APPLIES TO:** playbooks that remove or prune Proxmox volumes because their guest is missing.
+
+### L-009 · 2026-11-18 · tests
+
+- **ACCEPTED:** #1186 (AC-949).
+- **DERIVED:** On macOS (Darwin 25.5, 2026-11-18), `mktemp -d` ignores TMPDIR, both with no template and with `-t`: the directory is made under the per-user temporary directory. A test that points a script's temporary files at a scratch directory through TMPDIR puts a stand-in `mktemp` first on the script's PATH, one that passes an explicit template under `$TMPDIR` (`FAKE_MKTEMP` in `suite/pre_push_uv.rs`). Without it, a check that the script cleaned up reads a directory the script never used, and passes.
+- **APPLIES TO:** port and hook tests that run a shell script under a scratch TMPDIR, such as `.githooks/pre-push` and the scripts it calls.
+
+### L-010 · 2026-11-18 · tests
+
+- **ACCEPTED:** #1204 (AC-972).
+- **DERIVED:** A guard that recognises a whole template expression by regex anchors both ends and refuses, in any free-form tail, every character that could open another expression or call: `{`, `}`, `(` and `)`. Each refused character has a fixture that must fail.
+- **APPLIES TO:** regex-based checks in `platform/tests/suite/` that accept a templated value only when it is exactly one expression (store lookups, guard bindings).
+
+### L-011 · 2026-11-19 · o11y
+
+- **ACCEPTED:** #1211 (AC-999).
+- **DERIVED:** A Grafana alert whose query joins branches with `or` (the macro `inference_rule` in `alerts.yml.j2`: query A, then a threshold on A with reducer `last`) wraps the whole union in `count()` and thresholds it `gt 0` when the branches return different kinds of value. Without the wrap, `gt 0` compares each branch's own value: a hit ratio of exactly 0 is a firing branch and fails `gt 0`, so the stop line is missed (checked with promtool 3.1.0 on 2026-11-19: the raw union returned 288, 0.95 and 0.5 for three firing cases, and its zero-ratio case returned 0, which `> 0` dropped). `count()` returns a positive count for a non-empty union and no sample for an empty one, so the `gt 0` threshold passes exactly when any branch returns a series; the empty result is then the rule's no-data state, which must be `OK`.
+- **APPLIES TO:** Grafana alert rules in `platform/services/o11y/deployment/templates/alerts.yml.j2` whose expression is an `or` of conditions that return different values (a count, a peak, a ratio). An `or` of indicators that each return 1 needs no wrap.
+
+### L-012 · 2026-11-19 · tests
+
+- **ACCEPTED:** #1212 (AC-997).
+- **DERIVED:** `cargo fmt --check` does not check the modules under `platform/tests/suite/`: `build.rs` writes their `mod` lines to `$OUT_DIR/suite_modules.rs`, which `suite/main.rs` pulls in with `include!`, and `cargo fmt` does not follow an `include!` (`platform/tests/build.rs:3-9`), so it passes a misformatted one. A brief or DONE WHEN that proves a suite module's formatting names `rustfmt --check --edition 2024 platform/tests/suite/<module>.rs`, the check `suite/rust_format.rs` runs.
+- **APPLIES TO:** briefs, DONE WHEN lines and local checks for any change under `platform/tests/suite/`.
+
+### L-013 · 2026-11-21 · process
+
+- **ACCEPTED:** #1214 (AC-1026).
+- **DERIVED:** A ledger candidate is written down with the source that proves it (a PR comment or review id, a Plane comment's item and time, or a batch-index decision number). The ledger writer checks every fact at its source, and a chat message or a session's memory cannot be checked later.
+- **APPLIES TO:** batch coordinators and owners keeping a ledger candidate list for a closing ledger pass.
+
+### L-014 · 2026-11-26 · process
+
+- **ACCEPTED:** #1226 (AC-1034).
+- **DERIVED:** A review pass costs about the same whatever the size of the diff, because each pass agent starts with about 130k tokens of context before it reads the change. A two-line docs pull request took 1,524,367 reported tokens for two `/simplify` rounds, one `/security-review` and one review (coordinator's sum; `docs/MISTAKES.md` 5.25). Estimate pass cost as rounds × agents × that starting context, with the round counts of `AGENTS.md` Branch Workflow step 4.
+- **APPLIES TO:** briefs and batch plans that estimate or cap review-pass tokens; any rule that sets how many `/simplify` or `/security-review` rounds a pull request runs.
+
+### L-015 · 2026-11-26 · platform
+
+- **ACCEPTED:** #1218 (AC-1025).
+- **DERIVED:** An internal-CA leaf for a listener that another repository starts must exist, and stay current, before that listener serves TLS, because its launcher refuses to start TLS without the files (declared by that repository, not checked by this one). The renewal's "not in use, left alone" rule for a leaf nothing uses yet (`platform/playbooks/renew-internal-certs.yml:70-72`) would let such a leaf expire before the other side switches. A plan for such a leaf gives it an inventory switch meaning "the listener serves TLS now", and renews it with its host while the switch is off. The switch is declared, not read from the node, so the plan says that while it is off nothing compares the served leaf with the issued one, and how the build will close that gap (`production-internal-ca` design, decision 2 of 2026-11-21).
+- **APPLIES TO:** planning any leaf in `internal_leaves` whose user is not deployed by this repository (the DGX Spark nodes today), and any change to the renewal's proof classes.
+
+### L-016 · 2026-11-26 · tests
+
+- **ACCEPTED:** #1219 (AC-1029).
+- **DERIVED:** An "Enforcement moved" note names only the replacing Rust tests in code spans, as `platform/tests/suite/<module>.rs::<fn>`, and refers to the deleted file in plain words ("the BATS file this entry cites"). The ledger citation check reads every code span shaped like a test path or a `test_` name as a citation (`platform/tests/suite/ledger.rs`, parse rule in its module comment) and compares the unresolved ones against the ratchet as a multiset, so a deleted file's name put in a code span again is one more unresolved citation, and the check fails.
+- **APPLIES TO:** any edit to `docs/MISTAKES.md` that mentions a deleted or renamed test, notes written by a port pull request included.
+
+### L-017 · 2026-11-26 · playbooks
+
+- **ACCEPTED:** #1221 (AC-924).
+- **DERIVED:** A guard that reads a fact set by another play of the same playbook (`hostvars[...]._fact`) asserts the fact's full shape as its first task, with no `when` the fact's own value can skip. A `--limit` that leaves the setting play with no host, or a `--start-at-task` past it, skips that play without an error, so the fact arrives empty; a guard gated on `_fact | length > 0` then skips itself, and the writes in the plays that still run go ahead unchecked.
+- **APPLIES TO:** multi-play playbooks under `platform/playbooks/` whose checks read a fact another play sets, before any write.
+
+### L-018 · 2026-11-26 · playbooks
+
+- **ACCEPTED:** #1217 (AC-930).
+- **DERIVED:** A probe that must prove a TLS listener refuses a client without a certificate reads from the socket right after the handshake, before it writes anything, and counts only the alert itself (`certificate_required` under TLS 1.3, `handshake_failure` in a TLS 1.2 handshake) as the refusal. A request written after the listener has sent its alert and closed meets a closed socket, and the client then sees a reset, an EOF or a broken pipe, which one depending on the platform and on timing (a broken pipe on macOS, a reset or EOF on Linux, for the same Python `ssl` server). None of these says why the connection closed, and a listener that does not ask for a certificate can close the same way, so neither "count it as a refusal" nor "count it as an error" is right.
+- **APPLIES TO:** any playbook or test under `platform/playbooks/` or `platform/tests/` that classifies a TLS failure as a client-certificate refusal.
+
+### L-019 · 2026-11-26 · ci
+
+- **ACCEPTED:** #1233 (AC-1095).
+- **DERIVED:** Prove a fix for a CodeQL finding against CodeQL before the `dev` → `main` promotion. CodeQL runs here as GitHub's default setup, which analyses pull requests into `main` and not into `dev`, so a feature pull request gets no analysis of its own, and a finding first appears on the promotion as a review thread that must be resolved before the merge. A green CodeQL check on a pull request into `dev` is no proof: it can be the result of another pull request's analysis of the same head commit. To prove the fix, open a draft pull request into `main` from the branch (a pull request into `main` that is not a promotion needs the operator's OK), read its CodeQL check and the open alerts for `refs/pull/<n>/head` once every `Analyze` job has finished (the check can conclude early as neutral, "configurations not found", while an analysis still runs), then close it unmerged.
+- **APPLIES TO:** a fix for a CodeQL finding, and a change that adds credential-like literals or names (a parameter or constant named like a password, secret or token), test fixtures included.
+
+### L-020 · 2026-11-26 · playbooks
+
+- **ACCEPTED:** #1228 (AC-1060).
+- **DERIVED:** Raising a version default in an agent-cloud playbook (`github_runner_version | default(...)` in `deploy-github-runner.yml`) changes nothing on a host whose site-config inventory pins its own value, and production pins the runner version there. A version bump that must reach production plans the site-config pin change as its own pull request, and the deploy run follows that one, not the agent-cloud merge.
+- **APPLIES TO:** version pins and other defaults in `platform/playbooks/` that site-config can override, and the plans that bump them.
+
+### L-021 · 2026-11-26 · tests
+
+- **ACCEPTED:** #1234 (AC-1100).
+- **DERIVED:** A playbook-tier test that lifts a play's vars and `when` lists and runs them against stub hosts on a local connection proves the Jinja, not the privilege change: the stub run has no `become`, so a task's `become_user` (and anything else it does only under `become`) is never exercised, and reverting it passes. Pair such a test with a static check on the lifted task's `become_user`, and mutate that line once to watch the check go red.
+- **APPLIES TO:** playbook-tier modules under `platform/tests/suite/` that lift tasks carrying `become` or `become_user`, such as `inspect_host_containers_playbook.rs`.
+
+### L-022 · 2026-11-27 · playbooks
+
+- **ACCEPTED:** #1235 (AC-1107).
+- **DERIVED:** Upload an ISO or any other binary through an HTTP API with `curl --form`, never with the `uri` module's `form-multipart` body. In that body (`ansible.module_utils.urls.prepare_multipart`, read on ansible-core 2.20.8) a part given as `content` has its line endings rewritten to `\r\n`; a part given as a `filename` alone is sent base64-encoded, which arrives as the file only if the receiver decodes `Content-Transfer-Encoding` (not verified for Proxmox), or, with `multipart_encoding: 7or8bit`, has its line endings rewritten too.
+- **APPLIES TO:** playbooks under `platform/playbooks/` that upload binary files through an HTTP API, such as the Windows seed upload in `provision-template.yml`. The Ubuntu seed upload in the same playbook still uses the `uri` body and is existing debt (AC-1110).
+
+### L-023 · 2026-11-27 · playbooks
+
+- **ACCEPTED:** #1239 (AC-927).
+- **DERIVED:** A preview of what a Proxmox backup job will prune follows vzdump's `remove` option, not the job's keep-* settings alone. vzdump prunes only when `remove` is on (pve-manager `PVE/VZDump.pm:1233` at `e5ac6d6f`). A job without its own `remove` takes its node's `/etc/vzdump.conf` value, and the schema default (on) when that file sets none (`:597-606`; pve-guest-common `PVE/VZDump/Common.pm:352-357` at `17c2695a`). So the preview reads `GET nodes/<node>/vzdump/defaults` on each node, and a value it cannot read leaves the need unknown, never assumed on.
+- **APPLIES TO:** playbooks and helpers under `platform/playbooks/` that forecast backup retention or free space from Proxmox backup jobs, such as `survey-proxmox-backup-storage.yml`.
+
+### L-024 · 2026-11-27 · playbooks
+
+- **ACCEPTED:** #1239 (AC-927).
+- **DERIVED:** A guest that no longer exists in this cluster is never pruned by this cluster's backup jobs. A job that still lists it fails with "unable to find VM" (pve-manager `PVE/VZDump.pm:908` at `e5ac6d6f`) inside the same `eval` that holds the prune (`:907-1272`), so its archives stay until someone deletes them. On shared storage the vmid can belong to another cluster's guest, which that cluster's jobs do prune, so the rule holds only for this cluster's jobs.
+- **APPLIES TO:** playbooks and helpers under `platform/playbooks/` that forecast backup retention or free space, or choose archives to delete.
+
+### L-025 · 2026-11-28 · playbooks
+
+- **ACCEPTED:** #1241 (AC-1135).
+- **DERIVED:** On the pinned Authentik image (2024.12.3), a blueprint that reads `successful` does not prove the work its saves trigger. Outpost saves and provider changes queue `outpost_post_save` with `.delay()` (`authentik/outposts/signals.py:49,67` at `version/2024.12.3`). A blueprint is applied inside `atomic()` twice, once as a validation that is always rolled back (`authentik/blueprints/v1/importer.py:148-150,371`). So a queued task can run against rows that are not committed yet, and can miss them. A deploy that depends on such an effect reads that effect back from the live database before it relies on it. When it must repair the effect, it calls Authentik's own update path, which also pushes the change to the outpost. Granting alone left the outpost serving 404 until its next refresh.
+- **APPLIES TO:** `platform/playbooks/deploy-authentik.yml` and the blueprints under `platform/services/authentik/deployment/`, wherever a later step needs an outpost, a provider binding or a permission that a blueprint's saves produce. That includes the enrollment and recovery flows of brief S5.
+
+### L-026 · 2026-11-28 · playbooks
+
+- **ACCEPTED:** #1246 (AC-1124).
+- **DERIVED:** A value in the local bootstrap's INI inventory reaches every `(Local)` template with the type `ansible-inventory --export` gives it, not the type a YAML inventory would. The bootstrap writes `_inv_ini`, exports it with `ansible-inventory --list --yaml --export`, and Semaphore stores that YAML (`platform/playbooks/bootstrap-local-dev.yml`, "Convert the local inventory to the static-yaml shape prod uses"). In the stored `local` inventory read on 2026-11-28, `smtp_port=1025` is an integer but `smtp_starttls=false` is the string `"false"`, which is truthy. So a playbook or template reads every boolean switch with `| bool`, and a test of a guard covers the INI string spellings (`"false"`, `"no"`) as well as YAML booleans.
+- **APPLIES TO:** playbooks and templates that read a boolean from the inventory, and their tests, such as the mail settings that plan 29 units S4, S6 and S7 render from `smtp_starttls`.
+
+### L-027 · 2026-11-28 · playbooks
+
+- **ACCEPTED:** #1245 (AC-1147), the o11y receiver's Proxmox metric listener.
+- **DERIVED:** A new compose overlay or a new published port on the o11y receiver's Alloy container is not done until the availability verifier accepts it. `platform/playbooks/files/summarize-o11y-scrape-baseline.py` refuses any overlay outside its allowlist and any Alloy port outside the ones it knows (`namespace_provider_unverified`, `namespace_candidate_ports`), and the deploy's post-apply check runs it whenever availability or a reviewed Alloy target is on. Every `COMPOSE_OVERLAYS` list that renders the Proxmox overlay must name it under the same switch, or the verifier computes a different compose than the one running. There are seven such lists. Six render `compose.otlp-http-tls.yml`: two in `deploy-o11y.yml`, two in `tasks/prepare-o11y-availability.yml`, and one each in `survey-o11y-scrape-baseline.yml` and `survey-o11y-expected-metrics-targets.yml`. The seventh, in `survey-o11y-availability-gate.yml`, is the fixed `compose.availability.yml` and never renders the Proxmox overlay. A switch-off render cannot show either refusal.
+- **APPLIES TO:** changes under `platform/services/o11y/deployment/` that add a compose overlay or publish a port on the Alloy container.
+
+### L-028 · 2026-11-28 · playbooks
+
+- **ACCEPTED:** #1251 (AC-989, AC-1141), the backup-storage survey's scale and preview fixes.
+- **DERIVED:** Two Proxmox backup storages hold the same files only when they share a filesystem, and a path prefix or a server and share does not show that. pve-storage does not tie a dir storage's files to its `is_mountpoint`: the files stay at its `path` (`DirPlugin.pm` at `3ac027fd`). So a dir storage inside another's path can be its own filesystem only when its mount point is its own path or an ancestor of it, and that mount point lies strictly inside the outer path. A mount point beside its path, below it, or at or above the outer path rules that out. Even the right mount point is not proof: pve-storage checks `is_mountpoint` only against the mount point names in `/proc/mounts`, and a bind mount of a directory of the outer storage passes while sharing its filesystem. Treat such a pair as unknown, never as proven separate, and never delete on the strength of it. Two CIFS storages on one share mount different directories when their `subdir` differs. A trailing slash on an NFS `export` or a CIFS `subdir` names the same directory, so compare them without it. `platform/playbooks/files/survey_backup_storage.py` applies these rules when it pairs storages.
+- **APPLIES TO:** the backup-storage survey, and any playbook or helper under `platform/playbooks/` that later pairs, de-duplicates or deletes across Proxmox backup storages.

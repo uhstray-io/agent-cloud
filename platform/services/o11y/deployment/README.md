@@ -707,6 +707,12 @@ leaves the file, so turning a flag off would otherwise leave the rules live and 
   the GPU exporter, which is not scraped yet.
 - `benchmark-gate`: one placeholder rule that evaluates a constant and stays paused until
   the dgx-spark benchmark manifest writer publishes a metric.
+- `kv-pool-trial`: a temporary warning, `inference_kv_pool_trial_stop_line`, for the
+  dgx-spark 8 GiB KV pool trial. It fires when the stop line is reached: a vLLM preemption,
+  a KV pool peak of 0.90 or more, or a prefix-cache hit ratio under 0.75 on a day with at
+  least 1 million prompt tokens. The rule is evaluated every five minutes over a one-day
+  window and holds for 15 minutes. The group is removed when the trial ends, by a PR that
+  deletes the group and lists its uid under `deleteRules` unconditionally.
 
 Every rule holds for at least five minutes and routes to the existing `agent-cloud-ops`
 Discord contact point. Their uids start with `inference_`. The deploy readback covers
@@ -1564,6 +1570,63 @@ inventory-marker rows. The shared Loki writer also adds `cluster` and
 `environment` labels; task identifiers and error details stay in the log body.
 This source contract does not prove a live receipt or Loki readback. Local
 development keeps the loopback direct-Loki path.
+
+## Proxmox storage metrics
+
+With `o11y_otlp_http_tls_enabled` set, Alloy listens for the Proxmox OpenTelemetry metric plugin on the
+TCP port `o11y_otlp_http_tls_port` (default 4319), bound to `o11y_otlp_bind`, over TLS. This listener is
+separate from the controller conformance receiver on port 4318, and it does not request a client
+certificate. Alloy keeps only the `proxmox_storage_total`, `proxmox_storage_used`, and
+`proxmox_storage_avail` gauges, and only for the storages named in `o11y_backup_storages`, then writes
+them to Prometheus. The plugin also sends node, QEMU, and LXC metrics; those are dropped before
+Prometheus. The plugin cannot authenticate its sender, so a series for an undeclared storage is dropped
+rather than trusted. The host firewall's admit-list is the sender control: the Apply Firewall step of the
+rollout below admits only the Proxmox nodes to this port.
+
+The enabled rollout needs these inputs, declared in site-config:
+
+- `o11y_otlp_http_tls_server_name`: the DNS name the listener serves. It must end in the site DNS suffix.
+- `o11y_backup_storages`: a non-empty list of Proxmox storage IDs whose use is alerted. Each entry is 1 to 64
+  characters from letters, digits, dot, underscore, and hyphen, starting with a letter or digit.
+- `o11y_backup_storage_warn_percent` (default 80) and `o11y_backup_storage_critical_percent` (default 90):
+  the warning fires above the first value for 15 minutes, and the critical fires above the second for
+  5 minutes. Each must be a plain number, with the warning above 0 and below the critical, and the critical
+  at most 100; the deploy refuses other values.
+- One `o11y-otlp-http-server` leaf declared on the step-ca host for this receiver host, with profile
+  `server`, reload `none`, the deployment certificate directory, and the server name in its SANs. Issuance
+  is the Issue Internal Leaf lane, not this deploy. Declare the leaf and set `o11y_otlp_http_tls_enabled` in the same
+  site-config change, because the daily Renew Internal Certs run refuses a declared `o11y-otlp-http-server` leaf while
+  the switch is off, and once the switch is on it renews that leaf when due and proves it (by serial, on
+  `o11y_otlp_bind`:`o11y_otlp_http_tls_port`).
+
+The deploy refuses bad inputs before any container change. It checks the leaf declaration, the storage list,
+the threshold pair, and the port first. It then places the public internal CA bundle beside the leaf, before
+it checks the staged leaf, so a refusal for a missing or unsafe leaf comes after the bundle is written. Once
+the staged leaf passes, the deploy mounts the leaf read-only and, after the start, checks that the live
+receiver publishes the port on the declared bind and answers over the verified TLS name.
+
+Three steps happen outside this deploy, in lane order:
+
+1. Issue Internal Leaf for `o11y-otlp-http-server`.
+2. Apply Firewall, admitting the Proxmox nodes to TCP on the listener port, 4319 by default.
+3. Deploy o11y.
+
+The Proxmox metric server, which declares this listener as the plugin's destination, is a later unit
+(AC-1149). Trust of the internal CA on each Proxmox node is AC-1151. Until both exist, no storage metrics
+arrive, and `o11y_proxmox_storage_metrics_absent` fires.
+
+To turn the listener off, take the leaf away before its declaration. While an `o11y-otlp-http-server` leaf stays
+declared with `o11y_otlp_http_tls_enabled` off, the daily Renew Internal Certs run refuses with "Nothing was
+issued" and renews no leaf. Do these steps in order:
+
+1. Run the Issue Internal Leaf lane for `o11y-otlp-http-server` with `leaf_action=remove`, while the leaf is
+   still declared. It deletes only what issuance created for that leaf, then the leaf's directory if that is
+   empty.
+2. In one site-config change, remove the `o11y-otlp-http-server` declaration and set
+   `o11y_otlp_http_tls_enabled` off.
+3. Deploy o11y. The alert rules are withdrawn when the switch is off.
+
+Run step 2 right after step 1. While the leaf is still declared with the switch on, the daily Renew Internal Certs run issues it again, so if a renewal runs between the two steps, repeat step 1 before step 2.
 
 ## Receiver-host journal collector positions volume
 

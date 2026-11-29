@@ -32,6 +32,7 @@ TOKEN_ID_VAR = {
     "converge-proxmox-backup-retention.yml": "_pve_token_id",
     "destroy-vm.yml": "_pve_token_id",
     "enable-o11y-pbs-import-content.yml": "_pve_token_id",
+    "fetch-proxmox-isos.yml": "_pve_token_id",
     "migrate-vm.yml": "_pve_token_id",
     "provision-console-proxmox-token.yml": "_pve_token_id",
     "provision-template.yml": "_pve_token_id",

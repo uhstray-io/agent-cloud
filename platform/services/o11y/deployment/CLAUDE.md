@@ -166,10 +166,11 @@ All default off, so declaring a value alone never starts a scrape or pages anyon
 
 | Variable | Effect |
 |---|---|
-| `dgx_spark_scrape_enabled` | Renders `config/scrape.d/dgx-spark.yml` and the `inference-failing`, `telemetry-missing`, `memory-thermal` and `benchmark-gate` alert groups; off lists those rules under `deleteRules` |
+| `dgx_spark_scrape_enabled` | Renders `config/scrape.d/dgx-spark.yml` and the `inference-failing`, `telemetry-missing`, `memory-thermal`, `benchmark-gate` and `kv-pool-trial` alert groups; off lists those rules under `deleteRules` |
 | `o11y_inference_probe_enabled` | Installs the five-minute probe timer and two probe rules; off removes only the probe artefacts. The shared textfile collector remains active for daily capacity samples |
 | `o11y_inference_probe_client_leaf` | With the probe enabled, sends it straight to the gateway's mutual-TLS listener as a gateway client identity, presenting this declared internal-CA client leaf; places the CA bundle beside the leaf and maps the gateway's name on this host (README, "Gateway client identity") |
 | `o11y_otlp_tls_enabled` | Defaults false. Enables mTLS on the existing OTLP gRPC listener only after the fixed receiver server leaf, same-host journal client leaf, authoritative CA bundle, and required `o11y_otlp_tls_server_name` are issued and validated. The journal collector must migrate with the receiver; source support is not live activation evidence. |
+| `o11y_otlp_http_tls_enabled` | Defaults false. Enables the Proxmox metric listener: OTLP/HTTP on `o11y_otlp_http_tls_port` (default 4319) over TLS from the declared `o11y-otlp-http-server` leaf, with no client certificate. It keeps only the Proxmox storage gauges, writes them to Prometheus, and renders the `proxmox-backup-storage` alert group, which needs a non-empty `o11y_backup_storages`. Off lists those three rules under `deleteRules`. README, "Proxmox storage metrics." |
 | `o11y_alerts_enabled` | Unpauses the rendered rules and routes them to the Discord contact point, except the `benchmark-gate` placeholder, which stays paused and unrouted (`templates/alerts.yml.j2:340-349,428-432`) |
 | `o11y_expected_metrics_targets_reviewed` | Defaults false; enables production per-target missing-telemetry rules only with alerts enabled and a reviewed bounded five-label target declaration. See README, “Expected metrics target contract.” |
 | `o11y_gateway_span_logs_enabled` | Also writes one Loki line per gateway span |

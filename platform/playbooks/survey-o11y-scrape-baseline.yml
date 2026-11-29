@@ -176,7 +176,7 @@
         COMPOSE_CMD: podman-compose
         O11Y_DEPLOYMENT_DIR: "{{ _deploy_dir }}"
         O11Y_AVAILABILITY_ENABLED: "{{ 'true' if ((_o11y_availability | default({})).get('enabled', false) | bool) else 'false' }}"
-        COMPOSE_OVERLAYS: "{{ ((['capacity/compose.textfile.yml'] if not (local_mode | default(false) | bool) else []) + (['compose.otlp-tls.yml'] if (o11y_otlp_tls_enabled | default(false) | bool) else []) + (['compose.availability.yml'] if ((_o11y_availability | default({})).get('enabled', false) | bool) else []) + (['compose.availability-ca.yml'] if (((_o11y_availability | default({})).get('targets', []) | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0) and not (o11y_otlp_tls_enabled | default(false) | bool)) else [])) | join(' ') }}"
+        COMPOSE_OVERLAYS: "{{ ((['capacity/compose.textfile.yml'] if not (local_mode | default(false) | bool) else []) + (['compose.otlp-tls.yml'] if (o11y_otlp_tls_enabled | default(false) | bool) else []) + (['compose.otlp-http-tls.yml'] if (o11y_otlp_http_tls_enabled | default(false) | bool) else []) + (['compose.availability.yml'] if ((_o11y_availability | default({})).get('enabled', false) | bool) else []) + (['compose.availability-ca.yml'] if (((_o11y_availability | default({})).get('targets', []) | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0) and not (o11y_otlp_tls_enabled | default(false) | bool)) else [])) | join(' ') }}"
         O11Y_SCRAPE_CONFIG_DIR: "{{ _survey_scrape_config_dir }}"
         O11Y_AVAILABILITY_SOURCE_JSON: "{{ _survey_availability_source_json }}"
       when: not ansible_check_mode

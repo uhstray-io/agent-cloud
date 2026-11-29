@@ -80,6 +80,14 @@ all:
     # become is controlled per-playbook, not inventory
     monorepo_repo: "https://github.com/uhstray-io/agent-cloud.git"
     openbao_addr: "http://{{ openbao_host }}:8200"
+    # SMTP settings: the values live in site-config, not here, and mail stays off wherever smtp_host is undefined
+    # (tasks/assert-smtp-settings.yml). Set the six names in site-config to turn it on, with STARTTLS on:
+    # smtp_host: "<smtp host>"
+    # smtp_port: <smtp port>
+    # smtp_starttls: <true>
+    # smtp_username: "<smtp login>"
+    # smtp_from_address: "<sender address>"
+    # o11y_alert_email: "<alerts address>"
     target_node: "{{ proxmox_node | default('alphacentauri') }}"
     vm_storage: "{{ proxmox_vm_storage | default('vm-lvms') }}"
     iso_storage: "{{ proxmox_iso_storage | default('SharedISOs') }}"
