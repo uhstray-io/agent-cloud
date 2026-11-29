@@ -30,14 +30,26 @@ fn cleanup_play() -> Value {
         .expect("the cleanup play")
 }
 
-fn task(play: &Value, name: &str) -> Value {
-    play["tasks"]
-        .as_array()
-        .expect("tasks")
+/// Every task of `tasks` in play order, the tasks of a block and of an always included after their block.
+fn flatten(tasks: &[Value]) -> Vec<Value> {
+    tasks
         .iter()
+        .flat_map(|t| {
+            let nested: Vec<Value> = ["block", "always"]
+                .iter()
+                .filter_map(|key| t[*key].as_array())
+                .flat_map(|list| flatten(list))
+                .collect();
+            std::iter::once(t.clone()).chain(nested)
+        })
+        .collect()
+}
+
+fn task(play: &Value, name: &str) -> Value {
+    flatten(play["tasks"].as_array().expect("tasks"))
+        .into_iter()
         .find(|t| t["name"] == name)
         .unwrap_or_else(|| panic!("no task named {name:?}"))
-        .clone()
 }
 
 struct Run {
@@ -49,24 +61,33 @@ struct Run {
 /// passed with `-e @file`; `check` adds `--check`.
 fn run(tasks: Vec<Value>, host_vars: Value, extra: Option<Value>, check: bool) -> Run {
     let tmp = TempDir::new().unwrap();
+    run_in(tmp.path(), tasks, host_vars, extra, check)
+}
+
+/// `run`, with the run's files and the play's temporary directory (`TMPDIR`) in `tmp`, which the caller
+/// keeps alive to check what the run left there.
+fn run_in(
+    tmp: &std::path::Path,
+    tasks: Vec<Value>,
+    host_vars: Value,
+    extra: Option<Value>,
+    check: bool,
+) -> Run {
     let mut vars = json!({"ansible_connection": "local"});
     vars.as_object_mut()
         .unwrap()
         .extend(host_vars.as_object().unwrap().clone());
     let inv = playbook::write(
-        tmp.path(),
+        tmp,
         "inv.json",
         &json!({"all": {"hosts": {"localhost": vars}}}),
     );
     let play = json!([{"hosts": "localhost", "gather_facts": false, "tasks": tasks}]);
-    let path = playbook::write(tmp.path(), "play.json", &play);
-    let mut cmd = process::ansible_playbook(
-        tmp.path(),
-        &inv.display().to_string(),
-        &path.display().to_string(),
-    );
+    let path = playbook::write(tmp, "play.json", &play);
+    let mut cmd =
+        process::ansible_playbook(tmp, &inv.display().to_string(), &path.display().to_string());
     if let Some(extra) = extra {
-        let file = playbook::write(tmp.path(), "extra.json", &extra);
+        let file = playbook::write(tmp, "extra.json", &extra);
         cmd.arg("-e").arg(format!("@{}", file.display()));
     }
     if check {
@@ -177,11 +198,9 @@ fn a_backup_job_list_answered_403_refuses_the_run_before_any_storage_is_read() {
             refusal.clone(),
         ]
     };
-    let names: Vec<&str> = play["tasks"]
-        .as_array()
-        .expect("tasks")
+    let names: Vec<String> = flatten(play["tasks"].as_array().expect("tasks"))
         .iter()
-        .map(|t| t["name"].as_str().unwrap_or(""))
+        .map(|t| t["name"].as_str().unwrap_or("").to_string())
         .collect();
     let at = |name: &str| {
         names
@@ -739,4 +758,156 @@ fn the_poll_retries_on_any_reply_that_is_not_a_200_stopped_task_and_never_raises
 
     // Assert: every shape evaluates, and only a 200 `stopped` reply ends the retries.
     assert!(out.ok, "{}", out.out);
+}
+
+const CLEANUP_BYTES_B64: &str = "aW1wb3J0IGhhc2hsaWIKZnJvbSBwYXRobGliIGltcG9ydCBQYXRoCnByaW50KCJyZXRhaW5lZC1jbGVhbnVwIikKcHJpbnQoaGFzaGxpYi5zaGEyNTYoUGF0aChfX2ZpbGVfXykud2l0aF9uYW1lKCJzdXJ2ZXlfYmFja3VwX3N0b3JhZ2UucHkiKS5yZWFkX2J5dGVzKCkpLmhleGRpZ2VzdCgpKQo=";
+const SURVEY_BYTES_B64: &str = "c3VydmV5LWJ5dGVzCg==";
+/// The sha256 of the survey bytes above (`survey-bytes` and a newline).
+const SURVEY_SHA256: &str = "3ff4b6accc29d3628512e7ede2b38accefe927461d19dd0b18410ae9f661cbee";
+
+/// The reviewed payloads the helper block writes: a cleanup script that prints a marker and the sha256 of
+/// its sibling survey file, and the survey file.
+fn reviewed_payloads() -> Value {
+    json!({
+        "platform/playbooks/files/cleanup_backup_archives.py": CLEANUP_BYTES_B64,
+        "platform/playbooks/files/survey_backup_storage.py": SURVEY_BYTES_B64,
+    })
+}
+
+/// The helper block as one localhost run takes it: its tasks up to the point-of-use set_fact, then `tail`
+/// in place of every task after that set_fact. The block's `always` is kept.
+fn helper_block_with(play: &Value, tail: Vec<Value>) -> Value {
+    let mut block = task(play, "Run the helpers from the reviewed bytes");
+    let tasks = block["block"].as_array().expect("block").clone();
+    let cut = tasks
+        .iter()
+        .position(|t| t["name"] == "Point the helper paths at the reviewed bytes")
+        .expect("the point-of-use set_fact");
+    let mut kept = tasks[..=cut].to_vec();
+    kept.extend(tail);
+    block["block"] = json!(kept);
+    block
+}
+
+/// The helper directory a run printed on its `HELPER-DIR` line.
+fn printed_helper_dir(out: &str) -> String {
+    let rest = out
+        .split("HELPER-DIR ")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no HELPER-DIR line: {out}"));
+    rest.chars()
+        .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '\\')
+        .collect()
+}
+
+#[test]
+fn every_helper_runs_isolated_from_the_reviewed_bytes() {
+    // Arrange
+    let play = cleanup_play();
+    let vars = play["vars"].as_object().expect("the play's vars");
+    let tasks = flatten(play["tasks"].as_array().expect("tasks"));
+
+    // Assert: the play defines no helper path of its own; every helper call runs with -I; and the
+    // point-of-use set_fact names the retained copies.
+    assert!(
+        !vars.contains_key("_survey") && !vars.contains_key("_cleanup"),
+        "{vars:?}"
+    );
+    let calls: Vec<&Value> = tasks
+        .iter()
+        .filter(|t| {
+            t["ansible.builtin.command"]["argv"]
+                .as_array()
+                .is_some_and(|argv| {
+                    argv.iter().any(|a| {
+                        a.as_str()
+                            .is_some_and(|s| s == "{{ _survey }}" || s == "{{ _cleanup }}")
+                    })
+                })
+        })
+        .collect();
+    assert!(calls.len() >= 5, "only {} helper calls", calls.len());
+    for call in &calls {
+        let argv = call["ansible.builtin.command"]["argv"]
+            .as_array()
+            .expect("argv");
+        assert_eq!(argv[1].as_str(), Some("-I"), "{}", call["name"]);
+    }
+    let point = task(&play, "Point the helper paths at the reviewed bytes");
+    assert_eq!(
+        point["ansible.builtin.set_fact"]["_survey"].as_str(),
+        Some("{{ _helper_dir.path }}/survey_backup_storage.py")
+    );
+    assert_eq!(
+        point["ansible.builtin.set_fact"]["_cleanup"].as_str(),
+        Some("{{ _helper_dir.path }}/cleanup_backup_archives.py")
+    );
+}
+
+#[test]
+fn the_helpers_run_from_the_retained_bytes_and_leave_no_directory() {
+    // Arrange: the block's helper run and its output, then the block's always.
+    let play = cleanup_play();
+    let tail = vec![
+        json!({"name": "Run the cleanup helper", "ansible.builtin.command": {"argv": ["python3", "-I", "{{ _cleanup }}"]}, "register": "_helper_run"}),
+        json!({"name": "Show the helper directory", "ansible.builtin.debug": {"msg": "HELPER-DIR {{ _helper_dir.path }}"}}),
+        json!({"name": "Show the helper output", "ansible.builtin.debug": {"msg": "{{ _helper_run.stdout }}"}}),
+    ];
+    let block = helper_block_with(&play, tail);
+
+    // Act
+    let tmp = TempDir::new().unwrap();
+    let out = run_in(
+        tmp.path(),
+        vec![block],
+        json!({"_reviewed_checkout_payloads": reviewed_payloads()}),
+        None,
+        false,
+    );
+
+    // Assert: the run passes; the helper ran from the retained bytes and read its sibling; and the
+    // directory the run made is gone.
+    assert!(out.ok, "{}", out.out);
+    assert!(out.out.contains("retained-cleanup"), "{}", out.out);
+    assert!(out.out.contains(SURVEY_SHA256), "{}", out.out);
+    let dir = printed_helper_dir(&out.out);
+    // The run's temporary directory is the one the test keeps, so a directory left there is seen.
+    assert!(
+        std::path::Path::new(&dir).starts_with(tmp.path()),
+        "{dir} is outside {}",
+        tmp.path().display()
+    );
+    assert!(!std::path::Path::new(&dir).exists(), "{dir} remains");
+}
+
+#[test]
+fn the_helper_directory_is_removed_when_a_later_task_fails() {
+    // Arrange: the block's helper directory is printed, then a later task fails.
+    let play = cleanup_play();
+    let tail = vec![
+        json!({"name": "Show the helper directory", "ansible.builtin.debug": {"msg": "HELPER-DIR {{ _helper_dir.path }}"}}),
+        json!({"name": "Fail later", "ansible.builtin.fail": {"msg": "a later task fails"}}),
+    ];
+    let block = helper_block_with(&play, tail);
+
+    // Act
+    let tmp = TempDir::new().unwrap();
+    let out = run_in(
+        tmp.path(),
+        vec![block],
+        json!({"_reviewed_checkout_payloads": reviewed_payloads()}),
+        None,
+        false,
+    );
+
+    // Assert: the run fails, and the directory it made is removed on that failure too.
+    assert!(!out.ok, "{}", out.out);
+    let dir = printed_helper_dir(&out.out);
+    // The run's temporary directory is the one the test keeps, so a directory left there is seen.
+    assert!(
+        std::path::Path::new(&dir).starts_with(tmp.path()),
+        "{dir} is outside {}",
+        tmp.path().display()
+    );
+    assert!(!std::path::Path::new(&dir).exists(), "{dir} remains");
 }
