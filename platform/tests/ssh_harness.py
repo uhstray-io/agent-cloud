@@ -82,20 +82,17 @@ def _fake_store(tmp_path, store):
 
 
 def _stub(tmp: Path, refuse: bool = False) -> Path:
-    """An engine whose `exec -i` keeps its stdin and prints a freshly made certificate."""
+    """An engine whose `exec -i` keeps its stdin and prints a freshly made certificate, and whose
+    `exec step-ca cat` (the CA bundle read: root, then intermediate) prints two."""
     stub = tmp / "engine"
+    def cert(serial: str) -> str:
+        return ('openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 '
+                f'-subj /CN=stub -keyout /dev/null -out /dev/stdout -set_serial "{serial}" 2>/dev/null')
     answer = 'echo "SIGNERR: certificate request does not match the policy"; exit 1' if refuse else (
-        f'n=$(ls "{tmp}"/stdin.* 2>/dev/null | wc -l | tr -d " "); '
-        f'openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 '
-        f'-subj /CN=stub -keyout /dev/null -out /dev/stdout -set_serial "0x$(( n + 10 ))" 2>/dev/null')
-    # `exec step-ca cat` (no -i) reads the CA's root then intermediate: two certificates.
-    two_certs = '' if refuse else (
-        'if [ "$1" = exec ] && [ "$2" = step-ca ] && [ "$3" = cat ]; then '
-        'for s in 1 2; do openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 '
-        '-subj /CN=stub -keyout /dev/null -out /dev/stdout -set_serial "0x$s" 2>/dev/null; done; exit 0; fi\n')
+        f'n=$(ls "{tmp}"/stdin.* 2>/dev/null | wc -l | tr -d " "); ' + cert("0x$(( n + 10 ))"))
     stub.write_text(
         "#!/bin/sh\n"
-        f'{two_certs}'
+        f'if [ "$*" = "exec step-ca cat /home/step/certs/root_ca.crt /home/step/certs/intermediate_ca.crt" ]; then {cert("0x1")}; {cert("0x2")}; exit 0; fi\n'
         f'if [ "$1" = exec ]; then cat > "{tmp}/stdin.$$"; {answer}; fi\n'
     )
     stub.chmod(0o755)

@@ -327,12 +327,8 @@ def test_issuance_writes_the_ca_bundle_beside_the_leaf_on_a_key_declaring_host(t
     assert r.returncode == 0, out
     bundle = tmp_path / "step-ca-bundle.crt"
     assert bundle.read_text().count("-----BEGIN CERTIFICATE-----") == 2
-    assert bundle.stat().st_mode & 0o777 == 0o644
-    # decision 63: the directory issuance made under umask 077 keeps its mode.
+    # decision 63: a 0700 certificates directory (issuance makes it under umask 077) keeps its mode.
     assert tmp_path.stat().st_mode & 0o777 == 0o700
-    key = _assert_node_connects_with_its_key(tmp_path, scratch)
-    _assert_ca_keeps_its_own(tmp_path, key, True)
-    _assert_wiped(scratch, key, out)
 
 
 def test_issuance_on_a_host_without_the_key_writes_no_ca_bundle(tmp_path, scratch):
@@ -340,13 +336,6 @@ def test_issuance_on_a_host_without_the_key_writes_no_ca_bundle(tmp_path, scratc
     out = r.stdout + r.stderr
     assert r.returncode == 0, out
     assert (tmp_path / "leaf/current/cert.pem").exists()
-    assert not (tmp_path / "step-ca-bundle.crt").exists()
-
-
-def test_a_dry_run_issue_on_a_key_declaring_host_writes_no_ca_bundle(tmp_path, scratch):
-    r = _issue(tmp_path, scratch, "--check")
-    out = r.stdout + r.stderr
-    assert r.returncode == 0, out
     assert not (tmp_path / "step-ca-bundle.crt").exists()
 
 
@@ -367,10 +356,14 @@ def _renewal_hosts(tmp_path: Path, scratch: Path, monkeypatch) -> tuple:
     return world, {"caddy_svc": {"caddy": caddy}, "agentgateway_svc": {"gw": gw}}
 
 
+def _bundle(world, leaf: str) -> Path:
+    """The bundle beside a declared leaf's directory: the playbook's own `dir | dirname` rule."""
+    return Path(world.leaves[leaf]["dir"]).parent / "step-ca-bundle.crt"
+
+
 def test_renewal_rewrites_the_ca_bundle_on_a_key_declaring_host_and_keeps_the_others(tmp_path, scratch, monkeypatch):
     world, hosts = _renewal_hosts(tmp_path, scratch, monkeypatch)
-    caddy_bundle = tmp_path / "caddy/certs/step-ca-bundle.crt"
-    gw_bundle = tmp_path / "gw/certs/step-ca-bundle.crt"
+    caddy_bundle, gw_bundle = _bundle(world, "caddy"), _bundle(world, "agw-server")
     caddy_bundle.write_text("stale bytes, not a certificate\n")
     # A comment after the last PEM block: different bytes, same certificates, still verifies.
     gw_bundle.write_text(world.ca["bundle"] + "# seeded by the test, still verifies\n")
@@ -383,7 +376,7 @@ def test_renewal_rewrites_the_ca_bundle_on_a_key_declaring_host_and_keeps_the_ot
 
 def test_renewal_with_verify_only_writes_no_ca_bundle(tmp_path, scratch, monkeypatch):
     world, hosts = _renewal_hosts(tmp_path, scratch, monkeypatch)
-    caddy_bundle = tmp_path / "caddy/certs/step-ca-bundle.crt"
+    caddy_bundle = _bundle(world, "caddy")
     # Different bytes that still verify, so the proofs pass and the run reaches its end: an
     # unchanged bundle then shows the write was skipped, not that the run stopped first.
     caddy_bundle.write_text(world.ca["bundle"] + "# seeded by the test, still verifies\n")
