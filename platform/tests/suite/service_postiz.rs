@@ -580,7 +580,7 @@ fn deploy_sh_is_container_lifecycle_only() {
 
 #[test]
 fn deploy_sh_requires_the_rendered_compose_env_file() {
-    text::assert_line(DEPLOY_SH, r#"\.env" \] \|\| error"#);
+    text::assert_line(DEPLOY_SH, r#"\$\{SCRIPT_DIR\}/\.env" \] \|\| error"#);
 }
 
 #[test]
@@ -946,10 +946,6 @@ fn deploy_sh_hashes_the_config_file_into_the_recreate_decision() {
 #[test]
 fn deploy_sh_fails_loudly_when_the_bind_mount_source_is_missing() {
     // A missing bind source does not error: the runtime creates a directory at that path.
-    text::assert_line(
-        DEPLOY_SH,
-        r#"\[ -f "\$\{SCRIPT_DIR\}/config/postiz.env" \]"#,
-    );
     // The missing-file test must be followed by `error` on the next command, through an optional line continuation.
     let guard =
         Regex::new(r#"\[ -f "\$\{SCRIPT_DIR\}/config/postiz\.env" \] \|\|\s*(\\\n\s*)?error "#)

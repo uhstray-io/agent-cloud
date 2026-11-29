@@ -169,7 +169,7 @@ and why.
 | 5.11 | Started a second push of a branch whose first push was still running, from buffered output read as finished | Process | 1 | Pre-push branch lock + test (`test_pre_push_branch_lock.bats`) |
 | 5.12 | A bulk check-mode retrofit trusted `changed_when: false`; a dry run stopped and removed the local orb agent | Process | 1 | Test |
 | 5.13 | A broad stage commits whatever a tool generated in the tree (widens 6.6; 3 occurrences) | Process | 3 | Convention (pre-commit hook proposed) |
-| 5.14 | Wrote a file into a checkout another task owns with a path checkout; widens 5.10 past branch switches | Process | 1 | Convention (hook proposed) |
+| 5.14 | Wrote a file into a checkout another task owns with a path checkout; widens 5.10 past branch switches (widened by 5.52) | Process | 1 | Convention (hook proposed) |
 | 5.15 | Published AI attribution in a PR body; widens 5.9 from commits to every GitHub artifact | Process | 1 | Convention (`gh` wrapper proposed) |
 | 5.16 | Merged on a PR status rollup that still showed the previous head's checks; CI on the merged head was running | Process | 1 | Convention (operator-side script; `dev` has no required checks) |
 | 5.17 | Upgraded production's ansible-core before CI ran the playbooks on the new version; 2.20 templates `delegate_to` strictly, a probe drill dry run failed | Process | 1 | Test (`test_delegate_to_strict_undefined.py`) + CI pin + Convention (upgrade ordering) |
@@ -207,7 +207,7 @@ and why.
 | 5.49 | A plan reused a Linux playbook for new host kinds from its header alone; the third return of the 2026-11-26 work on #535 | Process | 1 | Convention |
 | 5.50 | A batch checked its own registry for who held a pull request, not the live sessions (widens 6.10); a takeover was planned and approved over a session already working it | Process | 1 | Convention |
 | 5.51 | A reviewer was dispatched with a `$(cat file)` prompt, which the Agent tool does not expand; the review ran without the contract it was to check | Process | 1 | Convention |
-| 5.52 | Three executors were dispatched into one worktree at once; each commit's pre-commit stash reset the others' unstaged files | Process | 1 | Convention |
+| 5.52 | Three executors were dispatched into one worktree at once; each commit's pre-commit stash reset the others' unstaged files (widens 5.14) | Process | 1 | Convention |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -5418,6 +5418,8 @@ verb whose working directory is a checkout a different live session holds.
 **Note 2026-09-29.** 5.10's hook is itself only proposed (index row 5.10), so this proposal
 depends on building that hook first.
 
+**Widened by 5.52 — 2026-11-29.** Writers that each own different files in one worktree still collide: a commit hook that stashes acts on the whole working tree.
+
 ### 5.15 AI attribution in a PR body, which no hook reads (widens 5.9)
 
 **What happened.** See 5.9 occurrence 2: on 2026-09-29 a site-config pull request was
@@ -6347,15 +6349,15 @@ Windows task 6.6's one-line "Extend the scheduled stock template" came from `346
 
 **Enforced by.** Convention.
 
-### 5.52 Three executors were dispatched into one worktree at once; each commit's pre-commit stash rewrote the others' files
+### 5.52 Three executors were dispatched into one worktree at once; each commit's pre-commit stash reset the others' files (widens 5.14)
 
 **Occurrences: 1** — 2026-11-29
 
-**What happened.** On 2026-11-29 the owner of prune-tests unit U05 (AC-1267) dispatched three executors in parallel into its one worktree, each owning different test files and told to commit only its own paths. The repository's pre-commit configuration stashes unstaged changes while its hooks run and restores them after ("Stashing unstaged files", then "Restored changes", in the executors' commit output). Each commit therefore briefly reset the other executors' working files. One executor's first commit attempt left its four edited files reset to HEAD in the working tree while the index kept the edits; it restored them from the index and ran its checks again. Another executor's mutation run compiled the pre-edit text of its test while its edit was on disk, failed for that reason, and had to be run again. A third hit a stale `index.lock`. Nothing wrong was committed: each final commit held only its owner's files, and the full suite passed on the branch afterwards (1034 passed).
+**What happened.** On 2026-11-29 the owner of prune-tests unit U05 (AC-1267) dispatched three executors in parallel into its one worktree, each owning different test files and told to commit only its own paths. The pre-commit framework that runs the repository's hooks stashes unstaged changes while they run and restores them after ("Stashing unstaged files", then "Restored changes", in the executors' commit output). Each commit therefore briefly reset the other executors' working files. One executor's first commit attempt left its four edited files reset to HEAD in the working tree while the index kept the edits; it restored them from the index and ran its checks again. Another executor's mutation run compiled the pre-edit text of its test while its edit was on disk, failed for that reason, and had to be run again. A third hit a stale `index.lock`. Nothing wrong was committed: each final commit held only its owner's files, and the full suite passed on the branch afterwards (1034 passed).
 
 **Root cause.** In the dispatch. A worktree has one index and one working tree, and a commit hook that stashes acts on all of it. Owning disjoint files does not make concurrent writers safe in one checkout.
 
-**The rule.** One writer per worktree at a time. Executors that run in parallel each get their own worktree and branch, or they run one after another in the owner's worktree. Related: 5.10 and 5.14 (a second task writing in a checkout another task uses), 5.44 (two owners on one unit).
+**The rule.** One writer per worktree at a time. Executors that run in parallel each get their own worktree and branch, or they run one after another in the owner's worktree. This widens 5.14 (a second task writing in a checkout another task uses) from separate tasks to one owner's own parallel executors. Related: 5.10, 5.44 (two owners on one unit).
 
 **Enforced by.** Convention.
 
