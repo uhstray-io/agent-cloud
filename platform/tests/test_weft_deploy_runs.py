@@ -792,7 +792,7 @@ def test_the_edge_reaches_an_ipv4_host_as_written(tmp_path):
 
 
 def _door_deploy_sh(tmp_path: Path, port: int, catcher: bool, left_behind: bool, command: str,
-                    bind: str = "127.0.0.1"):
+                    bind: str = "127.0.0.1", drop: str | None = None):
     """The front door's real deploy.sh, against a podman that logs its arguments and says whether a
     catcher container is left on the host."""
     clone = tmp_path / "clone/platform"
@@ -805,6 +805,8 @@ def _door_deploy_sh(tmp_path: Path, port: int, catcher: bool, left_behind: bool,
            "WEFT_DOOR_CLIENT_ADDRESS_HEADER=CF-Connecting-IP\nWEFT_DOOR_TRUSTED_PROXIES=192.0.2.5/32\n")
     if catcher:
         env += f"WEFT_DOOR_MAILPIT_IMAGE=docker.io/axllent/mailpit@{DIGEST}\n"
+    if drop:
+        env = "".join(line + "\n" for line in env.splitlines() if not line.startswith(f"{drop}="))
     (door_dir / ".env").write_text(env)
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -894,6 +896,21 @@ def test_a_host_on_its_pin_is_redeployed_when_asked(host):
 
     assert proc.returncode == 0, proc.stdout[-4000:]
     assert len(_ups(log)) == 1, log
+
+
+def test_a_redeploy_stops_the_orchestrator_before_capture_and_the_board(host):
+    # The orchestrator ends its agent sessions first, so nothing is still writing when capture and
+    # then the board people are reading go away. Not the reverse of the start order (board first).
+    release = _release(NEW, "a")
+    _deploy(host, release)
+    (host / "running").write_text(release["images"]["weft-workspace"])
+    (host / "engine.log").unlink()
+
+    proc, log = _deploy(host, release, {"weft_force_redeploy": True})
+
+    assert proc.returncode == 0, proc.stdout[-4000:]
+    stopped = [line.rsplit(" ", 1)[-1] for line in _stops(log)]
+    assert stopped == ["orchestrator", "capture", "board"], log
 
 
 def test_a_failed_health_check_fails_the_run_and_rolls_nothing_back(host):
@@ -1201,3 +1218,65 @@ def test_every_verifier_runs_as_root_from_root_s_image_store():
     oras = [t for t in release if "_weft_oras_image" in json.dumps(t)]
     assert len(oras) == 3, [t.get("name") for t in oras]
     assert all(t.get("become") is True for t in oras), [t.get("name") for t in oras if t.get("become") is not True]
+
+
+def test_a_door_env_missing_a_value_says_which_before_anything_starts(tmp_path):
+    # grep exits 1 on an absent key; under pipefail and errexit that once ended deploy.sh silently,
+    # and Ansible showed a failed task with nothing on stderr.
+    proc, log = _door_deploy_sh(tmp_path, 9, False, False, "up", drop="WEFT_DOOR_PORT")
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert "no value for WEFT_DOOR_PORT" in proc.stdout + proc.stderr, proc.stdout + proc.stderr
+    assert not [line for line in log if line.startswith("compose ") and " up " in line], log
+
+
+
+def _release_task_alone(tmp_path: Path, extra: dict, environment: str = "staging", inventory: dict | None = None):
+    """The real tasks/weft-release.yml, which the deploy harness above replaces with a stub. Its
+    first checks refuse before anything is fetched, so nothing else needs faking."""
+    play = [{
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars_files": [str(PLAYBOOKS / "vars/weft.yml")],
+        "vars": {"weft_release": f"{NEW}@{DIGEST}", "weft_environment": environment,
+                 "_weft_role": "workspace", "_weft_state_dir": str(tmp_path / "state"),
+                 "_weft_workspace_dir": str(tmp_path / "ws"), **(inventory or {})},
+        "tasks": [{"ansible.builtin.include_tasks": str(PLAYBOOKS / "tasks/weft-release.yml")}],
+    }]
+    playbook = tmp_path / "release.yml"
+    playbook.write_text(yaml.safe_dump(play, width=10**6))
+    return run_playbook(playbook, tmp_path, "-e", json.dumps(extra), env={"ANSIBLE_NOCOLOR": "1"})
+
+
+@pytest.mark.parametrize("name,value", [
+    ("weft_signer_identity", "https://github.com/uhstray-io/weft/.github/workflows/images.yml@refs/heads/feature"),
+    ("weft_registry", "ghcr.io/somebody-else"),
+    ("weft_github_repository", "somebody-else/weft"),
+    ("weft_oras_image", "ghcr.io/somebody-else/oras@sha256:" + "c" * 64),
+])
+def test_a_launch_cannot_choose_who_signed_weft_or_where_its_images_live(tmp_path, name, value):
+    # An extra var outranks the inventory and a Semaphore launch can carry one: a launch naming a
+    # branch's signer or its own registry would deploy images main never built.
+    proc = _release_task_alone(tmp_path, {name: value})
+    assert proc.returncode != 0, f"{name} set at launch was accepted:\n" + proc.stdout[-4000:]
+    assert "never at launch" in proc.stdout, proc.stdout[-4000:]
+
+
+@pytest.mark.parametrize("environment,refused", [("rack", True), ("staging", False)])
+def test_a_rack_host_refuses_a_signer_off_main_even_from_inventory(tmp_path, environment, refused):
+    # Another instance may point the signer at its own fork, but the rack runs only what a main
+    # branch built. Staging is where a branch's images may be tried, so it is not held to this.
+    branch = "https://github.com/uhstray-io/weft/.github/workflows/images.yml@refs/heads/x"
+    proc = _release_task_alone(tmp_path, {}, environment, {"weft_signer_identity": branch})
+    said = "accepts images signed on main only" in proc.stdout
+    assert said == refused, proc.stdout[-4000:]
+
+
+def test_an_inventory_string_cannot_add_keys_to_weft_toml(host):
+    # weft.toml decides what the orchestrator runs ([sessions] orchestrator_command). A value with a
+    # quote and a newline, interpolated bare, would close its string and start a table of its own.
+    import tomllib
+    hostile = 'bot"\n[sessions]\norchestrator_command = ["sh"]\n#'
+    proc, _ = _deploy(host, _release(NEW, "a"), {"weft_tracker_bot_login": hostile})
+    assert proc.returncode == 0, proc.stdout[-4000:]
+    rendered = tomllib.loads((_state(host) / "weft.toml").read_text())
+    assert rendered["tracker"]["bot_login"] == hostile, rendered.get("tracker")
+    assert rendered["sessions"]["orchestrator_command"] == ["claude-agent-acp"], rendered["sessions"]

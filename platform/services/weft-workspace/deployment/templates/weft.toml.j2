@@ -15,7 +15,7 @@
 {%- set ws = _weft_workspace_dir -%}
 {%- set images = _weft_images -%}
 # release.json: {{ _weft_release_digest }}
-default_provider = "{{ weft_default_provider }}"
+default_provider = {{ weft_default_provider | to_json }}
 
 [spend]
 daily_tokens = {{ weft_daily_tokens }}
@@ -39,7 +39,7 @@ original_days = {{ weft_audio_original_days | default(7) }}
 compact_days = {{ weft_audio_compact_days | default(30) }}
 
 [tracker]
-bot_login = "{{ weft_tracker_bot_login }}"
+bot_login = {{ weft_tracker_bot_login | to_json }}
 
 [sealing]
 quiet_after_minutes = {{ weft_quiet_after_minutes | default(30) }}
@@ -76,12 +76,12 @@ round_cap = {{ weft_round_cap | default(3) }}
 
 [builders.clones]
 {% for repository, name in (weft_clones | default({})).items() | sort %}
-"{{ repository }}" = "{{ ws }}/repos/{{ name }}"
+{{ repository | to_json }} = {{ (ws ~ "/repos/" ~ name) | to_json }}
 {% endfor %}
 
 [builders.limits]
-memory = "{{ weft_builder_memory | default('4g') }}"
-cpus = "{{ weft_builder_cpus | default('2') }}"
+memory = {{ weft_builder_memory | default('4g') | string | to_json }}
+cpus = {{ weft_builder_cpus | default('2') | string | to_json }}
 processes = {{ weft_builder_processes | default(512) }}
 
 [sessions]
@@ -92,7 +92,7 @@ every_seconds = {{ weft_sessions_every_seconds | default(30) }}
 idle_minutes = {{ weft_sessions_idle_minutes | default(10) }}
 
 {% for id, provider in weft_providers | dictsort %}
-[providers.{{ id }}]
+[providers.{{ id | to_json }}]
 name = {{ provider.name | to_json }}
 endpoint = {{ provider.endpoint | to_json }}
 wire = {{ provider.wire | to_json }}
