@@ -6,13 +6,11 @@
 # space has to be freed by hand-picked deletes. This playbook makes that pick code, reviewed and repeatable.
 #
 # What it deletes: backup archives only, from exactly two sources:
-#   - gone:     an archive whose guest (vmid) no longer exists in the cluster, on a storage no other
-#               cluster can write to: a node-local one, or CephFS on this cluster's own Ceph (taken on the
-#               operator's word, below). On any other shared storage (NFS, CIFS, PBS, an external CephFS)
-#               the vmid may belong to another cluster's guest, so those archives are counted
-#               (gone_on_shared) and kept unless declared. That no client outside this cluster's storage
-#               configuration mounts its own CephFS is the operator's statement (operator, 2026-11-18),
-#               not a read: no read this run makes shows such a mount. Confirm it before the first real run;
+#   - gone:     an archive whose guest (vmid) no longer exists in the cluster, on a storage named in the
+#               inventory variable proxmox_backup_exclusive_storages (site-config; never an extra var).
+#               Naming a storage there is the operator's statement that no other cluster writes to it.
+#               On any other storage the vmid may belong to another cluster's guest, so those archives
+#               are counted (gone_not_exclusive) and kept unless declared as a pair;
 #   - declared: an archive matching a (vmid, storage) pair in the inventory variable
 #               proxmox_backup_cleanup_pairs (site-config; never an extra var). A pair that an enabled
 #               vzdump job still backs up to that storage is refused, naming the job.
@@ -72,10 +70,12 @@
       method: GET
       status_code: [200, 403]
   tasks:
-    - name: Refuse the cleanup pairs as an extra var
+    - name: Refuse the cleanup's inventory declarations as extra vars
       ansible.builtin.assert:
-        that: "'proxmox_backup_cleanup_pairs' not in ('' | extra_var_names)"
-        fail_msg: "proxmox_backup_cleanup_pairs is declared in inventory only (site-config), never as an extra var."
+        that:
+          - "'proxmox_backup_cleanup_pairs' not in ('' | extra_var_names)"
+          - "'proxmox_backup_exclusive_storages' not in ('' | extra_var_names)"
+        fail_msg: "proxmox_backup_cleanup_pairs and proxmox_backup_exclusive_storages are declared in inventory only (site-config), never as extra vars."
 
     - name: Require confirm_delete to be empty or a sha256
       ansible.builtin.assert:
@@ -288,6 +288,7 @@
                   'plan': _plan,
                   'content_reads': _content_reads.results,
                   'pairs': proxmox_backup_cleanup_pairs | default(none),
+                  'exclusive_storages': proxmox_backup_exclusive_storages | default(none),
                   'confirm_delete': confirm_delete | default('') | string,
                   'check_mode': ansible_check_mode} }}
           no_log: true

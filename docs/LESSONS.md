@@ -52,6 +52,8 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 - **DERIVED:** A vmid that this cluster does not know is "gone" only on a storage no other cluster can write to: node-local storage, or CephFS on this cluster's own Ceph (no monitor list). On shared NFS, CIFS, PBS or an external CephFS the vmid may be another cluster's guest, and a storage whose sharing is unknown counts as shared. Work that deletes by "guest no longer exists" restricts itself the same way, or needs the operator to declare each pair. That no client outside this cluster's storage configuration mounts its own CephFS comes from the operator (operator, 2026-11-18), not from a Proxmox or Ceph read: no read the run makes shows such a mount, so the work states it as an assumption the operator confirms.
 - **APPLIES TO:** playbooks that remove or prune Proxmox volumes because their guest is missing.
 
+Superseded by L-033
+
 ### L-009 · 2026-11-18 · tests
 
 - **ACCEPTED:** #1186 (AC-949).
@@ -197,6 +199,12 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 - **APPLIES TO:** playbooks and helpers under `platform/playbooks/` that read `nodes/<node>/storage` or `storage` and decide by `shared` (the backup cleanup, survey and retention).
 
 ### L-033 · 2026-11-29 · playbooks
+
+- **ACCEPTED:** #1263 (AC-1004). Supersedes L-008.
+- **DERIVED:** No Proxmox read shows that another cluster cannot write to a storage. A `dir` storage on a network share mounted by one node reports `shared` 0, and two storage IDs can expose one backup directory (AC-1004). So "node-local, or this cluster's own CephFS" does not establish that a missing vmid's archive is ours. Work that deletes because a guest no longer exists does so only on storages the operator names as exclusive to this cluster in inventory (`proxmox_backup_exclusive_storages`, refused as an extra var), and counts every other storage's archives without deleting them. An undeclared list deletes no such archive at all.
+- **APPLIES TO:** playbooks and helpers under `platform/playbooks/` that remove or prune Proxmox volumes because their guest is missing.
+
+### L-034 · 2026-11-29 · playbooks
 
 - **ACCEPTED:** #1259 (AC-1136).
 - **DERIVED:** `ansible.builtin.file` with `state: directory` and a `mode` sets that mode on a directory that already exists, on every run, not only when it creates it: without its new input, `tasks/distribute-ca-root.yml` turns a pre-made `0700` bundle directory into `0755` (`platform/tests/test_distribute_ca_root.py`, the `default` case of `test_an_existing_private_bundle_directory_is_left_alone_only_with_keep_dir_mode`). Issuance makes a leaf's certificates directory under `umask 077`, so it is `0700` (`platform/playbooks/tasks/issue-internal-leaf.yml`, "Generate the key and the certificate request on the consumer"). So a shared task that writes a file into a directory another step or another team created passes no mode for that directory, unless the task owns the directory: the bundle task's `_ca_bundle_keep_dir_mode` leaves the mode alone, and its default keeps the old `0755` for the callers that own their `certs/` directory.
