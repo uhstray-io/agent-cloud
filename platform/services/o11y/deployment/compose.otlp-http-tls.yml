@@ -1,0 +1,14 @@
+# Proxmox metric listener over TLS (o11y_otlp_http_tls_enabled). The container port and
+# the host port are the same variable as the listener in config.alloy.j2, so a changed
+# o11y_otlp_http_tls_port moves both. The conformance receiver on 4318 is not touched.
+services:
+  alloy:
+    ports:
+      - "${O11Y_OTLP_BIND:-127.0.0.1}:${O11Y_OTLP_HTTP_TLS_PORT:-4319}:${O11Y_OTLP_HTTP_TLS_PORT:-4319}"
+    volumes:
+      - type: bind
+        source: ./certs/o11y-otlp-http-server
+        target: /certs/otlp-http-server
+        read_only: true
+        bind:
+          create_host_path: false
