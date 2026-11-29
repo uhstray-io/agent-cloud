@@ -538,22 +538,22 @@ open to review.
    verifying a `vllm-primary` name could then be answered by the image port.
 
 2. **(b) The renewal proof per leaf.** Decision 8 proves each leaf in use after its host's reload.
-   The renewal header (`renew-internal-certs.yml:70-72`) adds that a gateway leaf whose use cannot
+   The renewal header (`renew-internal-certs.yml:71-73`) adds that a gateway leaf whose use cannot
    be proven is left alone, unrenewed; these classes take a different rule. Here a leaf whose
-   listener or caller does not use it yet is still renewed with its host, and checked only on its
-   files (`issue-internal-leaf.yml -e leaf_action=inspect`), which shows the files are valid, not
+   listener or caller does not use it yet is still renewed with its host, and, for the two server leaves, checked on its
+   files and by decision (h)'s switch-off check (`issue-internal-leaf.yml -e leaf_action=inspect`), which shows the files are valid, not
    that anything loaded them. Which leaves are in use is not read from the nodes: it is chosen by
    switches the operator declares in site-config, described below. Once a switch says a leaf is in
    use, the proof named in that leaf's bullet below applies, and each bullet says what it reads
    and what it does not: for `vllm-server` and `image-server`, the serial the listener serves; for
    `vllm-lifecycle` and `agw-upstream`, that vLLM accepts the new files, not that the process
    holding the leaf loaded them.
-   - Three states this decision does not read are an open build decision (AC-1041): whether a
-     listener really serves what its switch declares; where agent-cloud reads
+   - Three states this decision does not read are settled by decisions (h) to (j) of 2026-11-28
+     (AC-1041): whether a listener really serves what its switch declares; where agent-cloud reads
      `vllm_tls_require_client`, the name dgx-spark gives its switch for requiring client
      certificates (its Phase B); and which `agw-upstream` leaf the gateway process presents after
      a restart. agent-cloud does not read `vllm_tls_require_client` today; below, "with
-     `vllm_tls_require_client` on" means the state agent-cloud will read once AC-1041 settles where.
+     `vllm_tls_require_client` on" means the inventory value of decision (i) of 2026-11-28 is on.
    - `vllm-server` and `image-server` get one row each in `vars/renew-listener-servers.yml`, the
      class OPA, the launch gate and skynet already use: the leaf's own host connects to its listener
      and the served serial must equal the one issued. The rows differ from the existing ones in
@@ -562,37 +562,37 @@ open to review.
      `<deploy>/certs/<leaf>`. Their switch (`vllm_tls`, `image_server_tls`) is an inventory value
      the operator declares in site-config, off by default, meaning "the listener serves TLS now";
      dgx-spark controls the listener, and nothing reads the node to set or check the switch. While
-     the switch is off, the leaf is renewed with its host and checked on its files only: the run
+     the switch is off, the leaf is renewed with its host and checked on its files (and by decision (h)'s switch-off check): the run
      does not see what the listener serves, so a listener that serves TLS while its switch is still
-     off is never compared with `current` (AC-1041). Once the switch is on, the served serial is
+     off is never compared with `current` (decision (h) of 2026-11-28 adds a check that fails on any TLS answer then). Once the switch is on, the served serial is
      read and compared. And, with `vllm_tls_require_client` on, the `vllm-server` proof presents
      the host's own `vllm-lifecycle` leaf, where today's listener proof presents no client
-     certificate (`renew-internal-certs.yml:22-26`). Reload stays `none`: agent-cloud's account has
+     certificate (its certificate and key arguments are empty, `renew-internal-certs.yml:825-826`). Reload stays `none`: agent-cloud's account has
      no right to restart a dgx-spark service. With the switch on, the served-serial proof in the run
      that renewed the leaf fails that run if `--enable-ssl-refresh` does not follow the swap, which
      the rotation drill (dgx-spark task 3.4) tests before anything relies on it; dgx-spark owns the
-     fallback (a restart or a fixed-name copy). The existing rows that have a switch (OPA, skynet)
-     keep refusing a leaf whose switch is off; the launch gate's row has none
-     (`platform/playbooks/vars/renew-listener-servers.yml:42`).
+     fallback (a restart or a fixed-name copy). The existing rows that have a switch (OPA, skynet, o11y OTLP/HTTP: `tls_var`
+     at `platform/playbooks/vars/renew-listener-servers.yml:42`, `:58`, `:66`) keep refusing a leaf whose switch is off: its error (`renew-internal-certs.yml:190`, `:199-202`) stops the run for every host (`:300-304`,
+     `:319-323`, `:1013`, `:1102-1106`); the launch gate's row has none (`vars/renew-listener-servers.yml:50`).
    - `vllm-lifecycle` gets a node client class: with `vllm_tls_require_client` off, nothing presents
-     it, so it is renewed with its host and checked on its files only. With it on, the leaf's host
+     it, so it is renewed with its host and not checked (amended 2026-11-28, below). With it on, the leaf's host
      completes a handshake with its own vLLM listener presenting the new files, and the same
      connection without a client certificate must be refused, or the handshake proved nothing about
      the leaf. That shows vLLM accepts the new files, not that dgx-spark's coordinator holds them:
      whether the coordinator re-reads the files on each connection is dgx-spark's to establish.
    - `agw-upstream` gets a gateway upstream class. With `vllm_tls_require_client` off, vLLM asks for
      no client certificate, so the gateway never sends the leaf and an old copy held in memory costs
-     nothing: reload `none`, checked on its files only. Its directory is under the gateway
+     nothing: reload `none`, not checked (amended 2026-11-28, below). Its directory is under the gateway
      deploy's `certs/`, which the deploy's change check hashes
-     (`platform/services/agentgateway/deployment/deploy.sh:22`, `:102-125`), so a real run of Phase B's gateway
+     (`platform/services/agentgateway/deployment/deploy.sh:102-125`, compared at `:156`), so a real run of Phase B's gateway
      deploy recreates the gateway when those files differ from the ones it started with (a dry run
-     skips that check, so whether Phase B's launch may skip the real run is part of AC-1041). From then on its reload is the gateway
+     skips that check, `platform/playbooks/deploy-agentgateway.yml:914-926`, so Phase B's gateway deploy is a real run: launch 10 (c) of the launch list). From then on its reload is the gateway
      container's restart, run once per host per decision 8, after the swap in the same run. The
      proof reads the gateway's readiness after the restart and makes a handshake from the gateway
      host to vLLM presenting the new files and verifying `vllm-primary.<site>.<zone>`, which shows
      vLLM accepts them. It does not read which leaf the restarted process presents, and nothing yet
      shows that the gateway loads its model-side files when it starts (task 5.4a's drill covers a
-     reload on change): how the build proves that is an open build decision (AC-1041). Reload `none` replaces the restart only when the drill in task
+     reload on change): decision (j) of 2026-11-28 settles how the build proves it. Reload `none` replaces the restart only when the drill in task
      5.4a shows agentgateway reloads model-side TLS files and the renewal also checks the leaf the
      gateway process itself presents to vLLM; a handshake from another client on the host does not
      show which leaf the process holds. Accepted cost: from
@@ -669,7 +669,7 @@ open to review.
    3.22. `Deploy step-ca (Dev)` renders the CA's name policy with every new name before any issuance
    (ledger 10.20). Every site-config change is followed by the operator-side inventory sync
    (`scripts/semaphore-sync-inventory.py`) before the run that reads it. The numbered launch list
-   goes with the build's first pull request.
+   is recorded below, in "Launch list recorded 2026-11-28".
 
 ## Launch list recorded 2026-11-28
 
@@ -787,10 +787,10 @@ Launch 10 must run last. The numbers name the launches; after launch 6 they are 
      `service_branch` at its default, which the `(Dev)` variant sets to `dev`
      (`platform/semaphore/templates.yml:835-840`, `platform/semaphore/setup-templates.yml:79`);
      `Manage Caddy Sites (Dev)` with its survey field `target_service` at its default `caddy_svc`
-     (`platform/semaphore/templates.yml:3173-3178`); `Deploy o11y (Dev)` with its required
-     survey field `expected_repository_sha` set to the reviewed `dev` commit
-     (`platform/semaphore/templates.yml:70-74`); `Rollback Inference Route (Dev)` with its survey
-     field `mode` at `gateway-config` (`:3191-3196`), as a dry run only, once route task 6.2's run
+     (`platform/semaphore/templates.yml:3301-3306`); `Deploy o11y (Dev)` with its two required
+     survey fields, `service_branch` at its `dev` default (`platform/semaphore/templates.yml:64-69`,
+     rewritten as above) and `expected_repository_sha` set to the reviewed `dev` commit (`:70-74`); `Rollback Inference Route (Dev)` with its survey
+     field `mode` at `gateway-config` (`:3319-3324`), as a dry run only, once route task 6.2's run
      5370 is read.
    - Changes: what gateway task 6.3's items 1 to 4 list.
    - Read: each run's full task output. For the gateway run, the last line of `deploy.sh`'s output,
@@ -826,6 +826,142 @@ Launch 10 must run last. The numbers name the launches; after launch 6 they are 
     task 10.3 (d)'s probe reads REFUSED; `vllm-lifecycle` passes task 10.3 (e)'s node client proof;
     `image-server` passes the listener proof of the row task 10.3 (a) admits; `agw-upstream` passes
     task 10.3 (f)'s handshake from the gateway host; then gateway task 6.4's remaining legs.
+
+## Decisions recorded 2026-11-28: the states decision (b) left open
+
+AC-1041. Decision (b) of 2026-11-21 left three states open: whether a listener serves what its
+switch declares, where agent-cloud reads `vllm_tls_require_client`, and which `agw-upstream` leaf
+the gateway process presents after a restart. Decisions (h) to (j) settle them. Task 10.3
+builds what they describe, task 10.11's drill records what (j) relies on, and the launch list
+recorded 2026-11-28 above runs them; that list
+completes decision (g), so no further launch decision is recorded here. AC-1042, the credentials
+the delegated signing step connects with (decision (c)), stays open: task 10.1's test settles it.
+No leaf is issued by this record. A sentence below that cites code describes what `dev` does now;
+one that names a task describes what that task builds, which does not exist yet.
+
+This record amends decision (b) in two places. With `vllm_tls_require_client` off, the client
+classes `vllm-lifecycle` and `agw-upstream` are renewed with their host and not checked, on their
+files or otherwise (task 10.3 (e); launches 7 and 8 say so); (b) now says so in their bullets. And
+while their switch is off, `vllm-server` and `image-server` get the switch-off check of decision
+(h) beside the file checks (b) names.
+
+1. **(h) A listener against its switch.** What `dev` does for the existing listener rows:
+   admission records an error for a row's leaf when the row has a `tls_var` the host has off, as
+   for any other condition of the row the leaf fails: its name, reload `none`, its SAN and its
+   directory (`platform/playbooks/renew-internal-certs.yml:190-196`, error `:199-202`). One such
+   error stops the run for every host: the assert at `:300-304` refuses it, the rescue at
+   `:319-323` empties the plan, so no host joins the renewal play (`:312-317`, `:327`), and the
+   run fails naming the refusal (`:1013`, `:1102-1106`). Every admitted leaf of a listener class is in the renewal list
+   (`:348`), and the listener proof runs for each of them (`:814-835`): from the leaf's own host
+   (each host proves only its own leaves, `:333`), it connects to the bind and port the row names,
+   a wildcard bind mapped to `127.0.0.1` (`:829-831`), verifies the server under its name against
+   the bundle beside the leaf (`:824`, `:832-834`), presents no client certificate (`:825-826`),
+   and passes when the served serial equals the issued one (`:842-844`). The proofs run only
+   outside check mode, in a run that re-issued the host's leaves or runs the verify path
+   (`_renew_prove`, `:733`, `:845`). The operator decided on 2026-11-28 that the existing rows
+   (OPA, skynet, o11y OTLP/HTTP) keep that refusal; AC-1185 tracks it outside this build.
+
+   Decided for the two node rows only (`vllm-server`, `image-server`), built by task 10.3 (a) and
+   (b):
+   - The rows are admitted while their switch is off, because the leaves exist before dgx-spark's
+     switch (decision (f) of 2026-11-21), carry no `default_port`, and refuse at
+     admission a host that leaves the bind or the port variable the proof reads undeclared. Reason:
+     on `dev` the listener proof falls back to `127.0.0.1` for an undeclared bind and to the row's
+     `default_port` for an undeclared port (`:829-831`), and the prover connects to what those give
+     (`:821-822`, `:401`); for a node, neither fallback is an address the operator declared.
+   - While the switch is off, the switch-off check runs in place of the listener proof, which on
+     `dev` runs for every admitted listener leaf (`:348`, `:835`). From the leaf's own host, against
+     the declared bind and port through the same wildcard mapping, it makes one connection: any TLS
+     answer, a ServerHello or an alert, fails the host's renewal and names the switch to turn on; a
+     refused connection, a close before any byte, or a first answer that is not TLS passes; no
+     answer within the time limit, or an unreachable connect (host or network unreachable), fails
+     and names the address. It reads the first answer at that one address at that moment, presents
+     no client leaf and reads no other port.
+   - While the switch is off, the renewal also runs the leaf-file checks of `Issue Internal Leaf`'s
+     inspect for these two leaves: a current certificate, a key that matches it with mode `0600`,
+     and a certificate that verifies for its profile and not for the other
+     (`platform/playbooks/issue-internal-leaf.yml:302-306`). On `dev` the renewal's leaf reader opens
+     only each leaf's certificate, for its dates and serial (`_renew_reader`,
+     `renew-internal-certs.yml:365`, `:376-379`, `:384-389`), and no renewal task makes those
+     checks.
+   - When it runs: gated like the listener proofs (`:733`), which run outside check mode when the
+     run re-issued the host's leaves or runs the verify path. A run re-issues a host's leaves, and
+     records that it did, when any leaf in its renewal list is due and the run is neither in check
+     mode nor on the verify path (`:667-669`, `:689-699`, `:709-713`; neither task carries a tag, so
+     `--tags verify` skips both), due meaning a leaf with no current certificate, or one that does
+     not parse, or less than the threshold times its lifetime left (`:372`, `:379`, `:389`). So the check does not run in launch 6, a check-mode run, and between a node
+     leaf's first issuance (launches 2 and 4) and launch 7, which runs the verify path (task 10.10),
+     the switch-off state is not checked unless the daily run (`platform/semaphore/templates.yml:930-931`)
+     re-issues that node host's leaves.
+   - With the switch on, the row's listener proof runs as on `dev` (`:814-835`, `:842-844`) once
+     task 10.3 (a) admits the row. With `vllm_tls_require_client` on as well, the `vllm-server`
+     proof presents the head node's own `vllm-lifecycle` leaf (task 10.3 (c)), run on the head node
+     through the same mapping, where the proof on `dev` presents none (`:825-826`).
+
+   Alternatives rejected: *reading what the listener serves from the node's configuration*, because
+   the `vllm-tls` account is certificates-only and this repository has no read of dgx-spark's
+   configuration (declared by dgx-spark, not checked here); *proving `vllm-server` from the gateway
+   host*, rejected in decision (b), and the operator's answer of 2026-11-28 keeps every head-node
+   check on the head node.
+
+2. **(i) Where agent-cloud reads `vllm_tls_require_client`.** From its own copy: an inventory value
+   on the head node's host in site-config, which the operator sets to match
+   dgx-spark's switch of that name. Task 10.4 declares it off. What `dev` has: the no-certificate
+   prover (`renew-internal-certs.yml:573-619`) takes a URL and a CA bundle path only (`:586`,
+   `:591`), dials the URL's own host name and verifies the server under that same name (`:595`,
+   `:599`), sends one `GET /v1/models` with no client certificate (`:612-616`) and prints `SERVED`
+   with the status (`:617`), or `REFUSED` when the handshake, the read after it or the request fails
+   with one of two alerts, `certificate_required` or `handshake_failure` (`:575`, `:580-583`,
+   `:603`, `:611`, `:619`). So `REFUSED` shows that a connection without a client certificate
+   ended in one of those alerts, not why: `handshake_failure` has other causes.
+
+   Decided, built by task 10.3 (d):
+   - The prover takes the address, the port and the verified name separately, as the listener
+     prover does (`:396`).
+   - A probe that uses it, gated like the listener proofs and run with `vllm_tls` on, on the head
+     node against `vllm-server`'s declared bind and port through the own-host mapping, verifying
+     `vllm-primary.<site>.<zone>`: it must read `SERVED` with the value off and `REFUSED` with it
+     on, and fails on anything else. It reads how that address answers that request; it does not
+     read dgx-spark's configuration.
+   - Admission refuses `vllm_tls_require_client` on while `vllm_tls` is off, read from the two
+     declared values, because no listener requires a client certificate without TLS.
+
+   Alternative rejected: *reading dgx-spark's switch from the node*, for the reason given in (h).
+
+3. **(j) The leaf the gateway process presents.** Decided: no renewal reads the serial the gateway
+   process presents to vLLM. Task 10.11's drill establishes once, before launch 10, that a started
+   gateway presents the leaf `current` held when it started and that after a swap and a restart it
+   presents the new one. Each Phase B renewal of the gateway host then shows that the process
+   started after the swap: the container's `.State.StartedAt`, the field
+   `platform/playbooks/inspect-service-runtime.yml:54` reads, later than a swap time recorded on
+   the gateway host (task 10.3 (f)). The drill record and that read together stand for the
+   presented leaf, and the start time stands for the restart only if it changes on one. If the
+   drill shows that the first, the second or the fourth of task 10.11's points fails, Phase B does
+   not proceed (launch 10 waits on task 10.11) and the decision returns to this design. Its third
+   point, whether the gateway reloads model-side files without a restart, decides only whether
+   reload `none` is ever possible (decision (b), lines 595-597).
+   - The rest of task 10.3 (f)'s proof: the gateway's readiness after the restart, and a handshake
+     from the gateway host to the host and port of `agw_upstream_base_url`, the URL the gateway
+     dials as its model's `baseUrl`
+     (`platform/services/agentgateway/deployment/templates/config.yaml.j2:430`; the deploy refuses
+     to render without it, `platform/playbooks/deploy-agentgateway.yml:166-170`), presenting the new
+     files and verifying `vllm-primary.<site>.<zone>`. That handshake shows vLLM at that address
+     accepts the new files, not which leaf the process holds.
+   - The restart stays. On `dev` the renewal restarts the gateway container once per host, outside
+     check mode, in a run that re-issued the host's leaves, when a leaf in its renewal list declares
+     reload `restart` (`renew-internal-certs.yml:353`, `:736-740`). Decision (b) allows reload
+     `none` only when the renewal also checks the leaf the process presents (lines 595-597), which
+     this proof does not.
+   - Accepted cost: the restart is the engine's `restart` and runs no `deploy.sh`
+     (`renew-internal-certs.yml:736-740`), and `deploy.sh` writes its inputs label only when it
+     recreates the container (`platform/services/agentgateway/deployment/deploy.sh:182-201`, the one
+     `compose up --force-recreate` at `:199`). A real `Deploy agentgateway (Dev)` runs `deploy.sh`
+     (`platform/playbooks/deploy-agentgateway.yml:914-926`), which compares the label with the
+     digest of the current inputs, `./certs` included (`deploy.sh:84`, `:102-125`, `:155-156`), and
+     recreates on a difference (`:156`, `:188-199`). So the first real deploy after a renewal
+     recreates the gateway once more, a second drop of open streams.
+   - Phase B's gateway deploy is a real run whatever its dry run shows: launch 10 (c) of the launch
+     list, which cites the skip and the comparison.
 
 ## Open Questions
 

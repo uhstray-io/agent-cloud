@@ -465,7 +465,7 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
 - [ ] 10.2 Code: the bundle written by issuance and renewal on a certificates-only host (decision
       (c) of 2026-11-21).
 - [ ] 10.3 Code, in `renew-internal-certs.yml` and `vars/renew-listener-servers.yml` (decision
-      (b) of 2026-11-21, with its open build points settled on 2026-11-28 as listed here,
+      (b) of 2026-11-21, with its open build points settled by decisions (h) to (j) of 2026-11-28,
       AC-1041). This task builds:
       (a) the two node listener rows, admitted while their switch is off, with no `default_port`,
       refused at admission when the bind or the port variable the listener proof reads is
@@ -473,17 +473,23 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       `bind_var` and `port_var` (`renew-internal-certs.yml:829`, `:831`);
       (b) while a node's switch is off, a TLS check run on the leaf's own host against the declared
       bind and port of (a), dialled through the own-host mapping of a wildcard bind
-      (`renew-internal-certs.yml:829-830`): any TLS answer, a ServerHello or an alert, fails and
+      (`renew-internal-certs.yml:829-830`), making one connection and presenting no client leaf:
+      any TLS answer, a ServerHello or an alert, fails and
       names the switch; a refused connection, a close before any byte, or a first answer that is
       not TLS passes; no answer within the time limit, or an unreachable connect (host or network
-      unreachable), fails and names the address. It is gated like the listener proofs
-      (`renew-internal-certs.yml:733`), and the inspect checks for these two leaves run with it
+      unreachable), fails and names the address. It runs in place of the listener proof, which on
+      the base runs for every admitted listener leaf (`renew-internal-certs.yml:348`, `:835`). It
+      is gated like the listener proofs
+      (`renew-internal-certs.yml:733`), and the leaf-file checks of the inspect assert for these
+      two leaves (a current certificate, a matching key with mode `0600`, a certificate that
+      verifies for its profile and not the other: `issue-internal-leaf.yml:302-306`) run with it
       while the switch is off;
       (c) with the switch on and `vllm_tls_require_client` on, the `vllm-server` listener proof
       presenting the head node's `vllm-lifecycle` leaf, run on the head node against its own
       declared bind and port through the own-host mapping (`renew-internal-certs.yml:829-830`);
       (d) the no-certificate prover extended to take address, port and verified name separately;
-      the `vllm_tls_require_client` probe that uses it, run on the head node against its own
+      the `vllm_tls_require_client` probe that uses it, gated like the listener proofs and run
+      with `vllm_tls` on, verifying `vllm-primary.<site>.<zone>`, on the head node against its own
       declared bind and port through the same mapping, which must read SERVED with that switch off
       and REFUSED with it on, and fails on anything else; the admission refusal of
       `vllm_tls_require_client` on with `vllm_tls` off;
@@ -501,8 +507,9 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       `agw_upstream_base_url`, presenting the new files and verifying `vllm-primary.<site>.<zone>`;
       and the container's `.State.StartedAt` later than a swap time recorded on the gateway host.
       That proof shows vLLM accepts the new files; it does not show which leaf the gateway process
-      presents to vLLM (decision (b) of 2026-11-21, `design.md:591-595`), and how the build proves
-      that is decided under AC-1041.
+      presents to vLLM (decision (b) of 2026-11-21, `design.md:591-595`). Decision (j) of
+      2026-11-28 decides that no renewal reads it: task 10.11's drill record and the start-time
+      read above stand for it.
       Every handshake in (c), (e) and (f) that presents a client leaf sends a request and reads
       the answer after the handshake, as the no-certificate prover does
       (`renew-internal-certs.yml:612-619`); the listener prover reads nothing after the handshake
@@ -560,4 +567,6 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       client certificate and records the serial presented, record that a started gateway presents
       the leaf `current` held at start, that after a swap and a restart it presents the new one,
       whether it reloads model-side files on change without a restart, and that the engine's start
-      time changes on a restart. Launch 10 waits on this record.
+      time changes on a restart. Launch 10 waits on this record. If the first, the second or the
+      last of those fails, launch 10 does not run and decision (j) of 2026-11-28 returns to
+      design.md.
