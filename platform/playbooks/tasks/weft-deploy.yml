@@ -217,9 +217,13 @@
       delay: 10
       until: _weft_health.rc == 0
 
-    - name: "Front door: the page answers through the edge"
+    # /mail, not the page: Cloudflare challenges every non-browser request to a proxied name, and
+    # exempting the page would also exempt the browser's first load, so the challenge clearance a
+    # browser needs for the sign-in posts would never be set. /mail is the door's one public GET,
+    # answered by the door process itself, and waf.tf skips the challenge for that path alone.
+    - name: "Front door: the door answers through the edge"
       ansible.builtin.uri:
-        url: "https://{{ weft_domain }}/"
+        url: "https://{{ weft_domain }}/mail"
         status_code: [200]
         timeout: 15
       delegate_to: localhost

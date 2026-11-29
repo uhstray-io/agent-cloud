@@ -260,5 +260,27 @@ resource "cloudflare_ruleset" "custom_firewall" {
         enabled = true
       }
     },
+    # weft's deploy health probes - bypass the challenge for the two paths a deploy reads through the
+    # edge (agent-cloud add-weft-service, task 4.2). The zone answers non-browser clients with
+    # `cf-mitigated: challenge` (HTTP 403), so Deploy weft Staging would fail its health check
+    # however healthy weft was: the controller GETs the front door's `/mail`, and the workspace
+    # VM's `orchestrator health` GETs the board's `/api/workspace`. Each is a public, read-only
+    # route its service answers itself (the door's mail flag; the board's id). Exact paths and GET
+    # only: the door's page, sign-in and every other path stay challenged, so a browser still
+    # gets its clearance on the first page load. Appended last, so no existing rule moved.
+    {
+      ref         = "weft-health-bypass-challenge"
+      action      = "skip"
+      enabled     = true
+      description = "weft health probes - bypass challenge for the front door's /mail and the board's /api/workspace"
+      expression  = "(http.request.method eq \"GET\" and ((http.host in {\"weft.uhstray.io\" \"staging.weft.uhstray.io\"} and http.request.uri.path eq \"/mail\") or ((ends_with(http.host, \".weft.uhstray.io\")) and http.request.uri.path eq \"/api/workspace\")))"
+      action_parameters = {
+        phases   = ["http_request_sbfm"]
+        products = ["bic", "securityLevel"]
+      }
+      logging = {
+        enabled = true
+      }
+    },
   ]
 }
