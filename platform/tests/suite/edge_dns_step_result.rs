@@ -305,9 +305,13 @@ fn saved_plans_are_removed_and_shown_inside_the_no_log_boundary() {
         .iter()
         .map(|item| item.as_str().expect("a string loop item").to_owned())
         .collect();
-    let expected: BTreeSet<String> = ["{{ _tf_planfile }}", "{{ _tf_verify_planfile }}"]
-        .into_iter()
-        .map(String::from)
-        .collect();
+    let expected: BTreeSet<String> = [
+        "{{ _tf_planfile }}",
+        "{{ _tf_verify_planfile }}",
+        "{{ _mail_imports_file }}",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
     assert_eq!(loops, expected);
 }
