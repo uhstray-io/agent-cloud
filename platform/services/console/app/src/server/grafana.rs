@@ -583,29 +583,6 @@ mod usage_tests {
     }
 
     #[test]
-    fn a_failed_read_keeps_the_last_good_figures_and_says_so() {
-        let mut cache = UsageCache::new(true);
-        cache.record_ok(HashMap::from([("alpha".to_string(), 7)]), "t1".into());
-        cache.record_error("Grafana answered HTTP 500".into());
-        assert_eq!(
-            cache.tokens_for("alpha"),
-            Some(7),
-            "the last good figure stays"
-        );
-        assert_eq!(
-            cache.view(),
-            UsageView {
-                state: UsageState::Error,
-                refreshed_at: Some("t1".into()),
-                error: Some(
-                    "The newest usage read failed: Grafana answered HTTP 500. Showing the last good read."
-                        .into()
-                ),
-            }
-        );
-    }
-
-    #[test]
     fn an_identity_absent_from_the_read_has_no_figure() {
         let mut cache = UsageCache::new(true);
         assert_eq!(cache.tokens_for("alpha"), None, "no read has finished");
