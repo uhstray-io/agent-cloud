@@ -937,6 +937,15 @@ fn deploy_sh_hashes_the_config_file_into_the_recreate_decision() {
     let branch = Regex::new(r"^\s*(else|elif)\b").expect("a valid pattern");
     let call = Regex::new(r"\bcompose_up_if_changed\b").expect("a valid pattern");
     let branches = 1 + func.lines().filter(|line| branch.is_match(line)).count();
+    // An `if` with no `else` has an empty arm that recreates nothing.
+    let opening = Regex::new(r"^\s*if\b").expect("a valid pattern");
+    let closing = Regex::new(r"^\s*else\b").expect("a valid pattern");
+    let count = |re: &Regex| func.lines().filter(|line| re.is_match(line)).count();
+    assert_eq!(
+        count(&opening),
+        count(&closing),
+        "{DEPLOY_SH}: an if in step_start has no else, so one path runs no compose_up_if_changed"
+    );
     let calls: Vec<&str> = func.lines().filter(|line| call.is_match(line)).collect();
     assert_eq!(
         calls.len(),
