@@ -384,6 +384,10 @@ def test_renewal_rewrites_the_ca_bundle_on_a_key_declaring_host_and_keeps_the_ot
 def test_renewal_with_verify_only_writes_no_ca_bundle(tmp_path, scratch, monkeypatch):
     world, hosts = _renewal_hosts(tmp_path, scratch, monkeypatch)
     caddy_bundle = tmp_path / "caddy/certs/step-ca-bundle.crt"
-    caddy_bundle.write_text("stale bytes, not a certificate\n")
-    world.run(tags="verify", host_over=hosts)
-    assert caddy_bundle.read_text() == "stale bytes, not a certificate\n"
+    # Different bytes that still verify, so the proofs pass and the run reaches its end: an
+    # unchanged bundle then shows the write was skipped, not that the run stopped first.
+    caddy_bundle.write_text(world.ca["bundle"] + "# seeded by the test, still verifies\n")
+    seeded = caddy_bundle.read_bytes()
+    rc, out = world.run(tags="verify", host_over=hosts)
+    assert rc == 0, out
+    assert caddy_bundle.read_bytes() == seeded
