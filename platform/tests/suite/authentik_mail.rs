@@ -9,9 +9,11 @@
 //!   secret declaration names that token.
 //! - The SMTP guard as the first task of every play that reads a mail setting is checked repo-wide by
 //!   `suite/smtp_guard_coverage.rs`, not here.
-//! - Phase 3's local mail proof runs only on a local-dev inventory, in a real run, while mail is on. Its three tasks run in
-//!   order: the time, the send from `authentik-worker`, and the catcher read with the fixed URL, subject and that time. None is
-//!   `no_log`.
+//! - Phase 3's local mail proof runs only on a local-dev inventory, in a real run, while mail is on, and not on the
+//!   workstation-direct genesis path (`local_compose_cmd` set). Its three tasks run in order: the time, the send from
+//!   `authentik-worker`, and the catcher read with the fixed URL, subject and that time. None is `no_log`. The skip report
+//!   right before it names the genesis path and carries the same mail, inventory and check-mode gates, with
+//!   `local_compose_cmd is defined`.
 //! - `compose.local.yml` gives the worker the `local-dev` network, and `compose.yml` names no `local-dev`.
 //!
 //! Structural only: the files are read as text and as YAML. Each check that matches by an anchor has a near-miss fixture or a
@@ -33,6 +35,17 @@ const PHASE1: &str = "Phase 1: Place repo + manage authentik secrets";
 pub(crate) const PHASE3: &str = "Phase 3: Verify authentik";
 pub(crate) const PROOF: &str =
     "Local mail proof: send Authentik's test mail and find it in the catcher";
+/// The skip report that sits right before the proof: the proof is skipped on the workstation-direct genesis path.
+pub(crate) const SKIP: &str = "Local mail proof: skipped on the workstation-direct genesis path";
+/// The genesis gate of the proof: absent on the workstation-direct genesis path, which passes `local_compose_cmd`.
+const NOT_GENESIS: &str = "local_compose_cmd is not defined";
+/// The four gates of the skip report: the proof's three, and the genesis path it reports.
+const SKIP_GATES: [&str; 4] = [
+    MAIL_ON,
+    "groups['all'] | local_dev_inventory",
+    "not ansible_check_mode",
+    "local_compose_cmd is defined",
+];
 /// The condition that turns mail on: `smtp_host` set and not empty. `default('', true)` reads undefined and null as empty.
 const MAIL_ON: &str = "(smtp_host | default('', true) | string) | length > 0";
 /// The whole `_shared_reads` expression of Phase 1, after its folded lines are joined with single spaces: the SMTP token,
@@ -224,6 +237,7 @@ fn proof_problems(task: &Node) -> Vec<String> {
         MAIL_ON,
         "groups['all'] | local_dev_inventory",
         "not ansible_check_mode",
+        NOT_GENESIS,
     ] {
         if !when.contains(&gate) {
             problems.push(format!("`when` does not hold `{gate}`"));
@@ -286,6 +300,31 @@ fn proof_problems(task: &Node) -> Vec<String> {
                 task_name(node).unwrap_or("a task")
             ));
         }
+    }
+    problems
+}
+
+/// The problems with the Phase 3 skip report: a task that is not a debug, a `when` other than the four `SKIP_GATES` in
+/// order, a message that does not name the workstation-direct genesis path, or a `no_log`. Empty when it is as it must be.
+fn skip_problems(task: &Node) -> Vec<String> {
+    let mut problems = Vec::new();
+    let Some(debug) = task.get("ansible.builtin.debug") else {
+        problems.push("the skip report is not an `ansible.builtin.debug` task".to_owned());
+        return problems;
+    };
+    let when = strings(task.get("when"));
+    if when != SKIP_GATES {
+        problems.push(format!(
+            "the skip report's `when` is {when:?}, not the four gates ending in `local_compose_cmd is defined`"
+        ));
+    }
+    let msg = debug.get("msg").and_then(Node::as_str).unwrap_or_default();
+    if !msg.starts_with("Local mail proof skipped: workstation-direct genesis") {
+        problems
+            .push("the skip report does not name the workstation-direct genesis path".to_owned());
+    }
+    if task.get("no_log").is_some() {
+        problems.push("`no_log` on the skip report".to_owned());
     }
     problems
 }
@@ -451,6 +490,98 @@ fn the_local_mail_proof_is_gated_ordered_and_names_no_secret() {
 }
 
 #[test]
+fn the_skip_report_sits_right_before_the_proof_and_is_gated_on_the_genesis_path() {
+    let plays = playbook();
+    let all = tasks(play(&plays, PHASE3));
+    let at = all
+        .iter()
+        .position(|task| task_name(task) == Some(PROOF))
+        .unwrap_or_else(|| panic!("no task named `{PROOF}`"));
+    assert!(at > 0, "no skip report comes before the proof");
+    assert_eq!(
+        task_name(&all[at - 1]),
+        Some(SKIP),
+        "the task right before the proof is not the skip report"
+    );
+    assert_eq!(skip_problems(&all[at - 1]), Vec::<String>::new());
+}
+
+#[test]
+fn the_skip_check_refuses_each_break_it_guards_against() {
+    let plays = playbook();
+    let good = named(tasks(play(&plays, PHASE3)), SKIP).clone();
+    assert_eq!(skip_problems(&good), Vec::<String>::new());
+
+    // The genesis gate inverted: the report would print on every local run and not on the genesis path.
+    let inverted: Vec<Node> = strings(good.get("when"))
+        .into_iter()
+        .map(|gate| Node::Str(gate.replace("local_compose_cmd is defined", NOT_GENESIS)))
+        .collect();
+    let inverted_skip = with_key(&good, "when", Node::Seq(inverted));
+    assert!(
+        skip_problems(&inverted_skip)
+            .iter()
+            .any(|p| p.contains("`when`")),
+        "an inverted genesis gate is refused"
+    );
+
+    // Each of the other gates dropped in turn.
+    for dropped in SKIP_GATES {
+        let kept: Vec<Node> = strings(good.get("when"))
+            .into_iter()
+            .filter(|gate| *gate != dropped)
+            .map(|gate| Node::Str(gate.to_owned()))
+            .collect();
+        let short = with_key(&good, "when", Node::Seq(kept));
+        assert!(
+            skip_problems(&short).iter().any(|p| p.contains("`when`")),
+            "a skip report without `{dropped}` is refused"
+        );
+    }
+
+    // Not a debug task: the report must print its line.
+    let Node::Map(entries) = &good else {
+        panic!("a task is a mapping");
+    };
+    let not_debug = Node::Map(
+        entries
+            .iter()
+            .filter(|(k, _)| k.as_str() != Some("ansible.builtin.debug"))
+            .cloned()
+            .collect(),
+    );
+    assert!(
+        skip_problems(&not_debug)
+            .iter()
+            .any(|p| p.contains("ansible.builtin.debug")),
+        "a skip report that is not a debug task is refused"
+    );
+
+    // A message that does not name the genesis path.
+    let other_msg = with_key(
+        &good,
+        "ansible.builtin.debug",
+        Node::Map(vec![(
+            Node::Str("msg".to_owned()),
+            Node::Str("Local mail proof skipped.".to_owned()),
+        )]),
+    );
+    assert!(
+        skip_problems(&other_msg)
+            .iter()
+            .any(|p| p.contains("workstation-direct genesis path")),
+        "a message that does not name the genesis path is refused"
+    );
+
+    // A no_log on the report.
+    let logged = with_key(&good, "no_log", Node::Bool(true));
+    assert!(
+        skip_problems(&logged).iter().any(|p| p.contains("no_log")),
+        "a no_log on the skip report is refused"
+    );
+}
+
+#[test]
 fn the_proof_check_refuses_each_break_it_guards_against() {
     let plays = playbook();
     let good = named(tasks(play(&plays, PHASE3)), PROOF).clone();
@@ -584,6 +715,33 @@ fn the_proof_check_refuses_each_break_it_guards_against() {
             .iter()
             .any(|p| p.contains("authentik Test-Email")),
         "a subject that differs in case is refused"
+    );
+
+    // The genesis gate dropped: the proof would run on the workstation-direct genesis path, where the catcher is not up.
+    let without_genesis: Vec<Node> = strings(good.get("when"))
+        .into_iter()
+        .filter(|gate| *gate != NOT_GENESIS)
+        .map(|gate| Node::Str(gate.to_owned()))
+        .collect();
+    let no_genesis_gate = with_key(&good, "when", Node::Seq(without_genesis));
+    assert!(
+        proof_problems(&no_genesis_gate)
+            .iter()
+            .any(|p| p.contains(NOT_GENESIS)),
+        "a dropped genesis gate is refused"
+    );
+
+    // The genesis gate inverted: the proof would run only on the genesis path, and never in a local run.
+    let inverted_genesis: Vec<Node> = strings(good.get("when"))
+        .into_iter()
+        .map(|gate| Node::Str(gate.replace(NOT_GENESIS, "local_compose_cmd is defined")))
+        .collect();
+    let inverted_genesis_gate = with_key(&good, "when", Node::Seq(inverted_genesis));
+    assert!(
+        proof_problems(&inverted_genesis_gate)
+            .iter()
+            .any(|p| p.contains(NOT_GENESIS)),
+        "an inverted genesis gate is refused"
     );
 
     // A catcher URL other than the one the deploy names: the proof would read another catcher. The read keeps its other

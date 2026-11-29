@@ -638,6 +638,17 @@
         msg: "{{ _oidc_errors | join('; ') if _oidc_errors else 'another authentik host failed its verify' }}"
       when: _oidc_group_errors | length > 0
 
+    # The workstation-direct genesis (bootstrap-local-dev.yml) passes local_compose_cmd and deploys this service before the
+    # mail catcher is deployed, so the proof below is skipped there. Deploy Authentik (Local) proves the mail afterwards.
+    - name: "Local mail proof: skipped on the workstation-direct genesis path"
+      ansible.builtin.debug:
+        msg: "Local mail proof skipped: workstation-direct genesis (local_compose_cmd is set), the mail catcher is not deployed yet; Deploy Authentik (Local) proves the mail."
+      when:
+        - (smtp_host | default('', true) | string) | length > 0
+        - groups['all'] | local_dev_inventory
+        - not ansible_check_mode
+        - local_compose_cmd is defined
+
     # Local mail proof (plan 29, S4): local-dev only, real run only. It runs after the other verify checks, so a proof
     # failure does not skip the outpost convergence or the OIDC verdict, but it still stops the play before the report
     # and the service-deploy record. The worker sends flow mail, so the test mail is sent from the worker; ak test_email
@@ -649,6 +660,8 @@
         - (smtp_host | default('', true) | string) | length > 0
         - groups['all'] | local_dev_inventory
         - not ansible_check_mode
+        # Not on the workstation-direct genesis path, which sets local_compose_cmd: the skip report above says so.
+        - local_compose_cmd is not defined
       block:
         - name: "Local mail proof: note the time just before the send"
           ansible.builtin.set_fact:

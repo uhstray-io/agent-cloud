@@ -10,11 +10,13 @@
 //!   a local-dev inventory, in a real run, with mail on, and it fails when the catcher holds only an older message. An extra
 //!   var that overrides one of the catcher read's four inputs is refused by name by the shared task before its read. The
 //!   send runs first, because the shared task is included after it, so a refused run may already have sent its test mail.
+//!   On the workstation-direct genesis path (`local_compose_cmd` passed as an extra var), the skip report right before the
+//!   proof prints its line, and the run sends nothing and reads no catcher.
 //!
 //! Each proof run ends with a debug line, so a pass shows that the play reached its last task, and a skip cannot be
 //! mistaken for a stop that hid a failure. The fixtures use `example.test` addresses and a stub token, and no real address.
 
-use crate::authentik_mail::{ENV, PHASE3, PLAYBOOK, PROOF, mail_span, without};
+use crate::authentik_mail::{ENV, PHASE3, PLAYBOOK, PROOF, SKIP, mail_span, without};
 use agent_cloud_tests::http::{Mock, Server, matchers};
 use agent_cloud_tests::{playbook, process, repo, seed};
 use regex::Regex;
@@ -254,21 +256,26 @@ fn fresh_catcher() -> Value {
     )])
 }
 
-/// The Phase 3 proof task, parsed from the deploy playbook unchanged. With `catcher` set, the catcher read's
-/// `mail_captured_api_url` is `catcher` in place of the deploy's literal; nothing else in the task changes.
-fn proof_task(catcher: Option<&str>) -> Value {
+/// The Phase 3 task called `name`, parsed from the deploy playbook unchanged.
+fn phase3_task(name: &str) -> Value {
     let plays = playbook::plays(PLAYBOOK);
     let phase3 = plays
         .iter()
         .find(|play| play["name"] == PHASE3)
         .unwrap_or_else(|| panic!("{PLAYBOOK}: no play named `{PHASE3}`"));
-    let mut task = phase3["tasks"]
+    phase3["tasks"]
         .as_array()
         .expect("the play has a task list")
         .iter()
-        .find(|task| task["name"] == PROOF)
-        .unwrap_or_else(|| panic!("no task named `{PROOF}`"))
-        .clone();
+        .find(|task| task["name"] == name)
+        .unwrap_or_else(|| panic!("no task named `{name}`"))
+        .clone()
+}
+
+/// The Phase 3 proof task, parsed from the deploy playbook unchanged. With `catcher` set, the catcher read's
+/// `mail_captured_api_url` is `catcher` in place of the deploy's literal; nothing else in the task changes.
+fn proof_task(catcher: Option<&str>) -> Value {
+    let mut task = phase3_task(PROOF);
     if let Some(url) = catcher {
         let read = task["block"]
             .as_array_mut()
@@ -285,6 +292,12 @@ fn proof_task(catcher: Option<&str>) -> Value {
 
 /// One proof run against `case`: the fake catcher, the fake engine, and the play's outcome.
 fn run_proof(case: &Case) -> Proof {
+    run_proof_with(case, None)
+}
+
+/// [`run_proof`], with `extra` (a `name=value` pair) passed to ansible-playbook as an extra var when it is Some. An extra
+/// var outranks the inventory's and the play's values, as the `-e` of the genesis command does.
+fn run_proof_with(case: &Case, extra: Option<&str>) -> Proof {
     let tmp = TempDir::new().expect("a temp dir");
     let catcher = Server::start();
     catcher.mount(
@@ -327,6 +340,7 @@ fn run_proof(case: &Case) -> Proof {
         "connection": "local",
         "vars": {"_engine": engine.display().to_string()},
         "tasks": [
+            phase3_task(SKIP),
             proof_task(case.api_url_override.then_some(catcher_url.as_str())),
             {"name": "Positive control: the play reached its last task",
              "ansible.builtin.debug": {"msg": "SENTINEL reached"}},
@@ -340,6 +354,9 @@ fn run_proof(case: &Case) -> Proof {
     );
     if case.check {
         cmd.arg("--check");
+    }
+    if let Some(pair) = extra {
+        cmd.args(["-e", pair]);
     }
     let output = process::run(&mut cmd);
     Proof {
@@ -484,4 +501,29 @@ fn with_mail_off_nothing_is_sent_and_no_catcher_is_read() {
         api_url_override: true,
     };
     sends_nothing_and_reads_no_catcher("with mail off", &case);
+}
+
+/// The workstation-direct genesis passes `local_compose_cmd` and deploys with mail on, before the mail catcher exists. The
+/// proof is skipped there: the run passes, sends nothing, reads no catcher, and prints the skip report. The catcher holds
+/// a fresh message, so a proof that did run would send and read, and the `sent` check would fail.
+#[test]
+fn on_the_workstation_direct_genesis_path_the_proof_is_skipped_and_says_so() {
+    let case = Case {
+        host: "authentik-local",
+        mail_on: true,
+        check: false,
+        catcher: fresh_catcher(),
+        api_url_override: true,
+    };
+    let run = run_proof_with(&case, Some("local_compose_cmd=podman-compose"));
+    assert!(run.ok, "{}", run.out);
+    assert_eq!(run.sent, None, "{}", run.out);
+    assert_eq!(run.reads, 0, "{}", run.out);
+    assert!(
+        run.out
+            .contains("Local mail proof skipped: workstation-direct genesis"),
+        "the skip report is printed: {}",
+        run.out
+    );
+    assert!(run.out.contains("SENTINEL reached"), "{}", run.out);
 }

@@ -213,7 +213,7 @@ The worker sends the mail, so `compose.local.yml` joins the worker to the `local
 mail catcher. On a local-dev inventory, a real run of Phase 3 (not check mode) runs `ak test_email` inside `authentik-worker`,
 with the sender address as the recipient. It then looks in the mail catcher for a message to that recipient with the subject
 `authentik Test-Email` created at or after the time taken just before the send. A dry run sends nothing. Production sends
-nothing from Phase 3: its first test mail is the rollout's (unit S9).
+nothing from Phase 3: its first test mail is the rollout's (unit S9). On the workstation-direct genesis path, which runs before the mail catcher is deployed and passes `local_compose_cmd`, the proof is skipped with one debug line, and Deploy Authentik (Local) proves the mail afterwards.
 
 ## Files
 
