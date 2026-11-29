@@ -706,6 +706,19 @@ mod tests {
     }
 
     #[test]
+    fn a_printable_character_in_a_name_never_joins_two_row_keys() {
+        // Names carry these characters ("pve-01"); a key separator that one of them could be would let two rows
+        // share a key.
+        for c in ['-', '_', '.', ' ', '/', ':', '|'] {
+            assert_ne!(
+                node_key(&format!("dc{c}1"), "a", "b", 0),
+                node_key("dc", &format!("1{c}a"), "b", 0),
+                "{c:?}"
+            );
+        }
+    }
+
+    #[test]
     fn two_vms_of_one_name_in_one_cluster_are_distinct_rows() {
         // Two VMs named "postiz" in pve-prod: different IDs, different RAGs.
         let mut first = vm("postiz", "red");

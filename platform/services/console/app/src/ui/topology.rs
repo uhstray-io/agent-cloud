@@ -1242,8 +1242,6 @@ mod tests {
             pick_name(&pick(Kind::Vm, "dc1", Some("pve-prod"), "postiz", 0)),
             "postiz"
         );
-        // The separator used in keys is not a character a name can carry.
-        assert_eq!(SEP, '\u{1f}');
     }
 
     #[test]
