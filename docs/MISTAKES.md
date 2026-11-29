@@ -48,7 +48,7 @@ and why.
 | 1.16 | **x7** — Wrote "44 files log in to OpenBao" into a merged plan without running a count; the count is 43 (x3: told a PR body a guard flagged all eight sites; run against the originals it flagged seven; x4: a plan relayed a scout's "12 runners", the files number 41; x5: a review reply said every failure message carried the read-back result; one did not; x6: the correction of that reply said only the last one did; three did; x7: a batch decision said every MEDIUM finding of two review returns was in one plan; one named both plans) | Unverified claim | 7 | Convention; mechanical check proposed (count ≥ 3) |
 | 1.17 | Explained a 401 as the token's scope; the service's database had just gone down, and those were the outage's first 401s | Unverified claim | 1 | Convention |
 | 1.18 | **x3** — Listed an auth failure's causes from the code, missed the database-error 401, and chased credentials while the orchestrator's disk was full (x2: listed a Grafana datasource-health 500's causes from one handler and missed two branches, and stated lock-retry timing without reading the retryer; x3: blamed a survey refusal on raise sites its path never reaches and missed the exception handler; widened by 1.32) | Unverified claim | 3 | Test for one helper (`test_o11y_availability_namespace_survey.py`); class guard proposed (count ≥ 3); disk alert proposed |
-| 1.19 | A negative claim about a host's state from evidence that cannot establish it (widens 1.6; widened by 1.35, 1.37) | Unverified claim | 1 | Convention |
+| 1.19 | A negative claim about a host's state from evidence that cannot establish it (widens 1.6; widened by 1.35, 1.37, 1.47) | Unverified claim | 1 | Convention |
 | 1.20 | Assumed Semaphore injected a task-id environment variable; the first production drill printed a blank receipt ID | Unverified runtime assumption | 1 | Test (o11y receipt checks) |
 | 1.21 | **x7** — Said the live alert readback proved the inference alert groups; it filtered rule uids to `o11y_` and never read them, and no dashboard check covered the inference boards (x3: called the console live from an origin-pinned probe; x4: said production skynet launches through the launch gate from probes that only reached and authenticated to it; x7: called a guard-import gap verified from the import lines, unread what the tests load) | Unverified claim | 7 | Test (`test_service_o11y.bats` readback mirror); selector choice Convention; public-path probe (WAF-skipped `/healthz`) proposed; skynet-client launch probe proposed; OPA loaded-policy verify proposed (AC-845) |
 | 1.22 | Stated the runner's ansible-core version twice (2.16 from a relayed comment, then 2.20.8 from a compose default); the live server runs v2.17.31, whose image ships 2.18.15 | Unverified claim | 1 | CI pin (requirements-test.txt) + Convention |
@@ -76,6 +76,7 @@ and why.
 | 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15) | Unverified claim | 5 | Convention; proof-sentence table proposed (AC-1088) |
 | 1.45 | Counted a pull request's undismissed reviews from the first page of an API list, then "corrected" a right ledger line from that read (widens 1.35) | Unverified claim | 1 | Convention |
 | 1.46 | Named the `dev` commit a local merge took in without reading the merge (widens 1.43) | Unverified claim | 1 | Convention |
+| 1.47 | Said no test was cited anywhere, from a search whose paths did not exist (widens 1.19) | Unverified claim | 1 | Convention |
 | 2.1 | Test compiled a pattern as raw file text, not as the runtime decodes it | False-green test | 1 | Test |
 | 2.2 | Test pinned the vulnerable form of a security check in place | False-green test | 1 | Test |
 | 2.3 | Negative assertion aborted under `set -e` because a no-match grep exits 1 | False-green test | 1 | Convention |
@@ -2134,6 +2135,18 @@ by measurement); this is the reverse, a capability assumed without the documenta
 **Root cause.** The commit was named from the last `dev` the owner had read, not from the merge. A fetch can move `origin/dev` between the read and the merge, and nothing in the merge's output named the commit it took in.
 
 **The rule.** A commit named in a handoff, a record or a message to another session as what a merge, a fetch or a checkout took in comes from a read of that result in the same command: `git rev-parse <merge>^2`, or `git rev-parse origin/dev` run after the fetch. This widens 1.43 from times to commits.
+
+**Enforced by.** Convention.
+
+### 1.47 Said no test was cited anywhere, from a search whose paths did not exist (widens 1.19)
+
+**Occurrences: 1** — 2026-11-29
+
+**What happened.** On 2026-11-29 the owner of row 1 of batch prune-tests (AC-1263) wrote in the description of PR #1262, and in the unit's verdict file, that none of the tests the PR deletes or renames is cited in `docs/`, `plan/` or `platform/tests/`. The claim came from a grep run inside the console crate's source directory, with relative paths that named directories which do not exist from there. The errors went to `/dev/null`, so the grep printed nothing and the owner read the silence as no hits. The review round of #1262 found two citations in the Dispatch Console change's `tasks.md`: a dated Done record of #917 names a test the PR deletes, and one of #927 names a test the PR renames. Both are records of merged work, so the file was left as it is; the description and the verdict file were corrected.
+
+**Root cause.** A negative claim was drawn from a search that could not establish it. A search for a missing path reports an error, not "no match", and the error was silenced, so a search that never ran looked the same as one that found nothing.
+
+**The rule.** A claim that a name is found nowhere comes from a search run from the repository root (`git grep -n <name>`) that exits 1, with no error suppressed. An exit status other than 0 or 1 is a failed search, and a failed search supports no claim. This widens 1.19 from a host's state to a search of code and documents.
 
 **Enforced by.** Convention.
 
