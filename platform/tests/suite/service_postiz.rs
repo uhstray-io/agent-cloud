@@ -62,7 +62,7 @@
 //! | `postiz: app config does NOT go through compose interpolation` | `app_config_does_not_go_through_compose_interpolation` |
 //! | `postiz: compose has no hardcoded credentials or IPs` | `compose_has_no_hardcoded_credentials_or_ips` |
 //! | `postiz: deploy.sh is container-lifecycle only (no secret handling)` | `deploy_sh_is_container_lifecycle_only` |
-//! | `postiz: deploy.sh requires BOTH rendered env files before starting` | `deploy_sh_requires_both_rendered_env_files` |
+//! | `postiz: deploy.sh requires BOTH rendered env files before starting` | `deploy_sh_requires_the_rendered_compose_env_file` (`.env`) and `deploy_sh_fails_loudly_when_the_bind_mount_source_is_missing` (`config/postiz.env`) |
 //! | `postiz: deploy.sh recreates on a changed config so re-rendered config applies` | `deploy_sh_recreates_on_a_changed_config` |
 //! | `postiz: env.j2 carries ONLY compose-substitution values` | `env_j2_carries_only_compose_substitution_values` |
 //! | `postiz: postiz.env.j2 sources every secret from OpenBao, none literal` | `app_env_j2_sources_every_secret_from_openbao` |
@@ -579,7 +579,7 @@ fn deploy_sh_is_container_lifecycle_only() {
 }
 
 #[test]
-fn deploy_sh_requires_both_rendered_env_files() {
+fn deploy_sh_requires_the_rendered_compose_env_file() {
     text::assert_line(DEPLOY_SH, r#"\.env" \] \|\| error"#);
 }
 
@@ -928,7 +928,7 @@ fn deploy_sh_waits_on_the_app_container() {
 #[test]
 fn deploy_sh_hashes_the_config_file_into_the_recreate_decision() {
     // Every compose_up_if_changed call that runs must name the file, so each recreate decision hashes it.
-    let call = Regex::new(r"^ *compose_up_if_changed\b").expect("a valid pattern");
+    let call = Regex::new(r"\bcompose_up_if_changed\b").expect("a valid pattern");
     let body = non_comment_lines(DEPLOY_SH);
     let calls: Vec<&str> = body.lines().filter(|line| call.is_match(line)).collect();
     assert!(

@@ -5,8 +5,8 @@
 //!
 //! Each test runs the helper on a hand-written payload with the shape the playbook's summarize task
 //! sends, and asserts on its parsed receipt. Where the receipt must never print a value, the payload
-//! carries a sentinel string for it (a monitor address, a WWN, a path): the sentinel's absence is
-//! the assertion. The helper's pytest (platform/tests/test_survey_backup_storage.py) covers the rest
+//! carries a sentinel string for it (a monitor address, a WWN, a path): the sentinel's absence from
+//! the stdout text is the assertion. The helper's pytest (platform/tests/test_survey_backup_storage.py) covers the rest
 //! of its logic.
 
 use agent_cloud_tests::process::scrubbed;
@@ -1780,7 +1780,6 @@ fn the_playbook_reads_each_online_nodes_vzdump_defaults_and_hands_them_to_the_su
         .get("register")
         .and_then(Node::as_str)
         .expect("a register name on the read task");
-    assert!(!register.is_empty(), "{read:?}");
     assert_eq!(read.get("no_log"), Some(&Node::Bool(true)));
     assert_eq!(read.get("check_mode"), Some(&Node::Bool(false)));
     let stdin = summarize

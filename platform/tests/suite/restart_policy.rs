@@ -13,7 +13,6 @@ use std::collections::BTreeMap;
 
 use agent_cloud_tests::repo;
 use agent_cloud_tests::yaml::{self, Node};
-use regex::Regex;
 
 const COMPOSE_SPECS: [&str; 4] = [
     "platform/**/*compose*.yml",
@@ -199,12 +198,10 @@ fn the_linger_task_links_podmans_user_boot_unit_as_the_container_user() {
     // The dest is a block variable followed by the unit name. That variable must be a key of the
     // block's vars and must name the user's wants directory, whatever the variable is called.
     let dest = without_whitespace(file.get("dest").and_then(Node::as_str).unwrap_or_default());
-    let dest_re = Regex::new(r"^\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}/podman-restart\.service$")
-        .expect("the dest pattern compiles");
-    let captures = dest_re
-        .captures(&dest)
+    let var = dest
+        .strip_prefix("{{")
+        .and_then(|rest| rest.strip_suffix("}}/podman-restart.service"))
         .unwrap_or_else(|| panic!("dest {dest:?} is not {{{{ var }}}}/podman-restart.service"));
-    let var = &captures[1];
     let wants = block
         .get("vars")
         .and_then(|v| v.get(var))
