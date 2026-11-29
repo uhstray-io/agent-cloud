@@ -970,9 +970,11 @@
   tasks:
     # A dry run skipped the deploy, so on a fresh host o11y-grafana does not exist and every
     # probe below would fail on it (PR 203 Codex review): check, and stop the dry run there.
+    # Only the exit status is read. --format prints the id alone: a bare inspect prints Config.Env, which holds the
+    # .env secrets (the SMTP token among them, AC-1128), and this visible result is printed at -v.
     - name: "Dry run: does o11y-grafana exist yet?"
       ansible.builtin.command:
-        argv: ["{{ _engine }}", inspect, "o11y-grafana"]
+        argv: ["{{ _engine }}", inspect, --format, "{{ '{{' }}.Id{{ '}}' }}", "o11y-grafana"]
       register: _dry_container
       changed_when: false
       failed_when: false
@@ -2107,7 +2109,9 @@
             that:
               - _o11y_mail_statuses | length > 0
               - _o11y_mail_statuses | select('equalto', 'ok') | list | length == _o11y_mail_statuses | length
-            fail_msg: "Grafana's test mail did not report delivery: at least one receiver must answer, and each must answer ok."
+            fail_msg: >-
+              Grafana's test mail did not report delivery: at least one receiver must answer, and each must answer ok.
+              Statuses: {{ _o11y_mail_statuses | join(', ') }}.
             quiet: true
 
         - name: Require the local catcher to hold this run's test mail

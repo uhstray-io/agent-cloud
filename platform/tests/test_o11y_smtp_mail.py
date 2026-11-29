@@ -280,10 +280,9 @@ def test_smtp_guard_is_the_second_task_of_phase_one_before_every_smtp_reader():
     tasks = _phase("Phase 1:")["tasks"]
     assert tasks[0]["ansible.builtin.include_tasks"] == PROFILE_GUARD
     assert tasks[1]["ansible.builtin.include_tasks"] == GUARD
-    readers = [i for i, task in enumerate(tasks) if i >= 2 and _reads_smtp(task)]
-    assert readers, "no task after the guard reads SMTP settings"
-    assert all(i > 1 for i in readers)
-    assert not _reads_smtp(tasks[0])
+    readers = [i for i, task in enumerate(tasks) if _reads_smtp(task)]
+    assert readers, "no task in Phase 1 reads SMTP settings"
+    assert min(readers) > 1, f"task {min(readers)} reads SMTP settings before the guard"
 
 
 def test_mail_on_expression_is_verbatim_wherever_mail_is_gated():
@@ -457,3 +456,37 @@ def test_verify_passes_for_the_live_set_the_file_names_and_fails_for_the_rest(ve
     else:
         assert failed > 0, name
         assert any(failure in line for line in lines), lines
+
+
+def _all_tasks(tasks):
+    for task in tasks or []:
+        yield task
+        for key in ("block", "rescue", "always"):
+            yield from _all_tasks(task.get(key))
+
+
+def _bare_inspects(plays):
+    """Names of the visible container inspects with no --format: a bare inspect prints Config.Env, .env included."""
+    found = []
+    for play in plays:
+        for task in _all_tasks(play.get("tasks")):
+            command = task.get("ansible.builtin.command") or {}
+            # A free-form command string is split on spaces; an argv list is read as it is.
+            if isinstance(command, str):
+                command = {"cmd": command}
+            argv = command.get("argv") or command.get("cmd", "").split()
+            if "inspect" in argv and "--format" not in argv and not task.get("no_log"):
+                found.append(task.get("name"))
+    return found
+
+
+def test_no_visible_container_inspect_in_the_deploy_prints_the_container_environment():
+    plays = playbook_yaml.load(DEPLOY)
+    assert _bare_inspects(plays) == []
+    dry = next(task for play in plays for task in _all_tasks(play.get("tasks"))
+               if task.get("name") == "Dry run: does o11y-grafana exist yet?")
+    assert dry["ansible.builtin.command"]["argv"][2:4] == ["--format", "{{ '{{' }}.Id{{ '}}' }}"]
+    # Near miss: the same task without --format is found, and one with no_log is not.
+    bare = {**dry, "ansible.builtin.command": {"argv": ["podman", "inspect", "o11y-grafana"]}}
+    assert _bare_inspects([{"tasks": [{"block": [bare]}]}]) == [dry["name"]]
+    assert _bare_inspects([{"tasks": [{**bare, "no_log": True}]}]) == []
