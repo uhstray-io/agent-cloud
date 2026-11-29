@@ -498,6 +498,9 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       readiness after the restart; a handshake from the gateway host to the host and port of
       `agw_upstream_base_url`, presenting the new files and verifying `vllm-primary.<site>.<zone>`;
       and the container's `.State.StartedAt` later than a swap time recorded on the gateway host.
+      That proof shows vLLM accepts the new files; it does not show which leaf the gateway process
+      presents to vLLM (decision (b) of 2026-11-21, `design.md:591-595`), and how the build proves
+      that is decided under AC-1041.
       Every handshake in (c), (e) and (f) that presents a client leaf sends a request and reads
       the answer after the handshake, as the no-certificate prover does
       (`renew-internal-certs.yml:611-618`); the listener prover reads nothing after the handshake
