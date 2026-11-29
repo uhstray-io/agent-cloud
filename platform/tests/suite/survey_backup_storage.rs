@@ -2099,15 +2099,14 @@ fn uri_method_problems(node: &Node) -> Vec<String> {
         .and_then(Node::as_str)
         .unwrap_or("<unnamed>");
     let mut problems = vec![];
-    if let Some(entry) = node.get("module_defaults").and_then(uri_entry) {
-        if let Some(method) = entry
+    if let Some(entry) = node.get("module_defaults").and_then(uri_entry)
+        && let Some(method) = entry
             .get("method")
             .filter(|method| method.as_str() != Some("GET"))
-        {
-            problems.push(format!(
-                "{name}: module_defaults sets uri method {method:?}"
-            ));
-        }
+    {
+        problems.push(format!(
+            "{name}: module_defaults sets uri method {method:?}"
+        ));
     }
     for key in ["action", "local_action"] {
         if node.get(key).is_some_and(names_uri_module) {
@@ -2154,10 +2153,7 @@ fn the_survey_playbook_makes_only_get_requests_and_its_play_defaults_uri_to_get(
     );
 
     // No play, block or task at any depth names another method, and the walk saw uri calls to check at all.
-    let problems: Vec<String> = nodes
-        .iter()
-        .flat_map(|node| uri_method_problems(node))
-        .collect();
+    let problems: Vec<String> = nodes.iter().flat_map(uri_method_problems).collect();
     assert_eq!(
         problems,
         Vec::<String>::new(),
