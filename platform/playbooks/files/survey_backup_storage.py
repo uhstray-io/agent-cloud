@@ -259,15 +259,20 @@ def _backend(cfg):
     if kind == "cifs":
         # A CIFS storage mounts //<server>/<share><subdir> (pve-storage CIFSPlugin.pm :15-23 and :80-87 at 3ac027fd),
         # so two IDs on one share with different subdirs list different directories.
-        return ("cifs", cfg.get("server"), cfg.get("share"), cfg.get("subdir") or "")
+        return ("cifs", cfg.get("server"), cfg.get("share"), _norm_path(cfg.get("subdir")))
     if kind == "pbs":
         return ("pbs", cfg.get("server"), cfg.get("datastore"))
     return None
 
 
+def _norm_path(text):
+    """A path with its trailing slashes dropped, so "/one" and "/one/" are one directory; None is the empty path."""
+    return ("" if text is None else text).rstrip("/")
+
+
 def _path_of(cfg):
     if cfg.get("path"):
-        return cfg["path"].rstrip("/")
+        return _norm_path(cfg["path"])
     if cfg.get("type") in ("nfs", "cifs"):
         return f"/mnt/pve/{cfg['storage']}"  # where Proxmox mounts a network storage
     return None
@@ -292,22 +297,28 @@ def _mount_point(cfg):
         return _path_of(cfg)
     if BOOL_FALSE.fullmatch(text):
         return None
-    return text.rstrip("/")
+    return _norm_path(text)
 
 
 def _own_filesystem(inner, outer_path):
     """Whether a dir storage inside another's path is a filesystem of its own, whose files the outer listing lacks.
 
-    That holds when its mount point is its own path, or lies strictly inside the outer path. A mount point at or above
-    the outer path leaves the two on one filesystem. Only a dir storage can be one (its files sit in its path).
+    pve-storage does not tie a dir storage's data to its mount point, so only a mount point on the storage's own path
+    chain (its path or an ancestor of it) proves one. That mount point must also lie strictly inside the outer path: a
+    mount at or above the outer path, or beside the inner path, proves nothing. Only a dir storage can be one.
     """
     if inner.get("type") != "dir":
         return False
     mount = _mount_point(inner)
-    return mount is not None and (mount == _path_of(inner) or mount.startswith(outer_path + "/"))
+    if mount is None:
+        return False
+    own_path = _path_of(inner)
+    return (own_path == mount or own_path.startswith(mount + "/")) and mount.startswith(outer_path + "/")
 
 
 def _same_backend(a, b):
+    """The reason two storages share a backend: a string when they do, False when the inner one is proven its own
+    filesystem, and None when nothing relates them or the relation is unknown."""
     ba, bb = _backend(a), _backend(b)
     if ba and ba == bb:
         return "same server and export"
@@ -318,7 +329,7 @@ def _same_backend(a, b):
         return "same path"
     if pa and pb and (pa.startswith(pb + "/") or pb.startswith(pa + "/")):
         inner, outer_path = (a, pb) if pa.startswith(pb + "/") else (b, pa)
-        return None if _own_filesystem(inner, outer_path) else "one path inside the other"
+        return False if _own_filesystem(inner, outer_path) else "one path inside the other"
     return None
 
 
@@ -372,8 +383,13 @@ def _ceph_major(version):
     return int(match.group(1)) if match else None
 
 
+def _osd_tree_read(reads):
+    """The OSD tree's read among `reads`, or None. A skipped read is not a read."""
+    return next((r for r in reads or [] if not r.get("skipped") and _is_osd_item(r.get("item"))), None)
+
+
 def _percent_scale(capacity_reads):
-    """How a pool's percent_used reads, as (the receipt's name for the scale, whether to multiply by 100 or None).
+    """How a pool's percent_used reads, as (the receipt's name for the scale, the factor to multiply by, or None).
 
     Ceph 13 or later sends a fraction of 1 (src/mon/PGMap.cc v13.2.0 :881), so it is multiplied by 100 here. Ceph 12
     sent a percent already (src/mon/PGMap.cc v12.2.13 :839), so it is read as reported. The release is read from every
@@ -381,7 +397,7 @@ def _percent_scale(capacity_reads):
     `ceph_version_short` (pve-manager PVE/API2/Ceph/OSD.pm at e5ac6d6f :190-192). Any doubt is unknown (None), never a
     guessed scale: no tree, an empty tree, a leaf with no readable version, or releases on both sides of 13.
     """
-    osd_read = next((r for r in capacity_reads or [] if not r.get("skipped") and _is_osd_item(r.get("item"))), None)
+    osd_read = _osd_tree_read(capacity_reads)
     tree = (osd_read.get("json") or {}).get("data") if osd_read and osd_read.get("status") == 200 else None
     root = tree.get("root") if isinstance(tree, dict) else None
     if not isinstance(root, dict):
@@ -393,9 +409,9 @@ def _percent_scale(capacity_reads):
     if None in majors:
         return "unknown: an OSD reports no Ceph version", None
     if min(majors) >= CEPH_FRACTION_FROM:
-        return "fraction, scaled (Ceph 13 or later)", True
+        return "fraction, scaled (Ceph 13 or later)", 100
     if max(majors) < CEPH_FRACTION_FROM:
-        return "percent, as reported (Ceph 12 or earlier)", False
+        return "percent, as reported (Ceph 12 or earlier)", 1
     return "unknown: OSDs report Ceph releases on both sides of 13", None
 
 
@@ -409,7 +425,8 @@ def _cephfs(config, ceph_reads, capacity_reads):
     # The playbook reads the Ceph listing only when the plan's `ceph` flag is set (plan(): the one gate).
     # A looped read that the flag skipped carries "skipped" and is not a read.
     reads = {r.get("item"): r for r in ceph_reads if not r.get("skipped")}
-    if not any(_own_cephfs(c) for c in config.values()):
+    own = any(_own_cephfs(c) for c in config.values())
+    if not own:
         status, reason = "not read", "no CephFS storage on this cluster's own Ceph"
     elif not reads:
         status, reason = "not read", "the Ceph listing was not read"
@@ -466,12 +483,13 @@ def _cephfs(config, ceph_reads, capacity_reads):
     # The release comes from the Ceph capacity reads, so data there that this survey cannot read is refused under
     # that step's name, not this one's.
     _at("ceph-capacity")
-    scale, multiply = _percent_scale(capacity_reads)
+    # The release is read only with an own CephFS: with none, no pool is listed, so no scale is needed.
+    scale, factor = _percent_scale(capacity_reads) if own else (None, None)
     _at("cephfs")
     usage = [{"pool": p.get("pool_name"),
               "ceph_used_gib": None if p.get("bytes_used") is None else _gib(p["bytes_used"]),
-              "ceph_percent_used": None if p.get("percent_used") is None or multiply is None
-              else round(float(p["percent_used"]) * (100 if multiply else 1), 1),
+              "ceph_percent_used": None if p.get("percent_used") is None or factor is None
+              else round(float(p["percent_used"]) * factor, 1),
               "type": p.get("type"), "size": p.get("size")}
              for p in sorted(pools, key=lambda p: str(p.get("pool_name"))) if p.get("pool_name") in named]
     return {"status": status, "reason": reason, "storages": rows, "pools": usage, "percent_scale": scale}
@@ -549,7 +567,7 @@ def _ceph_capacity(config, reads):
     _at("ceph-capacity")
     if not any(_own_cephfs(c) for c in config.values()):
         return _capacity_not_read("no CephFS storage on this cluster's own Ceph")
-    osd_read = next((r for r in reads if not r.get("skipped") and _is_osd_item(r.get("item"))), None)
+    osd_read = _osd_tree_read(reads)
     status_read = next((r for r in reads if not r.get("skipped") and r.get("item") == CEPH_STATUS_ITEM), None)
     if osd_read is None or status_read is None:
         return _capacity_not_read("the Ceph OSD tree and health were not read")
@@ -831,10 +849,11 @@ def summarize(data):
                 shared_backends.append({"storages": [a["storage"], b["storage"]],
                                         "reason": "same CephFS filesystem", "combined_unaccounted_gib": None})
             continue
+        # A proven-separate pair (False) is never paired by its bytes; only an unknown one (None) may be.
         reason = _same_backend(config.get(a["storage"], {}), config.get(b["storage"], {}))
-        if not reason and a_total and a_total == b_total and a_used == b_used:
+        if reason is None and a_total and a_total == b_total and a_used == b_used:
             reason = "identical total and used bytes (inferred, not proven)"
-        if reason:
+        if isinstance(reason, str):
             if config.get(a["storage"], {}).get("content-dirs") or config.get(b["storage"], {}).get("content-dirs"):
                 # content-dirs can move any content type's directory, and the listing counts every type,
                 # so which files the two storages share cannot be told.

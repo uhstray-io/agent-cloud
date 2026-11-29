@@ -2161,12 +2161,24 @@ fn the_survey_playbook_makes_only_get_requests_and_its_play_defaults_uri_to_get(
 /// `shared_backends` shown are the ones the config and the paths decide. `kind` and `shared` are the type and the
 /// shared flag that every status row carries.
 fn pair_receipt(first: &str, second: &str, config: Value, kind: &str, shared: u8) -> Value {
+    pair_receipt_with_used(first, second, config, kind, shared, [100 * GIB, 40 * GIB])
+}
+
+/// `pair_receipt` with `used` bytes for `first` and `second`, so a test can make their total and used bytes equal.
+fn pair_receipt_with_used(
+    first: &str,
+    second: &str,
+    config: Value,
+    kind: &str,
+    shared: u8,
+    used: [u64; 2],
+) -> Value {
     let row = |storage: &str, used: u64| {
         json!({"storage": storage, "content": "backup", "active": 1, "type": kind, "shared": shared,
                "total": TOTAL, "used": used, "avail": TOTAL - used})
     };
     let listing = json!({"item": "n1", "status": 200, "json": {"data": [
-        row(first, 100 * GIB), row(second, 40 * GIB)]}});
+        row(first, used[0]), row(second, used[1])]}});
     let planned = run(
         "plan",
         &json!({"nodes": [{"node": "n1", "status": "online"}], "jobs": [],
@@ -2212,11 +2224,46 @@ fn a_dir_storage_that_is_its_own_mount_point_inside_another_is_not_paired_with_i
 }
 
 #[test]
-fn a_dir_storage_whose_mount_point_lies_strictly_inside_the_outer_path_is_not_paired_with_it() {
-    // Arrange: `inner` at /srv/inner names /srv/mnt as its mount point, a path strictly inside `outer` at /srv.
+fn a_dir_storage_that_is_its_own_filesystem_inside_another_is_not_paired_even_with_equal_bytes() {
+    // Arrange: `inner` is its own mount point inside `outer`, and both report the same total and used bytes.
+    let config = json!([
+        {"storage": "outer", "type": "dir", "path": "/srv"},
+        {"storage": "inner", "type": "dir", "path": "/srv/inner", "is_mountpoint": "yes"}
+    ]);
+
+    // Act
+    let out = pair_receipt_with_used("outer", "inner", config, "dir", 0, [100 * GIB, 100 * GIB]);
+
+    // Assert: a filesystem proven separate is not paired by a byte coincidence, so no row is listed.
+    assert_eq!(out["shared_backends"], json!([]), "{out}");
+}
+
+#[test]
+fn a_dir_storage_whose_mount_point_is_a_sibling_of_its_path_keeps_the_pair() {
+    // Arrange: `inner` at /srv/inner names /srv/mnt as its mount point, which is not on its own path chain, so the
+    // mount does not prove a filesystem of its own.
     let config = json!([
         {"storage": "outer", "type": "dir", "path": "/srv"},
         {"storage": "inner", "type": "dir", "path": "/srv/inner", "is_mountpoint": "/srv/mnt"}
+    ]);
+
+    // Act
+    let out = pair_receipt("outer", "inner", config, "dir", 0);
+
+    // Assert
+    assert_eq!(
+        out["shared_backends"],
+        json!([{"storages": ["outer", "inner"], "reason": "one path inside the other", "combined_unaccounted_gib": 40.0}]),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_dir_storage_whose_mount_point_is_an_ancestor_inside_the_outer_path_is_not_paired_with_it() {
+    // Arrange: `inner` at /srv/a/b mounts /srv/a, an ancestor of its own path that lies strictly inside `outer` at /srv.
+    let config = json!([
+        {"storage": "outer", "type": "dir", "path": "/srv"},
+        {"storage": "inner", "type": "dir", "path": "/srv/a/b", "is_mountpoint": "/srv/a"}
     ]);
 
     // Act
@@ -2228,21 +2275,23 @@ fn a_dir_storage_whose_mount_point_lies_strictly_inside_the_outer_path_is_not_pa
 
 #[test]
 fn a_mount_point_at_or_above_the_outer_path_keeps_the_pair() {
-    // Arrange: `inner` names / as its mount point, above `outer` at /srv, so both paths sit on one filesystem.
-    let config = json!([
-        {"storage": "outer", "type": "dir", "path": "/srv"},
-        {"storage": "inner", "type": "dir", "path": "/srv/inner", "is_mountpoint": "/"}
-    ]);
+    // Arrange: `inner` names / or /srv (the outer path itself) as its mount point, so both paths sit on one filesystem.
+    for mount in ["/", "/srv"] {
+        let config = json!([
+            {"storage": "outer", "type": "dir", "path": "/srv"},
+            {"storage": "inner", "type": "dir", "path": "/srv/inner", "is_mountpoint": mount}
+        ]);
 
-    // Act
-    let out = pair_receipt("outer", "inner", config, "dir", 0);
+        // Act
+        let out = pair_receipt("outer", "inner", config, "dir", 0);
 
-    // Assert: one path inside the other. The listings hold 30 GiB each, so 60 of the 100 GiB used is listed.
-    assert_eq!(
-        out["shared_backends"],
-        json!([{"storages": ["outer", "inner"], "reason": "one path inside the other", "combined_unaccounted_gib": 40.0}]),
-        "{out}"
-    );
+        // Assert: one path inside the other. The listings hold 30 GiB each, so 60 of the 100 GiB used is listed.
+        assert_eq!(
+            out["shared_backends"],
+            json!([{"storages": ["outer", "inner"], "reason": "one path inside the other", "combined_unaccounted_gib": 40.0}]),
+            "{mount}: {out}"
+        );
+    }
 }
 
 #[test]
@@ -2304,4 +2353,61 @@ fn two_cifs_ids_on_one_share_and_subdirectory_are_one_export_and_count_their_lis
         json!([{"storages": ["a", "b"], "reason": "same server and export", "combined_unaccounted_gib": 70.0}]),
         "{out}"
     );
+}
+
+#[test]
+fn two_cifs_ids_whose_subdirectories_differ_only_by_a_trailing_slash_are_one_export() {
+    // Arrange: `a` mounts /one and `b` mounts /one/, which is the same directory of one share.
+    let config = json!([
+        {"storage": "a", "type": "cifs", "server": "CIFS-SERVER-SENTINEL", "share": "backups", "subdir": "/one"},
+        {"storage": "b", "type": "cifs", "server": "CIFS-SERVER-SENTINEL", "share": "backups", "subdir": "/one/"}
+    ]);
+
+    // Act
+    let out = pair_receipt("a", "b", config, "cifs", 1);
+
+    // Assert: one export, its one 30 GiB listing counted once (100 - 30 = 70 GiB unexplained).
+    assert_eq!(
+        out["shared_backends"],
+        json!([{"storages": ["a", "b"], "reason": "same server and export", "combined_unaccounted_gib": 70.0}]),
+        "{out}"
+    );
+}
+
+#[test]
+fn two_cifs_ids_with_no_subdirectory_and_the_root_subdirectory_are_one_export() {
+    // Arrange: `a` names no subdirectory and `b` names the share's root, which are the same directory.
+    let config = json!([
+        {"storage": "a", "type": "cifs", "server": "CIFS-SERVER-SENTINEL", "share": "backups"},
+        {"storage": "b", "type": "cifs", "server": "CIFS-SERVER-SENTINEL", "share": "backups", "subdir": "/"}
+    ]);
+
+    // Act
+    let out = pair_receipt("a", "b", config, "cifs", 1);
+
+    // Assert: one export, its one 30 GiB listing counted once (100 - 30 = 70 GiB unexplained).
+    assert_eq!(
+        out["shared_backends"],
+        json!([{"storages": ["a", "b"], "reason": "same server and export", "combined_unaccounted_gib": 70.0}]),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_cluster_with_no_own_cephfs_storage_reads_no_capacity_read_and_names_no_pool_scale() {
+    // Arrange: the only CephFS storage is another cluster's, and its capacity read is malformed. No own CephFS means no
+    // release is needed, so the malformed read is never touched and the pool scale is null.
+    let mut payload = cephfs_payload(
+        &[("cephExt", 10_737_418_240)],
+        json!([{"storage": "cephExt", "type": "cephfs", "content": "backup", "monhost": "MONHOST-SENTINEL"}]),
+        json!([]),
+    );
+    payload["ceph_capacity_reads"] = json!(["not-a-read"]);
+
+    // Act
+    let out = receipt(&payload);
+
+    // Assert
+    assert_eq!(out["cephfs"]["percent_scale"], json!(null), "{out}");
+    assert!(!out.to_string().contains("MONHOST-SENTINEL"), "{out}");
 }
