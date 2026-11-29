@@ -168,6 +168,12 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 
 ### L-028 · 2026-11-28 · playbooks
 
+- **ACCEPTED:** #1251 (AC-989, AC-1141), the backup-storage survey's scale and preview fixes.
+- **DERIVED:** Two Proxmox backup storages hold the same files only when they share a filesystem, and a path prefix or a server and share does not show that. pve-storage does not tie a dir storage's files to its `is_mountpoint`: the files stay at its `path` (`DirPlugin.pm` at `3ac027fd`). So a dir storage inside another's path can be its own filesystem only when its mount point is its own path or an ancestor of it, and that mount point lies strictly inside the outer path. A mount point beside its path, below it, or at or above the outer path rules that out. Even the right mount point is not proof: pve-storage checks `is_mountpoint` only against the mount point names in `/proc/mounts`, and a bind mount of a directory of the outer storage passes while sharing its filesystem. Treat such a pair as unknown, never as proven separate, and never delete on the strength of it. Two CIFS storages on one share mount different directories when their `subdir` differs. A trailing slash on an NFS `export` or a CIFS `subdir` names the same directory, so compare them without it. `platform/playbooks/files/survey_backup_storage.py` applies these rules when it pairs storages.
+- **APPLIES TO:** the backup-storage survey, and any playbook or helper under `platform/playbooks/` that later pairs, de-duplicates or deletes across Proxmox backup storages.
+
+### L-029 · 2026-11-28 · playbooks
+
 - **ACCEPTED:** #1247 (AC-1125).
 - **DERIVED:** On the pinned Authentik image (2024.12.3), flow mail is sent by the worker, and `ak test_email` sends from whichever container runs it; both were read in the running local Authentik on 2026-11-28 for this unit. So a mail proof runs `ak test_email` in `authentik-worker` (`platform/playbooks/deploy-authentik.yml:678`), and the local overlay joins the worker to the network the catcher is on (`platform/services/authentik/deployment/compose.local.yml:31`). A send from `authentik-server` would pass while the worker that sends enrollment and recovery mail cannot reach the catcher.
 - **APPLIES TO:** Authentik's mail settings, its local compose overlay and any check that proves Authentik mail, such as the enrollment and recovery flows of plan 29 unit S5.
