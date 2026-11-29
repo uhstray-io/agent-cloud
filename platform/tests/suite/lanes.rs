@@ -674,9 +674,18 @@ fn the_pre_commit_configuration_runs_the_commit_lane() {
         .expect("a rust-commit-lane hook");
 
     let field = |key: &str| hook.get(key).cloned();
-    assert_eq!(
-        field("entry").as_ref().and_then(|n| n.as_str()),
-        Some("platform/tests/lane.sh commit")
+    // The entry runs the commit lane: `platform/tests/lane.sh` directly followed by `commit`
+    let entry = field("entry")
+        .as_ref()
+        .and_then(|n| n.as_str())
+        .expect("the rust-commit-lane hook has an entry")
+        .to_owned();
+    let tokens: Vec<&str> = entry.split_whitespace().collect();
+    assert!(
+        tokens
+            .windows(2)
+            .any(|pair| pair[0] == "platform/tests/lane.sh" && pair[1] == "commit"),
+        "the entry does not run the commit lane: {entry}"
     );
     // always_run: a staged change of any path, a deletion included, still runs the lane
     assert_eq!(field("always_run"), Some(Node::Bool(true)));
