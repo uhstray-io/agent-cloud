@@ -66,7 +66,7 @@ socket, renders `seal.key` from OpenBao and reads the front door's public key. T
    (opening the catalog migrates it), then the orchestrator, then capture.
 4. **Health** within 5 minutes: `orchestrator health` through the edge (TLS, route, board, schema,
    a tend pass finished after the deploy started); a front door runs `front-door health` and its
-   page answers through the edge.
+   `/mail` answers through the edge (its one public GET; waf.tf skips the challenge for it).
 5. **Watch** 15 minutes: no container restarts, health still passes.
 
 A failure in 4 or 5 **fails the run and leaves the host as it is**. Nothing rolls back by itself.
