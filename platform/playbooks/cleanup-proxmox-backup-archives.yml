@@ -66,10 +66,6 @@
       follow_redirects: none
       method: GET
       status_code: [200, 403]
-  vars:
-    _bao_url: "{{ openbao_addr | default('') }}"
-    _bao_role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
-    _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
   tasks:
     - name: Refuse the cleanup pairs as an extra var
       ansible.builtin.assert:
@@ -84,13 +80,17 @@
     - name: Refuse public cleartext OpenBao transport
       ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
       vars:
-        _assert_bao_url: "{{ _bao_url }}"
+        _assert_bao_url: "{{ openbao_addr | default('') }}"
 
     - name: Read Proxmox API credentials from OpenBao
       ansible.builtin.set_fact:
         _pve_data: "{{ lookup('community.hashi_vault.hashi_vault',
           'secret/data/services/proxmox', url=_bao_url, auth_method='approle',
           role_id=_bao_role_id, secret_id=_bao_secret_id) }}"
+      vars:
+        _bao_url: "{{ openbao_addr | default('') }}"
+        _bao_role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
+        _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
       no_log: true
 
     - name: Derive Proxmox API connection values
@@ -167,24 +167,53 @@
     # The helpers run from the bytes the guard verified, so a checkout changed after the guard cannot change the code that runs (AC-1002).
     - name: Run the helpers from the reviewed bytes
       block:
-        - name: Make a private directory for the reviewed helpers
+        # The scratch directory is created inside the block so the always: below removes it whatever fails after.
+        # Its target is pinned in test_check_mode_contract.py (prefix and temp root here, the two paths written below).
+        - name: Create the per-run backup cleanup scratch directory
           ansible.builtin.tempfile:
             state: directory
-            suffix: .backup-cleanup
-          register: _helper_dir
+            prefix: .backup-cleanup-
+            path: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) | realpath }}"
+          register: _bc_tmp
+          delegate_to: localhost
+          check_mode: false
+          changed_when: false
+
+        - name: Assert the per-run scratch directory sits directly under the temp root
+          ansible.builtin.assert:
+            that:
+              - (_bc_tmp.path | realpath | dirname) == (lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) | realpath)
+              - (_bc_tmp.path | basename) is match('^[.]backup-cleanup-')
+            fail_msg: "The per-run scratch directory is not a .backup-cleanup- directory directly under the temp root; refusing to write into it."
+            quiet: true
+
+        - name: Keep the scratch directory 0700
+          ansible.builtin.file:
+            path: "{{ _bc_tmp.path }}"
+            state: directory
+            mode: "0700"
+          delegate_to: localhost
           check_mode: false
 
-        - name: Write the reviewed helper bytes
+        - name: Write the reviewed cleanup helper bytes
           ansible.builtin.copy:
-            content: "{{ hostvars['localhost']._reviewed_checkout_payloads['platform/playbooks/files/' ~ item] | b64decode(encoding='utf-8') }}"
-            dest: "{{ _helper_dir.path }}/{{ item }}"
+            content: "{{ hostvars['localhost']._reviewed_checkout_payloads['platform/playbooks/files/cleanup_backup_archives.py'] | b64decode(encoding='utf-8') }}"
+            dest: "{{ _bc_tmp.path }}/cleanup_backup_archives.py"
             mode: "0600"
-          loop: [cleanup_backup_archives.py, survey_backup_storage.py]
+          delegate_to: localhost
+          check_mode: false
+
+        - name: Write the reviewed survey helper bytes
+          ansible.builtin.copy:
+            content: "{{ hostvars['localhost']._reviewed_checkout_payloads['platform/playbooks/files/survey_backup_storage.py'] | b64decode(encoding='utf-8') }}"
+            dest: "{{ _bc_tmp.path }}/survey_backup_storage.py"
+            mode: "0600"
+          delegate_to: localhost
           check_mode: false
 
         - name: Read the written helpers' sha256
           ansible.builtin.stat:
-            path: "{{ _helper_dir.path }}/{{ item }}"
+            path: "{{ _bc_tmp.path }}/{{ item }}"
             get_checksum: true
             checksum_algorithm: sha256
           loop: [cleanup_backup_archives.py, survey_backup_storage.py]
@@ -205,8 +234,8 @@
 
         - name: Point the helper paths at the reviewed bytes
           ansible.builtin.set_fact:
-            _survey: "{{ _helper_dir.path }}/survey_backup_storage.py"
-            _cleanup: "{{ _helper_dir.path }}/cleanup_backup_archives.py"
+            _survey: "{{ _bc_tmp.path }}/survey_backup_storage.py"
+            _cleanup: "{{ _bc_tmp.path }}/cleanup_backup_archives.py"
 
 
         - name: Plan which backup storages to read
@@ -498,7 +527,8 @@
       always:
         - name: Remove the reviewed helper directory
           ansible.builtin.file:
-            path: "{{ _helper_dir.path }}"
+            path: "{{ _bc_tmp.path }}"
             state: absent
-          when: _helper_dir.path is defined
+          delegate_to: localhost
+          when: _bc_tmp.path is defined
           check_mode: false

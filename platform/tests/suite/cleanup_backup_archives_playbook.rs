@@ -804,14 +804,15 @@ fn printed_helper_dir(out: &str) -> String {
 fn every_helper_runs_isolated_from_the_reviewed_bytes() {
     // Arrange
     let play = cleanup_play();
-    let vars = play["vars"].as_object().expect("the play's vars");
+    // The play has no vars of its own now; an absent key defines neither name.
+    let vars = play.get("vars").cloned().unwrap_or_else(|| json!({}));
     let tasks = flatten(play["tasks"].as_array().expect("tasks"));
 
     // Assert: the play defines no helper path of its own; every helper call runs with -I; and the
     // point-of-use set_fact names the retained copies.
     assert!(
-        !vars.contains_key("_survey") && !vars.contains_key("_cleanup"),
-        "{vars:?}"
+        vars.get("_survey").is_none() && vars.get("_cleanup").is_none(),
+        "{vars}"
     );
     let calls: Vec<&Value> = tasks
         .iter()
@@ -836,11 +837,11 @@ fn every_helper_runs_isolated_from_the_reviewed_bytes() {
     let point = task(&play, "Point the helper paths at the reviewed bytes");
     assert_eq!(
         point["ansible.builtin.set_fact"]["_survey"].as_str(),
-        Some("{{ _helper_dir.path }}/survey_backup_storage.py")
+        Some("{{ _bc_tmp.path }}/survey_backup_storage.py")
     );
     assert_eq!(
         point["ansible.builtin.set_fact"]["_cleanup"].as_str(),
-        Some("{{ _helper_dir.path }}/cleanup_backup_archives.py")
+        Some("{{ _bc_tmp.path }}/cleanup_backup_archives.py")
     );
 }
 
@@ -850,7 +851,7 @@ fn the_helpers_run_from_the_retained_bytes_and_leave_no_directory() {
     let play = cleanup_play();
     let tail = vec![
         json!({"name": "Run the cleanup helper", "ansible.builtin.command": {"argv": ["python3", "-I", "{{ _cleanup }}"]}, "register": "_helper_run"}),
-        json!({"name": "Show the helper directory", "ansible.builtin.debug": {"msg": "HELPER-DIR {{ _helper_dir.path }}"}}),
+        json!({"name": "Show the helper directory", "ansible.builtin.debug": {"msg": "HELPER-DIR {{ _bc_tmp.path }}"}}),
         json!({"name": "Show the helper output", "ansible.builtin.debug": {"msg": "{{ _helper_run.stdout }}"}}),
     ];
     let block = helper_block_with(&play, tail);
@@ -873,7 +874,7 @@ fn the_helpers_run_from_the_retained_bytes_and_leave_no_directory() {
     let dir = printed_helper_dir(&out.out);
     // The run's temporary directory is the one the test keeps, so a directory left there is seen.
     assert!(
-        std::path::Path::new(&dir).starts_with(tmp.path()),
+        std::path::Path::new(&dir).starts_with(std::fs::canonicalize(tmp.path()).unwrap()),
         "{dir} is outside {}",
         tmp.path().display()
     );
@@ -885,7 +886,7 @@ fn the_helper_directory_is_removed_when_a_later_task_fails() {
     // Arrange: the block's helper directory is printed, then a later task fails.
     let play = cleanup_play();
     let tail = vec![
-        json!({"name": "Show the helper directory", "ansible.builtin.debug": {"msg": "HELPER-DIR {{ _helper_dir.path }}"}}),
+        json!({"name": "Show the helper directory", "ansible.builtin.debug": {"msg": "HELPER-DIR {{ _bc_tmp.path }}"}}),
         json!({"name": "Fail later", "ansible.builtin.fail": {"msg": "a later task fails"}}),
     ];
     let block = helper_block_with(&play, tail);
@@ -905,7 +906,68 @@ fn the_helper_directory_is_removed_when_a_later_task_fails() {
     let dir = printed_helper_dir(&out.out);
     // The run's temporary directory is the one the test keeps, so a directory left there is seen.
     assert!(
-        std::path::Path::new(&dir).starts_with(tmp.path()),
+        std::path::Path::new(&dir).starts_with(std::fs::canonicalize(tmp.path()).unwrap()),
+        "{dir} is outside {}",
+        tmp.path().display()
+    );
+    assert!(!std::path::Path::new(&dir).exists(), "{dir} remains");
+}
+
+#[test]
+fn a_written_helper_that_differs_from_the_reviewed_bytes_is_refused() {
+    // Arrange: the helper block up to the point-of-use set_fact, with one task after the two copies that
+    // appends a line to the written cleanup helper, and a debug of the directory before the sha256 read.
+    let play = cleanup_play();
+    let block = task(&play, "Run the helpers from the reviewed bytes");
+    let tasks = block["block"].as_array().expect("block").clone();
+    let read = tasks
+        .iter()
+        .position(|t| t["name"] == "Read the written helpers' sha256")
+        .expect("the sha256 read");
+    let cut = tasks
+        .iter()
+        .position(|t| t["name"] == "Point the helper paths at the reviewed bytes")
+        .expect("the point-of-use set_fact");
+    let mut kept = tasks[..=cut].to_vec();
+    kept.insert(
+        read,
+        json!({"name": "Append a line to the written cleanup helper", "ansible.builtin.lineinfile": {"path": "{{ _bc_tmp.path }}/cleanup_backup_archives.py", "line": "# changed after the guard"}}),
+    );
+    kept.insert(
+        read + 1,
+        json!({"name": "Show the helper directory", "ansible.builtin.debug": {"msg": "HELPER-DIR {{ _bc_tmp.path }}"}}),
+    );
+    let mut block = block;
+    block["block"] = json!(kept);
+
+    // Act
+    let tmp = TempDir::new().unwrap();
+    let out = run_in(
+        tmp.path(),
+        vec![block],
+        json!({"_reviewed_checkout_payloads": reviewed_payloads()}),
+        None,
+        false,
+    );
+
+    // Assert: the run fails at the sha256 assert, its message names the file, and the directory is gone.
+    assert!(!out.ok, "{}", out.out);
+    assert!(
+        out.out
+            .contains("TASK [Require the written helpers to be the reviewed bytes]"),
+        "{}",
+        out.out
+    );
+    assert!(
+        out.out.contains(
+            "The reviewed helper cleanup_backup_archives.py was not written as the reviewed bytes"
+        ),
+        "{}",
+        out.out
+    );
+    let dir = printed_helper_dir(&out.out);
+    assert!(
+        std::path::Path::new(&dir).starts_with(std::fs::canonicalize(tmp.path()).unwrap()),
         "{dir} is outside {}",
         tmp.path().display()
     );
