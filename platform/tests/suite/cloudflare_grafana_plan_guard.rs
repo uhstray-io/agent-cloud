@@ -150,9 +150,14 @@ fn apply_is_bound_to_the_saved_plan_and_digest_is_a_survey_input() {
     );
     let apply_i = position_of(tasks, "OpenTofu apply");
     assert!(gate_i < apply_i, "the gate must come before apply");
-    // The run tier proves the apply argv: the saved plan in
-    // cloudflare_mail_tofu_run_playbook::a_real_apply_with_mail_records_applies_only_the_saved_plan,
-    // -auto-approve in cloudflare_mail_tofu_run_playbook::a_run_with_no_mail_records_calls_tofu_as_before.
+    // The run tier proves the expression on the mail path only
+    // (cloudflare_mail_tofu_run_playbook::a_real_apply_with_mail_records_applies_only_the_saved_plan).
+    // No run applies with the Grafana guard alone, so this pin keeps the apply keyed on
+    // `_tf_saved_plan`, the switch that holds the Grafana guard, until one does (AC-1279).
+    assert_eq!(
+        argv(&tasks[apply_i]).last().map(String::as_str),
+        Some("{{ _tf_planfile if _tf_saved_plan | bool else '-auto-approve' }}"),
+    );
     // The saved-plan switch must keep the Grafana guard: without it, the Grafana apply would plan
     // again with -auto-approve instead of applying the reviewed plan.
     let saved_plan = localhost_play()
