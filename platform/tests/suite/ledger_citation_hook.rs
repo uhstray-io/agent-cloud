@@ -52,12 +52,12 @@ fn entry() -> String {
 
 #[test]
 fn the_hook_entry_runs_the_citation_test() {
-    // Arrange: `-m pytest`, then only output and plugin flags (`--co` would collect and run
+    // Arrange: `python3 -m pytest`, then only output and plugin flags (`--co` would collect and run
     // nothing), then the citation test by its path, which ends the single-quoted `sh -c` script
     // and the entry: nothing chained after it (docs/MISTAKES.md 5.2)
     let entry = entry();
     let pattern = format!(
-        r"(^|\s)-m\s+pytest(\s+(-q|-v|-x|-p\s+[^\s;&|']+))*\s+{}'?$",
+        r"(^|\s)python3\s+-m\s+pytest(\s+(-q|-v|-x|-p\s+[^\s;&|']+))*\s+{}'?$",
         regex::escape(CITATION_TEST)
     );
 
@@ -90,6 +90,11 @@ fn the_files_pattern_is_exactly_the_ledger_and_its_citation_ratchets() {
         ("xdocs/MISTAKES.md", false),
         ("platform/tests/ledger_citation_ratchet.d/a/b.txt", false),
         ("platform/tests/ledger_citation_ratchet.d/core.md", false),
+        // each escaped dot of the pattern: an unescaped one would also match these
+        ("docs/MISTAKESxmd", false),
+        ("platform/tests/ledger_citation_ratchetxtxt", false),
+        ("platform/tests/ledger_citation_ratchetxd/core.txt", false),
+        ("platform/tests/ledger_citation_ratchet.d/corextxt", false),
     ];
 
     // Act
