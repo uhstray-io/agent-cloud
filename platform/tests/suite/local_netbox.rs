@@ -14,12 +14,12 @@
 //!
 //! | BATS @test | Rust fn |
 //! |---|---|
-//! | placement installs podman only on podman hosts (a Docker NetBox host is left alone) | placement_installs_podman_only_on_podman_hosts (candidate: pins text) |
+//! | placement installs podman only on podman hosts (a Docker NetBox host is left alone) | placement_installs_podman_only_on_podman_hosts (pins text; an evaluated check is AC-1271) |
 //! | deploy-netbox places the monorepo through the shared task, never a bare clone | deploy_netbox_places_the_monorepo_through_the_shared_task |
 //! | deploy-netbox passes the local overlay and loopback publish from inventory only | deploy_netbox_passes_the_local_overlay_and_loopback_publish_from_inventory (candidate: pins text) |
-//! | the NetBox compose wrapper adds overlays after the base file, and none by default | the_netbox_compose_wrapper_adds_overlays_after_the_base_file (candidate: pins text) |
-//! | deploy.sh moves a non-git netbox-docker copy aside instead of failing or deleting it | deploy_sh_moves_a_non_git_copy_aside_instead_of_deleting_it (candidate: pins text) |
-//! | deploy.sh no longer requires openssl (it generates no secrets) | deploy_sh_no_longer_requires_openssl (candidate: pins text) |
+//! | the NetBox compose wrapper adds overlays after the base file, and none by default | the_netbox_compose_wrapper_adds_overlays_after_the_base_file (pins text; cli-tier rewrite is AC-1270) |
+//! | deploy.sh moves a non-git netbox-docker copy aside instead of failing or deleting it | deploy_sh_moves_a_non_git_copy_aside_instead_of_deleting_it |
+//! | deploy.sh no longer requires openssl (it generates no secrets) | dropped: pinned a removed precheck staying gone |
 //! | orb-agent: local-dev checks the discovery scope before any credential or config | orb_agent_local_dev_checks_the_discovery_scope_before_any_credential |
 //! | orb-agent: the pfSense and Proxmox workers are gated, and off on local-dev | the_pfsense_and_proxmox_workers_are_gated_off_on_local_dev (candidate: pins text) |
 //! | the local scope guard reads the live engine and runs under --check | the_local_scope_guard_reads_the_live_engine_under_check |
@@ -76,13 +76,6 @@ fn text(node: &Node) -> String {
     let mut out = vec![];
     strings(node, &mut out);
     out.join("\n")
-}
-
-/// A play, an import or a block: a node that holds other tasks, not one task's own text.
-fn is_task(node: &Node) -> bool {
-    ["hosts", "block", "tasks"]
-        .iter()
-        .all(|key| node.get(key).is_none())
 }
 
 /// The spellings a module key may take: the short name, `ansible.builtin.<short>`, or
@@ -281,28 +274,16 @@ fn deploy_sh_moves_a_non_git_copy_aside_instead_of_deleting_it() {
     let deleted = Regex::new(r#"rm -rf "?\$\{?NETBOX_DOCKER_DIR"#)
         .unwrap()
         .is_match(&script);
+    let moved = Regex::new(r#"(?m)^[ \t]*mv[ \t]+"?\$\{?NETBOX_DOCKER_DIR\}?"?[ \t]"#)
+        .unwrap()
+        .is_match(&script);
 
     // Assert
-    assert!(
-        script.contains(r#"mv "${NETBOX_DOCKER_DIR}" "${stale}""#),
-        "deploy.sh does not move a non-git copy aside"
-    );
+    assert!(moved, "deploy.sh does not move a non-git copy aside");
     assert!(!deleted, "deploy.sh deletes the netbox-docker copy");
     assert!(
         gitignore.contains("netbox-docker.stale-*/"),
         "the set-aside copies are not ignored by git"
-    );
-}
-
-#[test]
-fn deploy_sh_no_longer_requires_openssl() {
-    // Arrange / Act
-    let script = read(NETBOX_DEPLOY_SH);
-
-    // Assert: it generates no secrets, so it has no reason to need openssl.
-    assert!(
-        !script.lines().any(|l| l.starts_with("command -v openssl")),
-        "deploy.sh still requires openssl"
     );
 }
 
@@ -460,9 +441,7 @@ fn verify_service_persistence_selects_containers_by_deploy_dir() {
                 &Node::Str("systemd-enablement".to_owned()),
             )
     });
-    let empty_selection = verify.iter().any(|t| {
-        is_task(t) && text(t).contains("no containers carry the compose working_dir label")
-    });
+    // The empty-selection failure is proven by running the playbook: platform/tests/test_persistence_group_verdict.py.
 
     // Assert
     assert!(
@@ -480,10 +459,6 @@ fn verify_service_persistence_selects_containers_by_deploy_dir() {
     assert!(
         step,
         "the persistence result is not recorded as systemd-enablement"
-    );
-    assert!(
-        empty_selection,
-        "an empty container selection is not reported as a failure"
     );
 }
 
