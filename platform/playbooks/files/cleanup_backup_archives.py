@@ -182,7 +182,6 @@ def list_archives(data):
     # On any other storage the vmid may be another cluster's guest, so it is counted (gone_not_exclusive)
     # and kept unless declared as a pair.
     config = {c.get("storage"): c for c in data.get("storage_config") or []}
-    own = exclusive
     listed, kept = [], {}
     for node, storage, v in _backups(data["content_reads"]):
         tally = kept.setdefault(storage, {"protected": [0, 0], "no_vmid": [0, 0], "gone_not_exclusive": [0, 0],
@@ -193,7 +192,7 @@ def list_archives(data):
         if vmid is not None:
             if (vmid, storage) in pairs:
                 source = "declared"
-            elif vmid not in existing and storage in own:
+            elif vmid not in existing and storage in exclusive:
                 source = "gone"
         if vmid is None:
             bucket = "no_vmid"
@@ -213,9 +212,8 @@ def list_archives(data):
         tally[bucket][1] += size
     listed.sort(key=lambda e: (e["storage"], e["vmid"], e["ctime"], e["volid"]))
     # Only a storage Proxmox reports as shared and whose type Proxmox shares by itself leaves its node out of
-    # the sha. One whose sharing is unknown keeps it, the stricter binding (the opposite default to `own`
-    # above, and also failing closed), and so does one reported shared whose type is not in SHARED_TYPES
-    # (a `dir` one): its `shared` flag is only the operator's word.
+    # the sha. One whose sharing is unknown keeps it, the stricter binding, and so does one reported shared
+    # whose type is not in SHARED_TYPES (a `dir` one): its `shared` flag is only the operator's word.
     shared = {r["storage"] for r in data["plan"]["reads"]
               if survey._flag((r.get("status") or {}).get("shared"))
               and (r.get("status") or {}).get("type") in SHARED_TYPES}
