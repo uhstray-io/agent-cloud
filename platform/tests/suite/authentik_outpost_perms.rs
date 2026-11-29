@@ -255,11 +255,13 @@ fn script_takes_its_mode_from_the_environment_and_repairs_only_when_told_to() {
     );
 }
 
-/// Whether the top-level block opened by `header` (a regex, without its colon) reaches a
-/// `sys.exit(3)` at its own indent, whatever it prints first.
-fn branch_exits_3(text: &str, header: &str) -> bool {
+/// Whether the top-level block opened by `header` (a regex, without its colon) prints an
+/// `outpost-perms:` line and then reaches a `sys.exit(3)` at its own indent. The play shows the
+/// operator only the script's `outpost-perms:` lines, so a refusal without one fails unexplained;
+/// the message's wording is free.
+fn branch_refuses(text: &str, header: &str) -> bool {
     Regex::new(&format!(
-        r"(?m)^{header}:\n(?:    .*\n)*?    sys\.exit\(3\)$"
+        r#"(?m)^{header}:\n(?:    .*\n)*?    print\("outpost-perms: .*\n(?:    .*\n)*?    sys\.exit\(3\)$"#
     ))
     .unwrap()
     .is_match(text)
@@ -269,11 +271,11 @@ fn branch_exits_3(text: &str, header: &str) -> bool {
 fn script_refuses_without_the_grant_and_rereads_after_the_repair() {
     let text = read(TEMPLATE);
     assert!(
-        branch_exits_3(
+        branch_refuses(
             &text,
             r#"if not hasattr\(Outpost, "build_user_permissions"\)"#
         ),
-        "{TEMPLATE}: the build_user_permissions branch does not end in sys.exit(3)"
+        "{TEMPLATE}: the build_user_permissions branch does not print an outpost-perms: line and exit 3"
     );
     assert!(
         text.contains("sys.exit(75)"),
@@ -287,8 +289,8 @@ fn script_refuses_without_the_grant_and_rereads_after_the_repair() {
         r"^    from authentik\.outposts\.tasks import outpost_send_update$",
     );
     assert!(
-        branch_exits_3(&text, "except ImportError"),
-        "{TEMPLATE}: the ImportError branch does not end in sys.exit(3)"
+        branch_refuses(&text, "except ImportError"),
+        "{TEMPLATE}: the ImportError branch does not print an outpost-perms: line and exit 3"
     );
     let call = text
         .find("\noutpost_send_update(outpost)")
