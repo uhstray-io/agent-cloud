@@ -28,9 +28,14 @@ Three modes, JSON on stdin, JSON on stdout:
              node-local storage holds a separate volid space on each node.
 
 The sha256 covers each archive's volid, size and ctime, and the node that holds it unless Proxmox reports
-its storage as shared, since on a node-local storage the same volid can name a different archive on
-another node. A shared storage's node is left out, so the same storage read via another node on the
-next run gives the same value.
+its storage as shared and its type is one Proxmox shares by itself (SHARED_TYPES), since on a node-local
+storage the same volid can name a different archive on another node. A shared storage's node is left out,
+so the same storage read via another node on the next run gives the same value. A storage reported shared
+whose type Proxmox does not share by itself (a `dir` one) keeps its node: its `shared` flag is only the
+operator's word in storage.cfg.
+`storage_sha256` covers each listed storage's plan reads (storage, node, type, shared) and its storage.cfg
+entry without `digest`; the playbook compares it between the confirmed list and the one rebuilt before
+deleting, and never prints it.
 A refusal exits 1 with {"refusal": "..."} so the play can print why without the input.
 """
 
@@ -51,6 +56,10 @@ survey.__file__ = str(_survey_path)
 exec(compile(_survey_path.read_bytes(), str(_survey_path), "exec"), survey.__dict__)
 
 Refusal = survey.Refusal
+
+# The storage types Proxmox marks shared by itself (pve-storage src/PVE/Storage/Plugin.pm @SHARED_STORAGE;
+# parse_config sets `shared` for these). For any other type `shared` is only what storage.cfg says.
+SHARED_TYPES = frozenset({"iscsi", "nfs", "cifs", "rbd", "cephfs", "iscsidirect", "zfs", "drbd", "pbs", "nvmeof"})
 
 
 def _is_backup(volume):
@@ -175,10 +184,23 @@ def list_archives(data):
         tally[bucket][0] += 1
         tally[bucket][1] += size
     listed.sort(key=lambda e: (e["storage"], e["vmid"], e["ctime"], e["volid"]))
-    # Only a storage Proxmox reports as shared leaves its node out of the sha; one whose sharing is unknown
-    # keeps it, the stricter binding (the opposite default to `own` above, and also failing closed).
-    shared = {r["storage"] for r in data["plan"]["reads"] if survey._flag((r.get("status") or {}).get("shared"))}
+    # Only a storage Proxmox reports as shared and whose type Proxmox shares by itself leaves its node out of
+    # the sha. One whose sharing is unknown keeps it, the stricter binding (the opposite default to `own`
+    # above, and also failing closed), and so does one reported shared whose type is not in SHARED_TYPES
+    # (a `dir` one): its `shared` flag is only the operator's word.
+    shared = {r["storage"] for r in data["plan"]["reads"]
+              if survey._flag((r.get("status") or {}).get("shared"))
+              and (r.get("status") or {}).get("type") in SHARED_TYPES}
     sha = _sha(listed, shared)
+    listed_storages = {e["storage"] for e in listed}
+    storage_rows = []
+    for read in data["plan"]["reads"]:
+        if read["storage"] not in listed_storages:
+            continue
+        status = read.get("status") or {}
+        storage_rows.append([read["storage"], read["node"], status.get("type"), survey._flag(status.get("shared")),
+                             sorted([k, v] for k, v in config.get(read["storage"], {}).items() if k != "digest")])
+    storage_sha = digest(sorted(storage_rows))
     confirm = data.get("confirm_delete") or ""
     check_mode = bool(data.get("check_mode"))
     if listed and not check_mode and confirm != sha:
@@ -198,6 +220,7 @@ def list_archives(data):
                        | {f"/pool/{p}" for p in pools})
     return {"pools": pools, "volumes": volumes, "count": len(volumes),
             "total_gib": survey._gib(sum(e["size"] for e in listed)), "sha256": sha,
+            "storage_sha256": storage_sha,
             "not_listed": {s: {k: {"count": c, "gib": survey._gib(b)} for k, (c, b) in t.items()}
                            for s, t in sorted(kept.items())},
             "acl_paths": acl_paths,
