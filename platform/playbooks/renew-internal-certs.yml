@@ -700,7 +700,7 @@
           vars:
             _ca_bundle_keep_dir_mode: true
             _ca_bundle_dest: "{{ _renew_certs_dir }}/step-ca-bundle.crt"
-          loop: "{{ _mine | map(attribute='dir') | map('dirname') | unique | list }}"
+          loop: "{{ _mine | map(attribute='dir') | map('dirname') | unique(case_sensitive=true) | list }}"
           loop_control:
             loop_var: _renew_certs_dir
             label: "{{ _renew_certs_dir }}"

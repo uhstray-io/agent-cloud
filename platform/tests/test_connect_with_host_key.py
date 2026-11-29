@@ -391,6 +391,21 @@ def test_a_failed_bundle_write_replaces_no_leaf(tmp_path, scratch, monkeypatch):
     assert world.signed() == []
 
 
+def test_renewal_writes_a_bundle_into_each_parent_that_differs_only_by_case(tmp_path, scratch, monkeypatch):
+    world = World(tmp_path)
+    world.leaves["agw-verifier"]["dir"] = str(tmp_path / "gw/Certs/agw-verifier")
+    world.place()
+    for name, value in {**_fake_store(tmp_path, STORE), "TMPDIR": str(scratch)}.items():
+        monkeypatch.setenv(name, value)
+    gw = ssh_host(tmp_path, "gw.invalid", ansible_user="gw-acct", connection_ssh_key="node-key")
+    rc, out = world.run(host_over={"agentgateway_svc": {"gw": gw}})
+    assert rc == 0, out
+    # The loop items, not the files: a case-insensitive filesystem makes the two one directory.
+    for parent in ("gw/certs", "gw/Certs"):
+        assert f"(item={tmp_path / parent})" in out, parent
+        assert (tmp_path / parent / "step-ca-bundle.crt").read_text() == world.ca["bundle"]
+
+
 def test_renewal_with_verify_only_writes_no_ca_bundle(tmp_path, scratch, monkeypatch):
     world, hosts = _renewal_hosts(tmp_path, scratch, monkeypatch)
     caddy_bundle = _bundle(world, "caddy")
