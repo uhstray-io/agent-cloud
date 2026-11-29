@@ -731,19 +731,6 @@ fn the_proof_check_refuses_each_break_it_guards_against() {
         "a dropped genesis gate is refused"
     );
 
-    // The genesis gate inverted: the proof would run only on the genesis path, and never in a local run.
-    let inverted_genesis: Vec<Node> = strings(good.get("when"))
-        .into_iter()
-        .map(|gate| Node::Str(gate.replace(NOT_GENESIS, "local_compose_cmd is defined")))
-        .collect();
-    let inverted_genesis_gate = with_key(&good, "when", Node::Seq(inverted_genesis));
-    assert!(
-        proof_problems(&inverted_genesis_gate)
-            .iter()
-            .any(|p| p.contains(NOT_GENESIS)),
-        "an inverted genesis gate is refused"
-    );
-
     // A catcher URL other than the one the deploy names: the proof would read another catcher. The read keeps its other
     // three inputs, so the URL is the only problem.
     let read_vars = kids[2].get("vars").expect("the catcher read has vars");

@@ -640,10 +640,11 @@
       when: _oidc_group_errors | length > 0
 
     # The workstation-direct genesis (bootstrap-local-dev.yml) passes local_compose_cmd and deploys this service before the
-    # mail catcher is deployed, so the proof below is skipped there. Deploy Authentik (Local) proves the mail afterwards.
+    # mail catcher is deployed, so the proof below is skipped there. Nothing runs it afterwards on its own: Deploy mailpit
+    # (Local), then Deploy Authentik (Local), proves the mail.
     - name: "Local mail proof: skipped on the workstation-direct genesis path"
       ansible.builtin.debug:
-        msg: "Local mail proof skipped: workstation-direct genesis (local_compose_cmd is set), the mail catcher is not deployed yet; Deploy Authentik (Local) proves the mail."
+        msg: "Local mail proof skipped: workstation-direct genesis (local_compose_cmd is set), the mail catcher is not deployed yet; to prove the mail, run Deploy mailpit (Local), then Deploy Authentik (Local)."
       when:
         - (smtp_host | default('', true) | string) | length > 0
         - groups['all'] | local_dev_inventory

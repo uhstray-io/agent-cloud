@@ -23,6 +23,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::LazyLock;
 use tempfile::TempDir;
 
 const TASKS_DIR: &str = "platform/playbooks/tasks";
@@ -256,10 +257,12 @@ fn fresh_catcher() -> Value {
     )])
 }
 
+/// The deploy playbook's plays, parsed once per test process: a proof run takes two tasks from it.
+static PLAYS: LazyLock<Vec<Value>> = LazyLock::new(|| playbook::plays(PLAYBOOK));
+
 /// The Phase 3 task called `name`, parsed from the deploy playbook unchanged.
 fn phase3_task(name: &str) -> Value {
-    let plays = playbook::plays(PLAYBOOK);
-    let phase3 = plays
+    let phase3 = PLAYS
         .iter()
         .find(|play| play["name"] == PHASE3)
         .unwrap_or_else(|| panic!("{PLAYBOOK}: no play named `{PHASE3}`"));
