@@ -1719,8 +1719,10 @@ fn no_python_bytecode_is_tracked() {
 
     // Assert: nothing tracked. The ignore rules are read by git itself, on one sample of each
     // bytecode shape, and a general rule covers a sample in any directory (not per service).
+    // `p/__pycache__/lock` is not a `.py[cod]` name, so only the `__pycache__/` rule covers it.
     assert!(found.is_empty(), "tracked bytecode: {found:?}");
     let samples = [
+        "p/__pycache__/lock",
         "p/__pycache__/m.cpython-312.pyc",
         "p/m.pyc",
         "p/m.pyo",
