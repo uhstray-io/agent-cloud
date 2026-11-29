@@ -217,6 +217,7 @@ and why.
 | 6.8 | Took the volume separator for the container separator; the production NetBox deploy would have waited on a container that does not exist | Assumed runtime semantics | 1 | Test (stub engine, mutation-checked) |
 | 6.9 | Scoped a restart-policy fix to rootless podman, the runtime a review named; the repo's own test says rootful's boot unit is the same | Assumed runtime semantics | 1 | Test (rootful case) |
 | 6.10 | Acted on a merged plan as current state while a peer session was building the same scope; the handoff was called checked — **x2** (2026-11-16: two fixes briefed from pre-merge Plane text, already on dev) — **x3** (2026-11-16: a brief section not re-checked after a later decision; #1177 opened with a false milestone) (widened by 5.50) | Assumption about files | 3 | Convention (dispatch refuses a brief older than the latest index decision, proposed; count 3) |
+| 6.11 | Moved line citations to a file, then edited that file again and pushed the old citations; a review found seven one line late | Assumption about files | 1 | Convention (a moved-citation comparison check proposed) |
 | 8.1 | Repeated 1.3 — masked an exit code with a pipe, minutes after writing the rule against it | Unverified claim | 1 | Test for committed scripts (`test_scripts_set_pipefail.bats` + ratchet); agent side Convention |
 | 8.2 | Referenced tests by identifiers that did not exist — **x2** (a PR number in a commit message) | Unverified claim | 2 | Test (`test_ledger_test_citations.py` + ratchet) |
 | 8.3 | Took two tool-invocation errors as findings before establishing a baseline | Unverified claim | 1 | Convention |
@@ -6671,6 +6672,28 @@ for its in-flight work first. Say "checked" only about the property that was che
 **Occurrence 3 — 2026-11-16.** Brief 02's AC-901 section was written at 22:56 EST and was not re-checked after operator decision 14 (23:22) moved AC-739 to AC-741 to v0.18.0. PR #1177 opened stating the false milestone in four places. The coordinator caught it when it read the PR diff, and `b7b4f695` corrected it. Why the rule did not fire: a brief is a description written at one time, and nothing marks which base and which decisions it was written against.
 
 Guard (count 3): each batch brief records the base SHA and the number of the last index decision it was written against, and dispatch refuses a brief whose recorded decision number is lower than the index's latest until the brief is re-checked. The owner's first step re-reads every fact the brief touches against the current base.
+
+### 6.11 Moved line citations to a file, then edited that file again and pushed the old citations
+
+**What happened.** On AC-1042's pull request (#1257), commit `855348785` moved seven citations of
+`platform/playbooks/issue-internal-leaf.yml` in the production-internal-ca `design.md` and `tasks.md`
+to match that commit's playbook. The next commit, `06f6130a1`, cut the comment above the consumer
+block in the same playbook from four lines to three. No citation was moved back, and the head went
+to review with all seven one line late: the inspect assert's citation left out `_leaf_i.current`, and
+"Issue the leaf" was cited from its include line. The pull request's one review round found it.
+
+**Root cause.** A citation map was treated as done once it was applied, so a later edit to the cited
+file was not read as a reason to map again. The simplify fix that cut the comment changed a
+playbook, and only the playbook's tests were run after it; nothing reads the line numbers in an
+OpenSpec document.
+
+**The rule.** After any commit that changes the line count of a file the branch's documents cite, map
+those citations again before the next push: for each citation the branch adds or moves, the line it
+names on the base and the line it names on the head must hold the same text. Check it with a script
+over the docs diff against the base, not by reading the hunks.
+
+**Enforced by.** Convention. A test or pre-push check that compares each moved citation's base and
+head lines (the reviewer's comparison on #1257) is proposed.
 
 ## 7. Which of these OPA can carry
 
