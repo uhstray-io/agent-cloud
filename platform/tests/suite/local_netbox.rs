@@ -23,13 +23,13 @@
 //! | orb-agent: local-dev checks the discovery scope before any credential or config | orb_agent_local_dev_checks_the_discovery_scope_before_any_credential |
 //! | orb-agent: the pfSense and Proxmox workers are gated, and off on local-dev | the_pfsense_and_proxmox_workers_are_gated_off_on_local_dev (candidate: pins text) |
 //! | the local scope guard reads the live engine and runs under --check | the_local_scope_guard_reads_the_live_engine_under_check |
-//! | verify-service-persistence selects containers by deploy dir and reports systemd-enablement | verify_service_persistence_selects_containers_by_deploy_dir |
+//! | verify-service-persistence selects containers by deploy dir and reports systemd-enablement | verify_service_persistence_selects_containers_by_deploy_dir (the empty-selection failure is proven by running the playbook, in platform/tests/test_persistence_group_verdict.py) |
 //! | NetBox containers are found by compose labels, not a guessed name separator | netbox_containers_are_found_by_compose_labels_not_a_guessed_name_separator |
 //! | the local controller's OpenBao policy is production's file, not an inline fork | the_local_openbao_policy_is_productions_file |
 
 use agent_cloud_tests::repo;
+use agent_cloud_tests::text::any_line;
 use agent_cloud_tests::yaml::{self, Node};
-use regex::Regex;
 
 const PLACE_MONOREPO: &str = "platform/playbooks/tasks/place-monorepo.yml";
 const DEPLOY_NETBOX: &str = "platform/playbooks/deploy-netbox.yml";
@@ -271,15 +271,24 @@ fn deploy_sh_moves_a_non_git_copy_aside_instead_of_deleting_it() {
     let gitignore = read(NETBOX_GITIGNORE);
 
     // Act
-    let deleted = Regex::new(r#"rm -rf "?\$\{?NETBOX_DOCKER_DIR"#)
-        .unwrap()
-        .is_match(&script);
-    let moved = Regex::new(r#"(?m)^[ \t]*mv[ \t]+"?\$\{?NETBOX_DOCKER_DIR\}?"?[ \t]"#)
-        .unwrap()
-        .is_match(&script);
+    let deleted = any_line(&script, r#"rm -rf "?\$\{?NETBOX_DOCKER_DIR"#);
+    // An active line (not a comment) moves the copy to `${stale}`, and `stale` names a path beside
+    // it that the gitignore pattern below covers; the quoting is not pinned.
+    let moved = any_line(
+        &script,
+        r#"^[ \t]*mv[ \t]+"?\$\{?NETBOX_DOCKER_DIR\}?"?[ \t]+"?\$\{?stale\}?"?[ \t]*$"#,
+    );
+    let stale_beside = any_line(
+        &script,
+        r#"^[ \t]*stale="?\$\{?NETBOX_DOCKER_DIR\}?\.stale-"#,
+    );
 
     // Assert
     assert!(moved, "deploy.sh does not move a non-git copy aside");
+    assert!(
+        stale_beside,
+        "the set-aside path is not `${{NETBOX_DOCKER_DIR}}.stale-<time>`"
+    );
     assert!(!deleted, "deploy.sh deletes the netbox-docker copy");
     assert!(
         gitignore.contains("netbox-docker.stale-*/"),
@@ -441,7 +450,6 @@ fn verify_service_persistence_selects_containers_by_deploy_dir() {
                 &Node::Str("systemd-enablement".to_owned()),
             )
     });
-    // The empty-selection failure is proven by running the playbook: platform/tests/test_persistence_group_verdict.py.
 
     // Assert
     assert!(

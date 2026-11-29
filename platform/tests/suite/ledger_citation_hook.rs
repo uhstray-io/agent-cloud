@@ -18,6 +18,7 @@
 //! | ledger citations hook: a missing pytest skips with a message, a real failure still fails | `without_pytest_the_entry_skips_with_a_message_and_otherwise_execs_pytest` (pins text; cli-tier rewrite is AC-1269) |
 
 use agent_cloud_tests::repo;
+use agent_cloud_tests::text;
 use agent_cloud_tests::yaml::{self, Node};
 use regex::Regex;
 
@@ -51,28 +52,16 @@ fn entry() -> String {
 
 #[test]
 fn the_hook_entry_runs_the_citation_test() {
-    // Arrange
+    // Arrange: `-m pytest`, then its arguments (no shell operator among them), then the citation
+    // test by its path, where the single-quoted `sh -c` script ends
     let entry = entry();
-    let tokens: Vec<String> = entry
-        .split_whitespace()
-        .map(|token| token.trim_matches(['\'', '"']).to_owned())
-        .collect();
+    let runs_it = format!(
+        r"(^|\s)-m\s+pytest(\s+[^\s;&|]+)*\s+{}'?(\s|$)",
+        regex::escape(CITATION_TEST)
+    );
 
-    // Act: `-m` and then `pytest` in that order, and after them the citation test by its path
-    let runs_pytest_module = tokens
-        .iter()
-        .position(|token| token == "-m")
-        .and_then(|flag| {
-            tokens[flag + 1..]
-                .iter()
-                .position(|token| token == "pytest")
-                .map(|offset| flag + 1 + offset)
-        });
-    let runs_citation_test = runs_pytest_module.is_some_and(|pytest| {
-        tokens[pytest + 1..]
-            .iter()
-            .any(|token| token == CITATION_TEST)
-    });
+    // Act
+    let runs_citation_test = text::any_line(&entry, &runs_it);
 
     // Assert
     assert!(
@@ -103,23 +92,15 @@ fn the_files_pattern_is_exactly_the_ledger_and_its_citation_ratchets() {
     ];
 
     // Act
-    let wrong: Vec<String> = cases
+    let wrong: Vec<&(&str, bool)> = cases
         .iter()
         .filter(|(path, must_match)| files.is_match(path) != *must_match)
-        .map(|(path, must_match)| {
-            let verdict = if *must_match {
-                "must match"
-            } else {
-                "must not match"
-            };
-            format!("{path} ({verdict})")
-        })
         .collect();
 
     // Assert
     assert!(
         wrong.is_empty(),
-        "the files pattern {pattern:?} gets these paths wrong: {wrong:?}"
+        "the files pattern {pattern:?} gets these (path, must match) cases wrong: {wrong:?}"
     );
 }
 
