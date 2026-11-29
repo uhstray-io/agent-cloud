@@ -567,7 +567,7 @@ open to review.
      off is never compared with `current` (decision (h) of 2026-11-28 adds a check that fails on any TLS answer then). Once the switch is on, the served serial is
      read and compared. And, with `vllm_tls_require_client` on, the `vllm-server` proof presents
      the host's own `vllm-lifecycle` leaf, where today's listener proof presents no client
-     certificate (its certificate and key arguments are empty, `renew-internal-certs.yml:845-846`). Reload stays `none`: agent-cloud's account has
+     certificate (its certificate and key arguments are empty, `renew-internal-certs.yml:847-848`). Reload stays `none`: agent-cloud's account has
      no right to restart a dgx-spark service. With the switch on, the served-serial proof in the run
      that renewed the leaf fails that run if `--enable-ssl-refresh` does not follow the swap, which
      the rotation drill (dgx-spark task 3.4) tests before anything relies on it; dgx-spark owns the
@@ -743,10 +743,10 @@ Launch 10 must run last. The numbers name the launches; after launch 6 they are 
    - Inputs: survey `renew_threshold` left empty, which means one third
      (`platform/semaphore/templates.yml:933-936`).
    - Changes: nothing. In check mode the re-issue
-     (`platform/playbooks/renew-internal-certs.yml:706`), the reload actions (`:760`, `:767`) and
+     (`platform/playbooks/renew-internal-certs.yml:721`), the reload actions (`:760`, `:767`) and
      the Loki pushes (`platform/playbooks/tasks/push-loki-lines.yml:63`) are skipped.
    - Read: the `renewal` stats (status, check_mode, threshold, leaves, certs, errors)
-     (`platform/playbooks/renew-internal-certs.yml:1095-1107`).
+     (`platform/playbooks/renew-internal-certs.yml:1097-1109`).
    - Pass: the assert that refuses a leaf with no proof path
      (`platform/playbooks/renew-internal-certs.yml:301-305`) passes: task 10.3 (a) admits
      `vllm-server` and `image-server` as node listener rows, and task 10.3 (e) admits
@@ -757,7 +757,7 @@ Launch 10 must run last. The numbers name the launches; after launch 6 they are 
    - Inputs: the survey input of task 10.10 set to `renew_verify_only=true`;
      `vllm_tls_require_client` still off.
    - Changes: the inventory switch.
-   - Read: the `renewal` stats (`platform/playbooks/renew-internal-certs.yml:1095-1107`).
+   - Read: the `renewal` stats (`platform/playbooks/renew-internal-certs.yml:1097-1109`).
    - Pass, by class: the server leaf of the node switched on (`vllm-server` or `image-server`)
      passes the listener proof of the row task 10.3 (a) admits; a node server leaf whose switch is
      still off passes task 10.3 (b)'s switch-off check; once the head node's switch is on, task
@@ -771,8 +771,8 @@ Launch 10 must run last. The numbers name the launches; after launch 6 they are 
      every current leaf is due.
    - Changes: every consumer host renews and runs each of its reload actions once, the gateway
      restart or the Caddy reload when a proven leaf declares it
-     (`platform/playbooks/renew-internal-certs.yml:354`, `:756-767`), the gateway host's included.
-   - Read: the `renewal` stats (`platform/playbooks/renew-internal-certs.yml:1095-1107`) and the
+     (`platform/playbooks/renew-internal-certs.yml:354`, `:758-769`), the gateway host's included.
+   - Read: the `renewal` stats (`platform/playbooks/renew-internal-certs.yml:1097-1109`) and the
      Loki expiry lines, one `kind="cert"` line per leaf with a current certificate the run read
      (`:1049-1058`), pushed outside check mode (`:1109-1114`).
    - Pass, by class, with both switches on, `vllm_tls_require_client` off and before Phase B:
@@ -949,11 +949,11 @@ while their switch is off, `vllm-server` and `image-server` get the switch-off c
      accepts the new files, not which leaf the process holds.
    - The restart stays. On `dev` the renewal restarts the gateway container once per host, outside
      check mode, in a run that re-issued the host's leaves, when a leaf in its renewal list declares
-     reload `restart` (`renew-internal-certs.yml:354`, `:756-760`). Decision (b) allows reload
+     reload `restart` (`renew-internal-certs.yml:354`, `:758-762`). Decision (b) allows reload
      `none` only when the renewal also checks the leaf the process presents (lines 595-597), which
      this proof does not.
    - Accepted cost: the restart is the engine's `restart` and runs no `deploy.sh`
-     (`renew-internal-certs.yml:756-760`), and `deploy.sh` writes its inputs label only when it
+     (`renew-internal-certs.yml:758-762`), and `deploy.sh` writes its inputs label only when it
      recreates the container (`platform/services/agentgateway/deployment/deploy.sh:182-201`, the one
      `compose up --force-recreate` at `:199`). A real `Deploy agentgateway (Dev)` runs `deploy.sh`
      (`platform/playbooks/deploy-agentgateway.yml:914-926`), which compares the label with the

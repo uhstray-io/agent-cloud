@@ -378,6 +378,19 @@ def test_renewal_rewrites_the_ca_bundle_on_a_key_declaring_host_and_keeps_the_ot
     assert gw_bundle.read_bytes() == seeded
 
 
+def test_a_failed_bundle_write_replaces_no_leaf(tmp_path, scratch, monkeypatch):
+    world, hosts = _renewal_hosts(tmp_path, scratch, monkeypatch)
+    # A directory where the bundle goes: the write fails. Its rescue skips the reload, so a leaf
+    # replaced before it would be served by nobody until the next due run.
+    _bundle(world, "caddy").unlink()
+    _bundle(world, "caddy").mkdir()
+    before = world.serials()["caddy"]
+    rc, out = world.run(host_over=hosts)
+    assert rc != 0, out
+    assert world.serials()["caddy"] == before
+    assert world.signed() == []
+
+
 def test_renewal_with_verify_only_writes_no_ca_bundle(tmp_path, scratch, monkeypatch):
     world, hosts = _renewal_hosts(tmp_path, scratch, monkeypatch)
     caddy_bundle = _bundle(world, "caddy")
