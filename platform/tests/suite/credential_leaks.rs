@@ -900,25 +900,29 @@ fn jinja_templates_draw_on_approved_namespaces() {
 
 // ── Ignore rules and tracked secret files ────────────────────────────────────
 
-/// Whether git itself ignores `path` at the repository root, read through `git check-ignore
-/// --no-index`, which applies every `.gitignore` the repository holds. Exit 0 is ignored and 1 is
-/// not; any other status is a test error, reported with git's stderr.
-fn git_ignores(path: &str) -> bool {
+/// The `paths` git itself ignores at the repository root, from one `git check-ignore --no-index`
+/// call, which applies every `.gitignore` the repository holds and prints each ignored path on a
+/// line of its own. Exit 0 is some ignored and 1 is none; any other status is a test error,
+/// reported with git's stderr. The scrubbed environment keeps a hook-exported `GIT_DIR` and the
+/// developer's global excludes file out of the answer.
+fn git_ignored(paths: &[&str]) -> BTreeSet<String> {
     let home = TempDir::new().expect("temporary home");
     let out = process::scrubbed("git", home.path())
         .arg("-C")
         .arg(repo::root())
-        .args(["check-ignore", "--no-index", "-q", "--", path])
+        .args(["check-ignore", "--no-index", "--"])
+        .args(paths)
         .output()
         .expect("git check-ignore runs");
-    match out.status.code() {
-        Some(0) => true,
-        Some(1) => false,
-        _ => panic!(
-            "git check-ignore {path} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        ),
-    }
+    assert!(
+        matches!(out.status.code(), Some(0 | 1)),
+        "git check-ignore {paths:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }
 
 #[test]
@@ -937,10 +941,14 @@ fn gitignore_covers_each_secret_shape() {
         (".env (config)", "platform/s/config/x.env"),
     ];
 
+    // Act
+    let samples: Vec<&str> = cases.iter().map(|(_, sample)| *sample).collect();
+    let ignored = git_ignored(&samples);
+
+    // Assert
     for (case, sample) in cases {
-        // Act and Assert
         assert!(
-            git_ignores(sample),
+            ignored.contains(sample),
             "{case}: .gitignore does not ignore {sample}"
         );
     }
@@ -1712,14 +1720,16 @@ fn no_python_bytecode_is_tracked() {
     // Assert: nothing tracked. The ignore rules are read by git itself, on one sample of each
     // bytecode shape, and a general rule covers a sample in any directory (not per service).
     assert!(found.is_empty(), "tracked bytecode: {found:?}");
-    for sample in [
+    let samples = [
         "p/__pycache__/m.cpython-312.pyc",
         "p/m.pyc",
         "p/m.pyo",
         "p/m.pyd",
-    ] {
+    ];
+    let ignored = git_ignored(&samples);
+    for sample in samples {
         assert!(
-            git_ignores(sample),
+            ignored.contains(sample),
             "{sample}: .gitignore does not ignore bytecode"
         );
     }

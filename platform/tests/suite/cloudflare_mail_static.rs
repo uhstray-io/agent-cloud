@@ -5,11 +5,11 @@
 //! address, record id or site name. The generated `mail-imports.tf` is ignored by its exact name and
 //! never tracked. The playbook refuses the record map as an extra var, removes a stale generated file
 //! in a real run, and keeps the bearer-token lookup and the guard hidden. The run tier
-//! `cloudflare_mail_tofu_run_playbook` checks the dry-run refusal of a stale file and the order of the
-//! mail guard's assert before apply.
+//! `cloudflare_mail_tofu_run_playbook` checks the dry-run refusal of a stale file and that a refused
+//! mail guard stops apply.
 
 use agent_cloud_tests::repo;
-use agent_cloud_tests::text::read;
+use agent_cloud_tests::text::{any_line, read};
 use agent_cloud_tests::yaml::Node;
 use regex::Regex;
 
@@ -55,13 +55,10 @@ fn ignores_exactly(text: &str, line: &str) -> bool {
 fn mail_tf_keeps_its_protections_and_holds_no_instance_value() {
     let text = read(MAIL_TF);
     for pattern in [
-        r"(?m)^\s*proxied\s*=\s*false\s*$",
-        r"(?m)^\s*prevent_destroy\s*=\s*true\s*$",
+        r"^[[:space:]]*proxied[[:space:]]*=[[:space:]]*false[[:space:]]*$",
+        r"^[[:space:]]*prevent_destroy[[:space:]]*=[[:space:]]*true[[:space:]]*$",
     ] {
-        assert!(
-            Regex::new(pattern).unwrap().is_match(&text),
-            "{MAIL_TF}: no {pattern:?}"
-        );
+        assert!(any_line(&text, pattern), "{MAIL_TF}: no {pattern:?}");
     }
     let variable = text
         .split("variable \"mail_dns_records\" {")

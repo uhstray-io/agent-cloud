@@ -16,35 +16,41 @@
 //! order and the task text the runs cannot reach stay in the static tier
 //! (`suite/configure_host_network.rs`).
 
+use std::sync::LazyLock;
+
 use agent_cloud_tests::{playbook, process};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const PLAYBOOK: &str = "platform/playbooks/configure-host-network.yml";
 
-/// Every task of `tasks` in play order, the tasks of a block, rescue and always included.
-fn flatten(tasks: &[Value]) -> Vec<Value> {
-    tasks
-        .iter()
-        .flat_map(|t| {
-            let nested: Vec<Value> = ["block", "rescue", "always"]
-                .iter()
-                .filter_map(|key| t[*key].as_array())
-                .flat_map(|list| flatten(list))
-                .collect();
-            std::iter::once(t.clone()).chain(nested)
-        })
-        .collect()
-}
+/// The playbook's plays, parsed once.
+static PLAYS: LazyLock<Vec<Value>> = LazyLock::new(|| playbook::plays(PLAYBOOK));
 
-/// The task named exactly `name` in any play of the playbook, freshly parsed.
+/// The one task named exactly `name` in any play's `tasks`. The playbook holds no block, so those
+/// lists are every task; a task moved into a block is not found and the test fails, never skips.
 fn task(name: &str) -> Value {
-    playbook::plays(PLAYBOOK)
+    let found: Vec<&Value> = PLAYS
         .iter()
         .filter_map(|p| p["tasks"].as_array())
-        .flat_map(|tasks| flatten(tasks))
-        .find(|t| t["name"] == name)
-        .unwrap_or_else(|| panic!("no task named {name:?}"))
+        .flatten()
+        .filter(|t| t["name"] == name)
+        .collect();
+    assert_eq!(found.len(), 1, "exactly one task named {name:?}");
+    found[0].clone()
+}
+
+/// Phase 1's own play vars, where `_revert_seconds` is derived from `net_revert_seconds`.
+fn phase_1_vars() -> Value {
+    let play = PLAYS
+        .iter()
+        .find(|p| {
+            p["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("Phase 1:"))
+        })
+        .expect("the Phase 1 play");
+    play["vars"].clone()
 }
 
 struct Run {
@@ -117,22 +123,22 @@ fn refuses_to_reconfigure_a_host_that_is_not_the_intended_one() {
 
 #[test]
 fn the_revert_window_is_long_enough_to_confirm_within() {
-    // Arrange
+    // Arrange: the floor, with Phase 1's own vars, so the window comes from `net_revert_seconds`.
     let window = task("Require a revert window long enough to confirm within");
+    let attempt = |host_vars: Value| {
+        run(
+            one_play(vec![window.clone()], phase_1_vars()),
+            host_vars,
+            "h1",
+        )
+    };
 
     // Act
-    let short = run(
-        one_play(vec![window.clone()], json!({"_revert_seconds": 59})),
-        json!({}),
-        "h1",
-    );
-    let floor = run(
-        one_play(vec![window], json!({"_revert_seconds": 60})),
-        json!({}),
-        "h1",
-    );
+    let short = attempt(json!({"net_revert_seconds": 59}));
+    let floor = attempt(json!({"net_revert_seconds": 60}));
+    let default = attempt(json!({}));
 
-    // Assert
+    // Assert: below 60 is refused with the window's message; 60 and the default (180) pass.
     assert!(!short.ok, "{}", short.out);
     assert!(
         short.out.contains("it must be at least 60"),
@@ -140,6 +146,7 @@ fn the_revert_window_is_long_enough_to_confirm_within() {
         short.out
     );
     assert!(floor.ok, "{}", floor.out);
+    assert!(default.ok, "{}", default.out);
 }
 
 #[test]
@@ -169,9 +176,11 @@ fn the_confirmation_probe_honours_a_non_default_ssh_port() {
     let custom = run(plays("2222"), on_2222, "h1");
 
     // Assert: both runs reach the probe play and render the expected port.
-    assert!(default.ok, "{}", default.out);
-    assert!(custom.ok, "{}", custom.out);
-    assert!(default.out.contains("h1-newaddr"), "{}", default.out);
+    // A play that matches no host is skipped and still exits 0, so each run must show the added host.
+    for (case, result) in [("22", &default), ("2222", &custom)] {
+        assert!(result.ok, "{case}: {}", result.out);
+        assert!(result.out.contains("h1-newaddr"), "{case}: {}", result.out);
+    }
 }
 
 #[test]
