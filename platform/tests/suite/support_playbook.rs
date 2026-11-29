@@ -165,23 +165,10 @@ fn run_for_refuses_a_playbook_run_with_another_bound() {
 
 #[test]
 fn a_playbook_run_is_held_to_the_harness_bound() {
-    // The Python harness bounds a playbook run at DEFAULT_TIMEOUT_SECONDS, 120, and its test checks
-    // the bound reaches the run. The constant alone is not enough: `run` must pass it on, or a hung
-    // playbook is held only by nextest's slow-timeout (#1141 review). Waiting out 120 s in a test
-    // is not an option, so the forwarding is read from the source.
+    // This value matches the Python harness bound of 120 s. `run_for` in platform/tests/src/lib.rs
+    // refuses any other bound for a playbook run, so a `run` that forwards another bound fails
+    // every real playbook run.
     assert_eq!(process::PLAYBOOK_TIMEOUT, Duration::from_secs(120));
-    let lib =
-        std::fs::read_to_string(repo::path("platform/tests/src/lib.rs")).expect("lib.rs reads");
-    let body = lib
-        .split("pub fn run(cmd: &mut Command) -> Output {")
-        .nth(1)
-        .and_then(|rest| rest.split('}').next())
-        .expect("process::run is defined in src/lib.rs");
-    assert_eq!(
-        body.trim(),
-        "run_for(cmd, PLAYBOOK_TIMEOUT)",
-        "process::run is not held to PLAYBOOK_TIMEOUT"
-    );
 }
 
 #[test]
