@@ -6352,7 +6352,7 @@ Windows task 6.6's one-line "Extend the scheduled stock template" came from `346
 
 **Root cause.** The wait matched a substring of any process's command line. The command that waits for a push was itself a process whose command line names a push.
 
-**The rule.** A wait for another process reads that process's own executable, not a substring of every command line: keep only `ps -Ao pid=,comm=,args=` rows whose `comm` is `git` and whose arguments start with `push`, and drop your own shell's pid and its children. Before leaving such a loop running, run its test once and check that it is false when you know nothing else is running.
+**The rule.** A wait for another process matches the start of that process's command line, not a substring of every command line. A process's arguments begin with its own executable, so a push is a command line that begins with the `git` executable, a space and `push`: `pgrep -f '^([^ ]*/)?git push( |$)'` matches `/usr/bin/git push origin <branch>` and does not match a shell whose command line only contains that text. Before leaving such a loop running, run its test twice: once while a push is running, where it must match, and once when none is, where it must not.
 
 **Enforced by.** Convention. Related: 5.48 (read whether a push is running before holding pushes), and 5.19 (on a shared machine, act only on processes you started and recorded).
 
