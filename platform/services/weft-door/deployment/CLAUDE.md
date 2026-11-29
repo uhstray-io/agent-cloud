@@ -42,6 +42,9 @@ Every weft deploy is launched by a person. Nothing is scheduled, and nothing rol
   Left unset, the door takes none and `front-door health` reports `not_scheduled`, which on the
   rack meant the only copies were the deploy-time ones in `deploys/` (weft #556). These copies
   are on the same disk as the records: they cover a bad write or a bad deploy, not the VM.
+  A door already on its pin does not receive this setting from an ordinary deploy (the deploy ends
+  the host before it renders `.env`): launch Deploy weft Front Door once with
+  `weft_force_redeploy: true` (README, "How it is deployed").
 - **A company's content is never logged**, as agentgateway never logs prompt and completion
   content (`../../agentgateway/context/agent-practices.md`, "Secrets boundary"). The front door
   writes process logs to stdout, which reach Loki like every service's; no text a person wrote and
