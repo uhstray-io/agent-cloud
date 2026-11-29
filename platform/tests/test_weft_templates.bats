@@ -41,3 +41,28 @@ PY
   assert_grep -qF 'Deploy weft Staging' <<<"$section"
   refute_grep -qiE 'discord' <<<"$section"
 }
+
+@test "weft: the edge skips the challenge for the two health paths alone, and every weft name is proxied" {
+  # A deploy's health check reads the door's /mail and the board's /api/workspace through
+  # Cloudflare, which challenges non-browser clients. Anything wider would also exempt the door's
+  # page, and a browser would never get the clearance its sign-in posts need.
+  WAF="$REPO_ROOT/platform/infra/cloudflare/waf.tf"
+  DNS="$REPO_ROOT/platform/infra/cloudflare/dns.tf"
+  sed -n '/ref *= "weft-health-bypass-challenge"/,/^    },*$/p' "$WAF" > "$BATS_TEST_TMPDIR/weft.tf"
+  assert_grep -qF 'http.request.method eq \"GET\"' "$BATS_TEST_TMPDIR/weft.tf"
+  assert_grep -qF 'http.request.uri.path eq \"/mail\"' "$BATS_TEST_TMPDIR/weft.tf"
+  assert_grep -qF 'http.request.uri.path eq \"/api/workspace\"' "$BATS_TEST_TMPDIR/weft.tf"
+  refute_grep -qF 'starts_with(http.request.uri.path' "$BATS_TEST_TMPDIR/weft.tf"
+  refute_grep -qF 'uri.path eq \"/\"' "$BATS_TEST_TMPDIR/weft.tf"
+  assert_grep -qF 'phases   = ["http_request_sbfm"]' "$BATS_TEST_TMPDIR/weft.tf"
+  # Appended last, so no existing rule moved.
+  [ "$(grep -E '^      ref +=' "$WAF" | tail -1 | cut -d'"' -f2)" = "weft-health-bypass-challenge" ]
+  # The four names are platform records, which the record resource proxies.
+  for name in '"weft",' '"\*.weft",' '"staging.weft",' '"\*.staging.weft",'; do
+    assert_grep -qE "^[[:space:]]*${name}" "$DNS"
+  done
+  # Two-level wildcards need their own edge certificate.
+  sed -n '/resource "cloudflare_certificate_pack" "weft_edge"/,/^}/p' "$DNS" > "$BATS_TEST_TMPDIR/cert.tf"
+  assert_grep -qF '"*.staging.weft.${var.zone_name}",' "$BATS_TEST_TMPDIR/cert.tf"
+  assert_grep -qF '"*.weft.${var.zone_name}",' "$BATS_TEST_TMPDIR/cert.tf"
+}
