@@ -787,10 +787,10 @@ Launch 10 must run last. The numbers name the launches; after launch 6 they are 
      `service_branch` at its default, which the `(Dev)` variant sets to `dev`
      (`platform/semaphore/templates.yml:835-840`, `platform/semaphore/setup-templates.yml:79`);
      `Manage Caddy Sites (Dev)` with its survey field `target_service` at its default `caddy_svc`
-     (`platform/semaphore/templates.yml:3173-3178`); `Deploy o11y (Dev)` with its two required
+     (`platform/semaphore/templates.yml:3301-3306`); `Deploy o11y (Dev)` with its two required
      survey fields, `service_branch` at its `dev` default (`platform/semaphore/templates.yml:64-69`,
      rewritten as above) and `expected_repository_sha` set to the reviewed `dev` commit (`:70-74`); `Rollback Inference Route (Dev)` with its survey
-     field `mode` at `gateway-config` (`:3191-3196`), as a dry run only, once route task 6.2's run
+     field `mode` at `gateway-config` (`:3319-3324`), as a dry run only, once route task 6.2's run
      5370 is read.
    - Changes: what gateway task 6.3's items 1 to 4 list.
    - Read: each run's full task output. For the gateway run, the last line of `deploy.sh`'s output,
