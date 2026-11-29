@@ -52,6 +52,8 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 - **DERIVED:** A vmid that this cluster does not know is "gone" only on a storage no other cluster can write to: node-local storage, or CephFS on this cluster's own Ceph (no monitor list). On shared NFS, CIFS, PBS or an external CephFS the vmid may be another cluster's guest, and a storage whose sharing is unknown counts as shared. Work that deletes by "guest no longer exists" restricts itself the same way, or needs the operator to declare each pair. That no client outside this cluster's storage configuration mounts its own CephFS comes from the operator (operator, 2026-11-18), not from a Proxmox or Ceph read: no read the run makes shows such a mount, so the work states it as an assumption the operator confirms.
 - **APPLIES TO:** playbooks that remove or prune Proxmox volumes because their guest is missing.
 
+Superseded by L-033
+
 ### L-009 · 2026-11-18 · tests
 
 - **ACCEPTED:** #1186 (AC-949).
@@ -198,6 +200,6 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 
 ### L-033 · 2026-11-29 · playbooks
 
-- **ACCEPTED:** this pull request (AC-1004). Supersedes L-008.
+- **ACCEPTED:** #1263 (AC-1004). Supersedes L-008.
 - **DERIVED:** No Proxmox read shows that another cluster cannot write to a storage. A `dir` storage on a network share mounted by one node reports `shared` 0, and two storage IDs can expose one backup directory (AC-1004). So "node-local, or this cluster's own CephFS" does not establish that a missing vmid's archive is ours. Work that deletes because a guest no longer exists does so only on storages the operator names as exclusive to this cluster in inventory (`proxmox_backup_exclusive_storages`, refused as an extra var), and counts every other storage's archives without deleting them. An undeclared list deletes no such archive at all.
 - **APPLIES TO:** playbooks and helpers under `platform/playbooks/` that remove or prune Proxmox volumes because their guest is missing.
