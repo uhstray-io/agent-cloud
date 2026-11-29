@@ -1,0 +1,11 @@
+# The embedded outpost's provider permissions (AC-1135): the convergence step in Phase 3 of
+# deploy-authentik.yml and the script it renders from the deployment templates. The module reads
+# only those two places, so a change to either selects it.
+paths:
+  - "platform/playbooks/deploy-authentik.yml"
+  - "platform/services/authentik/deployment/**"
+# Its module joins the security set (`always`), because docs/MISTAKES.md 2.42 cites it; the paths
+# stay, so a change here is classified rather than unclassified (which runs everything).
+tiers: {}
+always:
+  static: [authentik_outpost_perms]

@@ -501,6 +501,332 @@ refuse as a declared SAN) refused all three and survived both. So with no leaf d
 the production CA now carries that one-name policy, and Phase 3 refuses a CA without it.
 Local-dev still carries none.
 
+## Decisions recorded 2026-11-21: certificates-only consumers on the DGX Spark nodes
+
+AC-1022 and gateway task 6.3. This supersedes decision 1 of 2026-09-28 and open question 1's answer:
+dgx-spark's ADR-0017 (accepted 2026-10-16) made each node a certificates-only consumer of this
+repository's issuance, so the key and request are made on the node by `Issue Internal Leaf (Dev)`
+like every other leaf, and no signing template is built (task 2.4a). No leaf is issued by this
+record.
+
+The four leaves:
+
+| Leaf | Host | Profile | SANs | Reload | Used by |
+|---|---|---|---|---|---|
+| `vllm-server` | the head node | server | `vllm-primary.<site>.<zone>`, `dgx01.vllm-primary.<site>.<zone>` | none (`--enable-ssl-refresh`) | vLLM's API listener |
+| `vllm-lifecycle` | the head node | client | `lifecycle.vllm-primary.<site>.<zone>` | none | dgx-spark's lifecycle coordinator, Phase B only |
+| `image-server` | the second node | server | `image-primary.<site>.<zone>`, `dgx02.image-primary.<site>.<zone>` | none (`--enable-ssl-refresh`) | the image server's listener |
+| `agw-upstream` | gateway host | client | `upstream.gateway.<site>.<zone>` | none until Phase B, then restart unless 5.4a's drill says none | the gateway's model `tls.cert`/`tls.key` towards vLLM |
+
+The first three SANs were agreed with dgx-spark on 2026-10-26 (gateway task 6.3 note) and by the
+operator on 2026-11-20 (image server). `upstream.gateway` follows the shape of the gateway's
+existing client leaf (`verifier.gateway`); vLLM checks only that a client leaf chains to the root
+(decision 3 of 2026-09-28), so the name serves the CA's name policy and operators. It is a new name,
+open to review.
+
+1. **(a) One machine holds its instance name under two services.** Decided here, as a rule the
+   naming scheme does not yet state: the ordinal names the machine within its class, so the same
+   ordinal appears under every service the machine is a member of. The second node is `dgx02.vllm-primary`
+   (`serves: false`, naming decision 6) and `dgx02.image-primary` (serving). Both are declared on
+   the second node's inventory host entry (`dns_instances`, a list per host in naming decision 9; decision 3
+   below), so no shape changes; retiring the machine later takes one `dns_retired_instances` entry
+   per service (the list is keyed by service and instance). The naming change records the rule through a follow-up. The image-server leaf
+   carries only the `image-primary` names. Alternatives rejected: *a new ordinal for the image
+   instance* (`dgx03.image-primary`), because the ordinal would no longer identify the machine, and
+   naming decision 5 exists so that a name carries one machine's history; *one second-node leaf carrying
+   `dgx02.vllm-primary` too*, because the second node serves no vLLM API (naming decision 6), and a client
+   verifying a `vllm-primary` name could then be answered by the image port.
+
+2. **(b) The renewal proof per leaf.** Decision 8 proves each leaf in use after its host's reload.
+   The renewal header (`renew-internal-certs.yml:70-72`) adds that a gateway leaf whose use cannot
+   be proven is left alone, unrenewed; these classes take a different rule. Here a leaf whose
+   listener or caller does not use it yet is still renewed with its host, and checked only on its
+   files (`issue-internal-leaf.yml -e leaf_action=inspect`), which shows the files are valid, not
+   that anything loaded them. Which leaves are in use is not read from the nodes: it is chosen by
+   switches the operator declares in site-config, described below. Once a switch says a leaf is in
+   use, the proof named in that leaf's bullet below applies, and each bullet says what it reads
+   and what it does not: for `vllm-server` and `image-server`, the serial the listener serves; for
+   `vllm-lifecycle` and `agw-upstream`, that vLLM accepts the new files, not that the process
+   holding the leaf loaded them.
+   - Three states this decision does not read are an open build decision (AC-1041): whether a
+     listener really serves what its switch declares; where agent-cloud reads
+     `vllm_tls_require_client`, the name dgx-spark gives its switch for requiring client
+     certificates (its Phase B); and which `agw-upstream` leaf the gateway process presents after
+     a restart. agent-cloud does not read `vllm_tls_require_client` today; below, "with
+     `vllm_tls_require_client` on" means the state agent-cloud will read once AC-1041 settles where.
+   - `vllm-server` and `image-server` get one row each in `vars/renew-listener-servers.yml`, the
+     class OPA, the launch gate and skynet already use: the leaf's own host connects to its listener
+     and the served serial must equal the one issued. The rows differ from the existing ones in
+     three ways, each a field of the row, so the existing rows keep their behaviour. Their leaf
+     directory is `<certificates directory>/<leaf>` under the consumer account, not
+     `<deploy>/certs/<leaf>`. Their switch (`vllm_tls`, `image_server_tls`) is an inventory value
+     the operator declares in site-config, off by default, meaning "the listener serves TLS now";
+     dgx-spark controls the listener, and nothing reads the node to set or check the switch. While
+     the switch is off, the leaf is renewed with its host and checked on its files only: the run
+     does not see what the listener serves, so a listener that serves TLS while its switch is still
+     off is never compared with `current` (AC-1041). Once the switch is on, the served serial is
+     read and compared. And, with `vllm_tls_require_client` on, the `vllm-server` proof presents
+     the host's own `vllm-lifecycle` leaf, where today's listener proof presents no client
+     certificate (`renew-internal-certs.yml:22-26`). Reload stays `none`: agent-cloud's account has
+     no right to restart a dgx-spark service. With the switch on, the served-serial proof in the run
+     that renewed the leaf fails that run if `--enable-ssl-refresh` does not follow the swap, which
+     the rotation drill (dgx-spark task 3.4) tests before anything relies on it; dgx-spark owns the
+     fallback (a restart or a fixed-name copy). The existing rows that have a switch (OPA, skynet)
+     keep refusing a leaf whose switch is off; the launch gate's row has none
+     (`platform/playbooks/vars/renew-listener-servers.yml:42`).
+   - `vllm-lifecycle` gets a node client class: with `vllm_tls_require_client` off, nothing presents
+     it, so it is renewed with its host and checked on its files only. With it on, the leaf's host
+     completes a handshake with its own vLLM listener presenting the new files, and the same
+     connection without a client certificate must be refused, or the handshake proved nothing about
+     the leaf. That shows vLLM accepts the new files, not that dgx-spark's coordinator holds them:
+     whether the coordinator re-reads the files on each connection is dgx-spark's to establish.
+   - `agw-upstream` gets a gateway upstream class. With `vllm_tls_require_client` off, vLLM asks for
+     no client certificate, so the gateway never sends the leaf and an old copy held in memory costs
+     nothing: reload `none`, checked on its files only. Its directory is under the gateway
+     deploy's `certs/`, which the deploy's change check hashes
+     (`platform/services/agentgateway/deployment/deploy.sh:22`, `:102-125`), so a real run of Phase B's gateway
+     deploy recreates the gateway when those files differ from the ones it started with (a dry run
+     skips that check, so whether Phase B's launch may skip the real run is part of AC-1041). From then on its reload is the gateway
+     container's restart, run once per host per decision 8, after the swap in the same run. The
+     proof reads the gateway's readiness after the restart and makes a handshake from the gateway
+     host to vLLM presenting the new files and verifying `vllm-primary.<site>.<zone>`, which shows
+     vLLM accepts them. It does not read which leaf the restarted process presents, and nothing yet
+     shows that the gateway loads its model-side files when it starts (task 5.4a's drill covers a
+     reload on change): how the build proves that is an open build decision (AC-1041). Reload `none` replaces the restart only when the drill in task
+     5.4a shows agentgateway reloads model-side TLS files and the renewal also checks the leaf the
+     gateway process itself presents to vLLM; a handshake from another client on the host does not
+     show which leaf the process holds. Accepted cost: from
+     Phase B, unless the gateway server leaf already restarts the gateway or the drill shows a
+     reload, each renewal of the gateway host (about every 20 days) restarts it and drops open
+     streams. Alternatives rejected: *the gateway's rule, "not in use, left alone", while a listener
+     does not serve TLS*, because dgx-spark's launcher refuses to start TLS without the files (declared by
+     dgx-spark, not checked by this repository), so
+     the leaf must exist and stay current for an unknown time before anything serves it; *proving
+     `vllm-server` from the gateway host with `agw-upstream`* (dgx-spark's proposal), because it
+     ties a head-node renewal to a second host and a second leaf, where the listener class proves from
+     the leaf's own host; *reload `restart` from agent-cloud*, because it would need a privilege on
+     dgx-spark's machines that the boundary withholds.
+
+3. **(c) How issuance, renewal and the bundle reach the nodes.** This amends naming decision 9
+   (the operator, 2026-11-21). Decision 9 keeps machines this repository does not manage, GPU nodes
+   among them, out of the inventory as records-only entries, so that no play can target them. A
+   machine reached only through its certificates-only account may now be an inventory host: its DNS
+   records move to that host entry, and the protection is the account's key boundary, not absence
+   from the inventory. The render's refusal of a hostname declared both ways needs a build change,
+   and the naming change records the amendment through its own item. Each node is an inventory host
+   of its own group in site-config, under its own inventory name (the head node's existing inventory name is the drill
+   host's), with `ansible_user` the certificates-only account (`vllm-tls`, the same account and key on
+   both nodes) and `service_conformance_tracked: false`. A host var names the OpenBao key it
+   connects with (`secret/services/ssh/vllm-tls`); `issue-internal-leaf.yml`,
+   `renew-internal-certs.yml` and the bundle step connect to such a host with that key through one
+   shared task, as the fault drill does: `tasks/materialise-ssh-key.yml`, then
+   `ansible_ssh_private_key_file` for those hosts only, then `tasks/remove-ssh-key.yml` in `always:`. The key is set per
+   host, never in play or block `vars:`, and the signing step delegated to the CA host is meant to
+   connect with the CA host's own credentials; nothing shows that yet, and the build's test of how
+   Ansible resolves a delegated task's connection variables is an open build decision (AC-1042). Every play runs `become: false` there already. Any
+   other play that targets these groups connects with Semaphore's own key, which the account does
+   not admit, so it fails to connect: that is the boundary dgx-spark built, declared by dgx-spark (the
+   account admits only its own key) and not checked by this repository. The bundle is placed by
+   the issuance itself: for a certificates-only host, `Issue Internal Leaf (Dev)` and the renewal
+   write `step-ca-bundle.crt` into the certificates directory through `tasks/distribute-ca-root.yml`
+   (`_ca_bundle_dest`) in the same run. Alternatives rejected: *Semaphore's inventory key admitted
+   on the account*, because dgx-spark admits only the account's own key; *a separate bundle
+   placement template*, because these hosts have no deploy that places it, and a separate launch is
+   one more step to forget after a root change; *the signing template of task 2.4a*, superseded
+   above.
+
+4. **(d) Where clients find the bundle.** On each node, `step-ca-bundle.crt` in the account's
+   certificates directory, beside the leaf directories (where the renewal proof already reads it,
+   `renew-internal-certs.yml:73-76`). dgx-spark points `--ssl-ca-certs` and its lifecycle opener at
+   it. agent-cloud's own clients keep the bundles their deploys place: the gateway
+   `<deploy>/certs/step-ca-bundle.crt`, Caddy `<caddy_certs_dir>/step-ca-bundle.crt`, o11y its own.
+   Alternative rejected: *a copy of the root committed to this public repository*, which decision
+   9 forbids; the site-config copy decision 9 keeps is a recovery backup, not a client's bundle.
+
+5. **(e) Name resolution while production internal DNS is not deployed.** No client needs a DNS
+   record: each one dials the node's address from inventory and sets the name it verifies
+   explicitly, which the scheme already relies on (the gateway's model `tls.hostname`, Caddy's
+   `tls_server_name`, Prometheus `tls_config.server_name`, the prover's `server_hostname`). The
+   image server's declared client is the gateway (plan 27's image path). When production internal
+   DNS deploys, `image-primary` and `dgx02.image-primary` are declared on the second node's inventory host
+   entry (decision 3's amendment of naming decision 9). Alternatives rejected: *a managed hosts-file line on each
+   agent-cloud client*, rejected for the same reason in naming decision 15's 2026-09-29 amendment;
+   *waiting for production internal DNS*, which would hold the build on a deploy nothing has
+   scheduled. A hosts-file line on a node for dgx-spark's own local callers (as `tls-access.yml`
+   writes on the head node) is dgx-spark's choice.
+
+6. **(f) Order against dgx-spark's tasks.** Three constraints set the order; the build's first pull
+   request carries the sequence. The leaves exist before dgx-spark's TLS switch, because its
+   launchers refuse to start without the files (declared by dgx-spark, not checked by this
+   repository). The inference-path callers (the gateway's
+   `https://` upstream, Caddy's `/health` transport, Rollback Inference Route's `direct` mode
+   transport, the o11y scrape) change in dgx-spark's Phase A window (its task 3.3), because a
+   plain-HTTP caller fails the moment vLLM serves TLS only. Phase B (dgx-spark 4.1 to 4.3) follows
+   only after every caller holds its leaf.
+
+7. **(g) Every production launch the build needs.** Each is lane C: the operator approves that exact
+   run, dry run included, in the acting session's chat, and manual launches follow ledger 3.20 and
+   3.22. `Deploy step-ca (Dev)` renders the CA's name policy with every new name before any issuance
+   (ledger 10.20). Every site-config change is followed by the operator-side inventory sync
+   (`scripts/semaphore-sync-inventory.py`) before the run that reads it. The numbered launch list
+   goes with the build's first pull request.
+
+## Launch list recorded 2026-11-28
+
+AC-1157. Completes decision (g) of 2026-11-21 with the numbered launch list. Every launch follows
+(g)'s rules.
+
+Release scope: launches 0 to 6 and the reply to dgx-spark ship in milestone v0.18.0 (tasks 10.5 and
+10.6). Launches 7, 8 and 10 wait on dgx-spark serving TLS, and launch 9 on dgx-spark's Phase A
+window. The switch values `vllm_tls`, `image_server_tls` and `vllm_tls_require_client` are declared
+by the operator in the site-config inventory. Launches 2 to 7 need tasks 10.1 to 10.4 merged first,
+and launch 7 also needs task 10.10's code merged. Task 10.4's declaration is synced only after tasks
+10.1 to 10.3 have merged. Before task 10.3, a declared leaf that no class admits stops the daily
+`Renew Internal Certs (Dev)` run (`platform/semaphore/templates.yml:930-931`) for every host: the
+classification records an error for it (`platform/playbooks/renew-internal-certs.yml:149-254`), the
+assert at `:300-304` refuses the run, the rescue at `:319-323` empties the plan, so no host joins
+the renewal play (`:312-317`, `:327`), and the run fails naming the refusal (`:1013`,
+`:1102-1106`). Launch 9 must run in dgx-spark's Phase A window together with the head node's launch
+7 (decision (f) of 2026-11-21). Launch 8 must run after launch 7 on both nodes and after launch 9.
+Launch 10 must run last. The numbers name the launches; after launch 6 they are not the order.
+
+0. Operator-side inventory sync, `scripts/semaphore-sync-inventory.py`, not a template.
+   - Inputs: the operator token on stdin, `--url` (the Semaphore origin) and `--inventory` (the
+     site-config inventory file), both required (`scripts/semaphore-sync-inventory.py:116-117`); a
+     preview run first, then `--apply`.
+   - Changes: the Semaphore inventory record, after every site-config change and before the run
+     that reads it: task 10.4's declaration (before launch 1); each node's switch (launch 7); the
+     Phase A inventory values (before launch 9); task 10.9's declaration (before launch 10 (a));
+     `agw-upstream`'s reload set to `restart` (launch 10 (c)); `vllm_tls_require_client` (launch
+     10 (d)).
+   - Read: the script's outcome line (`scripts/semaphore-sync-inventory.py:229-247`): a preview
+     prints `Inventory check completed; the existing record differs.` or `Inventory check
+     completed; the existing record already matches.`; `--apply` prints `Inventory synchronization
+     completed; updated content was verified.` or `... the existing record already matched.`
+   - Pass: after `--apply`, a second preview prints `Inventory check completed; the existing
+     record already matches.`
+1. `Deploy step-ca (Dev)`, dry run then real run.
+   - Inputs: survey `service_branch` at its default `dev`
+     (`platform/semaphore/templates.yml:852-856`), after task 10.4's declaration is synced
+     (launch 0).
+   - Changes: the CA's name policy, built from every SAN in `internal_leaves`
+     (`platform/playbooks/vars/step-ca-issuance.yml:26-28`), so that it holds the six new names
+     (the SANs of the four leaves in the table at lines 516-519: five node SANs and
+     `upstream.gateway.<site>.<zone>`).
+   - Read: the provisioner plan line "name policy to N declared names"
+     (`platform/playbooks/deploy-step-ca.yml:231-244`).
+   - Pass: the real run's assert that the CA's policy equals exactly the SANs declared in
+     `internal_leaves` (`platform/playbooks/deploy-step-ca.yml:500-508`) passes with task 10.4's
+     declaration synced. The dry run cannot show it: its `when` skips the assert under `--check`
+     when the run plans to write the policy (`platform/playbooks/deploy-step-ca.yml:509-513`).
+2. `Issue Internal Leaf (Dev)` for `vllm-server` on the head node: dry run, real run, then
+   `leaf_action=inspect`.
+   - Inputs: survey `target_service` the leaf's group, `leaf_name=vllm-server`, `leaf_action`
+     `issue` then `inspect`, `leaf_reissue` at its default `false`
+     (`platform/semaphore/templates.yml:887-922`). The node hosts need tasks 10.1 and 10.2 merged.
+   - Changes: the real run makes the key and request on the head node and has the CA host sign
+     them (`platform/playbooks/tasks/issue-internal-leaf.yml:129`, `:182`). `inspect` writes
+     nothing: after the extra-var guard (`platform/playbooks/issue-internal-leaf.yml:23-24`),
+     every task it reaches is an assert, a `set_fact`, a `debug` or a command with
+     `changed_when: false` (`:27-37`, `:191-312`), and issuance (`:247-253`) and removal
+     (`:318-336`) run only for their own `leaf_action`.
+   - Read: the inspect output, printed by the task "Report the leaf"
+     (`platform/playbooks/issue-internal-leaf.yml:288-294`), which reports serial, expiry, SANs
+     and extended key usage (`:117-126`); the assert that refuses a leaf unless
+     the key matches, is mode 0600 and the certificate verifies against its profile's root is at
+     `:298-312`.
+   - Pass: the inspect run succeeds and shows the leaf's declared SANs.
+3. The same as launch 2 for `leaf_name=vllm-lifecycle` on the head node.
+4. The same as launch 2 for `leaf_name=image-server` on the second node.
+5. The same as launch 2 for `leaf_name=agw-upstream` on the gateway host.
+6. `Renew Internal Certs (Dev)` in check mode.
+   - Inputs: survey `renew_threshold` left empty, which means one third
+     (`platform/semaphore/templates.yml:933-936`).
+   - Changes: nothing. In check mode the re-issue
+     (`platform/playbooks/renew-internal-certs.yml:699`), the reload actions (`:740`, `:747`) and
+     the Loki pushes (`platform/playbooks/tasks/push-loki-lines.yml:63`) are skipped.
+   - Read: the `renewal` stats (status, check_mode, threshold, leaves, certs, errors)
+     (`platform/playbooks/renew-internal-certs.yml:1067-1079`).
+   - Pass: the assert that refuses a leaf with no proof path
+     (`platform/playbooks/renew-internal-certs.yml:300-304`) passes: task 10.3 (a) admits
+     `vllm-server` and `image-server` as node listener rows, and task 10.3 (e) admits
+     `vllm-lifecycle` and `agw-upstream` as the node client and gateway upstream classes.
+7. After dgx-spark serves TLS on a node: one site-config change turns that node's switch on
+   (`vllm_tls` or `image_server_tls`; both nodes in one change when dgx-spark switches both in one
+   window), then launch 0, then `Renew Internal Certs (Dev)`.
+   - Inputs: the survey input of task 10.10 set to `renew_verify_only=true`;
+     `vllm_tls_require_client` still off.
+   - Changes: the inventory switch.
+   - Read: the `renewal` stats (`platform/playbooks/renew-internal-certs.yml:1067-1079`).
+   - Pass, by class: the server leaf of the node switched on (`vllm-server` or `image-server`)
+     passes the listener proof of the row task 10.3 (a) admits; a node server leaf whose switch is
+     still off passes task 10.3 (b)'s switch-off check; once the head node's switch is on, task
+     10.3 (d)'s probe reads SERVED; `vllm-lifecycle` and `agw-upstream` are not checked in this
+     state.
+8. Once, after launch 7 on both nodes and after launch 9: the rotation drill with dgx-spark (its
+   task 3.4).
+   - Inputs: `Renew Internal Certs (Dev)` with `renew_threshold=1`. A leaf is due when its remaining
+     time is below the threshold times its lifetime
+     (`platform/playbooks/renew-internal-certs.yml:379`, threshold from `:298` and `:334`), so at 1
+     every current leaf is due.
+   - Changes: every consumer host renews and runs each of its reload actions once, the gateway
+     restart or the Caddy reload when a proven leaf declares it
+     (`platform/playbooks/renew-internal-certs.yml:353`, `:736-747`), the gateway host's included.
+   - Read: the `renewal` stats (`platform/playbooks/renew-internal-certs.yml:1067-1079`) and the
+     Loki expiry lines, one `kind="cert"` line per leaf with a current certificate the run read
+     (`:1021-1030`), pushed outside check mode (`:1081-1086`).
+   - Pass, by class, with both switches on, `vllm_tls_require_client` off and before Phase B:
+     `vllm-server` and `image-server` pass the listener proof of the rows task 10.3 (a) admits, and
+     task 10.3 (d)'s probe reads SERVED; `vllm-lifecycle` and `agw-upstream` are not checked in this
+     state (task 10.3 builds their proofs for `vllm_tls_require_client` on and for Phase B), and
+     each shows only as its expiry line.
+9. In dgx-spark's Phase A window (its task 3.3), with the head node's launch 7, after the Phase A
+   inventory values and launch 0.
+   - Inputs: `Deploy agentgateway (Dev)`, `Manage Caddy Sites (Dev)` and `Deploy o11y (Dev)`, each
+     dry run first, then real run; `Deploy agentgateway (Dev)` with its survey field
+     `service_branch` at its default, which the `(Dev)` variant sets to `dev`
+     (`platform/semaphore/templates.yml:835-840`, `platform/semaphore/setup-templates.yml:79`);
+     `Manage Caddy Sites (Dev)` with its survey field `target_service` at its default `caddy_svc`
+     (`platform/semaphore/templates.yml:3173-3178`); `Deploy o11y (Dev)` with its required
+     survey field `expected_repository_sha` set to the reviewed `dev` commit
+     (`platform/semaphore/templates.yml:70-74`); `Rollback Inference Route (Dev)` with its survey
+     field `mode` at `gateway-config` (`:3191-3196`), as a dry run only, once route task 6.2's run
+     5370 is read.
+   - Changes: what gateway task 6.3's items 1 to 4 list.
+   - Read: each run's full task output. For the gateway run, the last line of `deploy.sh`'s output,
+     `deploy-result: recreated (...)` or `deploy-result: unchanged`
+     (`platform/services/agentgateway/deployment/deploy.sh:270`), shown by the task "Show deploy.sh
+     output" (`platform/playbooks/deploy-agentgateway.yml:952-954`); the launcher's summary filter
+     (`scripts/semaphore-launch.py:182`) does not keep it.
+   - Pass: every real run ends with no failed task, and so does the rollback dry run. The gateway
+     run's pass includes its assert "Require a completion the upstream produced"
+     (`platform/playbooks/deploy-agentgateway.yml:1391-1406`), which a dry run skips (its `when` at
+     `:1403-1406`).
+10. Phase B, in order, with (a) to (c) done before dgx-spark's Phase B starts (its task 4.1),
+    because Phase B follows only after every caller holds its leaf (decision (f) of 2026-11-21):
+    (a) task 10.9: the scrape's client leaf named with its renewal proof class and declared, launch
+    0, `Deploy step-ca (Dev)` dry run then real run (pass as launch 1), and `Issue Internal Leaf
+    (Dev)` for it on the o11y host's group (dry run, real run, `leaf_action=inspect`; read as launch
+    2);
+    (b) task 10.11's drill recorded;
+    (c) for gateway task 6.3's item 5: the site-config change setting `agw-upstream`'s reload to
+    `restart` and launch 0; `Deploy agentgateway (Dev)`, which must be a real run whatever its dry
+    run shows, because a dry run skips `deploy.sh`
+    (`platform/playbooks/deploy-agentgateway.yml:914-926`) and only `deploy.sh` compares the
+    container's inputs label with the current inputs and recreates on a difference
+    (`platform/services/agentgateway/deployment/deploy.sh:156`, `:182-201`), read on the last line
+    of its output as in launch 9 (this addresses CodeRabbit thread
+    `PRRT_kwDOMLqEhM66cMKs`); `Manage Caddy Sites (Dev)` with the `caddy` leaf on the `/health`
+    transport and on the transport Rollback Inference Route's `direct` mode uses; and `Deploy o11y
+    (Dev)` with the scrape's client leaf and `expected_repository_sha`; each dry run first, with
+    the inputs of launch 9; read and pass as launch 9;
+    (d) after dgx-spark's 4.3: the `vllm_tls_require_client` change, launch 0, `Renew Internal
+    Certs (Dev)` with the survey input of task 10.10 set to `renew_verify_only=true`; pass, by
+    class: `vllm-server` passes task 10.3 (c)'s proof presenting the `vllm-lifecycle` leaf, and
+    task 10.3 (d)'s probe reads REFUSED; `vllm-lifecycle` passes task 10.3 (e)'s node client proof;
+    `image-server` passes the listener proof of the row task 10.3 (a) admits; `agw-upstream` passes
+    task 10.3 (f)'s handshake from the gateway host; then gateway task 6.4's remaining legs.
+
 ## Open Questions
 
 All four questions below were answered on 2026-09-28; see "Decisions recorded
