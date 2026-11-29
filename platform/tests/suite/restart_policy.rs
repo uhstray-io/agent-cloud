@@ -199,7 +199,7 @@ fn the_linger_task_links_podmans_user_boot_unit_as_the_container_user() {
     assert_eq!(file.get("state").and_then(Node::as_str), Some("link"));
     // The dest is a block variable followed by the unit name. That variable must be a key of the
     // block's vars and must name the user's wants directory, whatever the variable is called.
-    let dest = without_whitespace(file.get("dest").and_then(Node::as_str).unwrap_or_default());
+    let dest = without_jinja_spacing(file.get("dest").and_then(Node::as_str).unwrap_or_default());
     let var = dest
         .strip_prefix("{{")
         .and_then(|rest| rest.strip_suffix("}}/podman-restart.service"))
@@ -219,7 +219,7 @@ fn the_linger_task_links_podmans_user_boot_unit_as_the_container_user() {
         "{var} = {wants:?}"
     );
     // Owned by the container user, not root, so their systemd reads it.
-    let become_user = without_whitespace(
+    let become_user = without_jinja_spacing(
         block
             .get("become_user")
             .and_then(Node::as_str)
@@ -228,11 +228,14 @@ fn the_linger_task_links_podmans_user_boot_unit_as_the_container_user() {
     assert_eq!(become_user, "{{linger_user|default(ansible_user)}}");
 }
 
-/// The text with whitespace removed beside Jinja's `{{`, `}}`, `|`, `(` and `)`, so Jinja spacing does
-/// not matter. A space inside a name or a path stays and fails the comparison.
-fn without_whitespace(text: &str) -> String {
-    Regex::new(r"\s*(\{\{|\}\}|\||\(|\))\s*")
-        .expect("a valid pattern")
-        .replace_all(text, "$1")
+/// The text with Jinja spacing removed inside each `{{ ... }}` expression: after `{{`, before `}}`, and beside
+/// `|`, `(` and `)`. Text outside an expression, and a space inside a name, stays and fails the comparison.
+fn without_jinja_spacing(text: &str) -> String {
+    let expression = Regex::new(r"\{\{(.*?)\}\}").expect("a valid pattern");
+    let spacing = Regex::new(r"\s*([|()])\s*").expect("a valid pattern");
+    expression
+        .replace_all(text, |c: &regex::Captures| {
+            format!("{{{{{}}}}}", spacing.replace_all(c[1].trim(), "$1"))
+        })
         .into_owned()
 }

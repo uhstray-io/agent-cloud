@@ -3727,7 +3727,8 @@ Every other rewrite of the PR was then run against the base test's mutants befor
 found two more gaps. `the_linger_task_links_podmans_user_boot_unit_as_the_container_user` in
 `platform/tests/suite/restart_policy.rs` compared `dest` and `become_user` with all whitespace removed, so a space
 inside a variable name, a filter argument or the unit file name passed where the base's exact comparison failed. It
-now removes whitespace only beside Jinja's delimiters.
+now removes Jinja spacing only inside each `{{ }}` expression. A first fix also stripped spaces outside one, so a
+space between `}}` and the path passed; the simplify round of `08ffcad3e` found it.
 `the_playbook_reads_each_online_nodes_vzdump_defaults_and_hands_them_to_the_summarizer` in
 `platform/tests/suite/survey_backup_storage.rs` dropped the register-name pin, so a register renamed to the disk
 read's `_disk_reads`, or to a name without the `_` prefix, passed. It now requires a `_` name that no other task
