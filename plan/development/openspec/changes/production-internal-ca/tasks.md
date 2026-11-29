@@ -484,7 +484,7 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       is gated like the listener proofs
       (`renew-internal-certs.yml:740`), and the leaf-file checks of the inspect assert for these
       two leaves (a current certificate, a matching key with mode `0600`, a certificate that
-      verifies for its profile and not the other: `issue-internal-leaf.yml:317-321`) run with it
+      verifies for its profile and not the other: `issue-internal-leaf.yml:319-323`) run with it
       while the switch is off;
       (c) with the switch on and `vllm_tls_require_client` on, the `vllm-server` listener proof
       presenting the head node's `vllm-lifecycle` leaf, run on the head node against its own

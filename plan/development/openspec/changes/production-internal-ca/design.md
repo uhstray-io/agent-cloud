@@ -728,13 +728,13 @@ Launch 10 must run last. The numbers name the launches; after launch 6 they are 
      them (`platform/playbooks/tasks/issue-internal-leaf.yml:129`, `:182`). `inspect` writes
      nothing: after the extra-var guard (`platform/playbooks/issue-internal-leaf.yml:28-29`),
      every task it reaches is an assert, a `set_fact`, a `debug` or a command with
-     `changed_when: false` (`:32-42`, `:206-327`), and issuance (`:262-268`) and removal
-     (`:333-351`) run only for their own `leaf_action`.
+     `changed_when: false` (`:32-42`, `:196-329`), and issuance (`:264-270`) and removal
+     (`:335-353`) run only for their own `leaf_action`.
    - Read: the inspect output, printed by the task "Report the leaf"
-     (`platform/playbooks/issue-internal-leaf.yml:303-309`), which reports serial, expiry, SANs
+     (`platform/playbooks/issue-internal-leaf.yml:305-311`), which reports serial, expiry, SANs
      and extended key usage (`:122-131`); the assert that refuses a leaf unless
      the key matches, is mode 0600 and the certificate verifies against its profile's root is at
-     `:313-327`.
+     `:315-329`.
    - Pass: the inspect run succeeds and shows the leaf's declared SANs.
 3. The same as launch 2 for `leaf_name=vllm-lifecycle` on the head node.
 4. The same as launch 2 for `leaf_name=image-server` on the second node.
@@ -880,7 +880,7 @@ while their switch is off, `vllm-server` and `image-server` get the switch-off c
    - While the switch is off, the renewal also runs the leaf-file checks of `Issue Internal Leaf`'s
      inspect for these two leaves: a current certificate, a key that matches it with mode `0600`,
      and a certificate that verifies for its profile and not for the other
-     (`platform/playbooks/issue-internal-leaf.yml:317-321`). On `dev` the renewal's leaf reader opens
+     (`platform/playbooks/issue-internal-leaf.yml:319-323`). On `dev` the renewal's leaf reader opens
      only each leaf's certificate, for its dates and serial (`_renew_reader`,
      `renew-internal-certs.yml:366`, `:377-380`, `:385-390`), and no renewal task makes those
      checks.

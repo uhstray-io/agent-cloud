@@ -28,65 +28,69 @@ from test_renew_internal_certs import DUE, World
 REPO = Path(__file__).resolve().parents[2]
 PLAYBOOKS = REPO / "platform/playbooks"
 SHARED = PLAYBOOKS / "tasks/connect-with-host-key.yml"
-CONSUMER_PLAYS = {
-    PLAYBOOKS / "issue-internal-leaf.yml": "Issue or remove a declared internal leaf",
-    PLAYBOOKS / "renew-internal-certs.yml": "Renew each consumer host's leaves, reload once, prove them in use",
-}
+SHARED_REF = "tasks/connect-with-host-key.yml"
 INCLUDE = ("ansible.builtin.include_tasks", "include_tasks")
 KEY_VARS = ("ansible_ssh_private_key_file", "ansible_ssh_extra_args")
 
 
-def _include_ref(task: dict):
-    for key in INCLUDE:
-        ref = task.get(key)
-        if ref is not None:
-            return ref.get("file") if isinstance(ref, dict) else ref
-    return None
+def _include_args(task: dict) -> dict:
+    """An include's arguments, a bare file name normalised to {"file": name}; {} for any other task."""
+    ref = next((task[k] for k in INCLUDE if k in task), None)
+    return {"file": ref} if isinstance(ref, str) else (ref if isinstance(ref, dict) else {})
 
 
 def _always_tagged(task: dict) -> bool:
-    ref = next(task[k] for k in INCLUDE if k in task)
-    return ("always" in task.get("tags", []) and isinstance(ref, dict)
-            and "always" in ref.get("apply", {}).get("tags", []))
+    return "always" in task.get("tags", []) and "always" in _include_args(task).get("apply", {}).get("tags", [])
 
 
-def _consumer_block(path: Path) -> dict:
-    play = next(p for p in playbook_yaml.load(path) if p.get("name") == CONSUMER_PLAYS[path])
-    assert len(play["tasks"]) == 1, f"{path.name}: every consumer task must sit in the one block"
-    assert "block" in play["tasks"][0], f"{path.name}: the consumer play's task is not a block"
-    return play["tasks"][0]
+def _includers() -> dict[Path, list[dict]]:
+    """Every playbook or task file, under every scanned directory, whose block includes the shared
+    task, with each such block: derived, so a new caller (the bundle step of task 10.2) is held to
+    the contract without being listed here."""
+    found = {}
+    for path in playbook_yaml.files():
+        blocks = [t for t in playbook_yaml.tasks(playbook_yaml.load(path))
+                  if any(_include_args(c).get("file") == SHARED_REF for c in t.get("block") or [])]
+        if blocks:
+            found[path] = blocks
+    return found
 
 
-@pytest.mark.parametrize("path", list(CONSUMER_PLAYS), ids=lambda p: p.name)
-def test_the_consumer_block_connects_first_and_wipes_the_key_always(path):
-    block = _consumer_block(path)
-    # No tags on the block itself: they would be inherited and change what --tags verify runs.
-    assert "tags" not in block
-    first = block["block"][0]
-    assert _include_ref(first) == "tasks/connect-with-host-key.yml"
-    assert _always_tagged(first), "the connect include must run under --tags verify too"
-    wipes = [t for t in block.get("always", []) if _include_ref(t) == "tasks/remove-ssh-key.yml"]
-    assert len(wipes) == 1, f"{path.name}: the block's always: must include tasks/remove-ssh-key.yml"
-    assert wipes[0].get("vars", {}).get("ssh_key_result_var") == "_chk_ssh"
-    assert _always_tagged(wipes[0]), "the wipe include must run under --tags verify too"
+INCLUDERS = _includers()
 
 
-def _vars_scopes(node):
-    """Every play, block and task `vars:` mapping under a parsed playbook or task file."""
-    if isinstance(node, list):
-        for item in node:
-            yield from _vars_scopes(item)
-    elif isinstance(node, dict):
-        if isinstance(node.get("vars"), dict):
-            yield node["vars"]
-        for key in playbook_yaml.TASK_LISTS:
-            yield from _vars_scopes(node.get(key))
+def test_issuance_and_renewal_include_the_shared_task():
+    assert {PLAYBOOKS / "issue-internal-leaf.yml", PLAYBOOKS / "renew-internal-certs.yml"} <= set(INCLUDERS)
 
 
-@pytest.mark.parametrize("path", [*CONSUMER_PLAYS, SHARED], ids=lambda p: p.name)
+@pytest.mark.parametrize("path", list(INCLUDERS), ids=lambda p: p.name)
+def test_every_includer_connects_first_and_wipes_the_key_always(path):
+    for block in INCLUDERS[path]:
+        # No tags on the block itself: they would be inherited and change what --tags verify runs.
+        assert "tags" not in block
+        first = block["block"][0]
+        assert _include_args(first).get("file") == SHARED_REF, f"{path.name}: the shared task must open its block"
+        assert _always_tagged(first), "the connect include must run under --tags verify too"
+        wipes = [t for t in block.get("always", []) if _include_args(t).get("file") == "tasks/remove-ssh-key.yml"]
+        assert len(wipes) == 1, f"{path.name}: the block's always: must include tasks/remove-ssh-key.yml"
+        assert wipes[0].get("vars", {}).get("ssh_key_result_var") == "_chk_ssh"
+        assert _always_tagged(wipes[0]), "the wipe include must run under --tags verify too"
+
+
+def test_issuance_refuses_a_bad_request_before_it_reads_a_key():
+    play = next(p for p in playbook_yaml.load(PLAYBOOKS / "issue-internal-leaf.yml")
+                if p.get("name") == "Issue or remove a declared internal leaf")
+    *before, block = play["tasks"]
+    assert block is INCLUDERS[PLAYBOOKS / "issue-internal-leaf.yml"][0]
+    # The tasks ahead of the key read only check the request: none of them reaches the host.
+    assert before and all({"ansible.builtin.assert", "ansible.builtin.set_fact"} & set(t) for t in before)
+
+
+@pytest.mark.parametrize("path", [*INCLUDERS, SHARED], ids=lambda p: p.name)
 def test_the_connection_key_is_never_set_in_vars(path):
     # A vars: expression is templated for the delegated host too, handing it this host's key.
-    for scope in _vars_scopes(playbook_yaml.load(path)):
+    for node in playbook_yaml.tasks(playbook_yaml.load(path)):
+        scope = node.get("vars") if isinstance(node.get("vars"), dict) else {}
         assert not set(KEY_VARS) & set(scope), f"{path.name}: {sorted(set(KEY_VARS) & set(scope))} in vars:"
 
 
@@ -96,8 +100,7 @@ def _setters(path: Path) -> list[dict]:
 
 
 def test_only_the_shared_task_sets_the_connection_key():
-    for path in CONSUMER_PLAYS:
-        assert _setters(path) == [], path.name
+    assert [p for p in playbook_yaml.files() if p != SHARED and _setters(p)] == []
     setters = _setters(SHARED)
     assert len(setters) == 1
     facts = next(setters[0][m] for m in playbook_yaml.SET_FACT if m in setters[0])
@@ -113,28 +116,22 @@ def test_the_key_read_is_hidden_and_runs_in_check_mode():
     read = _task("Read the host's connection key from the secret store")
     assert read.get("no_log") is True
     assert "hashi_vault" in read["ansible.builtin.set_fact"]["_chk_key_material"]
-    # A dry run connects too, so the read must not be skipped under --check.
-    assert "ansible_check_mode" not in str(read.get("when", ""))
+    # A dry run connects too, so nothing may skip the read or simulate it under --check.
+    assert not {"when", "check_mode"} & set(read)
     outer = _task("Connect with the host's own key")
     assert outer["when"] == "connection_ssh_key is defined"
     cleared = _task("Drop the key material from the host's facts")
     assert cleared.get("no_log") is True and cleared["ansible.builtin.set_fact"] == {"_chk_key_material": ""}
 
 
-def test_the_extra_var_refusal_runs_for_every_host():
+def test_the_extra_var_refusal_runs_first_for_every_host():
     refuse = _task("Refuse connection_ssh_key set as an extra var")
     assert "when" not in refuse
-    assert refuse["ansible.builtin.assert"]["that"] == "'connection_ssh_key' not in ('' | extra_var_names)"
-    # First, before anything reads the name.
     assert playbook_yaml.load(SHARED)[0]["name"] == refuse["name"]
 
 
-def test_the_key_name_and_the_key_are_required():
-    name = _task("Require a plain key name")
-    assert "connection_ssh_key is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')" in name["ansible.builtin.assert"]["that"]
+def test_the_missing_key_message_names_no_value():
     found = _task("Require the host's connection key")
-    assert found["ansible.builtin.assert"]["that"] == "(_chk_key_len | int) > 0"
-    # The message names the path pattern, never a value.
     assert "{{" not in found["ansible.builtin.assert"]["fail_msg"]
 
 
@@ -165,24 +162,22 @@ def _leaf(tmp: Path) -> dict:
 
 
 def _issue(tmp: Path, scratch: Path, *args, ca_key: bool = True, engine: Path | None = None,
-           extra: dict | None = None) -> subprocess.CompletedProcess:
+           extra: dict | None = None, key_name: str = "node-key") -> subprocess.CompletedProcess:
     """The real issue-internal-leaf.yml with node and CA both on the fake ssh. With `ca_key` the CA's
     key is the command line's --private-key and the CA host names ca-acct (fact 7, case i); without,
     the CA host has neither (case ii)."""
-    node = ssh_host(tmp, NODE, ansible_user="node-acct", connection_ssh_key="node-key")
+    node = ssh_host(tmp, NODE, ansible_user="node-acct", connection_ssh_key=key_name)
     ca_user = {"ansible_user": "ca-acct"} if ca_key else {}
     ca = ssh_host(tmp, CA, container_engine=str(engine or _stub(tmp)), **ca_user)
     inv = {"all": {"vars": {**SITE, "internal_leaves": [_leaf(tmp)]},
                    "children": {"gw_svc": {"hosts": {"node": node}}, "step_ca_svc": {"hosts": {"ca": ca}}}}}
     (tmp / "inv.yml").write_text(yaml.safe_dump(inv))
-    cmd = ["ansible-playbook", "-i", str(tmp / "inv.yml"), str(ISSUE), "-e", "target_service=gw_svc",
-           "-e", json.dumps({"leaf_name": "probe", **(extra or {})}), *args]
+    args = ["-e", "target_service=gw_svc", "-e", json.dumps({"leaf_name": "probe", **(extra or {})}), *args]
     if ca_key:
         (tmp / "ca-key").write_text("synthetic CA key file, never read by the fake ssh\n")
-        cmd += ["--private-key", str(tmp / "ca-key")]
-    env = harness_sandbox.env_for(tmp)
-    env.update(_fake_store(tmp, STORE), TMPDIR=str(scratch))
-    return harness_sandbox.run(cmd, tmp, cwd=playbook_yaml.REPO, env=env)
+        args += ["--private-key", str(tmp / "ca-key")]
+    return harness_sandbox.run_playbook(ISSUE, tmp, *args, inventory=tmp / "inv.yml",
+                                        env={**_fake_store(tmp, STORE), "TMPDIR": str(scratch)})
 
 
 def _key_of(lines: list[str]) -> str:
@@ -272,6 +267,17 @@ def test_connection_ssh_key_as_an_extra_var_is_refused(tmp_path, scratch, forge)
     assert REFUSAL_MESSAGE in " ".join(out.split()), out
     bao = tmp_path / "bao.log"
     assert not bao.exists() or KEY_PATH not in bao.read_text().split(), bao.read_text()
+    assert list(scratch.glob(".sshkey_*")) == []
+
+
+@pytest.mark.parametrize("bad", ["../node-key", "node key", "-node-key"])
+def test_a_key_name_that_is_not_a_plain_name_is_refused_before_any_read(tmp_path, scratch, bad):
+    r = _issue(tmp_path, scratch, key_name=bad)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0
+    assert "connection_ssh_key must be a plain key name" in " ".join(out.split()), out
+    bao = tmp_path / "bao.log"
+    assert not bao.exists() or bao.read_text() == "", bao.read_text()
     assert list(scratch.glob(".sshkey_*")) == []
 
 

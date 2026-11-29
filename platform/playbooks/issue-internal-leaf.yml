@@ -193,8 +193,44 @@
           if targets or empty:
               print("CHANGED")
   tasks:
-    # Every task is in this block so its `always:` wipes the connection key on failure too.
-    # The two includes are tagged `always`: a `--tags verify` run connects to the host as well.
+    - name: "Refuse an incomplete or unknown request"
+      tags: [verify]
+      ansible.builtin.assert:
+        that:
+          - leaf_name | default('') | length > 0
+          - _leaf_action in ['issue', 'remove', 'inspect']
+          - (groups['step_ca_svc'] | default([]) | length) == 1
+          - (internal_leaves | default([]) | selectattr('name', 'equalto', leaf_name | default('')) | list | length) == 1
+          # inspect compares against the profile, and issue/remove assume it (review of #370).
+          - (internal_leaves | default([]) | selectattr('name', 'equalto', leaf_name | default('')) | map(attribute='profile') | first | default('')) in ['client', 'server']
+        fail_msg: >-
+          Pass -e leaf_name=<a leaf declared once in internal_leaves> and leaf_action issue,
+          remove or inspect; the inventory must hold exactly one step_ca_svc host
+          (it holds {{ groups['step_ca_svc'] | default([]) | length }}).
+        quiet: true
+
+    - name: "Name the declared leaf"
+      tags: [verify]
+      ansible.builtin.set_fact:
+        _leaf_decl: "{{ internal_leaves | selectattr('name', 'equalto', leaf_name) | first }}"
+
+    - name: "Refuse a target group that does not hold the leaf's host"
+      tags: [verify]
+      ansible.builtin.assert:
+        that:
+          - _leaf_decl.host in ansible_play_hosts_all
+          # The issuance task's own directory rule, so removal matches the paths find returns.
+          # No `.` or `..` component: the walk below would follow `..` out of the tree.
+          - _leaf_decl.dir is match('^(/(?!\\.\\.?(/|$))[A-Za-z0-9._-]+)+$')
+        fail_msg: >-
+          {{ leaf_name }} must be declared for a host in {{ target_service }} (it names
+          {{ _leaf_decl.host }}) with an absolute directory of plain names and no trailing slash.
+        quiet: true
+
+    # The checks above read only the request and the inventory, so a refused request reads no
+    # key. Every task that connects to the host is in this block, so its `always:` wipes the
+    # connection key on failure too. The two includes are tagged `always`: a `--tags verify` run
+    # connects to the host as well.
     - name: "Issue, remove or inspect the leaf on its host"
       block:
         - name: "Connect with the host's own key when its inventory names one"
@@ -202,40 +238,6 @@
           ansible.builtin.include_tasks:
             file: tasks/connect-with-host-key.yml
             apply: {tags: [always]}
-
-        - name: "Refuse an incomplete or unknown request"
-          tags: [verify]
-          ansible.builtin.assert:
-            that:
-              - leaf_name | default('') | length > 0
-              - _leaf_action in ['issue', 'remove', 'inspect']
-              - (groups['step_ca_svc'] | default([]) | length) == 1
-              - (internal_leaves | default([]) | selectattr('name', 'equalto', leaf_name | default('')) | list | length) == 1
-              # inspect compares against the profile, and issue/remove assume it (review of #370).
-              - (internal_leaves | default([]) | selectattr('name', 'equalto', leaf_name | default('')) | map(attribute='profile') | first | default('')) in ['client', 'server']
-            fail_msg: >-
-              Pass -e leaf_name=<a leaf declared once in internal_leaves> and leaf_action issue,
-              remove or inspect; the inventory must hold exactly one step_ca_svc host
-              (it holds {{ groups['step_ca_svc'] | default([]) | length }}).
-            quiet: true
-
-        - name: "Name the declared leaf"
-          tags: [verify]
-          ansible.builtin.set_fact:
-            _leaf_decl: "{{ internal_leaves | selectattr('name', 'equalto', leaf_name) | first }}"
-
-        - name: "Refuse a target group that does not hold the leaf's host"
-          tags: [verify]
-          ansible.builtin.assert:
-            that:
-              - _leaf_decl.host in ansible_play_hosts_all
-              # The issuance task's own directory rule, so removal matches the paths find returns.
-              # No `.` or `..` component: the walk below would follow `..` out of the tree.
-              - _leaf_decl.dir is match('^(/(?!\\.\\.?(/|$))[A-Za-z0-9._-]+)+$')
-            fail_msg: >-
-              {{ leaf_name }} must be declared for a host in {{ target_service }} (it names
-              {{ _leaf_decl.host }}) with an absolute directory of plain names and no trailing slash.
-            quiet: true
 
         # The directory must resolve to itself: a symlink at the leaf OR at any ancestor would
         # send issuance and removal into another tree (reviews of #369). The removal below also
