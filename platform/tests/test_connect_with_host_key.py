@@ -365,12 +365,16 @@ def test_renewal_rewrites_the_ca_bundle_on_a_key_declaring_host_and_keeps_the_ot
     world, hosts = _renewal_hosts(tmp_path, scratch, monkeypatch)
     caddy_bundle, gw_bundle = _bundle(world, "caddy"), _bundle(world, "agw-server")
     caddy_bundle.write_text("stale bytes, not a certificate\n")
+    # Issuance makes this directory 0700 (umask 077); the world makes it 0755, where keeping
+    # the mode and setting 0755 look the same.
+    caddy_bundle.parent.chmod(0o700)
     # A comment after the last PEM block: different bytes, same certificates, still verifies.
     gw_bundle.write_text(world.ca["bundle"] + "# seeded by the test, still verifies\n")
     seeded = gw_bundle.read_bytes()
     rc, out = world.run(host_over=hosts)
     assert rc == 0, out
     assert caddy_bundle.read_text() == world.ca["bundle"]
+    assert caddy_bundle.parent.stat().st_mode & 0o777 == 0o700
     assert gw_bundle.read_bytes() == seeded
 
 
