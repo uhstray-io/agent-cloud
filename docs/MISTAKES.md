@@ -119,6 +119,7 @@ and why.
 | 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
 | 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts | False-green coverage claim | 1 | Test (per-part cases for #1245's patterns); class Convention |
+| 2.44 | A prune rewrite replaced an exact count of two calls with "each call names the file", which passes when one branch drops its call; its mutation proof removed only the file name (widens 2.40) — **x2** (2026-11-29: the corrected rewrite matched the helper's name anywhere on a line, and a collapsed if/else passed) | False-green test | 2 | Test for this instance (`service_postiz.rs` restored to the base's exact count); class Convention (base-mutant sweep of every rewrite, proposed; count 2) |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -169,7 +170,7 @@ and why.
 | 5.11 | Started a second push of a branch whose first push was still running, from buffered output read as finished | Process | 1 | Pre-push branch lock + test (`test_pre_push_branch_lock.bats`) |
 | 5.12 | A bulk check-mode retrofit trusted `changed_when: false`; a dry run stopped and removed the local orb agent | Process | 1 | Test |
 | 5.13 | A broad stage commits whatever a tool generated in the tree (widens 6.6; 3 occurrences) | Process | 3 | Convention (pre-commit hook proposed) |
-| 5.14 | Wrote a file into a checkout another task owns with a path checkout; widens 5.10 past branch switches | Process | 1 | Convention (hook proposed) |
+| 5.14 | Wrote a file into a checkout another task owns with a path checkout; widens 5.10 past branch switches (widened by 5.52) | Process | 1 | Convention (hook proposed) |
 | 5.15 | Published AI attribution in a PR body; widens 5.9 from commits to every GitHub artifact | Process | 1 | Convention (`gh` wrapper proposed) |
 | 5.16 | Merged on a PR status rollup that still showed the previous head's checks; CI on the merged head was running | Process | 1 | Convention (operator-side script; `dev` has no required checks) |
 | 5.17 | Upgraded production's ansible-core before CI ran the playbooks on the new version; 2.20 templates `delegate_to` strictly, a probe drill dry run failed | Process | 1 | Test (`test_delegate_to_strict_undefined.py`) + CI pin + Convention (upgrade ordering) |
@@ -207,6 +208,7 @@ and why.
 | 5.49 | A plan reused a Linux playbook for new host kinds from its header alone; the third return of the 2026-11-26 work on #535 | Process | 1 | Convention |
 | 5.50 | A batch checked its own registry for who held a pull request, not the live sessions (widens 6.10); a takeover was planned and approved over a session already working it | Process | 1 | Convention |
 | 5.51 | A reviewer was dispatched with a `$(cat file)` prompt, which the Agent tool does not expand; the review ran without the contract it was to check | Process | 1 | Convention |
+| 5.52 | Three executors were dispatched into one worktree at once; each commit's pre-commit stash reset the others' unstaged files (widens 5.14) | Process | 1 | Convention |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -3620,6 +3622,8 @@ return-3 fix, `bats_is_already_running_while_pytest_runs`, holds the fake bats u
 pytest releases it (`FAKE_BATS_RELEASE`, `7fa584cc`). In that sweep a copy of the hook made
 sequential turned it red.
 
+**Widened by 2.44 — 2026-11-29.** A test rewritten under a prune is held to the same bar as a port: it must still fail on every mutant the original fails on.
+
 ### 2.41 A stop-point test passed when the play died one task before the stop (widens 2.28)
 
 **Occurrences: 1** — 2026-11-17
@@ -3689,6 +3693,46 @@ was run and the check that decides first is named.
 
 **Enforced by.** For #1245's patterns and expressions, the per-part cases in `platform/tests/test_service_o11y.bats`
 (`o11y: Proxmox listener assert pins each part of the server name and site suffix patterns`, `... of the storage ID pattern`, `... of the threshold patterns`, `... of the port pattern`, and the exact expression asserts in `o11y: Proxmox storage alerts render inventory thresholds and storages, and are deleted when off`) and the per-part sweep table posted on the pull request. For the class, Convention.
+
+### 2.44 A prune rewrite kept the property its proof mutated and dropped the one the original caught (widens 2.40)
+
+**Occurrences: 2** — 2026-11-29, 2026-11-29
+
+**What happened.** PR #1261 (AC-1267) rewrote `deploy_sh_hashes_the_config_file_into_the_recreate_decision` in
+`platform/tests/suite/service_postiz.rs` (commit `d0fafac6b`). The original counted exactly two `compose_up_if_changed` lines naming
+`config/postiz.env`, one per branch of `step_start` in `platform/services/postiz/deployment/deploy.sh`. The rewrite
+asserted at least one call, each naming the file. Its mutation proof removed the file name from a call and went red.
+The pull request's review round, on head `ffa9cf74e`, replaced the production branch's call with `$COMPOSE_CMD up --detach`: the rewrite
+stayed green and the original went red, a regression against the base.
+
+**Root cause.** The rewrite removed an exact number to stop pinning layout, and with it the property the number
+carried: that every branch recreates through the helper. The proof mutated what the new assert still checked,
+not what the original caught, so it could not show the loss.
+
+**The rule.** Before a rewrite replaces a test, list the mutants the original kills and run each against the
+rewrite. A rewrite that lets one pass keeps that property in another form or is not made. Here: one call per
+branch of the function, each naming the file.
+
+**Enforced by.** For this test, its base form, restored in `service_postiz.rs`: exactly two lines that start with a
+`compose_up_if_changed` call naming the file. For the class, Convention.
+
+**Occurrence 2 — 2026-11-29.** The correction counted one call per `step_start` branch and required an `else` for
+every `if`, and its proof ran the mutants named in return 1 and one the owner's simplify round found. The call
+pattern was `\bcompose_up_if_changed\b`, loosened from a line-start anchor by the PR's first simplify round
+(`7d37d6a23`). The second review round, on `d95d2dd73`, put the helper's name in a trailing comment after a plain
+`up`, and in an `info` string, and collapsed the if/else into one call: each passed the rewrite and failed the base.
+Why the rule did not fire: the proof listed mutants from the reviewer's examples, not from the base test's own
+pattern, and a quality pass changed the pattern after the rewrite's proof had run. The test is now the base test.
+Every other rewrite of the PR was then run against the base test's mutants before the owner's check. That sweep
+found two more gaps. `the_linger_task_links_podmans_user_boot_unit_as_the_container_user` in
+`platform/tests/suite/restart_policy.rs` compared `dest` and `become_user` with all whitespace removed, so a space
+inside a variable name, a filter argument or the unit file name passed where the base's exact comparison failed. It
+now removes Jinja spacing only inside each `{{ }}` expression. A first fix also stripped spaces outside one, so a
+space between `}}` and the path passed; the simplify round of `08ffcad3e` found it.
+`the_playbook_reads_each_online_nodes_vzdump_defaults_and_hands_them_to_the_summarizer` in
+`platform/tests/suite/survey_backup_storage.rs` dropped the register-name pin, so a register renamed to the disk
+read's `_disk_reads`, or to a name without the `_` prefix, passed. It now requires a `_` name that no other task
+registers.
 
 ## 3. Acting on live state
 
@@ -5417,6 +5461,8 @@ verb whose working directory is a checkout a different live session holds.
 **Note 2026-09-29.** 5.10's hook is itself only proposed (index row 5.10), so this proposal
 depends on building that hook first.
 
+**Widened by 5.52 — 2026-11-29.** Writers that each own different files in one worktree still collide: a commit hook that stashes acts on the whole working tree.
+
 ### 5.15 AI attribution in a PR body, which no hook reads (widens 5.9)
 
 **What happened.** See 5.9 occurrence 2: on 2026-09-29 a site-config pull request was
@@ -6343,6 +6389,18 @@ Windows task 6.6's one-line "Extend the scheduled stock template" came from `346
 **Root cause.** The prompt was composed as if it were a shell command line. An agent prompt is a string handed to a model, and no shell stands between the call and the agent.
 
 **The rule.** Write an agent prompt's full text into the call. When the text lives in a file, read the file and put its text in the prompt. Before dispatching, check the prompt holds no `$(`, backtick substitution or `@file` reference meant to be expanded.
+
+**Enforced by.** Convention.
+
+### 5.52 Three executors were dispatched into one worktree at once; each commit's pre-commit stash reset the others' files (widens 5.14)
+
+**Occurrences: 1** — 2026-11-29
+
+**What happened.** On 2026-11-29 the owner of prune-tests unit U05 (AC-1267) dispatched three executors in parallel into its one worktree, each owning different test files and told to commit only its own paths. The pre-commit framework that runs the repository's hooks stashes unstaged changes while they run and restores them after ("Stashing unstaged files", then "Restored changes", in the executors' commit output). Each commit therefore briefly reset the other executors' working files. One executor's first commit attempt left its four edited files reset to HEAD in the working tree while the index kept the edits; it restored them from the index and ran its checks again. Another executor's mutation run compiled the pre-edit text of its test while its edit was on disk, failed for that reason, and had to be run again. A third hit a stale `index.lock`. Nothing wrong was committed: each final commit held only its owner's files, and the full suite passed on the branch afterwards (1034 passed).
+
+**Root cause.** In the dispatch. A worktree has one index and one working tree, and a commit hook that stashes acts on all of it. Owning disjoint files does not make concurrent writers safe in one checkout.
+
+**The rule.** One writer per worktree at a time. Executors that run in parallel each get their own worktree and branch, or they run one after another in the owner's worktree. This widens 5.14 (a second task writing in a checkout another task uses) from separate tasks to one owner's own parallel executors. Related: 5.10, 5.44 (two owners on one unit).
 
 **Enforced by.** Convention.
 
