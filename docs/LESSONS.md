@@ -195,3 +195,9 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 - **ACCEPTED:** #1258 (AC-1003, with AC-981).
 - **DERIVED:** A Proxmox storage's `shared` flag says the storage is the same on every node only for the types Proxmox shares by itself: pve-storage `src/PVE/Storage/Plugin.pm` `@SHARED_STORAGE` (iscsi, nfs, cifs, rbd, cephfs, iscsidirect, zfs, drbd, pbs, nvmeof), for which `parse_config` sets it. For any other type, `dir` included, `storage_info` reports what the operator wrote in `storage.cfg`, so `shared` there is the operator's word. Code that drops a node from an identity or a confirmation because a storage is shared checks the type against that list first (`platform/playbooks/files/cleanup_backup_archives.py` `SHARED_TYPES`), and keeps the node otherwise.
 - **APPLIES TO:** playbooks and helpers under `platform/playbooks/` that read `nodes/<node>/storage` or `storage` and decide by `shared` (the backup cleanup, survey and retention).
+
+### L-033 · 2026-11-29 · playbooks
+
+- **ACCEPTED:** this pull request (AC-1004). Supersedes L-008.
+- **DERIVED:** No Proxmox read shows that another cluster cannot write to a storage. A `dir` storage on a network share mounted by one node reports `shared` 0, and two storage IDs can expose one backup directory (AC-1004). So "node-local, or this cluster's own CephFS" does not establish that a missing vmid's archive is ours. Work that deletes because a guest no longer exists does so only on storages the operator names as exclusive to this cluster in inventory (`proxmox_backup_exclusive_storages`, refused as an extra var), and counts every other storage's archives without deleting them. An undeclared list deletes no such archive at all.
+- **APPLIES TO:** playbooks and helpers under `platform/playbooks/` that remove or prune Proxmox volumes because their guest is missing.
