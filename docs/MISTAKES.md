@@ -44,7 +44,7 @@ and why.
 | 1.12 | **x2** — Reported a 30-minute deploy hang from a check-in timer, not the clock; the task was two minutes in | Unverified claim | 2 | Convention |
 | 1.13 | Rejected Semaphore's matching single-environment list projection as if it were a second binding | Unverified claim | 1 | Test |
 | 1.14 | **x2** — Told the user the approved OpenBao address is the inventory's `all.vars`, from the public template; production declares it under a group `localhost` is not in | Unverified claim | 2 | Test (`test_inventory_template_banner.py` + banners); reading habit Convention |
-| 1.15 | **x4** — Said a run-time check closed extra-var overrides; a templated extra var bypasses it, and any launcher may set extra vars (x4: a plan generalised "the guard renders no value" from one name; the guard references three) (widened by 1.44) | Unverified claim | 4 | Test (`test_extra_var_refusal_tests.py`: refusal tests must try templated forgeries, or use `forgeries.by_name` with an assertion of the run-start guard's message; the guard's own test proves it never renders a forged value) |
+| 1.15 | **x5** — Said a run-time check closed extra-var overrides; a templated extra var bypasses it, and any launcher may set extra vars (x5: a Rust refusal test sent plain values only; x4: a plan generalised "the guard renders no value" from one name; the guard references three) (widened by 1.44) | Unverified claim | 5 | Test (`test_extra_var_refusal_tests.py`: refusal tests must try templated forgeries, or use `forgeries.by_name` with an assertion of the run-start guard's message; the guard's own test proves it never renders a forged value; Python tests only, the Rust suite is AC-1227) |
 | 1.16 | **x7** — Wrote "44 files log in to OpenBao" into a merged plan without running a count; the count is 43 (x3: told a PR body a guard flagged all eight sites; run against the originals it flagged seven; x4: a plan relayed a scout's "12 runners", the files number 41; x5: a review reply said every failure message carried the read-back result; one did not; x6: the correction of that reply said only the last one did; three did; x7: a batch decision said every MEDIUM finding of two review returns was in one plan; one named both plans) | Unverified claim | 7 | Convention; mechanical check proposed (count ≥ 3) |
 | 1.17 | Explained a 401 as the token's scope; the service's database had just gone down, and those were the outage's first 401s | Unverified claim | 1 | Convention |
 | 1.18 | **x3** — Listed an auth failure's causes from the code, missed the database-error 401, and chased credentials while the orchestrator's disk was full (x2: listed a Grafana datasource-health 500's causes from one handler and missed two branches, and stated lock-retry timing without reading the retryer; x3: blamed a survey refusal on raise sites its path never reaches and missed the exception handler; widened by 1.32) | Unverified claim | 3 | Test for one helper (`test_o11y_availability_namespace_survey.py`); class guard proposed (count ≥ 3); disk alert proposed |
@@ -906,7 +906,7 @@ environments) before it is stated.
 
 ### 1.15 A security check's guarantee stated past what its tests exercised
 
-**Occurrences: 4** — 2026-09-25, 2026-09-26, 2026-10-05, 2026-11-10
+**Occurrences: 5** — 2026-09-25, 2026-09-26, 2026-10-05, 2026-11-10, 2026-11-28
 
 **What happened.** #256 added a run-time check that the seed run's OpenBao address is the one
 the inventory declares. After Codex showed forged helper variables bypassed the first version,
@@ -981,6 +981,21 @@ positively asserts the guard's own message (naming the forged name when that nam
 variable keep all three spellings.
 
 The rule is widened in 1.44.
+
+**Occurrence 5 — 2026-11-28.** PR #1247 (AC-1125). CodeRabbit's first review found that an extra var
+such as `-e '{"mail_captured_since":""}'` outranks the include vars the Authentik local mail proof
+passes to `tasks/assert-mail-captured.yml`, so the time filter could be dropped and an older message
+could pass. The fix I briefed (commit `78072c4d6`, local, never pushed) put `tasks/refuse-var-overrides.yml`
+in front of the proof for the four input names, and its Rust tests sent plain values only. The
+required `/security-review` of the next head showed what occurrence 3 already recorded: that helper is
+a value probe, and the context and stateful templates pass it
+(`test_the_templates_defeat_a_value_probe`). Caught before push. The refusal is now made by name,
+with `extra_var_names`, as the first task of the shared mail check itself, and its tests send all three
+spellings. Why the rule did not fire: `test_extra_var_refusal_tests.py` collects Python `test_*.py`
+files only (`_test_files`, line 54), so a Rust refusal test with plain values passed every check; and
+`platform/playbooks/README.md` described the value probe as refusing "any name an extra var holds",
+which is how I picked it. The README is corrected in the same PR, and porting the rule to the Rust
+suite is AC-1227.
 
 ### 1.16 A count written into a committed plan without running the count
 
