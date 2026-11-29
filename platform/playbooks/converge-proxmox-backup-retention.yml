@@ -258,7 +258,6 @@
         that: _authorize_run.rc == 0
         fail_msg: "Retention refused: {{ (_authorize_run.stdout | from_json).refusal | default('the permission check failed') }}"
 
-    # A job with no storage writes to vzdump's default storage, which this run neither previews nor checks.
     # One read per previewed job, on the first online node; a node-local storage previews only that node's
     # archives. With exactly one guest the read is limited to it.
     - name: Read Proxmox's prune dry run for each job whose keep-last changes

@@ -198,7 +198,7 @@ def _vzdump(job):
 
 
 def _active(job):
-    """Whether a job is an enabled vzdump job, the only kind that backs anything up tonight."""
+    """Whether a job is an enabled vzdump job, the only kind that backs anything up on its schedule."""
     return _vzdump(job) and survey._enabled(job)
 
 
