@@ -1,0 +1,202 @@
+---
+# Proxmox metric listener contract (o11y_otlp_http_tls_enabled). Caller supplies _deploy_dir.
+# Nothing here changes a container: it checks the declaration, the storage list, the storage
+# thresholds and the port, places the CA bundle beside the listener leaf, and proves the staged
+# leaf before rendering or apply.
+- name: Require one internal CA for the o11y OTLP/HTTP listener
+  ansible.builtin.assert:
+    that: groups.get('step_ca_svc', []) | length == 1
+    fail_msg: "The o11y OTLP/HTTP TLS listener requires exactly one step_ca_svc host."
+    quiet: true
+
+- name: Select the declared o11y-otlp-http-server leaf from the CA declaration
+  ansible.builtin.set_fact:
+    _o11y_otlp_http_ca_host: "{{ groups['step_ca_svc'] | first }}"
+    _o11y_otlp_http_declared: >-
+      {{ hostvars[groups['step_ca_svc'] | first].internal_leaves | default([])
+         | selectattr('name', 'equalto', 'o11y-otlp-http-server') | list }}
+    _o11y_otlp_http_tls_name: "{{ o11y_otlp_http_tls_server_name | default('') | string | trim }}"
+  no_log: true
+
+# Visible on purpose: the count reveals no inventory value, so its refusal message reaches the operator.
+- name: Require exactly one declared listener leaf before any trust-file write
+  ansible.builtin.assert:
+    that:
+      - _o11y_otlp_http_declared | length == 1
+    fail_msg: >-
+      The enabled o11y OTLP/HTTP listener needs exactly one o11y-otlp-http-server leaf declared on the
+      step-ca host for this inventory host. Add the declaration, then run the Issue Internal Leaf lane.
+      No TLS files or containers were changed.
+    quiet: true
+
+# Hidden on purpose, as the gRPC listener's declaration check is: its expressions name inventory values.
+- name: Require the declared listener leaf before any trust-file write
+  ansible.builtin.assert:
+    that:
+      - (_o11y_otlp_http_declared | map(attribute='host') | first) == inventory_hostname
+      - (_o11y_otlp_http_declared | map(attribute='profile') | first) == 'server'
+      - (_o11y_otlp_http_declared | map(attribute='reload') | first) == 'none'
+      - (_o11y_otlp_http_declared | map(attribute='dir') | first) == _deploy_dir ~ '/certs/o11y-otlp-http-server'
+      - _o11y_otlp_http_tls_name in (_o11y_otlp_http_declared | map(attribute='sans') | first | default([]))
+      - _o11y_otlp_http_tls_name is match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$')
+      - _o11y_otlp_http_tls_name is search('\.' ~ ((dns_site | default('')) ~ '.' ~ (dns_zone | default(''))) | regex_escape ~ '$')
+    fail_msg: >-
+      The enabled o11y OTLP/HTTP listener leaf declaration does not match this host: it needs host,
+      profile server, reload none, the deployment certificate directory, and the declared server name
+      in its SANs, where the server name ends in the site DNS suffix. No TLS files or containers were changed.
+    quiet: true
+  no_log: true
+
+- name: Require the Proxmox storage list before any file or container change
+  ansible.builtin.assert:
+    that:
+      - o11y_backup_storages is defined
+      - o11y_backup_storages is sequence
+      - o11y_backup_storages is not string
+      - o11y_backup_storages | length > 0
+      - o11y_backup_storages | map('string') | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') | list | length == o11y_backup_storages | length
+      # The anchored pattern above still accepts one trailing newline (Python's $ matches before it), so refuse any padding.
+      - o11y_backup_storages | map('string') | map('trim') | list == o11y_backup_storages | map('string') | list
+    fail_msg: >-
+      The enabled Proxmox listener needs o11y_backup_storages as a non-empty list of Proxmox storage
+      IDs, each 1 to 64 characters from letters, digits, dot, underscore and hyphen, starting with a
+      letter or digit. No files or containers were changed.
+    quiet: true
+
+- name: Require backup storage thresholds with warning below critical
+  ansible.builtin.assert:
+    that:
+      - (o11y_backup_storage_warn_percent | default(80)) | string is match('^[0-9]+(\.[0-9]+)?$')
+      - (o11y_backup_storage_critical_percent | default(90)) | string is match('^[0-9]+(\.[0-9]+)?$')
+      - (o11y_backup_storage_warn_percent | default(80)) | float > 0
+      - (o11y_backup_storage_warn_percent | default(80)) | float < (o11y_backup_storage_critical_percent | default(90)) | float
+      - (o11y_backup_storage_critical_percent | default(90)) | float <= 100
+    fail_msg: >-
+      The enabled Proxmox listener needs o11y_backup_storage_warn_percent (default 80) and
+      o11y_backup_storage_critical_percent (default 90) as plain numbers, with the warning above 0 and
+      below the critical, and the critical at most 100. No files or containers were changed.
+    quiet: true
+
+- name: Require a listener port the host can publish and that does not reuse the gRPC or conformance ports
+  ansible.builtin.assert:
+    that:
+      - (o11y_otlp_http_tls_port | default(4319) | string) is match('^[0-9]+$')
+      - (o11y_otlp_http_tls_port | default(4319) | int) >= 1024
+      - (o11y_otlp_http_tls_port | default(4319) | int) <= 65535
+      - (o11y_otlp_http_tls_port | default(4319) | int) not in [4317, 4318]
+    fail_msg: >-
+      o11y_otlp_http_tls_port must be a port from 1024 to 65535 other than 4317 (gRPC) and 4318
+      (controller conformance). No files or containers were changed.
+    quiet: true
+
+- name: Distribute the authoritative internal CA bundle beside the Proxmox listener leaf
+  ansible.builtin.include_tasks: distribute-ca-root.yml
+  vars:
+    _ca_host: "{{ _o11y_otlp_http_ca_host }}"
+    _ca_bundle_dest: "{{ _deploy_dir }}/certs/step-ca-bundle.crt"
+  when:
+    - not ansible_check_mode
+    - "'verify' not in ansible_run_tags"
+
+- name: Read the staged current link of the listener leaf
+  ansible.builtin.stat:
+    path: "{{ _deploy_dir }}/certs/o11y-otlp-http-server/current"
+    follow: false
+  register: _o11y_otlp_http_current
+  changed_when: false
+  check_mode: false
+
+- name: Refuse a listener leaf that has not been issued
+  ansible.builtin.assert:
+    that:
+      - _o11y_otlp_http_current.stat.islnk | default(false)
+    fail_msg: >-
+      The o11y-otlp-http-server leaf has not been issued on this host. Run the Issue Internal Leaf
+      lane for the declared leaf, then deploy again. No container was changed.
+    quiet: true
+
+- name: Require the staged current link to resolve to a contained issued-serial directory
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import os, re, sys
+        for directory in sys.argv[1:]:
+            current = os.path.join(directory, "current")
+            if not os.path.islink(current):
+                raise SystemExit("current leaf is not an issuance-managed symlink")
+            target = os.readlink(current)
+            resolved = os.path.realpath(current)
+            if not re.fullmatch(r"[0-9A-F]+", target) or os.path.dirname(resolved) != os.path.realpath(directory):
+                raise SystemExit("current leaf does not resolve to a contained issued serial")
+      - "{{ _deploy_dir }}/certs/o11y-otlp-http-server"
+  changed_when: false
+  no_log: true
+  check_mode: false
+
+- name: Read staged listener certificate metadata
+  ansible.builtin.stat:
+    path: "{{ item.1 }}"
+    follow: true
+  loop:
+    - [server-cert, "{{ _deploy_dir }}/certs/o11y-otlp-http-server/current/cert.pem"]
+    - [server-key, "{{ _deploy_dir }}/certs/o11y-otlp-http-server/current/key.pem"]
+    - [ca-bundle, "{{ _deploy_dir }}/certs/step-ca-bundle.crt"]
+  register: _o11y_otlp_http_stats
+  changed_when: false
+
+- name: Require readable staged certificate pair, private-key ownership, and the CA bundle
+  ansible.builtin.assert:
+    that:
+      - _o11y_otlp_http_stats.results | length == 3
+      - _o11y_otlp_http_stats.results | map(attribute='stat.exists') | select('equalto', true) | list | length == 3
+      - _o11y_otlp_http_stats.results[0].stat.isreg
+      - _o11y_otlp_http_stats.results[1].stat.isreg
+      - _o11y_otlp_http_stats.results[1].stat.mode == '0600'
+      - _o11y_otlp_http_stats.results[1].stat.pw_name == (ansible_user | default('deploy'))
+      - _o11y_otlp_http_stats.results[2].stat.isreg
+      - _o11y_otlp_http_stats.results[2].stat.readable
+    fail_msg: "The o11y OTLP/HTTP listener certificate pair, private-key mode or owner, or CA bundle is missing or unsafe."
+    quiet: true
+
+- name: Verify listener certificate name, chain, purpose, and validity
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - verify
+      - -purpose
+      - sslserver
+      - -verify_hostname
+      - "{{ _o11y_otlp_http_tls_name }}"
+      - -CAfile
+      - "{{ _deploy_dir }}/certs/step-ca-bundle.crt"
+      - "{{ _deploy_dir }}/certs/o11y-otlp-http-server/current/cert.pem"
+  changed_when: false
+  register: _o11y_otlp_http_verify
+  failed_when: _o11y_otlp_http_verify.rc != 0
+  check_mode: false
+
+- name: Compare the staged listener certificate public key with its private key
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import subprocess, sys
+        cert, key = sys.argv[1], sys.argv[2]
+        cert_pem = subprocess.run(["openssl", "x509", "-in", cert, "-pubkey", "-noout"],
+                                  capture_output=True, check=True).stdout
+        cert_der = subprocess.run(["openssl", "pkey", "-pubin", "-outform", "DER"],
+                                  input=cert_pem, capture_output=True, check=True).stdout
+        key_pem = subprocess.run(["openssl", "pkey", "-in", key, "-pubout"],
+                                 capture_output=True, check=True).stdout
+        key_der = subprocess.run(["openssl", "pkey", "-pubin", "-outform", "DER"],
+                                 input=key_pem, capture_output=True, check=True).stdout
+        if cert_der != key_der:
+            raise SystemExit("certificate and private key do not match")
+      - "{{ _deploy_dir }}/certs/o11y-otlp-http-server/current/cert.pem"
+      - "{{ _deploy_dir }}/certs/o11y-otlp-http-server/current/key.pem"
+  changed_when: false
+  no_log: true
+  check_mode: false
