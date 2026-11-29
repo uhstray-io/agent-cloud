@@ -70,6 +70,8 @@ _weft_door_dir: "{{ weft_door_dir | default('/srv/weft-door') }}"
 #   - root owns it (0755, the file 0644, written with become): the orchestrator holds the deploy
 #     user's podman socket, so anything the deploy user can write, it can too. Nothing in it is a
 #     credential (weft D539), so the containers may read it.
+#   This holds against what the socket can write directly, not against the deploy user's own
+#   escalation, which a container planted in its home could ride (design.md, known gaps; task 5.5).
 # weft.toml is bind-mounted, read-only, into the containers that read it.
 # tasks/weft-release.yml, which every deploy and rollback reaches first, refuses a state directory
 # that is a mounted directory or inside one.
