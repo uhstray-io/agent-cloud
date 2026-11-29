@@ -255,13 +255,13 @@ fn script_takes_its_mode_from_the_environment_and_repairs_only_when_told_to() {
     );
 }
 
-/// Whether the top-level block opened by `header` (a regex, without its colon) prints an
-/// `outpost-perms:` line and then reaches a `sys.exit(3)` at its own indent. The play shows the
-/// operator only the script's `outpost-perms:` lines, so a refusal without one fails unexplained;
-/// the message's wording is free.
+/// Whether the top-level block opened by `header` (a regex, without its colon) prints and then
+/// exits 3 on the next line. A refusal fails the probe task (`deploy-authentik.yml`, its
+/// `failed_when`), whose failure output carries the script's stdout, so the print is the operator's
+/// only reason for the stop; its wording is free. Nothing may run between the print and the exit.
 fn branch_refuses(text: &str, header: &str) -> bool {
     Regex::new(&format!(
-        r#"(?m)^{header}:\n(?:    .*\n)*?    print\("outpost-perms: .*\n(?:    .*\n)*?    sys\.exit\(3\)$"#
+        r#"(?m)^{header}:\n(?:    .*\n)*?    print\(.*\n    sys\.exit\(3\)$"#
     ))
     .unwrap()
     .is_match(text)
@@ -275,7 +275,7 @@ fn script_refuses_without_the_grant_and_rereads_after_the_repair() {
             &text,
             r#"if not hasattr\(Outpost, "build_user_permissions"\)"#
         ),
-        "{TEMPLATE}: the build_user_permissions branch does not print an outpost-perms: line and exit 3"
+        "{TEMPLATE}: the build_user_permissions branch does not print a reason and then exit 3"
     );
     assert!(
         text.contains("sys.exit(75)"),
@@ -290,7 +290,7 @@ fn script_refuses_without_the_grant_and_rereads_after_the_repair() {
     );
     assert!(
         branch_refuses(&text, "except ImportError"),
-        "{TEMPLATE}: the ImportError branch does not print an outpost-perms: line and exit 3"
+        "{TEMPLATE}: the ImportError branch does not print a reason and then exit 3"
     );
     let call = text
         .find("\noutpost_send_update(outpost)")
