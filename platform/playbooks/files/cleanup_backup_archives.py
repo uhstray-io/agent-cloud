@@ -104,13 +104,17 @@ def _pairs(raw, storages):
             vmid = int(vmid)
         if isinstance(vmid, bool) or not isinstance(vmid, int) or vmid <= 0:
             raise Refusal(f"proxmox_backup_cleanup_pairs has a vmid that is not a positive integer: {vmid!r}.")
-        storage = entry["storage"]
-        if not isinstance(storage, str) or not survey.NAME.match(storage):
-            raise Refusal("proxmox_backup_cleanup_pairs has a malformed storage ID.")
-        if storage not in storages:
-            raise Refusal(f"Declared storage {storage} is not an active backup storage this run read.")
-        pairs.add((vmid, storage))
+        pairs.add((vmid, _storage_id(entry["storage"], storages, "proxmox_backup_cleanup_pairs", "storage")))
     return pairs
+
+
+def _storage_id(storage, storages, variable, kind):
+    """One declared storage ID, refused when malformed or not among the backup storages this run read."""
+    if not isinstance(storage, str) or not survey.NAME.match(storage):
+        raise Refusal(f"{variable} has a malformed storage ID.")
+    if storage not in storages:
+        raise Refusal(f"Declared {kind} {storage} is not an active backup storage this run read.")
+    return storage
 
 
 def _exclusive(raw, storages):
@@ -119,14 +123,7 @@ def _exclusive(raw, storages):
         return set()
     if not isinstance(raw, list):
         raise Refusal("proxmox_backup_exclusive_storages must be a list of storage IDs.")
-    names = set()
-    for storage in raw:
-        if not isinstance(storage, str) or not survey.NAME.match(storage):
-            raise Refusal("proxmox_backup_exclusive_storages has a malformed storage ID.")
-        if storage not in storages:
-            raise Refusal(f"Declared exclusive storage {storage} is not an active backup storage this run read.")
-        names.add(storage)
-    return names
+    return {_storage_id(s, storages, "proxmox_backup_exclusive_storages", "exclusive storage") for s in raw}
 
 
 def _sha(volumes, shared):
@@ -177,10 +174,6 @@ def list_archives(data):
         raise Refusal(f"Node {', '.join(offline)}: no archive is listed while a node is not online "
                       "(guest existence is not trusted and its local storages are not read).")
 
-    # A gone guest's archive is listed only on a storage named in proxmox_backup_exclusive_storages
-    # (site-config): that declaration is the operator's statement that no other cluster writes to it.
-    # On any other storage the vmid may be another cluster's guest, so it is counted (gone_not_exclusive)
-    # and kept unless declared as a pair.
     config = {c.get("storage"): c for c in data.get("storage_config") or []}
     listed, kept = [], {}
     for node, storage, v in _backups(data["content_reads"]):
@@ -192,6 +185,8 @@ def list_archives(data):
         if vmid is not None:
             if (vmid, storage) in pairs:
                 source = "declared"
+            # A gone guest's archive only on a declared exclusive storage (the operator's word that no
+            # other cluster writes there); on any other the vmid may be another cluster's guest.
             elif vmid not in existing and storage in exclusive:
                 source = "gone"
         if vmid is None:

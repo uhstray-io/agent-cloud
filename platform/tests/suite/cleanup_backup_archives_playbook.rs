@@ -120,16 +120,28 @@ fn the_cleanup_declarations_are_read_from_inventory_and_refused_as_extra_vars() 
         ),
         ("proxmox_backup_exclusive_storages", json!(["backups"])),
     ];
-    for (name, value) in values {
-        let mut declared = json!({});
-        declared[name] = value;
+    let mut both = json!({});
+    for (name, value) in &values {
+        both[*name] = value.clone();
+    }
 
-        // Act
-        let from_inventory = run(vec![refusal.clone()], declared.clone(), None, false);
-        let as_extra_var = run(vec![refusal.clone()], json!({}), Some(declared), false);
+    // Act: one run with both from inventory, then one per declaration sent as an extra var.
+    let from_inventory = run(vec![refusal.clone()], both, None, false);
+    let as_extra_vars: Vec<_> = values
+        .iter()
+        .map(|(name, value)| {
+            let mut declared = json!({});
+            declared[*name] = value.clone();
+            (
+                *name,
+                run(vec![refusal.clone()], json!({}), Some(declared), false),
+            )
+        })
+        .collect();
 
-        // Assert: inventory passes; the same value as an extra var is refused with the task's message.
-        assert!(from_inventory.ok, "{name}: {}", from_inventory.out);
+    // Assert: inventory passes; each value as an extra var is refused with the task's message.
+    assert!(from_inventory.ok, "{}", from_inventory.out);
+    for (name, as_extra_var) in as_extra_vars {
         assert!(!as_extra_var.ok, "{name}: {}", as_extra_var.out);
         assert!(
             as_extra_var.out.contains("declared in inventory only"),

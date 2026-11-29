@@ -60,8 +60,7 @@ fn read(node: &str, storage: &str, volumes: Vec<Value>) -> Value {
     json!({"item": {"node": node, "storage": storage}, "status": 200, "json": {"data": volumes}})
 }
 
-/// A list payload: n1 online, live guest 100, dry run. Storages read: `backups` (shared CephFS on this
-/// cluster's own Ceph), `local` (node-local dir) and `nfs` (a shared NFS export another cluster could use).
+/// A list payload: n1 online, live guest 100, dry run. Storages read: `backups` (shared CephFS), `local` (node-local dir) and `nfs` (a shared NFS export another cluster could use).
 /// The site-config declaration `exclusive_storages` names `backups` and `local`, so a gone guest's archive
 /// is listed on those two and counted on `nfs`. A test that replaces `plan` narrows it to what it reads.
 fn base(content: Vec<Value>) -> Value {
@@ -364,8 +363,7 @@ fn the_sha_changes_when_a_size_changes() {
 
 #[test]
 fn the_sha_differs_for_one_filename_on_two_storages() {
-    // Arrange: the same file name on `backups` and on `backups2`, both shared CephFS on this cluster's own
-    // Ceph, read through the same node, so only the storage ID differs between the two lists.
+    // Arrange: the same file name on `backups` and on `backups2`, both shared CephFS, read through the same node, so only the storage ID differs between the two lists.
     let with_second = |content: Vec<Value>| {
         let mut p = base(content);
         p["storage_config"]
@@ -660,38 +658,29 @@ fn a_gone_guest_on_an_undeclared_node_local_storage_is_kept() {
 #[test]
 fn no_exclusive_storages_lists_no_gone_archive() {
     // Arrange: a declared pair for live guest 100 and a gone guest 900, both on `backups`. The declaration
-    // is absent, then null: either way no gone source remains, and the declared pair is still listed.
-    for absent in [true, false] {
-        let mut payload = base(vec![read(
-            "n1",
-            "backups",
-            vec![archive("backups", 900, 1), archive("backups", 100, 2)],
-        )]);
-        payload["pairs"] = json!([{"vmid": 100, "storage": "backups"}]);
-        if absent {
-            payload
-                .as_object_mut()
-                .unwrap()
-                .remove("exclusive_storages");
-        } else {
-            payload["exclusive_storages"] = Value::Null;
-        }
+    // is null, as the playbook sends an undefined one: no gone source remains, and the pair is still listed.
+    let mut payload = base(vec![read(
+        "n1",
+        "backups",
+        vec![archive("backups", 900, 1), archive("backups", 100, 2)],
+    )]);
+    payload["pairs"] = json!([{"vmid": 100, "storage": "backups"}]);
+    payload["exclusive_storages"] = Value::Null;
 
-        // Act
-        let out = ok("list", &payload);
+    // Act
+    let out = ok("list", &payload);
 
-        // Assert
-        assert_eq!(
-            volids(&out),
-            ["backups:backup/vzdump-qemu-100-2.vma.zst"],
-            "{out}"
-        );
-        assert_eq!(out["volumes"][0]["source"], "declared", "{out}");
-        assert_eq!(
-            out["not_listed"]["backups"]["gone_not_exclusive"]["count"], 1,
-            "{out}"
-        );
-    }
+    // Assert
+    assert_eq!(
+        volids(&out),
+        ["backups:backup/vzdump-qemu-100-2.vma.zst"],
+        "{out}"
+    );
+    assert_eq!(out["volumes"][0]["source"], "declared", "{out}");
+    assert_eq!(
+        out["not_listed"]["backups"]["gone_not_exclusive"]["count"], 1,
+        "{out}"
+    );
 }
 
 #[test]
