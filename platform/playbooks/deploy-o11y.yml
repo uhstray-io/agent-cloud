@@ -2109,9 +2109,7 @@
             that:
               - _o11y_mail_statuses | length > 0
               - _o11y_mail_statuses | select('equalto', 'ok') | list | length == _o11y_mail_statuses | length
-            fail_msg: >-
-              Grafana's test mail did not report delivery: at least one receiver must answer, and each must answer ok.
-              Statuses: {{ _o11y_mail_statuses | join(', ') }}.
+            fail_msg: "Grafana's test mail did not report delivery: at least one receiver must answer, and each must answer ok."
             quiet: true
 
         - name: Require the local catcher to hold this run's test mail

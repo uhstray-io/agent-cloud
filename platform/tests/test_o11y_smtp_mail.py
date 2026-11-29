@@ -458,35 +458,38 @@ def test_verify_passes_for_the_live_set_the_file_names_and_fails_for_the_rest(ve
         assert any(failure in line for line in lines), lines
 
 
-def _all_tasks(tasks):
-    for task in tasks or []:
-        yield task
-        for key in ("block", "rescue", "always"):
-            yield from _all_tasks(task.get(key))
+COMMAND_KEYS = ("ansible.builtin.command", "ansible.builtin.shell", "command", "shell")
 
 
-def _bare_inspects(plays):
-    """Names of the visible container inspects with no --format: a bare inspect prints Config.Env, .env included."""
+def _env_printing_inspects(plays):
+    """Names of the visible tasks whose inspect prints the container environment, .env secrets included: an inspect
+    with no format flag, or a format that selects Config.Env."""
     found = []
-    for play in plays:
-        for task in _all_tasks(play.get("tasks")):
-            command = task.get("ansible.builtin.command") or {}
-            # A free-form command string is split on spaces; an argv list is read as it is.
+    for task in playbook_yaml.tasks(plays):
+        for key in COMMAND_KEYS:
+            command = task.get(key)
             if isinstance(command, str):
                 command = {"cmd": command}
+            if not command:
+                continue
             argv = command.get("argv") or command.get("cmd", "").split()
-            if "inspect" in argv and "--format" not in argv and not task.get("no_log"):
+            text = " ".join(map(str, argv))
+            formatted = any(arg in ("--format", "-f") or str(arg).startswith("--format=") for arg in argv)
+            if "inspect" in argv and (not formatted or "Config.Env" in text) and not task.get("no_log"):
                 found.append(task.get("name"))
     return found
 
 
 def test_no_visible_container_inspect_in_the_deploy_prints_the_container_environment():
     plays = playbook_yaml.load(DEPLOY)
-    assert _bare_inspects(plays) == []
-    dry = next(task for play in plays for task in _all_tasks(play.get("tasks"))
+    assert _env_printing_inspects(plays) == []
+    dry = next(task for task in playbook_yaml.tasks(plays)
                if task.get("name") == "Dry run: does o11y-grafana exist yet?")
-    assert dry["ansible.builtin.command"]["argv"][2:4] == ["--format", "{{ '{{' }}.Id{{ '}}' }}"]
-    # Near miss: the same task without --format is found, and one with no_log is not.
-    bare = {**dry, "ansible.builtin.command": {"argv": ["podman", "inspect", "o11y-grafana"]}}
-    assert _bare_inspects([{"tasks": [{"block": [bare]}]}]) == [dry["name"]]
-    assert _bare_inspects([{"tasks": [{**bare, "no_log": True}]}]) == []
+    assert "{{ '{{' }}.Id{{ '}}' }}" in dry["ansible.builtin.command"]["argv"]
+    # Near misses: a bare inspect in a block, a shell one, and one whose format selects Config.Env are found; a
+    # no_log one is not.
+    bare = {"name": "bare", "ansible.builtin.command": {"argv": ["podman", "inspect", "o11y-grafana"]}}
+    shell = {"name": "shell", "shell": "env=$(podman inspect o11y-grafana)"}
+    env = {"name": "env", "ansible.builtin.command": {"argv": ["podman", "inspect", "-f", "{{.Config.Env}}", "x"]}}
+    assert _env_printing_inspects([{"tasks": [{"block": [bare]}, shell, env]}]) == ["bare", "shell", "env"]
+    assert _env_printing_inspects([{"tasks": [{**bare, "no_log": True}]}]) == []
