@@ -72,9 +72,10 @@ and why.
 | 1.40 | Posted an earlier round's reply text in three review threads after a refused command left old files in place | Unverified claim | 5 | Convention; guard proposed (count 3, AC-1084) |
 | 1.41 | Reported a state carried across a context compaction without reading it again (a mutation result in #1190's description) | Unverified claim | 1 | Convention |
 | 1.42 | Read a send's message id as delivery | Unverified claim | 2 | Convention |
-| 1.43 | Wrote a time into the batch record without reading the clock | Unverified claim | 3 | Convention; guard proposed (count 3, AC-1085) |
+| 1.43 | Wrote a time into the batch record without reading the clock (widened by 1.46) | Unverified claim | 3 | Convention; guard proposed (count 3, AC-1085) |
 | 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15) | Unverified claim | 5 | Convention; proof-sentence table proposed (AC-1088) |
 | 1.45 | Counted a pull request's undismissed reviews from the first page of an API list, then "corrected" a right ledger line from that read (widens 1.35) | Unverified claim | 1 | Convention |
+| 1.46 | Named the `dev` commit a local merge took in without reading the merge (widens 1.43) | Unverified claim | 1 | Convention |
 | 2.1 | Test compiled a pattern as raw file text, not as the runtime decodes it | False-green test | 1 | Test |
 | 2.2 | Test pinned the vulnerable form of a security check in place | False-green test | 1 | Test |
 | 2.3 | Negative assertion aborted under `set -e` because a no-match grep exits 1 | False-green test | 1 | Convention |
@@ -2118,6 +2119,18 @@ by measurement); this is the reverse, a capability assumed without the documenta
 **Root cause.** A list was read from an API that returns one page by default, and nothing in the output said more pages existed. 1.35 covers a claim that a mechanism exists or does not, read from a file cut short by a filter or a line limit; a page limit on an API list cuts a read the same way, and here the claim was about what a list holds.
 
 **The rule.** A list read from an API (`gh api`, a REST or GraphQL listing) is read with every page (`gh api --paginate`, or the cursor followed to the end) before anything is said about what it holds or does not hold, and a correction to a record is read the same way.
+
+**Enforced by.** Convention.
+
+### 1.46 Named the `dev` commit a local merge took in without reading the merge (widens 1.43)
+
+**Occurrences: 1** — 2026-11-28
+
+**What happened.** On 2026-11-28, while preparing row 4 of batch v0.18.0 (AC-989, AC-1141), owner 01 fetched `origin/dev` and merged it into `fix/backup-survey-scale-previews` as `d1505dd8b`. It then told the coordinator that the merge took in `dev` at `66e09ab07` (message msg_3940a4ddb1d7). That was the `dev` commit the owner had read before #1245 merged. The fetch ran after #1245 merged, so the merge took in `cd282ba63`. The coordinator acted on the wrong commit: it told the owner to merge `cd282ba63` at the turn (msg_a212c56ab0e8). The owner found the error when `git log` of the merge listed `cd282ba63`, and corrected it in msg_0ef500999e1d before anything was pushed.
+
+**Root cause.** The commit was named from the last `dev` the owner had read, not from the merge. A fetch can move `origin/dev` between the read and the merge, and nothing in the merge's output named the commit it took in.
+
+**The rule.** A commit named in a handoff, a record or a message to another session as what a merge, a fetch or a checkout took in comes from a read of that result in the same command: `git rev-parse <merge>^2`, or `git rev-parse origin/dev` run after the fetch. This widens 1.43 from times to commits.
 
 **Enforced by.** Convention.
 
