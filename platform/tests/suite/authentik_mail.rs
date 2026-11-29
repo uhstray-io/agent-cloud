@@ -24,7 +24,6 @@ use crate::credential_leaks::{INCLUDE_SHORTS, include_target};
 use agent_cloud_tests::text;
 use agent_cloud_tests::yaml::{self, Node};
 use regex::Regex;
-use std::collections::BTreeSet;
 
 pub(crate) const PLAYBOOK: &str = "platform/playbooks/deploy-authentik.yml";
 pub(crate) const ENV: &str = "platform/services/authentik/deployment/templates/env.j2";
@@ -55,6 +54,16 @@ fn shared_reads_expr() -> String {
         "{{{{ [{{'from_service': 'smtp', 'read_keys': ['authentik_smtp_token']}}] if {MAIL_ON} else [] }}}}"
     )
 }
+/// The four gates of the proof, in the order the playbook writes them.
+const PROOF_GATES: [&str; 4] = [
+    MAIL_ON,
+    "groups['all'] | local_dev_inventory",
+    "not ansible_check_mode",
+    NOT_GENESIS,
+];
+/// The recipient the proof makes for its run: unique to the run, so a message an earlier or another run left in the shared
+/// catcher, to the sender or to another proof recipient, does not match.
+const RECIPIENT_EXPR: &str = "mail-proof-{{ now(utc=true).strftime('%Y%m%d%H%M%S%f') }}-{{ 1000000 | random }}@{{ smtp_from_address | string | split('@') | last }}";
 /// The seven names env.j2 writes inside the mail span, without their prefix.
 const MAIL_NAMES: [&str; 7] = [
     "HOST", "PORT", "USERNAME", "PASSWORD", "USE_TLS", "FROM", "TIMEOUT",
@@ -107,17 +116,22 @@ pub(crate) fn without(template: &str, span: &Span) -> String {
     format!("{}{}", &template[..span.start], &template[span.end..])
 }
 
-/// The seven `AUTHENTIK_EMAIL__<NAME>` names in `text`, each once.
-fn email_names(text: &str) -> BTreeSet<String> {
-    Regex::new(r"AUTHENTIK_EMAIL__([A-Z_]+)")
+/// Every `AUTHENTIK_EMAIL__<NAME>` name in `text`, sorted, one entry per occurrence: a name written twice appears twice,
+/// so the list equals [`expected_names`] only when each of the seven is written exactly once.
+fn email_names(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Regex::new(r"AUTHENTIK_EMAIL__([A-Z_]+)")
         .expect("the name pattern compiles")
         .captures_iter(text)
         .map(|c| c[1].to_owned())
-        .collect()
+        .collect();
+    names.sort();
+    names
 }
 
-fn expected_names() -> BTreeSet<String> {
-    MAIL_NAMES.iter().map(|name| (*name).to_owned()).collect()
+fn expected_names() -> Vec<String> {
+    let mut names: Vec<String> = MAIL_NAMES.iter().map(|name| (*name).to_owned()).collect();
+    names.sort();
+    names
 }
 
 /// The text after the first `=` on the line whose key is exactly `key`, or None. Exact: a name that only starts with
@@ -233,15 +247,20 @@ fn seq_of(items: &[&str]) -> Node {
 fn proof_problems(task: &Node) -> Vec<String> {
     let mut problems = Vec::new();
     let when = strings(task.get("when"));
-    for gate in [
-        MAIL_ON,
-        "groups['all'] | local_dev_inventory",
-        "not ansible_check_mode",
-        NOT_GENESIS,
-    ] {
+    for gate in PROOF_GATES {
         if !when.contains(&gate) {
             problems.push(format!("`when` does not hold `{gate}`"));
         }
+    }
+    // The whole list, read raw: a condition beyond the four gates (an always-false one would skip the proof) and an entry
+    // that is not a string are refused, not filtered out.
+    let raw = task.get("when").and_then(Node::as_seq).unwrap_or_default();
+    if raw.len() != PROOF_GATES.len() || raw.iter().any(|gate| gate.as_str().is_none()) {
+        problems.push(format!(
+            "`when` holds {} entries, not exactly the {} gates",
+            raw.len(),
+            PROOF_GATES.len()
+        ));
     }
     let kids = children(task);
     if kids.len() != 3 {
@@ -249,12 +268,18 @@ fn proof_problems(task: &Node) -> Vec<String> {
         return problems;
     }
     let (since, send, read) = (&kids[0], &kids[1], &kids[2]);
-    if since
-        .get("ansible.builtin.set_fact")
-        .and_then(|set| set.get("_authentik_mail_since"))
-        .is_none()
-    {
+    let fact = |key: &str| {
+        since
+            .get("ansible.builtin.set_fact")
+            .and_then(|set| set.get(key))
+    };
+    if fact("_authentik_mail_since").is_none() {
         problems.push("the first task is not a set_fact of `_authentik_mail_since`".to_owned());
+    }
+    if fact("_authentik_mail_recipient").and_then(Node::as_str) != Some(RECIPIENT_EXPR) {
+        problems.push(format!(
+            "the first task does not set `_authentik_mail_recipient` to `{RECIPIENT_EXPR}`"
+        ));
     }
     let argv = strings(
         send.get("ansible.builtin.command")
@@ -267,10 +292,16 @@ fn proof_problems(task: &Node) -> Vec<String> {
             "authentik-worker",
             "ak",
             "test_email",
-            "{{ smtp_from_address }}",
+            "{{ _authentik_mail_recipient }}",
         ]
     {
         problems.push(format!("the send's argv is {argv:?}"));
+    }
+    let expand = send
+        .get("ansible.builtin.command")
+        .and_then(|command| command.get("expand_argument_vars"));
+    if !matches!(expand, Some(Node::Bool(false))) {
+        problems.push("the send does not set `expand_argument_vars: false`".to_owned());
     }
     if include_target(read, &INCLUDE_SHORTS) != Some("tasks/assert-mail-captured.yml") {
         problems.push("the last task does not include tasks/assert-mail-captured.yml".to_owned());
@@ -280,6 +311,12 @@ fn proof_problems(task: &Node) -> Vec<String> {
             .and_then(|vars| vars.get(key))
             .and_then(Node::as_str)
     };
+    if var("mail_captured_recipient") != Some("{{ _authentik_mail_recipient }}") {
+        problems.push(
+            "the catcher read does not look for the recipient `_authentik_mail_recipient`"
+                .to_owned(),
+        );
+    }
     if var("mail_captured_subject") != Some("authentik Test-Email") {
         problems.push(
             "the catcher read does not look for the subject `authentik Test-Email`".to_owned(),
@@ -355,7 +392,7 @@ fn the_mail_settings_sit_in_one_span_on_the_mail_condition_and_nowhere_else() {
     assert_eq!(
         email_names(&span.body),
         expected_names(),
-        "the mail span holds exactly the seven AUTHENTIK_EMAIL__ names"
+        "the mail span holds each of the seven AUTHENTIK_EMAIL__ names exactly once"
     );
     assert!(
         email_names(&without(&env, &span)).is_empty(),
@@ -403,6 +440,19 @@ fn a_name_with_one_underscore_or_in_lower_case_is_not_a_mail_name() {
     assert!(
         email_names(fixture).is_empty(),
         "a single underscore or a lower-case prefix is not an AUTHENTIK_EMAIL__ name"
+    );
+}
+
+/// A setting written twice is refused: `value_of` reads the first line only, so a second PASSWORD line would otherwise go
+/// unseen.
+#[test]
+fn a_mail_setting_written_twice_is_refused() {
+    let body = mail_span(&text::read(ENV)).body;
+    let doubled = format!("{body}AUTHENTIK_EMAIL__PASSWORD=wrong\n");
+    assert_ne!(
+        email_names(&doubled),
+        expected_names(),
+        "a duplicate AUTHENTIK_EMAIL__PASSWORD must not pass as the seven names"
     );
 }
 
@@ -650,7 +700,7 @@ fn the_proof_check_refuses_each_break_it_guards_against() {
             "authentik-server",
             "ak",
             "test_email",
-            "{{ smtp_from_address }}",
+            "{{ _authentik_mail_recipient }}",
         ]),
     )]);
     let server_send = with_key(&kids[1], "ansible.builtin.command", server_argv);
@@ -729,6 +779,133 @@ fn the_proof_check_refuses_each_break_it_guards_against() {
             .iter()
             .any(|p| p.contains(NOT_GENESIS)),
         "a dropped genesis gate is refused"
+    );
+
+    // A condition beyond the four gates: an always-false one would skip the proof on every run.
+    let mut extra: Vec<Node> = strings(good.get("when"))
+        .into_iter()
+        .map(|gate| Node::Str(gate.to_owned()))
+        .collect();
+    extra.push(Node::Str("false".to_owned()));
+    assert!(
+        proof_problems(&with_key(&good, "when", Node::Seq(extra)))
+            .iter()
+            .any(|p| p.contains("not exactly the 4 gates")),
+        "an extra condition in `when` is refused"
+    );
+
+    // An entry that is not a string: it would be dropped by a string-only read, not refused.
+    let mut non_string: Vec<Node> = strings(good.get("when"))
+        .into_iter()
+        .map(|gate| Node::Str(gate.to_owned()))
+        .collect();
+    non_string.push(Node::Bool(false));
+    assert!(
+        proof_problems(&with_key(&good, "when", Node::Seq(non_string)))
+            .iter()
+            .any(|p| p.contains("not exactly the 4 gates")),
+        "a non-string entry in `when` is refused"
+    );
+
+    // The recipient back to the sender: a message an earlier run left to the sender would match.
+    let sender_fact = Node::Map(vec![
+        (
+            Node::Str("_authentik_mail_since".to_owned()),
+            kids[0]
+                .get("ansible.builtin.set_fact")
+                .and_then(|set| set.get("_authentik_mail_since"))
+                .expect("the since fact")
+                .clone(),
+        ),
+        (
+            Node::Str("_authentik_mail_recipient".to_owned()),
+            Node::Str("{{ smtp_from_address }}".to_owned()),
+        ),
+    ]);
+    let sender_first = with_key(&kids[0], "ansible.builtin.set_fact", sender_fact);
+    let sender_recipient = with_key(
+        &good,
+        "block",
+        Node::Seq(vec![sender_first, kids[1].clone(), kids[2].clone()]),
+    );
+    assert!(
+        proof_problems(&sender_recipient)
+            .iter()
+            .any(|p| p.contains("does not set `_authentik_mail_recipient`")),
+        "a recipient that is not made for the run is refused"
+    );
+
+    // The send to the sender address, not to the run's recipient.
+    let mut send_command = kids[1]
+        .get("ansible.builtin.command")
+        .expect("the send's command")
+        .clone();
+    send_command = with_key(
+        &send_command,
+        "argv",
+        seq_of(&[
+            "{{ _engine }}",
+            "exec",
+            "authentik-worker",
+            "ak",
+            "test_email",
+            "{{ smtp_from_address }}",
+        ]),
+    );
+    let to_sender = with_key(&kids[1], "ansible.builtin.command", send_command);
+    assert!(
+        proof_problems(&with_key(
+            &good,
+            "block",
+            Node::Seq(vec![kids[0].clone(), to_sender, kids[2].clone()]),
+        ))
+        .iter()
+        .any(|p| p.contains("send's argv")),
+        "a send to the sender address is refused"
+    );
+
+    // The read looking for the sender address, not the run's recipient.
+    let sender_vars = with_key(
+        kids[2].get("vars").expect("the catcher read has vars"),
+        "mail_captured_recipient",
+        Node::Str("{{ smtp_from_address }}".to_owned()),
+    );
+    let sender_read = with_key(&kids[2], "vars", sender_vars);
+    assert!(
+        proof_problems(&with_key(
+            &good,
+            "block",
+            Node::Seq(vec![kids[0].clone(), kids[1].clone(), sender_read]),
+        ))
+        .iter()
+        .any(|p| p.contains("recipient `_authentik_mail_recipient`")),
+        "a read for the sender address is refused"
+    );
+
+    // The send without `expand_argument_vars: false`: a `$` in the recipient would be expanded on the controller.
+    let Node::Map(command_entries) = kids[1]
+        .get("ansible.builtin.command")
+        .expect("the send's command")
+        .clone()
+    else {
+        panic!("the send's command is a mapping");
+    };
+    let expanding = Node::Map(
+        command_entries
+            .into_iter()
+            .filter(|(k, _)| k.as_str() != Some("expand_argument_vars"))
+            .collect(),
+    );
+    let expanding_send = with_key(&kids[1], "ansible.builtin.command", expanding);
+    assert!(
+        proof_problems(&with_key(
+            &good,
+            "block",
+            Node::Seq(vec![kids[0].clone(), expanding_send, kids[2].clone()]),
+        ))
+        .iter()
+        .any(|p| p.contains("expand_argument_vars")),
+        "a send that expands its arguments is refused"
     );
 
     // A catcher URL other than the one the deploy names: the proof would read another catcher. The read keeps its other

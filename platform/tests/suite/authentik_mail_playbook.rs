@@ -7,7 +7,11 @@
 //!   are false), and the rest of the file is what the mail-off render is.
 //! - The proof: the Phase 3 task "Local mail proof: send Authentik's test mail and find it in the catcher", taken from the
 //!   deploy playbook unchanged, run in a wrapper play against a fake catcher and a fake `podman`. It sends and passes only on
-//!   a local-dev inventory, in a real run, with mail on, and it fails when the catcher holds only an older message. An extra
+//!   a local-dev inventory, in a real run, with mail on. It sends to a recipient made for the run and matches only a message
+//!   to that recipient: it fails when the catcher holds only an older message, or only a message to another recipient that
+//!   the since-time lets through, and when the catcher answers 503. Most runs pin the recipient with an extra var
+//!   (`_authentik_mail_recipient`, which outranks the proof's set_fact; a real launch refuses that `_` name), so the fake
+//!   catcher can hold a message to it; one run leaves it unpinned and reads the recipient the proof made. An extra
 //!   var that overrides one of the catcher read's four inputs is refused by name by the shared task before its read. The
 //!   send runs first, because the shared task is included after it, so a refused run may already have sent its test mail.
 //!   On the workstation-direct genesis path (`local_compose_cmd` passed as an extra var), the skip report right before the
@@ -28,7 +32,10 @@ use tempfile::TempDir;
 
 const TASKS_DIR: &str = "platform/playbooks/tasks";
 const LIST: &str = "/api/v1/messages";
+/// The sender address of the fixtures (`smtp_from_address`).
 const RECIPIENT: &str = "proof@example.test";
+/// The recipient pinned for most runs, in place of the one the proof makes.
+const PINNED: &str = "mail-proof-pinned@example.test";
 const SUBJECT: &str = "authentik Test-Email";
 const SMTP_HOST: &str = "smtp.example.test";
 
@@ -232,14 +239,14 @@ struct Proof {
 }
 
 /// One proof case: the inventory host, whether mail is on for it, whether the run is under --check, the messages the fake
-/// catcher holds, and whether the catcher read is pointed at the fake catcher. When it is, the read's
-/// `mail_captured_api_url` is the fake catcher's URL; otherwise the read keeps the deploy's literal `http://mailpit:8025`.
+/// catcher holds, and the HTTP status it answers with. The read's `mail_captured_api_url` is always the fake catcher's URL;
+/// the deploy's literal `http://mailpit:8025` is pinned by the static test.
 struct Case {
     host: &'static str,
     mail_on: bool,
     check: bool,
     catcher: Value,
-    api_url_override: bool,
+    catcher_status: u16,
 }
 
 /// A message as the catcher's list shows it: the fields the proof reads.
@@ -247,14 +254,9 @@ fn message(id: &str, to: &str, subject: &str, created: &str) -> Value {
     json!({"ID": id, "To": [{"Name": "", "Address": to}], "Subject": subject, "Created": created})
 }
 
-/// A catcher that holds one message to the recipient with the subject, created after any run's start.
+/// A catcher that holds one message to the pinned recipient with the subject, created after any run's start.
 fn fresh_catcher() -> Value {
-    json!([message(
-        "new",
-        RECIPIENT,
-        SUBJECT,
-        "2999-01-01T00:00:00.000Z"
-    )])
+    json!([message("new", PINNED, SUBJECT, "2999-01-01T00:00:00.000Z")])
 }
 
 /// The deploy playbook's plays, parsed once per test process: a proof run takes two tasks from it.
@@ -277,37 +279,43 @@ fn phase3_task(name: &str) -> Value {
 
 /// The Phase 3 proof task, parsed from the deploy playbook unchanged. With `catcher` set, the catcher read's
 /// `mail_captured_api_url` is `catcher` in place of the deploy's literal; nothing else in the task changes.
-fn proof_task(catcher: Option<&str>) -> Value {
+fn proof_task(url: &str) -> Value {
     let mut task = phase3_task(PROOF);
-    if let Some(url) = catcher {
-        let read = task["block"]
-            .as_array_mut()
-            .expect("the proof is a block")
-            .iter_mut()
-            .find(|child| {
-                child["ansible.builtin.include_tasks"] == "tasks/assert-mail-captured.yml"
-            })
-            .expect("the proof's catcher read");
-        read["vars"]["mail_captured_api_url"] = json!(url);
-    }
+    let read = task["block"]
+        .as_array_mut()
+        .expect("the proof is a block")
+        .iter_mut()
+        .find(|child| child["ansible.builtin.include_tasks"] == "tasks/assert-mail-captured.yml")
+        .expect("the proof's catcher read");
+    read["vars"]["mail_captured_api_url"] = json!(url);
     task
 }
 
-/// One proof run against `case`: the fake catcher, the fake engine, and the play's outcome.
-fn run_proof(case: &Case) -> Proof {
-    run_proof_with(case, None)
+/// The extra var that pins the proof's recipient to [`PINNED`].
+fn pin() -> String {
+    format!("_authentik_mail_recipient={PINNED}")
 }
 
-/// [`run_proof`], with `extra` (a `name=value` pair) passed to ansible-playbook as an extra var when it is Some. An extra
-/// var outranks the inventory's and the play's values, as the `-e` of the genesis command does.
-fn run_proof_with(case: &Case, extra: Option<&str>) -> Proof {
+/// One proof run against `case`, with the recipient pinned: the fake catcher, the fake engine, and the play's outcome.
+fn run_proof(case: &Case) -> Proof {
+    run_proof_extras(case, &[&pin()])
+}
+
+/// [`run_proof`], with `extra` (a `name=value` pair) also passed to ansible-playbook as an extra var. An extra var
+/// outranks the inventory's and the play's values, as the `-e` of the genesis command does.
+fn run_proof_with(case: &Case, extra: &str) -> Proof {
+    run_proof_extras(case, &[&pin(), extra])
+}
+
+/// One proof run against `case`, with each of `extras` passed as an extra var.
+fn run_proof_extras(case: &Case, extras: &[&str]) -> Proof {
     let tmp = TempDir::new().expect("a temp dir");
     let catcher = Server::start();
     catcher.mount(
         Mock::given(matchers::method("GET"))
             .and(matchers::path(LIST))
             .respond_with(seed::reply(
-                200,
+                case.catcher_status,
                 &json!({"total": 0, "messages": case.catcher}),
             )),
     );
@@ -344,7 +352,7 @@ fn run_proof_with(case: &Case, extra: Option<&str>) -> Proof {
         "vars": {"_engine": engine.display().to_string()},
         "tasks": [
             phase3_task(SKIP),
-            proof_task(case.api_url_override.then_some(catcher_url.as_str())),
+            proof_task(&catcher_url),
             {"name": "Positive control: the play reached its last task",
              "ansible.builtin.debug": {"msg": "SENTINEL reached"}},
         ],
@@ -358,7 +366,7 @@ fn run_proof_with(case: &Case, extra: Option<&str>) -> Proof {
     if case.check {
         cmd.arg("--check");
     }
-    if let Some(pair) = extra {
+    for pair in extras {
         cmd.args(["-e", pair]);
     }
     let output = process::run(&mut cmd);
@@ -384,7 +392,7 @@ fn reads(server: &Server) -> usize {
         .count()
 }
 
-const SENT: &str = "exec authentik-worker ak test_email proof@example.test\n";
+const SENT: &str = "exec authentik-worker ak test_email mail-proof-pinned@example.test\n";
 
 #[test]
 fn the_proof_fails_when_the_catcher_holds_only_an_older_message() {
@@ -392,13 +400,8 @@ fn the_proof_fails_when_the_catcher_holds_only_an_older_message() {
         host: "authentik-local",
         mail_on: true,
         check: false,
-        catcher: json!([message(
-            "old",
-            RECIPIENT,
-            SUBJECT,
-            "2000-01-01T00:00:00.000Z"
-        )]),
-        api_url_override: true,
+        catcher: json!([message("old", PINNED, SUBJECT, "2000-01-01T00:00:00.000Z")]),
+        catcher_status: 200,
     };
     let run = run_proof(&case);
     assert!(!run.ok, "{}", run.out);
@@ -411,7 +414,7 @@ fn the_proof_fails_when_the_catcher_holds_only_an_older_message() {
     );
     assert!(
         run.out.contains(&format!(
-            "No message to {RECIPIENT} with subject containing '{SUBJECT}' since "
+            "No message to {PINNED} with subject containing '{SUBJECT}' since "
         )),
         "the failure names the recipient, the subject and the time: {}",
         run.out
@@ -426,7 +429,7 @@ fn the_proof_sends_from_the_worker_and_passes_on_a_message_created_after_the_sen
         mail_on: true,
         check: false,
         catcher: fresh_catcher(),
-        api_url_override: true,
+        catcher_status: 200,
     };
     let run = run_proof(&case);
     assert!(run.ok, "{}", run.out);
@@ -435,27 +438,91 @@ fn the_proof_sends_from_the_worker_and_passes_on_a_message_created_after_the_sen
     assert!(run.out.contains("SENTINEL reached"), "{}", run.out);
 }
 
-/// Without the override, the proof reads the deploy's literal `http://mailpit:8025`. Nothing answers at `mailpit` in the
-/// test, so the run fails at the catcher read and names that URL. The fake catcher is not consulted.
+/// A message to the sender address with the same subject, created after the run's since-time, is not this run's message: the
+/// proof looks only for the recipient it made for the run, so the run fails though the since-time and the subject match.
 #[test]
-fn without_an_override_the_proof_reads_the_default_catcher_and_fails_when_it_does_not_answer() {
+fn a_message_to_another_recipient_that_the_since_time_lets_through_does_not_count() {
+    let case = Case {
+        host: "authentik-local",
+        mail_on: true,
+        check: false,
+        catcher: json!([message(
+            "other",
+            RECIPIENT,
+            SUBJECT,
+            "2999-01-01T00:00:00.000Z"
+        )]),
+        catcher_status: 200,
+    };
+    let run = run_proof(&case);
+    assert!(!run.ok, "{}", run.out);
+    assert_eq!(run.sent.as_deref(), Some(SENT), "{}", run.out);
+    assert!(
+        run.out.contains(&format!(
+            "No message to {PINNED} with subject containing '{SUBJECT}'"
+        )),
+        "the failure names the run's recipient: {}",
+        run.out
+    );
+}
+
+/// Unpinned, the proof makes its own recipient: `mail-proof-<20 digits>-<number>@` the sender's domain. It sends to that
+/// address and looks for it, so the catcher's message to the sender does not count and the run fails.
+#[test]
+fn unpinned_the_proof_sends_to_a_recipient_made_for_the_run() {
+    let case = Case {
+        host: "authentik-local",
+        mail_on: true,
+        check: false,
+        catcher: json!([message(
+            "sender",
+            RECIPIENT,
+            SUBJECT,
+            "2999-01-01T00:00:00.000Z"
+        )]),
+        catcher_status: 200,
+    };
+    let run = run_proof_extras(&case, &[]);
+    assert!(!run.ok, "{}", run.out);
+    let sent = run.sent.clone().unwrap_or_default();
+    assert!(
+        Regex::new(
+            r"\Aexec authentik-worker ak test_email mail-proof-[0-9]{20}-[0-9]{1,6}@example\.test\n\z"
+        )
+        .expect("the pattern compiles")
+        .is_match(&sent),
+        "the send goes to a recipient made for the run, not {sent:?}: {}",
+        run.out
+    );
+    let made = sent.trim_end().rsplit(' ').next().unwrap_or_default();
+    assert!(
+        run.out
+            .contains(&format!("No message to {made} with subject")),
+        "the read looks for the recipient the send used: {}",
+        run.out
+    );
+    assert!(run.reads >= 1, "{}", run.out);
+}
+
+/// A catcher that answers 503 fails the proof at the catcher assertion, after the send, and names the status.
+#[test]
+fn the_proof_fails_when_the_catcher_answers_503() {
     let case = Case {
         host: "authentik-local",
         mail_on: true,
         check: false,
         catcher: fresh_catcher(),
-        api_url_override: false,
+        catcher_status: 503,
     };
     let run = run_proof(&case);
     assert!(!run.ok, "{}", run.out);
     assert!(
-        run.out
-            .contains("arrived in the mail catcher at http://mailpit:8025"),
-        "the failure names the default catcher it tried: {}",
+        run.out.contains("(HTTP 503,"),
+        "the failure names the status: {}",
         run.out
     );
     assert_eq!(run.sent.as_deref(), Some(SENT), "{}", run.out);
-    assert_eq!(run.reads, 0, "{}", run.out);
+    assert!(run.reads >= 1, "{}", run.out);
 }
 
 /// A case that must send nothing and read no catcher. It must still reach its last task, so a skip cannot pass as a stop.
@@ -475,7 +542,7 @@ fn under_check_mode_nothing_is_sent_and_no_catcher_is_read() {
         mail_on: true,
         check: true,
         catcher: fresh_catcher(),
-        api_url_override: true,
+        catcher_status: 200,
     };
     sends_nothing_and_reads_no_catcher("under --check", &case);
 }
@@ -488,7 +555,7 @@ fn a_production_inventory_sends_nothing_and_reads_no_catcher() {
         mail_on: true,
         check: false,
         catcher: fresh_catcher(),
-        api_url_override: true,
+        catcher_status: 200,
     };
     sends_nothing_and_reads_no_catcher("on a production inventory", &case);
 }
@@ -501,7 +568,7 @@ fn with_mail_off_nothing_is_sent_and_no_catcher_is_read() {
         mail_on: false,
         check: false,
         catcher: fresh_catcher(),
-        api_url_override: true,
+        catcher_status: 200,
     };
     sends_nothing_and_reads_no_catcher("with mail off", &case);
 }
@@ -516,9 +583,9 @@ fn on_the_workstation_direct_genesis_path_the_proof_is_skipped_and_says_so() {
         mail_on: true,
         check: false,
         catcher: fresh_catcher(),
-        api_url_override: true,
+        catcher_status: 200,
     };
-    let run = run_proof_with(&case, Some("local_compose_cmd=podman-compose"));
+    let run = run_proof_with(&case, "local_compose_cmd=podman-compose");
     assert!(run.ok, "{}", run.out);
     assert_eq!(run.sent, None, "{}", run.out);
     assert_eq!(run.reads, 0, "{}", run.out);

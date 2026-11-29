@@ -207,6 +207,7 @@ and why.
 | 5.50 | A batch checked its own registry for who held a pull request, not the live sessions (widens 6.10); a takeover was planned and approved over a session already working it | Process | 1 | Convention |
 | 5.51 | A reviewer was dispatched with a `$(cat file)` prompt, which the Agent tool does not expand; the review ran without the contract it was to check | Process | 1 | Convention |
 | 5.52 | A wait-for-other-push loop matched its own command line (`grep "[g]it push origin"` inside a shell whose command line named the push) and never ended (widens 5.48) | Process | 1 | Convention |
+| 5.53 | A plan let a since-time alone identify a proof's own message in a shared mail catcher; the subject was fixed, and three review rounds on #1247 each found a way past it (returns 1 and 3: an older message passed) | Process | 1 | Instance: Test (`a_message_to_another_recipient_that_the_since_time_lets_through_does_not_count`); rule Convention |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -6354,6 +6355,18 @@ Windows task 6.6's one-line "Extend the scheduled stock template" came from `346
 **The rule.** A wait for another process reads that process's own executable, not a substring of every command line: keep only `ps -Ao pid=,comm=,args=` rows whose `comm` is `git` and whose arguments start with `push`, and drop your own shell's pid and its children. Before leaving such a loop running, run its test once and check that it is false when you know nothing else is running.
 
 **Enforced by.** Convention. Related: 5.48 (read whether a push is running before holding pushes), and 5.19 (on a shared machine, act only on processes you started and recorded).
+
+### 5.53 A plan let a since-time alone identify a proof's own message in a shared mail catcher; three review rounds each found a way past it
+
+**Occurrences: 1** — 2026-11-28
+
+**What happened.** Plan 29 says the shared catcher check takes "a per-run marker or a since-time" from its caller, and that where a service's test send does not accept a caller-chosen subject, "the since-time filter carries the check" (`plan/development/29-platform-mail.md:131`). The brief for unit S4 (batch `proton-smtp`, brief 04, line 24) asked Deploy Authentik to send `ak test_email` to `smtp_from_address` "with a per-run marker or since-time". `ak test_email` always sends the subject `authentik Test-Email`, so the proof was built on the since-time alone, to the sender address. PR #1247 then took three CodeRabbit returns. Return 1, on `b05cba4da`: an extra var could set `mail_captured_since` empty and drop the time filter, so an older message to the same recipient could pass. Return 2, on `394ba4de6`: the catcher address on the workstation-direct genesis path, recorded as 10.40. Return 3, on `e0c1ac7d`: the since-time is cut to whole seconds, so a message to the same recipient stored earlier in the same second passes. Returns 1 and 3 are the same fault. Nothing in the message the proof matched was unique to its run. The fix, in this PR, sends to a recipient made for the run, `mail-proof-<time to the microsecond>-<random number>@` the sender's domain, and matches only that recipient. The catcher accepts any recipient, so the shared check needed no change. The since-time stays as a second condition. The third return took an operator decision to keep the unit going (index decision 40).
+
+**Root cause.** The plan treated "a per-run marker or a since-time" as interchangeable ways to tell this run's message from others. A time cutoff does not identify a message. It only excludes messages older than its precision, in a sink that other runs and other senders also write to. Nobody asked which field of the message the run controls and could make unique. Here that field is the recipient.
+
+**The rule.** A check that finds its own message, record or event in a shared sink (a mail catcher, a chat channel, a log stream) matches on a value unique to the run that the message itself carries: a recipient, a subject marker or an ID the run chose. A time cutoff is a second condition, never the only one. A plan or brief for such a check names that value. When the sender fixes the subject, it names another field the run controls.
+
+**Enforced by.** Instance: Test `platform/tests/suite/authentik_mail_playbook.rs::a_message_to_another_recipient_that_the_since_time_lets_through_does_not_count` and `platform/tests/suite/authentik_mail_playbook.rs::unpinned_the_proof_sends_to_a_recipient_made_for_the_run` pin this proof's per-run recipient. The rule for the next check that reads a shared sink is Convention. Related: 10.40 (return 2 of the same PR).
 
 ## 6. Working from assumptions about files
 

@@ -210,9 +210,10 @@ The SMTP guard (`tasks/assert-smtp-settings.yml`) is the first task of Phase 1 a
 `platform/tests/suite/smtp_guard_coverage.rs` fails any play that reads a mail setting without the guard first (AC-1192).
 
 The worker sends the mail, so `compose.local.yml` joins the worker to the `local-dev` network, which is how it reaches the local
-mail catcher. On a local-dev inventory, a real run of Phase 3 (not check mode) runs `ak test_email` inside `authentik-worker`,
-with the sender address as the recipient. It then looks in the mail catcher for a message to that recipient with the subject
-`authentik Test-Email` created at or after the time taken just before the send. A dry run sends nothing. Production sends
+mail catcher. When `smtp_host` is set, on a local-dev inventory, a real run of Phase 3 (not check mode) runs `ak test_email`
+inside `authentik-worker`. The recipient is made for this run, `mail-proof-<time to the microsecond>-<random number>@` the
+sender's domain, because the catcher is shared and the subject is fixed. It then looks in the mail catcher for a message to that
+recipient with the subject `authentik Test-Email`, created at or after the time taken just before the send. A dry run sends nothing. Production sends
 nothing from Phase 3: its first test mail is the rollout's (unit S9). On the workstation-direct genesis path, which runs before the mail catcher is deployed and passes `local_compose_cmd`, the proof is skipped with one debug line. Nothing reruns it afterwards on its own: Deploy mailpit (Local), then Deploy Authentik (Local), proves the mail.
 
 ## Files
