@@ -52,16 +52,17 @@ fn entry() -> String {
 
 #[test]
 fn the_hook_entry_runs_the_citation_test() {
-    // Arrange: `-m pytest`, then its arguments (no shell operator among them), then the citation
-    // test by its path, where the single-quoted `sh -c` script ends
+    // Arrange: `-m pytest`, then only output and plugin flags (`--co` would collect and run
+    // nothing), then the citation test by its path, which ends the single-quoted `sh -c` script
+    // and the entry: nothing chained after it (docs/MISTAKES.md 5.2)
     let entry = entry();
-    let runs_it = format!(
-        r"(^|\s)-m\s+pytest(\s+[^\s;&|]+)*\s+{}'?(\s|$)",
+    let pattern = format!(
+        r"(^|\s)-m\s+pytest(\s+(-q|-v|-x|-p\s+[^\s;&|']+))*\s+{}'?$",
         regex::escape(CITATION_TEST)
     );
 
     // Act
-    let runs_citation_test = text::any_line(&entry, &runs_it);
+    let runs_citation_test = text::any_line(&entry, &pattern);
 
     // Assert
     assert!(

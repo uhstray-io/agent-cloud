@@ -674,14 +674,17 @@ fn the_pre_commit_configuration_runs_the_commit_lane() {
         .expect("a rust-commit-lane hook");
 
     let field = |key: &str| hook.get(key).cloned();
-    // The entry ends by running the commit lane, however lane.sh is invoked; nothing chained after
-    let entry = field("entry")
-        .as_ref()
-        .and_then(|n| n.as_str())
-        .expect("the rust-commit-lane hook has an entry")
-        .to_owned();
+    // The entry is the commit lane alone: lane.sh run directly, or through sh or bash, with
+    // nothing before or after it
+    let entry = hook
+        .get("entry")
+        .and_then(Node::as_str)
+        .expect("the rust-commit-lane hook has an entry");
     assert!(
-        text::any_line(&entry, r"(^|\s)platform/tests/lane\.sh\s+commit$"),
+        text::any_line(
+            entry,
+            r"^((ba)?sh\s+)?(\./)?platform/tests/lane\.sh\s+commit$"
+        ),
         "the entry does not run the commit lane: {entry}"
     );
     // always_run: a staged change of any path, a deletion included, still runs the lane
