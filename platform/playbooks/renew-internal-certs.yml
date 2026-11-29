@@ -75,7 +75,7 @@
 #
 # The trust bundle a proof verifies against is `step-ca-bundle.crt` beside the leaf's own
 # directory: where deploy-agentgateway.yml (<deploy>/certs/) and mount-caddy-certs.yml
-# (<caddy_certs_dir>/) place it.
+# (<caddy_certs_dir>/) place it. On a host naming connection_ssh_key the run writes that bundle itself.
 #
 # TELEMETRY (decision 10). Through tasks/push-loki-lines.yml, from the o11y host to its own
 # Loki (`o11y_loki_bind`:`o11y_loki_port`), in the label contract the o11y alert rules select
@@ -704,6 +704,19 @@
             loop_var: _renew_leaf
             label: "{{ _renew_leaf.name }}"
           when: (_renew_due | bool) and not ansible_check_mode
+
+        # Every run, not only when a leaf is due: a new root or intermediate must reach a
+        # certificates-only node. Written before the proofs below, which verify against it.
+        - name: "Write the CA bundle on a certificates-only host"
+          ansible.builtin.include_tasks: tasks/distribute-ca-root.yml
+          vars:
+            _ca_bundle_keep_dir_mode: true
+            _ca_bundle_dest: "{{ _renew_certs_dir }}/step-ca-bundle.crt"
+          loop: "{{ _mine | map(attribute='dir') | map('dirname') | unique | list }}"
+          loop_control:
+            loop_var: _renew_certs_dir
+            label: "{{ _renew_certs_dir }}"
+          when: connection_ssh_key is defined
 
         - name: "Read the issued leaves"
           ansible.builtin.command:

@@ -169,7 +169,7 @@ def _issue(tmp: Path, scratch: Path, *args, ca_key: bool = True, engine: Path | 
     """The real issue-internal-leaf.yml with node and CA both on the fake ssh. With `ca_key` the CA's
     key is the command line's --private-key and the CA host names ca-acct (fact 7, case i); without,
     the CA host has neither (case ii)."""
-    node = ssh_host(tmp, NODE, ansible_user="node-acct", connection_ssh_key=key_name)
+    node = ssh_host(tmp, NODE, ansible_user="node-acct", **({"connection_ssh_key": key_name} if key_name else {}))
     ca_user = {"ansible_user": "ca-acct"} if ca_key else {}
     ca = ssh_host(tmp, CA, container_engine=str(engine or _stub(tmp)), **ca_user)
     inv = {"all": {"vars": {**SITE, "internal_leaves": [_leaf(tmp)]},
@@ -316,3 +316,74 @@ def test_renewal_connects_only_the_declaring_host_with_its_key(tmp_path, scratch
     assert others, "the run never connected to the gateway host"
     assert all(".sshkey_" not in line and "IdentitiesOnly=yes" not in line for line in others), others
     _assert_wiped(scratch, key, out)
+
+
+# CA bundle on a certificates-only host (decision (c), AC-1136): the issuance writes the bundle
+# beside the leaf directory while the key is live; tmp is that directory (the leaf is tmp/leaf).
+def test_issuance_writes_the_ca_bundle_beside_the_leaf_on_a_key_declaring_host(tmp_path, scratch):
+    tmp_path.chmod(0o700)
+    r = _issue(tmp_path, scratch)
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    bundle = tmp_path / "step-ca-bundle.crt"
+    assert bundle.read_text().count("-----BEGIN CERTIFICATE-----") == 2
+    assert bundle.stat().st_mode & 0o777 == 0o644
+    # decision 63: the directory issuance made under umask 077 keeps its mode.
+    assert tmp_path.stat().st_mode & 0o777 == 0o700
+    key = _assert_node_connects_with_its_key(tmp_path, scratch)
+    _assert_ca_keeps_its_own(tmp_path, key, True)
+    _assert_wiped(scratch, key, out)
+
+
+def test_issuance_on_a_host_without_the_key_writes_no_ca_bundle(tmp_path, scratch):
+    r = _issue(tmp_path, scratch, key_name=None)
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert (tmp_path / "leaf/current/cert.pem").exists()
+    assert not (tmp_path / "step-ca-bundle.crt").exists()
+
+
+def test_a_dry_run_issue_on_a_key_declaring_host_writes_no_ca_bundle(tmp_path, scratch):
+    r = _issue(tmp_path, scratch, "--check")
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert not (tmp_path / "step-ca-bundle.crt").exists()
+
+
+def test_a_remove_writes_no_ca_bundle(tmp_path, scratch):
+    r = _issue(tmp_path, scratch, extra={"leaf_action": "remove"})
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert not (tmp_path / "step-ca-bundle.crt").exists()
+
+
+def _renewal_hosts(tmp_path: Path, scratch: Path, monkeypatch) -> tuple:
+    world = World(tmp_path)
+    world.place(caddy=DUE)
+    for name, value in {**_fake_store(tmp_path, STORE), "TMPDIR": str(scratch)}.items():
+        monkeypatch.setenv(name, value)
+    caddy = ssh_host(tmp_path, "caddy.invalid", ansible_user="node-acct", connection_ssh_key="node-key")
+    gw = ssh_host(tmp_path, "gw.invalid", ansible_user="gw-acct")
+    return world, {"caddy_svc": {"caddy": caddy}, "agentgateway_svc": {"gw": gw}}
+
+
+def test_renewal_rewrites_the_ca_bundle_on_a_key_declaring_host_and_keeps_the_others(tmp_path, scratch, monkeypatch):
+    world, hosts = _renewal_hosts(tmp_path, scratch, monkeypatch)
+    caddy_bundle = tmp_path / "caddy/certs/step-ca-bundle.crt"
+    gw_bundle = tmp_path / "gw/certs/step-ca-bundle.crt"
+    caddy_bundle.write_text("stale bytes, not a certificate\n")
+    # A comment after the last PEM block: different bytes, same certificates, still verifies.
+    gw_bundle.write_text(world.ca["bundle"] + "# seeded by the test, still verifies\n")
+    seeded = gw_bundle.read_bytes()
+    rc, out = world.run(host_over=hosts)
+    assert rc == 0, out
+    assert caddy_bundle.read_text() == world.ca["bundle"]
+    assert gw_bundle.read_bytes() == seeded
+
+
+def test_renewal_with_verify_only_writes_no_ca_bundle(tmp_path, scratch, monkeypatch):
+    world, hosts = _renewal_hosts(tmp_path, scratch, monkeypatch)
+    caddy_bundle = tmp_path / "caddy/certs/step-ca-bundle.crt"
+    caddy_bundle.write_text("stale bytes, not a certificate\n")
+    world.run(tags="verify", host_over=hosts)
+    assert caddy_bundle.read_text() == "stale bytes, not a certificate\n"

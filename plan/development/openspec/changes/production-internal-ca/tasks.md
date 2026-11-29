@@ -464,8 +464,10 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       (AC-1042). Built as `tasks/connect-with-host-key.yml`, read from the inventory host var
       `connection_ssh_key` (task 10.4 declares it), with tests in
       `platform/tests/test_connect_with_host_key.py`.
-- [ ] 10.2 Code: the bundle written by issuance and renewal on a certificates-only host (decision
-      (c) of 2026-11-21).
+- [x] 10.2 Code: the bundle written by issuance and renewal on a certificates-only host (decision
+      (c) of 2026-11-21). Built in `issue-internal-leaf.yml` and `renew-internal-certs.yml` through
+      `tasks/distribute-ca-root.yml` for hosts whose inventory names `connection_ssh_key`, with tests
+      in `platform/tests/test_connect_with_host_key.py` (AC-1136).
 - [ ] 10.3 Code, in `renew-internal-certs.yml` and `vars/renew-listener-servers.yml` (decision
       (b) of 2026-11-21, with its open build points settled by decisions (h) to (j) of 2026-11-28,
       AC-1041). This task builds:

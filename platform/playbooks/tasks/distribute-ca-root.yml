@@ -63,11 +63,14 @@
     fail_msg: "{{ _ca_root_host }}: the CA's root and intermediate did not read back as two certificates."
     quiet: true
 
+# _ca_bundle_keep_dir_mode (internal, opt-in, default false): when true, an existing bundle
+# directory keeps its mode and a missing one is made with the remote default. Issuance makes the
+# certificates directory under umask 077 and must not have it chmod'ed to 0755 on every run.
 - name: "Ensure the bundle's directory exists"
   ansible.builtin.file:
     path: "{{ _ca_root_bundle | dirname }}"
     state: directory
-    mode: "0755"
+    mode: "{{ omit if (_ca_bundle_keep_dir_mode | default(false) | bool) else '0755' }}"
 
 # The bundle on the consumer now; read-only, so a dry run compares too.
 - name: "Read the bundle the consumer holds"

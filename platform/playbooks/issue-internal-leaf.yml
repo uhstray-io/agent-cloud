@@ -21,7 +21,8 @@
 # A consumer whose inventory sets `connection_ssh_key` is reached with that key, read from
 # OpenBao at secret/services/ssh/<connection_ssh_key> and written to a runner-local file for
 # the run (tasks/connect-with-host-key.yml); the file is wiped in the play's `always:`. A
-# consumer without it connects with Semaphore's own key.
+# consumer without it connects with Semaphore's own key. Such a host also gets the CA bundle
+# (step-ca-bundle.crt) beside its leaf directory, written in the same run.
 
 # An extra var outranks every value this playbook computes, so refuse any that sets an
 # internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
@@ -267,6 +268,16 @@
             _mint_ca_host: "{{ groups['step_ca_svc'] | first }}"
             _mint_reissue: "{{ leaf_reissue | default(false) | bool }}"
           when: _leaf_action == 'issue' and inventory_hostname == _leaf_decl.host
+
+        # Decision (c): a certificates-only host (connection_ssh_key declared) gets the bundle beside
+        # its leaf directory, here while the key is still live.
+        - name: "Write the CA bundle beside the leaf on a certificates-only host"
+          ansible.builtin.include_tasks: tasks/distribute-ca-root.yml
+          vars:
+            _ca_host: "{{ groups['step_ca_svc'] | first }}"
+            _ca_bundle_keep_dir_mode: true
+            _ca_bundle_dest: "{{ _leaf_decl.dir | dirname }}/step-ca-bundle.crt"
+          when: _leaf_action == 'issue' and inventory_hostname == _leaf_decl.host and connection_ssh_key is defined
 
         # Read-only on the CA host: the root (public) for the verification, and how many of the
         # temporary names the CA-side tasks use remain in the container's /tmp (each removes its

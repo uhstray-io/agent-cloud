@@ -177,3 +177,26 @@ def test_a_dry_run_reads_the_public_roots_but_writes_no_combined_bundle(tmp_path
     r = _run(tmp_path, consumer, check=True)
     assert r.returncode == 0, r.stdout + r.stderr
     assert not (deploy / "certs" / "ca-bundle-combined.crt").exists()
+
+
+def test_keep_dir_mode_leaves_an_existing_private_bundle_directory_alone(tmp_path):
+    certs = tmp_path / "certs"
+    certs.mkdir()
+    certs.chmod(0o700)
+    consumer = {"_ca_bundle_dest": str(certs / "bundle.pem"), "_ca_bundle_keep_dir_mode": True,
+                "_ca_engine": str(_engine(tmp_path, "local"))}
+    r = _run(tmp_path, consumer)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert certs.stat().st_mode & 0o777 == 0o700
+    assert (certs / "bundle.pem").read_text().count("-----BEGIN CERTIFICATE-----") == 2
+    assert (certs / "bundle.pem").stat().st_mode & 0o777 == 0o644
+
+
+def test_without_keep_dir_mode_an_existing_bundle_directory_becomes_0755(tmp_path):
+    certs = tmp_path / "certs"
+    certs.mkdir()
+    certs.chmod(0o700)
+    consumer = {"_ca_bundle_dest": str(certs / "bundle.pem"), "_ca_engine": str(_engine(tmp_path, "local"))}
+    r = _run(tmp_path, consumer)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert certs.stat().st_mode & 0o777 == 0o755
