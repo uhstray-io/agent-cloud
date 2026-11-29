@@ -138,12 +138,14 @@ def test_every_step_result_emitter_is_a_registry_executor():
 
 GUARD_TASK = playbook_yaml.load(PLAYBOOKS / GUARD)[0]["tasks"][0]
 GUARD_PATTERN = re.search(r"select\('match', '([^']+)'\)", GUARD_TASK["ansible.builtin.assert"]["that"]).group(1)
-# The one file allowed to set public names, and the names it sets: tasks/connect-with-host-key.yml
+# The files allowed to set public names, with the names each sets: tasks/connect-with-host-key.yml
 # points a certificates-only host at its own key (AC-1042). Each is a connection name the guard
 # refuses as an extra var (CONNECTION_NAMES, which test_connection_identity_vars.py holds equal to
-# the guard's list), so no extra var can replace it either.
+# the guard's list), so no extra var can replace it either. test_connect_with_host_key.py pins
+# what the shared task sets.
 CONNECTION_SETTERS = {
-    "tasks/connect-with-host-key.yml": frozenset({"ansible_ssh_private_key_file", "ansible_ssh_extra_args"}),
+    PLAYBOOKS / "tasks/connect-with-host-key.yml":
+        frozenset({"ansible_ssh_private_key_file", "ansible_ssh_extra_args"}),
 }
 
 
@@ -192,16 +194,15 @@ def test_every_value_a_launched_run_computes_is_refused_by_the_guard(path):
     # A register or set_fact the guard does not cover can be replaced by an extra var (PR #459
     # reviews: `all_vms` let a forged cluster read classify a foreign VM as owned, and a JSON
     # `validation_results` suppressed Proxmox validation's final failure).
-    rel = path.relative_to(PLAYBOOKS).as_posix() if PLAYBOOKS in path.parents else ""
-    allowed = CONNECTION_SETTERS.get(rel, frozenset())
+    allowed = CONNECTION_SETTERS.get(path, frozenset())
     public = sorted(n for n in _computed(path) if not re.match(GUARD_PATTERN, n) and n not in allowed)
     assert public == [], f"{path.name}: name a computed value with a leading underscore: {public}"
 
 
-def test_only_names_the_guard_refuses_are_exempt_and_only_where_they_are_set():
-    for rel, names in CONNECTION_SETTERS.items():
+def test_only_names_the_guard_refuses_are_exempt():
+    for path, names in CONNECTION_SETTERS.items():
+        assert path in _reached(), path
         assert names <= set(CONNECTION_NAMES), sorted(names - set(CONNECTION_NAMES))
-        assert names <= _computed(PLAYBOOKS / rel), f"{rel} no longer sets {sorted(names - _computed(PLAYBOOKS / rel))}"
 
 
 def test_the_reach_covers_imports_and_task_files():

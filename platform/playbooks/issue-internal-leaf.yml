@@ -227,10 +227,9 @@
           {{ _leaf_decl.host }}) with an absolute directory of plain names and no trailing slash.
         quiet: true
 
-    # The checks above read only the request and the inventory, so a refused request reads no
-    # key. Every task that connects to the host is in this block, so its `always:` wipes the
-    # connection key on failure too. The two includes are tagged `always`: a `--tags verify` run
-    # connects to the host as well.
+    # The request checks above read no key (test_connect_with_host_key.py). Every task that
+    # connects to the host is in this block, so its `always:` wipes the key on failure too; both
+    # includes are tagged `always` because a `--tags verify` run connects as well.
     - name: "Issue, remove or inspect the leaf on its host"
       block:
         - name: "Connect with the host's own key when its inventory names one"
