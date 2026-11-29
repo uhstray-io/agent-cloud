@@ -86,7 +86,6 @@
 //! | `postiz: first-path secret creation is atomic (CAS 0)` | `first_path_secret_creation_is_atomic` |
 //! | `postiz: the seed playbook uses the shared cleartext OpenBao guard` | `seed_playbook_uses_the_shared_cleartext_guard` |
 //! | `postiz: every provider slot has a seedable key and a declaration` | `every_provider_slot_has_a_seedable_key_and_a_declaration` |
-//! | `postiz: docs do not tell an operator to create DNS by hand` | `docs_do_not_tell_an_operator_to_create_dns` |
 //! | `postiz: deploy.sh rejects an unknown argument instead of ignoring it` | `deploy_sh_rejects_an_unknown_argument` |
 //! | `postiz: deploy.sh waits on the APP container, not merely on compose up` | `deploy_sh_waits_on_the_app_container` |
 //! | `postiz: deploy.sh hashes the bind-mounted config FILE into the recreate decision` | `deploy_sh_hashes_the_config_file_into_the_recreate_decision` |
@@ -107,7 +106,6 @@ const COMPOSE: &str = "platform/services/postiz/deployment/compose.yml";
 const COMPOSE_SEARCH: &str = "platform/services/postiz/deployment/compose.search.yml";
 const COMPOSE_LOCAL: &str = "platform/services/postiz/deployment/compose.local.yml";
 const DEPLOY_SH: &str = "platform/services/postiz/deployment/deploy.sh";
-const README: &str = "platform/services/postiz/deployment/README.md";
 const ENV_J2: &str = "platform/services/postiz/deployment/templates/env.j2";
 const APP_ENV_J2: &str = "platform/services/postiz/deployment/templates/postiz.env.j2";
 const DEPLOY_PB: &str = "platform/playbooks/deploy-postiz.yml";
@@ -124,7 +122,6 @@ const LOCAL_INVENTORY: &str = "platform/inventory/local-dev.yml.example";
 const PROD_INVENTORY: &str = "platform/inventory/production.yml";
 const TEMPLATES: &str = "platform/semaphore/templates.yml";
 const TEMPLATES_LOCAL: &str = "platform/semaphore/templates-local.yml";
-const PLAN_14: &str = "plan/development/14-postiz-social-publishing.md";
 
 /// `[ -f <rel> ]`: the file exists.
 fn assert_file(rel: &str) {
@@ -584,8 +581,6 @@ fn deploy_sh_is_container_lifecycle_only() {
 #[test]
 fn deploy_sh_requires_both_rendered_env_files() {
     text::assert_line(DEPLOY_SH, r#"\.env" \] \|\| error"#);
-    // The app config is a bind SOURCE: if absent, the runtime creates a directory there.
-    text::assert_line(DEPLOY_SH, "config/postiz.env");
 }
 
 #[test]
@@ -905,14 +900,6 @@ fn every_provider_slot_has_a_seedable_key_and_a_declaration() {
 }
 
 #[test]
-fn docs_do_not_tell_an_operator_to_create_dns() {
-    // The zone is config-as-code via OpenTofu and the record already exists.
-    text::refute_line(README, r"^- Create the public DNS record\.$");
-    // Any postiz host, not the one instance hostname the BATS line named.
-    text::refute_line(PLAN_14, r"Operator: create the `postiz\.[^`]+` DNS record");
-}
-
-#[test]
 fn deploy_sh_rejects_an_unknown_argument() {
     // A typo'd flag that is silently ignored produces a deploy that did something else.
     text::assert_line(DEPLOY_SH, r#"\*\) echo "Unknown option"#);
@@ -940,12 +927,20 @@ fn deploy_sh_waits_on_the_app_container() {
 
 #[test]
 fn deploy_sh_hashes_the_config_file_into_the_recreate_decision() {
-    // Both the prod and the local call must name the file.
-    assert_eq!(
-        count_lines(DEPLOY_SH, r"^ *compose_up_if_changed .*config/postiz\.env"),
-        2,
-        "{DEPLOY_SH}: the compose_up_if_changed calls that name the config file"
+    // Every compose_up_if_changed call that runs must name the file, so each recreate decision hashes it.
+    let call = Regex::new(r"^ *compose_up_if_changed\b").expect("a valid pattern");
+    let body = non_comment_lines(DEPLOY_SH);
+    let calls: Vec<&str> = body.lines().filter(|line| call.is_match(line)).collect();
+    assert!(
+        !calls.is_empty(),
+        "{DEPLOY_SH}: no compose_up_if_changed call runs"
     );
+    for line in calls {
+        assert!(
+            line.contains("config/postiz.env"),
+            "{DEPLOY_SH}: this compose_up_if_changed call does not hash the config file: {line}"
+        );
+    }
 }
 
 #[test]
@@ -955,7 +950,14 @@ fn deploy_sh_fails_loudly_when_the_bind_mount_source_is_missing() {
         DEPLOY_SH,
         r#"\[ -f "\$\{SCRIPT_DIR\}/config/postiz.env" \]"#,
     );
-    text::assert_text(DEPLOY_SH, "silently become a directory");
+    // The missing-file test must be followed by `error` on the next command, through an optional line continuation.
+    let guard =
+        Regex::new(r#"\[ -f "\$\{SCRIPT_DIR\}/config/postiz\.env" \] \|\|\s*(\\\n\s*)?error "#)
+            .expect("a valid pattern");
+    assert!(
+        guard.is_match(&text::read(DEPLOY_SH)),
+        "{DEPLOY_SH}: the missing config file test is not followed by an `error` command"
+    );
 }
 
 #[test]

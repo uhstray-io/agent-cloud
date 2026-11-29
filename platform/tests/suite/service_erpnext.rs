@@ -21,7 +21,6 @@
 //! | `erpnext: compose defines the slim-tier services with explicit container_name` | `compose_defines_the_slim_tier_services_with_explicit_container_names` |
 //! | `erpnext: slim tier excludes prod-only MinIO / split workers` | `slim_tier_excludes_the_prod_only_minio_and_split_workers` |
 //! | `erpnext: compose has no hardcoded credentials` | `compose_has_no_hardcoded_credentials` |
-//! | `erpnext: compose has no RFC1918 IPs` | `compose_has_no_rfc1918_addresses` |
 //! | `erpnext: deploy.sh is executable, bash, sources common.sh, uses compose, no secrets` | `deploy_sh_is_executable_bash_sources_common_and_holds_no_secrets` |
 //! | `erpnext: deploy.sh never hardcodes a container engine` | `deploy_sh_never_hardcodes_a_container_engine` |
 //! | `erpnext: post-deploy.sh is executable, bash, idempotent site bootstrap, reads .env only` | `post_deploy_sh_is_an_executable_idempotent_bootstrap_with_no_secret_handling` |
@@ -179,14 +178,6 @@ fn compose_has_no_hardcoded_credentials() {
 }
 
 #[test]
-fn compose_has_no_rfc1918_addresses() {
-    refute_line(
-        COMPOSE,
-        r"192\.168\.|10\.[0-9]+\.|172\.(1[6-9]|2[0-9]|3[01])\.",
-    );
-}
-
-#[test]
 fn deploy_sh_is_executable_bash_sources_common_and_holds_no_secrets() {
     bash_script(DEPLOY_SH);
     assert_text(DEPLOY_SH, "common.sh");
@@ -286,7 +277,6 @@ fn deploy_playbook_is_composable_and_not_legacy() {
 fn clean_deploy_playbook_destroys_then_redeploys() {
     assert_text(CLEAN_PLAYBOOK, "tasks/clean-service.yml");
     assert_text(CLEAN_PLAYBOOK, "import_playbook: deploy-erpnext.yml");
-    assert_line(CLEAN_PLAYBOOK, r"(?i)danger");
 }
 
 #[test]

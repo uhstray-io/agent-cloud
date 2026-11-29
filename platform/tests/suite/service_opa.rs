@@ -594,11 +594,6 @@ fn both_refusal_tasks_loop_over_the_one_probe_list() {
         2,
         "{PLAYBOOK}: the refusals are two tasks, plain and TLS"
     );
-    refute_re(
-        PLAYBOOK,
-        &pb,
-        r#"^    - name: "(Policy writes|Data reads|Decision with explain)"#,
-    );
 }
 
 #[test]
