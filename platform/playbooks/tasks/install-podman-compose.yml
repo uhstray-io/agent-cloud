@@ -37,6 +37,9 @@
     name:
       - podman
       - podman-compose
+      # podman 4.9.3 on Ubuntu 24.04 only Recommends passt; a service published on pasta (weft's
+      # board and front door) fails to start without it when Recommends are off.
+      - passt
     state: present
     update_cache: true
   become: true
