@@ -650,6 +650,116 @@ fn a_storage_whose_sharing_is_unknown_counts_as_shared() {
     );
 }
 
+/// The sha256 of one declared archive on `storage` (plan-read `status`), read through `node`.
+fn sha_through(node: &str, storage: &str, status: Value) -> String {
+    let mut payload = base(vec![read(node, storage, vec![archive(storage, 900, 1)])]);
+    payload["nodes"] =
+        json!([{"node": "n1", "status": "online"}, {"node": "n2", "status": "online"}]);
+    payload["storage_config"] = json!([{"storage": storage, "type": status["type"].clone()}]);
+    payload["plan"] = json!({"reads": [{"node": node, "storage": storage, "status": status}]});
+    payload["pairs"] = json!([{"vmid": 900, "storage": storage}]);
+    let out = ok("list", &payload);
+    assert_eq!(out["count"], 1, "{out}");
+    out["sha256"].as_str().expect("sha256").to_string()
+}
+
+#[test]
+fn a_dir_storage_reported_shared_keeps_its_node_in_the_sha256() {
+    // Arrange: `local` is a dir storage the operator marked shared; Proxmox does not share a dir by itself.
+    let status = json!({"type": "dir", "shared": 1});
+
+    // Act
+    let via_n1 = sha_through("n1", "local", status.clone());
+    let via_n2 = sha_through("n2", "local", status);
+
+    // Assert
+    assert_ne!(via_n1, via_n2);
+}
+
+#[test]
+fn a_cephfs_storage_reported_shared_leaves_its_node_out_of_the_sha256() {
+    // Arrange
+    let status = json!({"type": "cephfs", "shared": 1});
+
+    // Act
+    let via_n1 = sha_through("n1", "local", status.clone());
+    let via_n2 = sha_through("n2", "local", status);
+
+    // Assert
+    assert_eq!(via_n1, via_n2);
+}
+
+/// The storage_sha256 of the list of `payload`.
+fn storage_sha(payload: &Value) -> Value {
+    ok("list", payload)["storage_sha256"].clone()
+}
+
+#[test]
+fn the_storage_sha256_follows_the_listed_storages_configuration() {
+    // Arrange: guest 900's archive on node-local `local` is listed; `nfs` is read but lists nothing.
+    let listed = || {
+        let mut p = base(vec![
+            read("n1", "local", vec![archive("local", 900, 1)]),
+            read("n1", "nfs", vec![]),
+        ]);
+        p["storage_config"][1]["path"] = json!("/var/lib/vz");
+        p
+    };
+    let first = storage_sha(&listed());
+    assert_eq!(ok("list", &listed())["count"], 1);
+
+    // Act and assert: a listed storage's config entry, type, shared flag or read node changes it.
+    let mut path = listed();
+    path["storage_config"][1]["path"] = json!("/mnt/other");
+    assert_ne!(storage_sha(&path), first, "path");
+    let mut kind = listed();
+    kind["plan"]["reads"][1]["status"]["type"] = json!("zfspool");
+    assert_ne!(storage_sha(&kind), first, "type");
+    let mut flag = listed();
+    // Marked shared, `local` is no longer node-local, so the archive is listed as a declared pair.
+    flag["plan"]["reads"][1]["status"]["shared"] = json!(1);
+    flag["pairs"] = json!([{"vmid": 900, "storage": "local"}]);
+    assert_ne!(storage_sha(&flag), first, "shared");
+    let mut node = listed();
+    node["nodes"] = json!([{"node": "n1", "status": "online"}, {"node": "n2", "status": "online"}]);
+    node["plan"]["reads"][1]["node"] = json!("n2");
+    node["content_reads"][0]["item"]["node"] = json!("n2");
+    assert_ne!(storage_sha(&node), first, "node");
+
+    // An unlisted storage's entry, or only a digest key, does not change it.
+    let mut unlisted = listed();
+    unlisted["storage_config"][2]["export"] = json!("/other");
+    assert_eq!(storage_sha(&unlisted), first, "unlisted");
+    let mut dig = listed();
+    dig["storage_config"][1]["digest"] = json!("abc");
+    assert_eq!(storage_sha(&dig), first, "digest");
+    // Proxmox joins `content` and `nodes` from unsorted hash keys, so only their members count.
+    let sets = |content: &str, nodes: &str| {
+        let mut p = listed();
+        p["storage_config"][1]["content"] = json!(content);
+        p["storage_config"][1]["nodes"] = json!(nodes);
+        storage_sha(&p)
+    };
+    assert_eq!(
+        sets("backup,images", "n1,n2"),
+        sets("images,backup", "n2,n1"),
+        "set order"
+    );
+    assert_ne!(
+        sets("backup,images", "n1,n2"),
+        sets("backup", "n1,n2"),
+        "set members"
+    );
+
+    // Nothing listed gives the digest of an empty list.
+    let empty = storage_sha(&base(vec![]));
+    // sha256 of the compact JSON `[]` (`printf '[]' | shasum -a 256`).
+    assert_eq!(
+        empty,
+        json!("4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945")
+    );
+}
+
 #[test]
 fn authorize_requires_vm_audit_on_every_listed_guest() {
     // Arrange: Proxmox's guest listing hides a guest the token lacks VM.Audit on. Both sources trust it:
