@@ -35,9 +35,8 @@ cd "${SCRIPT_DIR}"
 # shellcheck source=/dev/null
 source "${LIB_DIR}/common.sh"
 
-# Start order. The board opens the catalog first because opening it migrates it, and nothing else
-# may race that.
-SERVICES=(board orchestrator capture)
+# Start order is written out in up(): the board opens the catalog first because opening it migrates
+# it, and nothing else may race that.
 # Stop order is NOT the reverse: the orchestrator ends its agent sessions first, so no session is
 # still writing when capture and then the board people are reading go away.
 STOP_ORDER=(orchestrator capture board)
