@@ -60,7 +60,7 @@
   hosts: localhost
   connection: local
   gather_facts: false
-  # The runner container has no sudo; its scratch writes must not inherit privilege escalation.
+  # Runner tasks run without privilege escalation: the runner container has no sudo (platform/playbooks/README.md).
   become: false
   module_defaults:
     ansible.builtin.uri:
