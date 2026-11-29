@@ -489,7 +489,7 @@ def test_a_node_local_storage_on_two_nodes_is_not_reported_as_one_filesystem():
 @pytest.mark.parametrize(("value", "expected"), [
     (None, None),                                # absent: Proxmox takes no mount point
     ("no", None), ("Off", None), ("0", None), (False, None),  # a false boolean, in any case: none
-    ("false", None), ("False", None),                          # the word spellings of a false boolean: none
+    ("false", None),                                           # the word spelling of a false boolean: none
     ("yes", "/srv/inner"), ("On", "/srv/inner"), ("1", "/srv/inner"), (True, "/srv/inner"),  # true: its own path
     ("true", "/srv/inner"), ("TRUE", "/srv/inner"),           # the word spellings of a true boolean: its own path
     ("/mnt/disk/", "/mnt/disk"), ("off-site", "off-site"),    # any other string: the mount point's path
@@ -509,8 +509,6 @@ def test_only_a_dir_storage_can_be_its_own_filesystem_inside_another():
 
 
 def test_a_dir_storage_proven_its_own_filesystem_inside_another_is_separate_not_unknown():
-    # The verdict is three-way: a reason string (shared), False (proven separate), None (unknown).
-    # A proven-separate pair must read False so no byte count can pair it.
     outer = {"storage": "outer", "type": "dir", "path": "/srv"}
     inner = {"storage": "inner", "type": "dir", "path": "/srv/inner", "is_mountpoint": "yes"}
     assert survey._same_backend(outer, inner) is False

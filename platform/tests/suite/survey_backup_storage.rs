@@ -2073,26 +2073,10 @@ fn uri_entry(node: &Node) -> Option<&Node> {
     URI_KEYS.iter().find_map(|key| node.get(key))
 }
 
-/// Whether an `action` or `local_action` value names a uri module: a string whose first word is a uri module, or a
-/// mapping whose `module` is one. Any other module is not a uri call.
-fn names_uri_module(value: &Node) -> bool {
-    match value {
-        Node::Str(text) => text
-            .split_whitespace()
-            .next()
-            .is_some_and(|word| URI_KEYS.contains(&word)),
-        Node::Map(_) => value
-            .get("module")
-            .and_then(Node::as_str)
-            .is_some_and(|module| URI_KEYS.contains(&module)),
-        _ => false,
-    }
-}
-
 /// Every way one play, block or task names a uri method other than GET, or names one this check cannot read: a
-/// module_defaults entry, a uri call's `method` or the task's `args:` method, or a free-form uri argument string. An
-/// action-form call (`action` or `local_action` naming a uri module) is refused whatever its method, because its
-/// method cannot be read: it must be written as a uri task.
+/// module_defaults entry, a uri call's `method` or the task's `args:` method, or a free-form uri argument string. Any
+/// `action` or `local_action` is refused, whatever module it names: this check reads uri calls only in the uri task
+/// form, so the survey playbook writes every task in that form.
 fn uri_method_problems(node: &Node) -> Vec<String> {
     let name = node
         .get("name")
@@ -2109,9 +2093,9 @@ fn uri_method_problems(node: &Node) -> Vec<String> {
         ));
     }
     for key in ["action", "local_action"] {
-        if node.get(key).is_some_and(names_uri_module) {
+        if node.get(key).is_some() {
             problems.push(format!(
-                "{name}: a {key} names a uri module, so write it as a uri task"
+                "{name}: a task written with {key} cannot be checked, so write it as a module task"
             ));
         }
     }
@@ -2170,22 +2154,23 @@ fn the_survey_playbook_makes_only_get_requests_and_its_play_defaults_uri_to_get(
 }
 
 #[test]
-fn an_action_form_uri_call_is_refused_whatever_its_method() {
-    // Arrange: one task each, parsed from text. The first names a uri module by `action` with method GET, the second
-    // by `local_action` as a string, and the third names another module by `action`.
+fn a_task_written_with_action_or_local_action_is_refused_whatever_it_names() {
+    // Arrange: one task each, parsed from text. The first is a uri call by `action` with method GET, the second a uri
+    // call by `local_action` as a string, the third another module by `action`, and the fourth a uri task with GET.
     let task = |text: &str| yaml::parse(text, "synthetic").remove(0);
-    let uri_calls = [
+    let action_forms = [
         "name: a\naction:\n  module: uri\n  method: GET\n",
         "name: b\nlocal_action: \"ansible.builtin.uri url=x\"\n",
+        "name: c\naction:\n  module: ansible.builtin.debug\n",
     ];
-    let other = task("name: c\naction:\n  module: ansible.builtin.debug\n");
+    let uri_task = task("name: d\nansible.builtin.uri:\n  url: x\n  method: GET\n");
 
-    // Act and assert: each uri-module action form is one problem, and the other module is no problem at all.
-    for text in uri_calls {
+    // Act and assert: each action form is one problem, and the uri task with GET is no problem at all.
+    for text in action_forms {
         let problems = uri_method_problems(&task(text));
         assert_eq!(problems.len(), 1, "{text}: {problems:?}");
     }
-    assert_eq!(uri_method_problems(&other), Vec::<String>::new());
+    assert_eq!(uri_method_problems(&uri_task), Vec::<String>::new());
 }
 
 /// The receipt of two storages `first` and `second` on node n1 that each list the same relative archive, 30 GiB,
@@ -2409,6 +2394,25 @@ fn two_cifs_ids_on_one_share_and_subdirectory_are_one_export_and_count_their_lis
     let out = pair_receipt("a", "b", config, "cifs", 1);
 
     // Assert: the same export, with its one 30 GiB listing counted once (100 - 30 = 70 GiB unexplained).
+    assert_eq!(
+        out["shared_backends"],
+        json!([{"storages": ["a", "b"], "reason": "same server and export", "combined_unaccounted_gib": 70.0}]),
+        "{out}"
+    );
+}
+
+#[test]
+fn two_nfs_ids_whose_exports_differ_only_by_a_trailing_slash_are_one_export() {
+    // Arrange: `a` mounts /backups and `b` mounts /backups/ from one server, which is one export.
+    let config = json!([
+        {"storage": "a", "type": "nfs", "server": "NFS-SERVER-SENTINEL", "export": "/backups"},
+        {"storage": "b", "type": "nfs", "server": "NFS-SERVER-SENTINEL", "export": "/backups/"}
+    ]);
+
+    // Act
+    let out = pair_receipt("a", "b", config, "nfs", 1);
+
+    // Assert: one export, its one 30 GiB listing counted once (100 - 30 = 70 GiB unexplained).
     assert_eq!(
         out["shared_backends"],
         json!([{"storages": ["a", "b"], "reason": "same server and export", "combined_unaccounted_gib": 70.0}]),

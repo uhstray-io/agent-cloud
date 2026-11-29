@@ -226,7 +226,7 @@ def plan(data):
                           "retentions": sorted(wanted)})
     if not reads:
         raise Refusal("No active backup-capable storage is visible to the Proxmox token.")
-    return {"reads": reads, "ceph": any(_own_cephfs(c) for c in data.get("storage_config") or [])}
+    return {"reads": reads, "ceph": _has_own_cephfs(data.get("storage_config") or [])}
 
 
 def _gib(n):
@@ -253,8 +253,10 @@ def _ok(read, what, storage, privilege):
 def _backend(cfg):
     """What two storage IDs would share if they sat on the same filesystem. Never printed."""
     kind = cfg.get("type")
+    # A trailing slash names the same mount: pve-storage matches a mounted source with an optional one
+    # (NFSPlugin.pm :28 and CIFSPlugin.pm :28 at 3ac027fd, m|^\Q$source\E/?$|), so export and subdir are normalised.
     if kind == "nfs":
-        return ("nfs", cfg.get("server"), cfg.get("export"))
+        return ("nfs", cfg.get("server"), _norm_path(cfg.get("export")))
     if kind == "cifs":
         # A CIFS storage mounts //<server>/<share><subdir> (pve-storage CIFSPlugin.pm :15-23 and :80-87 at 3ac027fd),
         # so two IDs on one share with different subdirs list different directories.
@@ -367,6 +369,11 @@ def _own_cephfs(cfg):
     return cfg.get("type") == "cephfs" and "monhost" not in cfg and not _flag(cfg.get("disable"))
 
 
+def _has_own_cephfs(configs):
+    """Whether any of `configs` is a CephFS storage on this cluster's own Ceph: the one gate on every Ceph read."""
+    return any(_own_cephfs(c) for c in configs)
+
+
 def _cephfs_configs(config):
     """The enabled CephFS storages in storage-ID order. A disabled one is left out of every CephFS figure."""
     return sorted((c for c in config.values() if c.get("type") == "cephfs" and not _flag(c.get("disable"))),
@@ -382,9 +389,9 @@ def _ceph_major(version):
     return int(match.group(1)) if match else None
 
 
-def _osd_tree_read(reads):
-    """The OSD tree's read among `reads`, or None. A skipped read is not a read."""
-    return next((r for r in reads or [] if not r.get("skipped") and _is_osd_item(r.get("item"))), None)
+def _live_read(reads, wanted):
+    """The first read among `reads` whose item `wanted` accepts, or None. A skipped read is not a read."""
+    return next((r for r in reads or [] if not r.get("skipped") and wanted(r.get("item"))), None)
 
 
 def _percent_scale(capacity_reads):
@@ -396,7 +403,7 @@ def _percent_scale(capacity_reads):
     `ceph_version_short` (pve-manager PVE/API2/Ceph/OSD.pm at e5ac6d6f :190-192). Any doubt is unknown (None), never a
     guessed scale: no tree, an empty tree, a leaf with no readable version, or releases on both sides of 13.
     """
-    osd_read = _osd_tree_read(capacity_reads)
+    osd_read = _live_read(capacity_reads, _is_osd_item)
     tree = (osd_read.get("json") or {}).get("data") if osd_read and osd_read.get("status") == 200 else None
     root = tree.get("root") if isinstance(tree, dict) else None
     if not isinstance(root, dict):
@@ -424,7 +431,7 @@ def _cephfs(config, ceph_reads, capacity_reads):
     # The playbook reads the Ceph listing only when the plan's `ceph` flag is set (plan(): the one gate).
     # A looped read that the flag skipped carries "skipped" and is not a read.
     reads = {r.get("item"): r for r in ceph_reads if not r.get("skipped")}
-    own = any(_own_cephfs(c) for c in config.values())
+    own = _has_own_cephfs(config.values())
     if not own:
         status, reason = "not read", "no CephFS storage on this cluster's own Ceph"
     elif not reads:
@@ -562,10 +569,10 @@ def _ceph_capacity(config, reads):
     of its OSDs reports no usage, so a partial sum never reads as the whole.
     """
     _at("ceph-capacity")
-    if not any(_own_cephfs(c) for c in config.values()):
+    if not _has_own_cephfs(config.values()):
         return _capacity_not_read("no CephFS storage on this cluster's own Ceph")
-    osd_read = _osd_tree_read(reads)
-    status_read = next((r for r in reads if not r.get("skipped") and r.get("item") == CEPH_STATUS_ITEM), None)
+    osd_read = _live_read(reads, _is_osd_item)
+    status_read = _live_read(reads, lambda item: item == CEPH_STATUS_ITEM)
     if osd_read is None or status_read is None:
         return _capacity_not_read("the Ceph OSD tree and health were not read")
     reason = _ceph_problem({"osd": osd_read, "status": status_read})
@@ -851,7 +858,7 @@ def summarize(data):
         reason = _same_backend(config.get(a["storage"], {}), config.get(b["storage"], {}))
         if reason is None and a_total and a_total == b_total and a_used == b_used:
             reason = "identical total and used bytes (inferred, not proven)"
-        if isinstance(reason, str):
+        if reason:
             if config.get(a["storage"], {}).get("content-dirs") or config.get(b["storage"], {}).get("content-dirs"):
                 # content-dirs can move any content type's directory, and the listing counts every type,
                 # so which files the two storages share cannot be told.
