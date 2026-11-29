@@ -367,7 +367,7 @@ mod tests {
     #[test]
     fn sleep_script_carries_only_the_number() {
         let script = sleep_script(10_000);
-        assert!(script.contains("10000"), "{script}");
+        assert!(script.contains("setTimeout(finish, 10000)"), "{script}");
         assert!(!script.contains("__MS__"));
     }
 }

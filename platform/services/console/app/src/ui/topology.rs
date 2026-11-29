@@ -1242,6 +1242,8 @@ mod tests {
             pick_name(&pick(Kind::Vm, "dc1", Some("pve-prod"), "postiz", 0)),
             "postiz"
         );
+        // The separator used in keys is not a character a name can carry.
+        assert_eq!(SEP, '\u{1f}');
     }
 
     #[test]
@@ -1360,6 +1362,7 @@ mod tests {
             unavailable_message("network", "timed out", 5_000),
             "The network could not be loaded: timed out. It retries every 5 seconds while this tab is visible."
         );
+        assert!(unavailable_message("data flows", "x", 30_000).contains("every 30 seconds"));
     }
 
     /// Holds a signal of picks, as the tree does, and draws the resource panel over it.
