@@ -813,7 +813,7 @@ mod tests {
 
     #[test]
     fn picks_of_different_kinds_are_different_rows() {
-        let site = site_pick("dc1");
+        // Two picks alike in every field but the kind are two rows.
         let cluster = Pick {
             kind: Kind::Cluster,
             site: "dc1".into(),
@@ -822,7 +822,11 @@ mod tests {
             ordinal: 0,
             vmid: None,
         };
-        assert_ne!(site, cluster);
+        let node = Pick {
+            kind: Kind::Node,
+            ..cluster.clone()
+        };
+        assert!(!same_row(&cluster, &node));
     }
 
     #[test]
