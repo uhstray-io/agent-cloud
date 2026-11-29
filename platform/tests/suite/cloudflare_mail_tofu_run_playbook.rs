@@ -140,6 +140,8 @@ struct Opts {
     show_rc: i32,
     /// What show prints for the post-apply verify plan; None prints `show`.
     verify_show: Option<String>,
+    /// Pass the declared mail record map with `-e @file` as well, as an operator might.
+    extra_map: bool,
 }
 
 struct Call {
@@ -255,6 +257,14 @@ fn tofu_run(tmp: &Path, opts: &Opts) -> Run {
     if let Some(verify_show) = &opts.verify_show {
         cmd.env("FAKE_VERIFY_SHOW_JSON", verify_show);
     }
+    if opts.extra_map {
+        let file = playbook::write(
+            tmp,
+            "extra.json",
+            &json!({"cloudflare_mail_dns_records": declared()}),
+        );
+        cmd.arg("-e").arg(format!("@{}", file.display()));
+    }
     if opts.check {
         cmd.arg("--check");
     }
@@ -308,7 +318,31 @@ fn opts(check: bool, action: &'static str, mail: bool, show: String) -> Opts {
         stale: false,
         show_rc: 0,
         verify_show: None,
+        extra_map: false,
     }
+}
+
+#[test]
+fn the_record_map_is_refused_as_an_extra_var() {
+    // Arrange: the declared map is a play var and also passed with `-e @file`.
+    let tmp = TempDir::new().unwrap();
+    let mut o = opts(false, "plan", true, noop_show());
+    o.extra_map = true;
+
+    // Act
+    let run = tofu_run(tmp.path(), &o);
+
+    // Assert: the play's first mail task refuses it with its own message, before any tofu call.
+    assert!(!run.success, "{}", run.out);
+    assert!(
+        run.out.contains(
+            "cloudflare_mail_dns_records is declared in inventory only (site-config), never as an extra var."
+        ),
+        "{}",
+        run.out
+    );
+    assert!(run.calls.is_empty(), "tofu was called: {:?}", args(&run));
+    assert!(run.before == run.after, "the tofu root changed");
 }
 
 #[test]

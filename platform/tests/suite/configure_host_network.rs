@@ -7,25 +7,27 @@
 //! proven, a partial declaration is refused, and a dry run leaves nothing behind on the host.
 //!
 //! Replaces `platform/tests/test_configure_host_network.bats` (plan 24, Phase 4).
+//! The identity guard, the revert window floor, the declaration check and the probe's SSH port are
+//! run through ansible-playbook in `suite/configure_host_network_playbook.rs` (AC-1265).
 //!
 //! Port map:
 //!
 //! | BATS @test | Rust fn |
 //! |---|---|
 //! | network config: playbook exists and lints as a playbook | dropped: parsing only; every sibling panics on a missing file and CI runs ansible-lint |
-//! | network config: refuses to reconfigure a host that is not the intended one | refuses_to_reconfigure_a_host_that_is_not_the_intended_one (candidate: pins text) |
+//! | network config: refuses to reconfigure a host that is not the intended one | configure_host_network_playbook::refuses_to_reconfigure_a_host_that_is_not_the_intended_one |
 //! | network config: the identity guard runs BEFORE anything is modified | the_identity_guard_runs_before_anything_is_modified |
 //! | network config: the revert is armed before the apply, disarmed only after proof | the_revert_is_armed_before_the_apply_and_disarmed_only_after_proof |
 //! | network config: arming the revert is re-runnable after a previous arm | arming_the_revert_is_rerunnable_after_a_previous_arm |
-//! | network config: the revert window is long enough to confirm within | the_revert_window_is_long_enough_to_confirm_within (candidate: pins text) |
+//! | network config: the revert window is long enough to confirm within | configure_host_network_playbook::the_revert_window_is_long_enough_to_confirm_within |
 //! | network config: a stale controller host key cannot fail the confirmation | a_stale_controller_host_key_cannot_fail_the_confirmation |
 //! | network config: the confirmation host inherits Phase 1's transport | the_confirmation_host_inherits_phase_1s_transport |
-//! | network config: the confirmation probe honours a non-default SSH port | the_confirmation_probe_honours_a_non_default_ssh_port (candidate: pins text) |
+//! | network config: the confirmation probe honours a non-default SSH port | configure_host_network_playbook::the_confirmation_probe_honours_a_non_default_ssh_port |
 //! | network config: the apply is fire-and-forget, because it severs its own connection | the_apply_is_fire_and_forget_because_it_severs_its_own_connection |
 //! | network config: a dry run leaves nothing behind on the host | a_dry_run_leaves_nothing_behind_on_the_host |
 //! | network config: validation never touches the live /etc/netplan | validation_never_touches_the_live_etc_netplan |
 //! | network config: the rendered config is validated before it can be applied | the_rendered_config_is_validated_before_it_can_be_applied |
-//! | network config: a partial declaration is refused | a_partial_declaration_is_refused (candidate: pins text) |
+//! | network config: a partial declaration is refused | configure_host_network_playbook::a_partial_declaration_is_refused |
 
 use agent_cloud_tests::repo;
 use agent_cloud_tests::yaml::Node;
@@ -174,29 +176,6 @@ fn collect_dests<'a>(node: &'a Node, out: &mut Vec<&'a str>) {
 }
 
 #[test]
-fn refuses_to_reconfigure_a_host_that_is_not_the_intended_one() {
-    // Arrange: the identity guard must compare what the host calls itself with the inventory.
-    let tasks = repo::tasks(PB);
-
-    // Act
-    let asks = has_task(&tasks, "Ask the host what it calls itself");
-    let guard = task(
-        &tasks,
-        "Refuse to continue if this is not the intended host",
-    );
-
-    // Assert
-    assert!(asks, "the host is never asked what it calls itself");
-    assert!(
-        that_list(guard).iter().any(|c| c.starts_with(
-            "(_remote_hostname.stdout | trim) == (net_expect_hostname | default(inventory_hostname"
-        )),
-        "the identity guard does not compare the host's own name with the inventory: {:?}",
-        that_list(guard)
-    );
-}
-
-#[test]
 fn the_identity_guard_runs_before_anything_is_modified() {
     // Arrange
     let tasks = repo::tasks(PB);
@@ -284,27 +263,6 @@ fn arming_the_revert_is_rerunnable_after_a_previous_arm() {
 }
 
 #[test]
-fn the_revert_window_is_long_enough_to_confirm_within() {
-    // Arrange
-    let tasks = repo::tasks(PB);
-
-    // Act
-    let window = task(
-        &tasks,
-        "Require a revert window long enough to confirm within",
-    );
-
-    // Assert
-    assert!(
-        that_list(window)
-            .iter()
-            .any(|c| c.contains("(_revert_seconds | int) >= 60")),
-        "the window has no floor of 60 seconds: {:?}",
-        that_list(window)
-    );
-}
-
-#[test]
 fn a_stale_controller_host_key_cannot_fail_the_confirmation() {
     // Arrange: the controller's key for the address is stale; the confirmation play drops it.
     let phase2 = play_tasks("Phase 2");
@@ -379,41 +337,6 @@ fn the_confirmation_host_inherits_phase_1s_transport() {
             "{key} is an empty string, not omit"
         );
     }
-}
-
-#[test]
-fn the_confirmation_probe_honours_a_non_default_ssh_port() {
-    // Arrange
-    let tasks = repo::tasks(PB);
-    let add = module(
-        task(&tasks, "Publish the new address for the confirmation play"),
-        "ansible.builtin.add_host",
-    );
-    let wait = module(
-        task(&tasks, "Wait for SSH on the new address"),
-        "ansible.builtin.wait_for",
-    );
-
-    // Act
-    let added_port = add.get("ansible_port").and_then(Node::as_str);
-    let probe_port = wait.get("port").and_then(Node::as_str);
-
-    // Assert
-    assert_eq!(
-        added_port,
-        Some("{{ ansible_port | default(22) }}"),
-        "Phase 1 does not carry the SSH port forward"
-    );
-    assert_eq!(
-        probe_port,
-        Some("{{ ansible_port | default(22) }}"),
-        "the confirmation probe does not use the carried SSH port"
-    );
-    assert_ne!(
-        probe_port,
-        Some("22"),
-        "the confirmation probe is hard-wired to port 22"
-    );
 }
 
 #[test]
@@ -540,28 +463,5 @@ fn the_rendered_config_is_validated_before_it_can_be_applied() {
     assert!(
         validate_at < install_at,
         "the config is installed (task {install_at}) before it is validated (task {validate_at})"
-    );
-}
-
-#[test]
-fn a_partial_declaration_is_refused() {
-    // Arrange
-    let tasks = repo::tasks(PB);
-
-    // Act
-    let declaration = that_list(task(&tasks, "Require a complete network declaration"));
-
-    // Assert: an address without a gateway is unreachable off its own subnet.
-    assert!(
-        declaration
-            .iter()
-            .any(|c| c.contains("net_gateway is match")),
-        "a missing gateway is not refused: {declaration:?}"
-    );
-    assert!(
-        declaration
-            .iter()
-            .any(|c| c.contains("net_address is match")),
-        "a malformed address is not refused: {declaration:?}"
     );
 }

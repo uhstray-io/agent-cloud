@@ -107,16 +107,6 @@ fn the_generated_imports_file_is_ignored_by_its_exact_name_and_never_tracked() {
 }
 
 #[test]
-fn the_record_map_is_refused_as_an_extra_var() {
-    let tasks = repo::tasks(PLAYBOOK);
-    let task = named(&tasks, "Refuse the mail record map as an extra var");
-    assert_eq!(
-        str_at(task, "ansible.builtin.assert", "that"),
-        Some("'cloudflare_mail_dns_records' not in ('' | extra_var_names)")
-    );
-}
-
-#[test]
 fn a_stale_imports_file_is_removed_only_in_a_real_run() {
     let tasks = repo::tasks(PLAYBOOK);
     let remove = named(&tasks, "Remove a stale generated mail imports file");
