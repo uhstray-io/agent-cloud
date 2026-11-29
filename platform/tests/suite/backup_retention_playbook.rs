@@ -8,8 +8,11 @@
 //! - The plan is printed before anything that needs write rights; the write block runs only for a
 //!   confirmed real run, and makes no request in check mode.
 //! - Every task that carries the token is no_log.
-//! - The first write or read-back that fails stops the rest, and the jobs are still re-read and
-//!   verified; the one final check names what was done, what failed and what was not attempted.
+//! - The plan reads each guest as its vmid and node, and the online node names.
+//! - The writes run in the plan's four groups (POSTs with read-backs, adding PUTs, removing PUTs,
+//!   disable PUTs). The first write or read-back that fails stops the rest, and the jobs are still
+//!   re-read and verified; the one final check names what was done, what failed and what was not
+//!   attempted, and a verifier with no result is a refusal.
 //!
 //! Each behavioural test lifts the play's own tasks and runs them through ansible-playbook on
 //! localhost, against a fake Proxmox where a request is made. The helper's logic is covered by the
@@ -96,10 +99,19 @@ fn red_with(out: &Run, parts: &[&str]) {
     }
 }
 
-/// A declaration: job b1 keeps 2, guest 101 split out of b1 into own-1 keeping 5.
+const J1: &str = "backup-aaaa0001";
+const J2: &str = "backup-aaaa0002";
+const J3: &str = "backup-aaaa0003";
+const J4: &str = "backup-aaaa0004";
+
+/// A declaration: guest 102 moves from J1 to a new J2, J3 gains 104, J4 is disabled (its guest 105 is
+/// deliberately not backed up).
 fn declaration() -> Value {
-    json!({"default_keep_last": 2, "jobs": ["b1"],
-           "own_jobs": [{"id": "own-1", "vmid": 101, "keep_last": 5, "from": "b1"}]})
+    json!({"storage": "s", "keep_last": 2, "copy_from": J1,
+           "jobs": [{"id": J1, "schedule": "mon 00:00", "vmids": [101]},
+                    {"id": J3, "schedule": "mon 00:00", "vmids": [103, 104]},
+                    {"id": J2, "schedule": "mon 00:00", "vmids": [102]}],
+           "not_backed_up": [105], "disable": [J4]})
 }
 
 #[test]
@@ -108,7 +120,8 @@ fn the_declaration_is_read_from_inventory_and_refused_as_an_extra_var_in_every_s
     let play = converge_play();
     let refusal = task(&play, "Refuse the retention declaration as an extra var");
     let inventory = json!({"proxmox_backup_retention": declaration()});
-    let forged = json!({"default_keep_last": 1, "jobs": ["b1"], "own_jobs": []});
+    let forged =
+        json!({"storage": "s", "keep_last": 1, "jobs": [], "not_backed_up": [], "disable": []});
 
     // Act + Assert: inventory alone passes; every spelling of the extra var is refused by name.
     let honest = run(vec![refusal.clone()], inventory.clone(), None, false);
@@ -313,13 +326,13 @@ fn the_permission_and_prune_reads_reach_the_helper_in_the_shapes_it_reads() {
     let play = converge_play();
     let plan = json!({
         "needed": [["Sys.Modify", "/"], ["Datastore.Allocate", "/storage/s"]],
-        "previews": [{"job": "b1", "storage": "s", "keep_last": 2, "vmids": [102, 103]}]
+        "previews": [{"job": J1, "storage": "s", "keep_last": 2, "vmids": [102, 103]}]
     });
     let perms = json!({"results": [
         {"item": "/", "status": 200, "json": {"data": {"/": {"Sys.Modify": 1}}}},
         {"item": "/storage/s", "status": 200, "json": {"data": {"/storage/s": {"Datastore.Allocate": 1}}}}
     ]});
-    let prune = json!({"results": [{"item": "b1", "status": 200, "json": {"data": [
+    let prune = json!({"results": [{"item": J1, "status": 200, "json": {"data": [
         {"vmid": 102, "mark": "remove"}, {"vmid": 102, "mark": "keep"}, {"vmid": 999, "mark": "remove"}
     ]}}]});
     let steps = vec![
@@ -353,7 +366,7 @@ fn a_previewed_job_without_a_storage_is_refused_naming_it() {
     let play = converge_play();
     let steps = vec![
         json!({"name": "Plan", "ansible.builtin.set_fact": {"_plan": {"previews": [
-            {"job": "b1", "storage": null, "keep_last": 2, "vmids": [102]}]}}}),
+            {"job": J1, "storage": null, "keep_last": 2, "vmids": [102]}]}}}),
         task(
             &play,
             "Require a storage on every job whose keep-last changes",
@@ -363,38 +376,87 @@ fn a_previewed_job_without_a_storage_is_refused_naming_it() {
     // Act + Assert
     red_with(
         &run(steps, json!({}), None, false),
-        &["backup job b1 names no storage"],
+        &[&*format!("backup job {J1} names no storage")],
+    );
+}
+
+#[test]
+fn the_plan_reads_each_guest_as_its_vmid_and_node_and_the_online_nodes() {
+    // Arrange: the play's own guest projection and plan input, after reads shaped as the loop makes them.
+    let play = converge_play();
+    let reads = json!({"results": [
+        {"json": {"data": {"version": "9.0.0"}}},
+        {"json": {"data": []}},
+        {"json": {"data": [{"vmid": 101, "node": "n1", "type": "qemu", "name": "x"},
+                           {"vmid": 102, "node": "n2", "type": "lxc"}]}}
+    ]});
+    let steps = vec![
+        json!({"name": "Reads", "ansible.builtin.set_fact": {"_cluster_reads": reads,
+               "_jobs_read": {"json": {"data": []}}, "_online_nodes": ["n1", "n2"],
+               "_declaration": declaration(), "_confirm": ""}}),
+        task(&play, "Collect each guest's vmid and node"),
+        task(&play, "Collect the plan's input"),
+        json!({"name": "Reader", "ansible.builtin.debug": {
+            "msg": "INPUT={{ {'guests': _plan_input.guests, 'nodes': _plan_input.nodes} | to_json }}"}}),
+    ];
+
+    // Act
+    let out = run(steps, json!({}), None, false);
+
+    // Assert
+    assert!(out.ok, "{}", out.out);
+    let compact: String = out.out.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        compact.contains(
+            r#"INPUT={\"guests\":[{\"node\":\"n1\",\"vmid\":101},{\"node\":\"n2\",\"vmid\":102}],\"nodes\":[\"n1\",\"n2\"]}"#
+        ) || compact.contains(
+            r#"INPUT={\"guests\":[{\"vmid\":101,\"node\":\"n1\"},{\"vmid\":102,\"node\":\"n2\"}],\"nodes\":[\"n1\",\"n2\"]}"#
+        ),
+        "{}",
+        out.out
     );
 }
 
 // ---- The write block against a fake Proxmox ----------------------------------------------------
 
-/// A confirmed plan: create own-1 for guest 101, then remove 101 from b1.
+/// A confirmed plan in its four groups: create J2 for guest 102, add 104 to J3, remove 102 from J1,
+/// disable J4.
 fn plan() -> Value {
     json!({"apply": true, "operations": [
         {"method": "POST", "path": "cluster/backup",
-         "body": {"id": "own-1", "vmid": "101", "prune-backups": "keep-last=5", "storage": "s"}},
-        {"method": "PUT", "path": "cluster/backup/b1", "body": {"vmid": "102", "prune-backups": "keep-last=2"}}
+         "body": {"id": J2, "vmid": "102", "prune-backups": "keep-last=2", "storage": "s"}},
+        {"method": "PUT", "path": format!("cluster/backup/{J3}"), "body": {"vmid": "103,104"}},
+        {"method": "PUT", "path": format!("cluster/backup/{J1}"), "body": {"vmid": "101"}},
+        {"method": "PUT", "path": format!("cluster/backup/{J4}"), "body": {"enabled": "0"}}
     ]})
+}
+
+fn live(id: &str, vmids: &str) -> Value {
+    json!({"id": id, "type": "vzdump", "vmid": vmids, "prune-backups": "keep-last=2", "storage": "s",
+           "schedule": "mon 00:00", "enabled": 1, "remove": 1, "notification-mode": "notification-system"})
 }
 
 /// The jobs as the declaration wants them.
 fn converged_jobs() -> Value {
-    json!([
-        {"id": "b1", "type": "vzdump", "vmid": "102", "prune-backups": "keep-last=2", "storage": "s"},
-        {"id": "own-1", "type": "vzdump", "vmid": "101", "prune-backups": "keep-last=5", "storage": "s"}
-    ])
+    let mut off = live(J4, "105");
+    off["enabled"] = json!(0);
+    json!([live(J1, "101"), live(J2, "102"), live(J3, "103,104"), off])
 }
 
 fn reply(status: u16, body: Value) -> ResponseTemplate {
     ResponseTemplate::new(status).set_body_json(body)
 }
 
-/// A fake Proxmox answering the POST, the read-back, the PUT and the job list as given.
+fn done() -> ResponseTemplate {
+    reply(200, json!({"data": null}))
+}
+
+/// A fake Proxmox answering the POST, the read-back, the three PUTs (J3, J1, J4) and the job list as
+/// given.
 fn proxmox(
     post: ResponseTemplate,
     readback: ResponseTemplate,
-    put: ResponseTemplate,
+    puts: [ResponseTemplate; 3],
     jobs: Value,
 ) -> Server {
     let server = Server::start();
@@ -405,14 +467,16 @@ fn proxmox(
     );
     server.mount(
         Mock::given(matchers::method("GET"))
-            .and(matchers::path("/api2/json/cluster/backup/own-1"))
+            .and(matchers::path(format!("/api2/json/cluster/backup/{J2}")))
             .respond_with(readback),
     );
-    server.mount(
-        Mock::given(matchers::method("PUT"))
-            .and(matchers::path("/api2/json/cluster/backup/b1"))
-            .respond_with(put),
-    );
+    for (id, put) in [J3, J1, J4].into_iter().zip(puts) {
+        server.mount(
+            Mock::given(matchers::method("PUT"))
+                .and(matchers::path(format!("/api2/json/cluster/backup/{id}")))
+                .respond_with(put),
+        );
+    }
     server.mount(
         Mock::given(matchers::method("GET"))
             .and(matchers::path("/api2/json/cluster/backup"))
@@ -421,14 +485,22 @@ fn proxmox(
     server
 }
 
+fn all_done() -> [ResponseTemplate; 3] {
+    [done(), done(), done()]
+}
+
 fn block_vars(host: &str) -> Value {
     json!({"_plan": plan(), "_retention": helper(), "_declaration": declaration(), "_pve_host": host,
            "_pve_token_id": "t", "_pve_secret": "s"})
 }
 
-fn run_block(host: &str, check: bool) -> Run {
+fn run_block_with(vars: Value, check: bool) -> Run {
     let play = converge_play();
-    run(vec![task(&play, BLOCK)], block_vars(host), None, check)
+    run(vec![task(&play, BLOCK)], vars, None, check)
+}
+
+fn run_block(host: &str, check: bool) -> Run {
+    run_block_with(block_vars(host), check)
 }
 
 fn methods(server: &Server) -> Vec<String> {
@@ -440,18 +512,20 @@ fn methods(server: &Server) -> Vec<String> {
 }
 
 fn ok_readback() -> ResponseTemplate {
-    reply(200, json!({"data": {"vmid": "101", "type": "vzdump"}}))
+    reply(200, json!({"data": {"vmid": "102", "type": "vzdump"}}))
+}
+
+fn step(method: &str, id: Option<&str>) -> String {
+    match id {
+        Some(id) => format!("{method} cluster/backup/{id}"),
+        None => format!("{method} cluster/backup"),
+    }
 }
 
 #[test]
-fn every_write_done_and_verified_passes() {
+fn every_write_done_and_verified_passes_in_the_four_group_order() {
     // Arrange
-    let server = proxmox(
-        reply(200, json!({"data": null})),
-        ok_readback(),
-        reply(200, json!({"data": null})),
-        converged_jobs(),
-    );
+    let server = proxmox(done(), ok_readback(), all_done(), converged_jobs());
 
     // Act
     let out = run_block(&server.url(), false);
@@ -461,44 +535,78 @@ fn every_write_done_and_verified_passes() {
     assert_eq!(
         methods(&server),
         [
-            "POST /api2/json/cluster/backup",
-            "GET /api2/json/cluster/backup/own-1",
-            "PUT /api2/json/cluster/backup/b1",
-            "GET /api2/json/cluster/backup"
+            "POST /api2/json/cluster/backup".to_string(),
+            format!("GET /api2/json/cluster/backup/{J2}"),
+            format!("PUT /api2/json/cluster/backup/{J3}"),
+            format!("PUT /api2/json/cluster/backup/{J1}"),
+            format!("PUT /api2/json/cluster/backup/{J4}"),
+            "GET /api2/json/cluster/backup".to_string(),
         ]
     );
 }
 
+/// The jobs as a run stopped at `failed` (0: the adding PUT, 1: the removing PUT, 2: the disable PUT)
+/// leaves them.
+fn stopped_jobs(failed: usize) -> Value {
+    let mut off = live(J4, "105");
+    off["enabled"] = json!(if failed > 2 { 0 } else { 1 });
+    json!([
+        live(J1, if failed > 1 { "101" } else { "101,102" }),
+        live(J2, "102"),
+        live(J3, if failed > 0 { "103,104" } else { "103" }),
+        off
+    ])
+}
+
 #[test]
-fn a_put_that_fails_after_a_post_still_reaches_the_re_read_and_names_the_state() {
-    // Arrange: the POST and its read-back succeed, the PUT answers 500; b1 still lists 101.
-    let jobs = json!([
-        {"id": "b1", "type": "vzdump", "vmid": "101,102", "prune-backups": "keep-last=7", "storage": "s"},
-        {"id": "own-1", "type": "vzdump", "vmid": "101", "prune-backups": "keep-last=5", "storage": "s"}
-    ]);
-    let server = proxmox(
-        reply(200, json!({"data": null})),
-        ok_readback(),
-        reply(500, json!({})),
-        jobs,
-    );
+fn a_put_that_fails_in_each_group_stops_the_rest_and_still_verifies() {
+    let order = [J3, J1, J4];
+    for failed in 0..3 {
+        // Arrange: the POST and its read-back succeed, the PUT of group `failed` answers 500.
+        let mut puts = all_done();
+        puts[failed] = reply(500, json!({}));
+        let server = proxmox(done(), ok_readback(), puts, stopped_jobs(failed));
 
-    // Act
-    let out = run_block(&server.url(), false);
+        // Act
+        let out = run_block(&server.url(), false);
 
-    // Assert: red, naming the done steps, the failed PUT by status, nothing unattempted, and the verifier's
-    // refusal from the re-read.
-    red_with(
-        &out,
-        &[
-            "Done: POST cluster/backup; GET cluster/backup/own-1",
-            "Failed: PUT cluster/backup/b1 (HTTP 500)",
-            "Not attempted: none",
-            "Re-read: HTTP 200",
-            "does not keep exactly keep-last=2",
-            "A fresh dry run plans what is left",
-        ],
-    );
+        // Assert: red, naming the done steps, the failed PUT by status, the PUTs after it as not
+        // attempted, the re-read, and the verifier's refusal.
+        let mut done_steps = vec![step("POST", None), step("GET", Some(J2))];
+        done_steps.extend(order[..failed].iter().map(|id| step("PUT", Some(id))));
+        let rest: Vec<String> = order[failed + 1..]
+            .iter()
+            .map(|id| step("PUT", Some(id)))
+            .collect();
+        let rest = if rest.is_empty() {
+            "none".to_string()
+        } else {
+            rest.join("; ")
+        };
+        let expected_verify = match failed {
+            // The verifier reads the declared jobs in order: J1, still listing 102, comes first.
+            0 | 1 => format!("Declared backup job {J1} does not hold its declared vmid"),
+            _ => format!("Backup job {J4} to disable does not exist or is still enabled"),
+        };
+        red_with(
+            &out,
+            &[
+                &*format!("Done: {}.", done_steps.join("; ")),
+                &*format!("Failed: PUT cluster/backup/{} (HTTP 500)", order[failed]),
+                &*format!("Not attempted: {rest}."),
+                "Re-read: HTTP 200",
+                &*expected_verify,
+                "A fresh dry run plans what is left",
+            ],
+        );
+        assert!(
+            !methods(&server).iter().any(|m| order[failed + 1..]
+                .iter()
+                .any(|id| m.ends_with(&format!("/{id}")))),
+            "{failed}: {:?}",
+            methods(&server)
+        );
+    }
 }
 
 #[test]
@@ -508,17 +616,12 @@ fn a_read_back_without_the_expected_job_stops_before_any_put() {
         reply(200, json!({"data": {"vmid": "999"}})),
         reply(200, json!({})),
     ] {
-        let server = proxmox(
-            reply(200, json!({"data": null})),
-            readback,
-            reply(200, json!({})),
-            converged_jobs(),
-        );
+        let server = proxmox(done(), readback, all_done(), converged_jobs());
 
         // Act
         let out = run_block(&server.url(), false);
 
-        // Assert: no PUT was sent, and the run is red naming the read-back and the PUT not attempted.
+        // Assert: no PUT was sent, and the run is red naming the read-back and the PUTs not attempted.
         assert!(
             !methods(&server).iter().any(|m| m.starts_with("PUT")),
             "{:?}",
@@ -527,8 +630,10 @@ fn a_read_back_without_the_expected_job_stops_before_any_put() {
         red_with(
             &out,
             &[
-                "Failed: GET cluster/backup/own-1 (HTTP 200 without the expected job)",
-                "Not attempted: PUT cluster/backup/b1",
+                &*format!("Failed: GET cluster/backup/{J2} (HTTP 200 without the expected job)"),
+                &*format!(
+                    "Not attempted: PUT cluster/backup/{J3}; PUT cluster/backup/{J1}; PUT cluster/backup/{J4}"
+                ),
             ],
         );
     }
@@ -537,12 +642,7 @@ fn a_read_back_without_the_expected_job_stops_before_any_put() {
 #[test]
 fn a_post_that_fails_stops_every_later_write_and_still_verifies() {
     // Arrange: the POST answers 500.
-    let server = proxmox(
-        reply(500, json!({})),
-        ok_readback(),
-        reply(200, json!({})),
-        json!([]),
-    );
+    let server = proxmox(reply(500, json!({})), ok_readback(), all_done(), json!([]));
 
     // Act
     let out = run_block(&server.url(), false);
@@ -560,8 +660,12 @@ fn a_post_that_fails_stops_every_later_write_and_still_verifies() {
         &[
             "Done: none",
             "Failed: POST cluster/backup (HTTP 500)",
-            "Not attempted: GET cluster/backup/own-1; PUT cluster/backup/b1",
-            "Verify: Declared backup job b1 does not keep exactly keep-last=2",
+            &*format!(
+                "Not attempted: GET cluster/backup/{J2}; PUT cluster/backup/{J3}; PUT cluster/backup/{J1}; PUT cluster/backup/{J4}"
+            ),
+            &*format!(
+                "Verify: Declared backup job {J1} is not a vzdump job of an explicit vmid list"
+            ),
         ],
     );
 }
@@ -582,7 +686,7 @@ fn a_proxmox_that_does_not_answer_is_named_no_answer_and_the_run_ends_red() {
         &out,
         &[
             "Failed: POST cluster/backup (no answer)",
-            "Not attempted: GET cluster/backup/own-1; PUT cluster/backup/b1",
+            &*format!("Not attempted: GET cluster/backup/{J2}; PUT cluster/backup/{J3}"),
             "Re-read: no answer",
         ],
     );
@@ -590,17 +694,10 @@ fn a_proxmox_that_does_not_answer_is_named_no_answer_and_the_run_ends_red() {
 
 #[test]
 fn a_verifier_refusal_after_every_write_succeeded_ends_red() {
-    // Arrange: every write answers 200, but the re-read shows own-1 keeping the wrong count.
-    let jobs = json!([
-        {"id": "b1", "type": "vzdump", "vmid": "102", "prune-backups": "keep-last=2", "storage": "s"},
-        {"id": "own-1", "type": "vzdump", "vmid": "101", "prune-backups": "keep-last=9", "storage": "s"}
-    ]);
-    let server = proxmox(
-        reply(200, json!({"data": null})),
-        ok_readback(),
-        reply(200, json!({})),
-        jobs,
-    );
+    // Arrange: every write answers 200, but the re-read shows J2 keeping the wrong count.
+    let mut jobs = converged_jobs();
+    jobs[1]["prune-backups"] = json!("keep-last=9");
+    let server = proxmox(done(), ok_readback(), all_done(), jobs);
 
     // Act
     let out = run_block(&server.url(), false);
@@ -609,22 +706,37 @@ fn a_verifier_refusal_after_every_write_succeeded_ends_red() {
     red_with(
         &out,
         &[
-            "Done: POST cluster/backup; GET cluster/backup/own-1; PUT cluster/backup/b1",
+            &*format!(
+                "Done: POST cluster/backup; GET cluster/backup/{J2}; PUT cluster/backup/{J3}; PUT cluster/backup/{J1}; PUT cluster/backup/{J4}"
+            ),
             "Failed: none",
-            "Verify: Own job own-1 does not keep exactly keep-last=5",
+            &*format!("Verify: Declared backup job {J2} does not hold its declared prune-backups"),
         ],
+    );
+}
+
+#[test]
+fn a_verifier_with_no_result_is_a_refusal_and_the_run_ends_red() {
+    // Arrange: every write answers 200, but the verifier is a path that does not exist, so it prints
+    // nothing a parse accepts.
+    let server = proxmox(done(), ok_readback(), all_done(), converged_jobs());
+    let mut vars = block_vars(&server.url());
+    vars["_retention"] = json!(format!("{}.missing", helper()));
+
+    // Act
+    let out = run_block_with(vars, false);
+
+    // Assert
+    red_with(
+        &out,
+        &["Failed: none", "Verify: the verifier gave no result"],
     );
 }
 
 #[test]
 fn check_mode_makes_no_write() {
     // Arrange
-    let server = proxmox(
-        reply(200, json!({"data": null})),
-        ok_readback(),
-        reply(200, json!({})),
-        converged_jobs(),
-    );
+    let server = proxmox(done(), ok_readback(), all_done(), converged_jobs());
 
     // Act
     let out = run_block(&server.url(), true);

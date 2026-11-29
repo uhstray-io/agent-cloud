@@ -1,18 +1,29 @@
 ---
-# converge-proxmox-backup-retention.yml — hold the Proxmox backup jobs' retention to a declaration, behind a confirm.
+# converge-proxmox-backup-retention.yml — hold the Proxmox backup jobs to a full declaration, behind a confirm.
 #
 # Why: the nightly vzdump jobs have failed since 2026-10-04 on full backup storages (docs/MISTAKES.md
-# 3.25). Retention that keeps fewer archives, and a few guests split into jobs of their own with their
-# own keep-last, is what keeps the storages from filling again. This playbook makes that change code.
+# 3.25). Retention that keeps fewer archives, guests split across jobs, and every job pruning on its own
+# (remove=1) is what keeps the storages from filling again. This playbook makes that change code.
 #
 # What it changes: only backup jobs (cluster/backup), as declared in the inventory variable
 # proxmox_backup_retention (site-config; never an extra var):
-#   {default_keep_last: N, jobs: [job id, ...],
-#    own_jobs: [{id: job id, vmid: guest, keep_last: N, from: job id}, ...]}
-# Each declared job is set to keep-last=N. Each own job is created (POST) for one guest, copying its
-# from-job's schedule, storage and the other keys the helper lists, and the guest is then removed from
-# the from-job (PUT). Every other job is left alone and listed as unchanged. The plan, its refusals and
-# the checks are files/backup_retention.py; this play makes the requests and passes the results in.
+#   {storage: <storage id>, keep_last: <n>, copy_from: <job id, optional>,
+#    jobs: [{id: <job id>, schedule: <schedule>, vmids: [<vmid>, ...], keep_last: <n, optional>,
+#            node: <node, optional>}, ...],
+#    not_backed_up: [<vmid>, ...], disable: [<job id>, ...]}
+# Every declared job is held to its schedule, the storage, exactly its guests, its keep-last (else
+# keep_last), remove=1, notification-mode=notification-system, enabled, and its node when one is declared
+# (a live node is deleted when none is). A declared job that does not exist is created (POST), copying
+# copy_from's mode, mail and the other keys the helper lists. Each disable job is set to enabled=0. Every
+# other job is left alone and listed as unchanged. A guest is dropped from every job only when it is in
+# not_backed_up, or when the token cannot see it and holds VM.Audit on /vms/<vmid> (then it is gone, not
+# hidden). The plan, its refusals and the checks are files/backup_retention.py; this play makes the requests
+# and passes the results in.
+#
+# The node trade-off: a job with node set runs only on that node and skips, silently, a listed guest that
+# lives on another node (pve-manager VZDump.pm:1606), so a pinned job whose guest lives elsewhere is refused.
+# A job without node runs on every node, each backing up its own guests. Staggering start times is
+# site-config data (each job's schedule); the plan prints the nodes each job's guests live on to help.
 #
 # DESTRUCTIVE in effect: lowering a job's keep-last makes that job's next successful run prune its older
 # archives. The run prints, per job, what Proxmox's own prune dry run would remove at the new keep-last.
@@ -22,13 +33,15 @@
 # same code and writes only when the plan hashes to the same value; any other value is refused, naming
 # the current sha256. The sha256 is not secret.
 #
-# Permission: a backup-job write needs Sys.Modify on /, and naming a storage needs Datastore.Allocate on
-# /storage/<storage> (pve-manager PVE/API2/Backup.pm). The run reads the token's own privileges (GET
+# Permission: a backup-job write needs Sys.Modify on /, and a job created, updated or disabled needs
+# Datastore.Allocate on /storage/<storage> for its new and its current storage (pve-manager
+# PVE/API2/Backup.pm). Dropping a guest the token cannot see needs VM.Audit on /vms/<vmid>. The run reads the token's own privileges (GET
 # /access/permissions) and refuses before any write when one is missing. The job list needs Sys.Audit on /.
 #
-# Writes: every POST, each followed by a read-back of the job it created, then the PUTs. The first write
-# or read-back that fails stops the rest (loop_control.break_when, ansible-core 2.18 and later; the runner
-# image carries 2.20.8, pyproject.toml). Whatever happened, the jobs are read again and verified, and one
+# Writes, in four groups: every POST, each followed by a read-back of the job it created; then the PUTs that
+# add guests or remove none; then the PUTs that remove guests; then the disable PUTs. An interrupted run
+# leaves a moving guest in two jobs, never in none. The first write or read-back that fails stops the rest
+# (loop_control.break_when, ansible-core 2.18 and later; the runner image carries 2.20.8, pyproject.toml). Whatever happened, the jobs are read again and verified, and one
 # final check names what was done, what failed (its HTTP status or "no answer", never a body) and what was
 # not attempted.
 #
@@ -77,7 +90,8 @@
     - name: Require the retention declaration
       ansible.builtin.assert:
         that: proxmox_backup_retention is defined
-        fail_msg: "Declare proxmox_backup_retention in site-config: {default_keep_last, jobs, own_jobs}."
+        fail_msg: "Declare proxmox_backup_retention in site-config: {storage, keep_last, copy_from (optional),
+          jobs: [{id, schedule, vmids, keep_last (optional), node (optional)}], not_backed_up, disable}."
 
     # Each operator input is read once, here; every check and the helper read these facts.
     - name: Keep the declaration and the confirm value
@@ -162,12 +176,21 @@
           - _online_nodes[0] is match('^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
         fail_msg: "Proxmox reported no online node, or a malformed node name; nothing else was read."
 
+    # The node each guest lives on now: the plan refuses a pinned job whose guest lives elsewhere.
+    - name: Collect each guest's vmid and node
+      ansible.builtin.set_fact:
+        _guests: >-
+          {% set out = [] %}{% for g in _cluster_reads.results[2].json.data %}{% set _ = out.append({'vmid':
+          g.vmid | default(none), 'node': g.node | default(none)}) %}{% endfor %}{{ out }}
+      no_log: true
+
     - name: Collect the plan's input
       ansible.builtin.set_fact:
         _plan_input: >-
           {{ {'declaration': _declaration,
               'jobs': _jobs_read.json.data,
-              'guests': _cluster_reads.results[2].json.data | map(attribute='vmid') | list,
+              'guests': _guests,
+              'nodes': _online_nodes,
               'version': _cluster_reads.results[0].json.data,
               'confirm_apply': _confirm,
               'check_mode': ansible_check_mode} }}
@@ -193,12 +216,14 @@
         _plan: "{{ _plan_run.stdout | from_json }}"
 
     # Printed before anything that needs write rights, so a token without them still shows the plan. The
-    # operations' bodies are not printed: they carry the from-job's schedule, notes and mail settings.
+    # operations' bodies are not printed: they carry copy_from's notes and mail settings.
     - name: Report the plan (a dry run writes nothing)
       ansible.builtin.debug:
         msg:
           version: "{{ _plan.version.version | default(_plan.version) }}"
           jobs: "{{ _plan.report }}"
+          nodes: "{{ _plan.nodes }}"
+          dropped_gone: "{{ _plan.dropped_gone }}"
           operations: "{{ _plan.operations | map(attribute='method') | zip(_plan.operations | map(attribute='path'))
             | map('join', ' ') | list }}"
           sha256: "{{ _plan.sha256 }}"
@@ -279,8 +304,8 @@
     - name: Apply the planned backup-job changes
       when: _plan.apply and not ansible_check_mode
       block:
-        # Each POST is followed by a read of the job it created, so no PUT removes a guest from its
-        # from-job before the guest's own job is proven to exist.
+        # Each POST is followed by a read of the job it created, so no PUT removes a guest from its old
+        # job before the guest's new job is proven to exist. The plan already orders the PUTs.
         - name: Order the writes and their read-backs
           ansible.builtin.set_fact:
             _steps: >-
