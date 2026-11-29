@@ -489,7 +489,9 @@ def test_a_node_local_storage_on_two_nodes_is_not_reported_as_one_filesystem():
 @pytest.mark.parametrize(("value", "expected"), [
     (None, None),                                # absent: Proxmox takes no mount point
     ("no", None), ("Off", None), ("0", None), (False, None),  # a false boolean, in any case: none
+    ("false", None), ("False", None),                          # the word spellings of a false boolean: none
     ("yes", "/srv/inner"), ("On", "/srv/inner"), ("1", "/srv/inner"), (True, "/srv/inner"),  # true: its own path
+    ("true", "/srv/inner"), ("TRUE", "/srv/inner"),           # the word spellings of a true boolean: its own path
     ("/mnt/disk/", "/mnt/disk"), ("off-site", "off-site"),    # any other string: the mount point's path
 ])
 def test_is_mountpoint_reads_as_pve_storage_does(value, expected):

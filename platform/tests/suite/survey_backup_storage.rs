@@ -1845,17 +1845,11 @@ fn node_local_previews_follow_the_pinned_node_and_shared_previews_every_job() {
     });
 
     // Act
-    let out = run("plan", &payload.to_string());
+    let plan = accepted("plan", &payload);
 
     // Assert: `local` is previewed for the job pinned to n1 on n1 alone, and for the unpinned job on every node.
     // `backups` is a shared storage, read once through n1, and it is previewed for the job pinned to n2, because
     // every job on a shared storage can run on any node.
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    let plan: Value = serde_json::from_slice(&out.stdout).expect("the plan is JSON");
     let rows: Vec<Value> = plan["reads"]
         .as_array()
         .expect("plan reads")
@@ -2079,8 +2073,26 @@ fn uri_entry(node: &Node) -> Option<&Node> {
     URI_KEYS.iter().find_map(|key| node.get(key))
 }
 
+/// Whether an `action` or `local_action` value names a uri module: a string whose first word is a uri module, or a
+/// mapping whose `module` is one. Any other module is not a uri call.
+fn names_uri_module(value: &Node) -> bool {
+    match value {
+        Node::Str(text) => text
+            .split_whitespace()
+            .next()
+            .is_some_and(|word| URI_KEYS.contains(&word)),
+        Node::Map(_) => value
+            .get("module")
+            .and_then(Node::as_str)
+            .is_some_and(|module| URI_KEYS.contains(&module)),
+        _ => false,
+    }
+}
+
 /// Every way one play, block or task names a uri method other than GET, or names one this check cannot read: a
-/// module_defaults entry, a uri call's `method` or the task's `args:` method, or a free-form uri argument string.
+/// module_defaults entry, a uri call's `method` or the task's `args:` method, or a free-form uri argument string. An
+/// action-form call (`action` or `local_action` naming a uri module) is refused whatever its method, because its
+/// method cannot be read: it must be written as a uri task.
 fn uri_method_problems(node: &Node) -> Vec<String> {
     let name = node
         .get("name")
@@ -2094,6 +2106,13 @@ fn uri_method_problems(node: &Node) -> Vec<String> {
         {
             problems.push(format!(
                 "{name}: module_defaults sets uri method {method:?}"
+            ));
+        }
+    }
+    for key in ["action", "local_action"] {
+        if node.get(key).is_some_and(names_uri_module) {
+            problems.push(format!(
+                "{name}: a {key} names a uri module, so write it as a uri task"
             ));
         }
     }
@@ -2117,9 +2136,7 @@ fn uri_method_problems(node: &Node) -> Vec<String> {
 #[test]
 fn the_survey_playbook_makes_only_get_requests_and_its_play_defaults_uri_to_get() {
     // Arrange: every play, block and task of the playbook, depth first.
-    let doc =
-        yaml::load_one(&repo::path(SURVEY_PLAYBOOK)).expect("the survey playbook has a document");
-    let nodes = yaml::tasks(&doc);
+    let nodes = repo::tasks(SURVEY_PLAYBOOK);
 
     // Act and assert: the survey play's module_defaults name GET for uri, the one method this survey may send.
     let play = nodes
@@ -2156,6 +2173,25 @@ fn the_survey_playbook_makes_only_get_requests_and_its_play_defaults_uri_to_get(
     );
 }
 
+#[test]
+fn an_action_form_uri_call_is_refused_whatever_its_method() {
+    // Arrange: one task each, parsed from text. The first names a uri module by `action` with method GET, the second
+    // by `local_action` as a string, and the third names another module by `action`.
+    let task = |text: &str| yaml::parse(text, "synthetic").remove(0);
+    let uri_calls = [
+        "name: a\naction:\n  module: uri\n  method: GET\n",
+        "name: b\nlocal_action: \"ansible.builtin.uri url=x\"\n",
+    ];
+    let other = task("name: c\naction:\n  module: ansible.builtin.debug\n");
+
+    // Act and assert: each uri-module action form is one problem, and the other module is no problem at all.
+    for text in uri_calls {
+        let problems = uri_method_problems(&task(text));
+        assert_eq!(problems.len(), 1, "{text}: {problems:?}");
+    }
+    assert_eq!(uri_method_problems(&other), Vec::<String>::new());
+}
+
 /// The receipt of two storages `first` and `second` on node n1 that each list the same relative archive, 30 GiB,
 /// with used bytes of 100 GiB and 40 GiB. The used bytes differ, so no identical-bytes pair is inferred: the
 /// `shared_backends` shown are the ones the config and the paths decide. `kind` and `shared` are the type and the
@@ -2179,18 +2215,11 @@ fn pair_receipt_with_used(
     };
     let listing = json!({"item": "n1", "status": 200, "json": {"data": [
         row(first, used[0]), row(second, used[1])]}});
-    let planned = run(
+    let plan = accepted(
         "plan",
         &json!({"nodes": [{"node": "n1", "status": "online"}], "jobs": [],
-                "storage_config": config, "storage_listings": [listing]})
-        .to_string(),
+                "storage_config": config, "storage_listings": [listing]}),
     );
-    assert!(
-        planned.status.success(),
-        "{}",
-        String::from_utf8_lossy(&planned.stdout)
-    );
-    let plan: Value = serde_json::from_slice(&planned.stdout).expect("the plan is JSON");
     let content: Vec<Value> = plan["reads"]
         .as_array()
         .expect("plan reads")
@@ -2270,6 +2299,42 @@ fn a_dir_storage_whose_mount_point_is_an_ancestor_inside_the_outer_path_is_not_p
     let out = pair_receipt("outer", "inner", config, "dir", 0);
 
     // Assert
+    assert_eq!(out["shared_backends"], json!([]), "{out}");
+}
+
+#[test]
+fn a_dir_storage_whose_mount_point_is_below_its_own_path_keeps_the_pair() {
+    // Arrange: `inner` at /srv/inner names /srv/inner/disk, which lies below its own path, so the mount does not hold
+    // the storage's path and proves no filesystem of its own.
+    let config = json!([
+        {"storage": "outer", "type": "dir", "path": "/srv"},
+        {"storage": "inner", "type": "dir", "path": "/srv/inner", "is_mountpoint": "/srv/inner/disk"}
+    ]);
+
+    // Act
+    let out = pair_receipt("outer", "inner", config, "dir", 0);
+
+    // Assert: one path inside the other, so the pair stays listed.
+    assert_eq!(
+        out["shared_backends"],
+        json!([{"storages": ["outer", "inner"], "reason": "one path inside the other", "combined_unaccounted_gib": 40.0}]),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_dir_storage_below_its_own_mount_point_inside_another_is_not_paired_with_it() {
+    // Arrange: `inner` at /srv/disk/inner sits on the mount /srv/disk, which lies inside `outer` at /srv, so the mount
+    // holds the storage's path and is a filesystem of its own.
+    let config = json!([
+        {"storage": "outer", "type": "dir", "path": "/srv"},
+        {"storage": "inner", "type": "dir", "path": "/srv/disk/inner", "is_mountpoint": "/srv/disk"}
+    ]);
+
+    // Act
+    let out = pair_receipt("outer", "inner", config, "dir", 0);
+
+    // Assert: its files sit on a filesystem of their own, so no pair is listed.
     assert_eq!(out["shared_backends"], json!([]), "{out}");
 }
 
