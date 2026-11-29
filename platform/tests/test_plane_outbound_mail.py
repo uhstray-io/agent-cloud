@@ -420,12 +420,9 @@ def test_the_catcher_inputs_are_set_only_as_the_include_vars_of_the_catcher_chec
     # or a register would be a second source the shared task's own extra-var refusal does not cover.
     found = set()
     for node in playbook_yaml.tasks(playbook_yaml.load(DEPLOY)):
-        sources = [node.get("vars") or {}, node.get("register") or ""]
-        sources += [node.get(module) or {} for module in playbook_yaml.SET_FACT]
-        for source in sources:
-            for name in [source] if isinstance(source, str) else source:
-                if str(name).startswith("mail_captured_"):
-                    found.add((node.get("name"), name))
+        names = [*(node.get("vars") or {}), node.get("register")]
+        names += [name for module in playbook_yaml.SET_FACT for name in node.get(module) or {}]
+        found |= {(node.get("name"), name) for name in names if str(name).startswith("mail_captured_")}
     expected = {"mail_captured_api_url", "mail_captured_recipient", "mail_captured_subject", "mail_captured_since"}
     assert found == {(CATCHER, name) for name in expected}
 

@@ -622,8 +622,12 @@
   become: false
   vars:
     _engine: "{{ container_engine | default('podman') }}"
-    _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
-    _deploy_dir: "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}"
+    # The fact tasks/list-service-containers.yml sets in the containers-stable check replaces this, with
+    # the same formula. It is declared here too because test_play_vars_scope.py does not follow includes.
+    _deploy_dir: >-
+      {{ compose_working_dir if (compose_working_dir | default('') | length > 0)
+         else (local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud'))
+              ~ '/' ~ monorepo_deploy_path }}
     # The names of the running containers whose compose service label is exactly `worker`
     # (not beat-worker, not a worker2). Read from the `podman ps` the local mail check registers.
     _plane_worker_names: >-
