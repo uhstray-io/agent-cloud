@@ -509,8 +509,8 @@ def test_only_a_dir_storage_can_be_its_own_filesystem_inside_another():
 
 
 def test_a_dir_storage_proven_its_own_filesystem_inside_another_is_separate_not_unknown():
-    # The verdict is three-way: a reason string (shared), False (proven separate), None (unknown). A proven-separate pair
-    # must read False so no byte count can pair it.
+    # The verdict is three-way: a reason string (shared), False (proven separate), None (unknown).
+    # A proven-separate pair must read False so no byte count can pair it.
     outer = {"storage": "outer", "type": "dir", "path": "/srv"}
     inner = {"storage": "inner", "type": "dir", "path": "/srv/inner", "is_mountpoint": "yes"}
     assert survey._same_backend(outer, inner) is False
