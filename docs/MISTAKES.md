@@ -205,6 +205,7 @@ and why.
 | 5.48 | A hold on pushes was sent without reading whether a push was running; a passing push was stopped | Process | 1 | Convention |
 | 5.49 | A plan reused a Linux playbook for new host kinds from its header alone; the third return of the 2026-11-26 work on #535 | Process | 1 | Convention |
 | 5.50 | A batch checked its own registry for who held a pull request, not the live sessions (widens 6.10); a takeover was planned and approved over a session already working it | Process | 1 | Convention |
+| 5.51 | A wait-for-other-push loop matched its own command line (`grep "[g]it push origin"` inside a shell whose command line named the push) and never ended (widens 5.48) | Process | 1 | Convention |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -6320,6 +6321,18 @@ Windows task 6.6's one-line "Extend the scheduled stock template" came from `346
 **The rule.** Before a batch claims a pull request or a branch, it reads both the batch registry and the live session list (`orca worktree ps --json`, with no `--limit` or `--since`, checking the `scope:` line for hosts not covered, which its help says an empty answer does not clear), and names any session working that pull request in the question it asks the operator. 6.10 asks a named peer session for its in-flight work; this entry widens it to a peer session nobody has named yet. Related: 5.10 and 5.44 (two sessions on one checkout or one unit).
 
 **Enforced by.** Convention.
+
+### 5.51 A wait-for-other-push loop matched its own command line and never ended (widens 5.48)
+
+**Occurrences: 1** — 2026-11-28
+
+**What happened.** On 2026-11-28 at about 20:21 EST the owner of batch `proton-smtp` queue row 5 (#1247) was told to wait for another session's push to finish before pushing `e0c1ac7d`. It started one background shell: `while ps -Ao command | grep -q "[g]it push origin"; do sleep 20; done`, followed by `git push origin feat/authentik-outbound-mail`. The bracket only keeps `grep` from matching itself. The shell's own command line, the `zsh -c` wrapper that held the whole loop, contained `git push origin feat/authentik-outbound-mail`, so the loop matched itself on every pass. The other push ended and the loop went on. After 13 minutes the coordinator read `ps`, found that the only match was that shell (pid 67711), and said so. The owner stopped its own task, confirmed that the pid was gone and that no push was running, and pushed. Nothing was pushed twice and no other session's process was touched. It cost 13 minutes of the batch's one push slot and a coordinator intervention.
+
+**Root cause.** The wait matched a substring of any process's command line. The command that waits for a push was itself a process whose command line names a push.
+
+**The rule.** A wait for another process reads that process's own executable, not a substring of every command line: keep only `ps -Ao pid=,comm=,args=` rows whose `comm` is `git` and whose arguments start with `push`, and drop your own shell's pid and its children. Before leaving such a loop running, run its test once and check that it is false when you know nothing else is running.
+
+**Enforced by.** Convention. Related: 5.48 (read whether a push is running before holding pushes), and 5.19 (on a shared machine, act only on processes you started and recorded).
 
 ## 6. Working from assumptions about files
 
