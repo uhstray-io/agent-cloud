@@ -255,8 +255,8 @@ fn script_takes_its_mode_from_the_environment_and_repairs_only_when_told_to() {
     );
 }
 
-/// Whether the top-level block opened by `header` (a regex, without its colon) ends in
-/// `sys.exit(3)`, whatever it prints first.
+/// Whether the top-level block opened by `header` (a regex, without its colon) reaches a
+/// `sys.exit(3)` at its own indent, whatever it prints first.
 fn branch_exits_3(text: &str, header: &str) -> bool {
     Regex::new(&format!(
         r"(?m)^{header}:\n(?:    .*\n)*?    sys\.exit\(3\)$"

@@ -22,7 +22,7 @@
 //! | BATS @test | Rust fn |
 //! |---|---|
 //! | cred backup: the playbook exists and guards its transport | `the_playbook_guards_every_openbao_endpoint_it_builds`, with the self-check `a_guard_bound_to_another_url_is_refused` |
-//! | cred backup: no non-deterministic lookup sits in a play's vars block | `no_playbook_builds_a_vars_entry_from_a_nondeterministic_lookup`, with the self-check `two_same_named_vars_entries_in_one_file_count_twice`, `the_branch_name_is_frozen_by_a_set_fact_task` and `the_frozen_branch_is_written_as_a_folded_scalar` |
+//! | cred backup: no non-deterministic lookup sits in a play's vars block | `no_playbook_builds_a_vars_entry_from_a_nondeterministic_lookup`, with the self-check `two_same_named_vars_entries_in_one_file_count_twice`; and `the_branch_name_is_frozen_by_a_set_fact_task` and `the_frozen_branch_is_written_as_a_folded_scalar` |
 //! | cred backup: every git call carrying a space uses argv, not cmd | `every_git_call_carrying_a_space_uses_argv_not_cmd`, with the self-check `a_free_form_git_command_is_not_argv` |
 //! | cred backup: the scratch dir is wiped even when the run fails | `the_scratch_dir_is_wiped_even_when_the_run_fails` |
 //! | cred backup: nothing it prints can carry a credential value | `no_debug_task_prints_a_secret_field_value`, with `the_secret_value_write_is_no_log` and the self-checks `a_set_fact_alias_of_the_payload_is_flagged` and `a_vars_alias_of_the_payload_is_flagged` |
@@ -364,12 +364,12 @@ fn the_frozen_branch_is_written_as_a_folded_scalar() {
     // Act
     let branch = frozen_branch(&tasks);
 
-    // Assert: the parsed value is one Jinja expression and nothing else. Its own line breaks sit
-    // inside `{{ }}`, where Jinja ignores them; a literal (`|`) or clipped (`>`) block would add a
+    // Assert: the parsed value starts with `{{` and ends with `}}`. Its own line breaks sit inside
+    // the expression, where Jinja ignores them; a literal (`|`) or clipped (`>`) block would add a
     // newline after `}}`, and the rendered branch name would end with it.
     assert!(
         branch.starts_with("{{") && branch.ends_with("}}"),
-        "the frozen branch must parse to one expression with no text around it: {branch:?}"
+        "the frozen branch must start with {{{{ and end with }}}}, with no newline after it: {branch:?}"
     );
 }
 
