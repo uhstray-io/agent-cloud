@@ -873,7 +873,7 @@ recall, and the proposed `--reviews` mode, which would have been the one source 
 
 **Occurrence 7 — 2026-11-28.** At 11:18 EST #1244's owner (batch v0.18.0, owner 02) told the coordinator, and the operator in its reply, that #1244 was approved and ready for its turn on head `099bfce5c`. CodeRabbit's review `PRR_kwDOMLqEhM8AAAABa4XydA` (CHANGES_REQUESTED, 2026-11-28T15:59:35Z, on `0c750b286`) was outstanding, and its thread on task 10.3 (f) was open and unanswered; the merge guard refuses both. The coordinator found them on GitHub at 11:20 EST, and the owner answered the thread at 16:20:25Z. The report rested on the owner's own `pr-reviewer` round and a count of check states (18 success, 1 neutral); the neutral state was not read, and neither the pull request's review decision nor its threads were listed. Why the rule did not fire: the same form as occurrence 4. A report of the owner's own review round read as the pull request's review state, and occurrence 4's proposal, a readiness report that quotes the read-only `scripts/merge-when-green.py` run on that head, is still unbuilt.
 
-Correction, 2026-11-28: the report followed comment 7242150671 (posted 16:19:15Z, 11:19:15 EST), so it was sent after 11:19 EST, not at 11:18 EST as this occurrence says.
+**Correction — 2026-11-28.** The report followed comment 7242150671 (posted 16:19:15Z, 11:19:15 EST), so it was sent after 11:19 EST, not at 11:18 EST as this occurrence says.
 
 ### 1.14 A fact about the private inventory read from the public template
 
