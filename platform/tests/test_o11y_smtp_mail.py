@@ -43,6 +43,9 @@ MAIL_ON = "(smtp_host | default('', true) | string) | length > 0"
 DISCORD, EMAIL = "o11y_ops_discord", "o11y_ops_email"
 ALL_UIDS = [DISCORD, EMAIL]
 ADDRESS = "ops@example.test"
+# Grafana 11.4.0 runs receiver settings through os.ExpandEnv and reads $$ as a literal dollar
+# (pkg/services/provisioning/values/values.go), so a $ in the address must reach the file doubled.
+DOLLAR_ADDRESS, DOLLAR_RENDERED = "ops$night@example.test", "ops$$night@example.test"
 TOKEN = "FAKE-grafana-smtp-token-for-tests"
 SECRETS = {
     "grafana_admin_password": "FAKE-admin-password-for-tests",
@@ -111,6 +114,9 @@ def _contact_cases():
                           {"o11y_alerts_enabled": ALERTS[a_name], **SMTP_ON, "o11y_alert_email": ADDRESS,
                            "o11y_canary_preserve_env": canary},
                           ALERTS[a_name], "on", "set", canary))
+    cases.append(("alerts=on|mail=on|address=dollar|canary=absent",
+                  {"o11y_alerts_enabled": True, **SMTP_ON, "o11y_alert_email": DOLLAR_ADDRESS},
+                  True, "on", "set", ABSENT))
     return [(name, host, *expected_contacts(alerts, m, d, c)) for name, host, alerts, m, d, c in cases]
 
 
@@ -208,7 +214,8 @@ def test_contact_file_renders_each_known_uid_on_its_gate_and_deletes_the_rest(re
     if EMAIL in rendered:
         email = next(r for cp in doc["contactPoints"] for r in cp["receivers"] if r["uid"] == EMAIL)
         assert email["type"] == "email", name
-        assert email["settings"] == {"addresses": ADDRESS}, name
+        expected = DOLLAR_RENDERED if "address=dollar" in name else ADDRESS
+        assert email["settings"] == {"addresses": expected}, name
     else:
         assert "o11y_ops_email" not in text.split("deleteContactPoints:")[0], name
 

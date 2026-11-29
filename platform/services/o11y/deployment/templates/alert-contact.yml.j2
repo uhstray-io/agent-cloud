@@ -32,7 +32,8 @@ contactPoints:
       - uid: o11y_ops_email
         type: email
         settings:
-          addresses: {{ o11y_alert_email | string | trim | to_json }}
+{# Grafana expands $NAME in provisioned receiver settings (os.ExpandEnv); $$ is its literal dollar. #}
+          addresses: {{ o11y_alert_email | string | trim | replace('$', '$$') | to_json }}
 {% endif %}
 {% endif %}
 {% if _deleted %}

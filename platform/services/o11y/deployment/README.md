@@ -935,6 +935,8 @@ uid in `deleteContactPoints`:
 | `o11y_ops_discord` | `o11y_alerts_enabled` is true | deleted |
 | `o11y_ops_email` (type `email`, `addresses` = `o11y_alert_email`) | alerts on, mail on, `o11y_alert_email` non-blank, and not the drill canary (`o11y_canary_preserve_env`) | deleted |
 
+Grafana expands `$NAME` references in provisioned receiver settings, so the template writes each `$` of `o11y_alert_email` as `$$`, Grafana's literal dollar.
+
 The canary flag is read first in the email gate, so the canary and the baseline restore
 render this file without evaluating a mail variable. Each known uid sits in exactly one of
 the two lists. Grafana 11.4.0 behaves as follows, as measured on throwaway containers: a
