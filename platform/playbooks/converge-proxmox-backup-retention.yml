@@ -38,9 +38,10 @@
 # PVE/API2/Backup.pm). Dropping a guest the token cannot see needs VM.Audit on /vms/<vmid>. The run reads the token's own privileges (GET
 # /access/permissions) and refuses before any write when one is missing. The job list needs Sys.Audit on /.
 #
-# Writes, in four groups: every POST, each followed by a read-back of the job it created; then the PUTs that
-# add guests or remove none; then the PUTs that remove guests; then the disable PUTs. An interrupted run
-# leaves a moving guest in two jobs, never in none. The first write or read-back that fails stops the rest
+# Writes, in four groups: every POST, each followed by a read-back of the job it created; then the PUTs of
+# jobs that gain a guest; then the other PUTs; then the disable PUTs. A guest moving between existing jobs is
+# held by its new job before its old job drops it, unless its old job also gains a guest and is declared
+# first; the verify then ends an interrupted run red, and the next run converges. The first write or read-back that fails stops the rest
 # (loop_control.break_when, ansible-core 2.18 and later; the runner image carries 2.20.8, pyproject.toml). Whatever happened, the jobs are read again and verified, and one
 # final check names what was done, what failed (its HTTP status or "no answer", never a body) and what was
 # not attempted.

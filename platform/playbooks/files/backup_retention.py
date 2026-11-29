@@ -19,9 +19,10 @@ listed in `unchanged`.
 
   plan       {declaration, jobs, guests [{vmid, node}], nodes [online node name], version, confirm_apply,
              check_mode}
-             -> `operations` in four groups: every POST cluster/backup, then the PUTs that add guests or remove
-             none, then the PUTs that remove guests, then the `disable` PUTs (an interrupted run leaves a moving
-             guest in two jobs, never in none; the last group can be dropped alone). One PUT per job carrying only
+             -> `operations` in four groups: every POST cluster/backup, then the PUTs of jobs that gain a guest,
+             then the other PUTs, then the `disable` PUTs (the last group can be dropped alone). A guest moving
+             between existing jobs is held by its new job before its old job drops it, unless its old job also
+             gains a guest and is declared first; an interrupted run is then red at the verify until rerun. One PUT per job carrying only
              the keys that change; form values all strings. Also their `sha256`, a `report` per touched job (keep
              and vmids before and after), `nodes` (per declared job, the nodes its guests live on now, so the
              operator can stagger the schedules), `dropped_gone` (guests no enabled job will list after the plan
@@ -313,7 +314,9 @@ def plan(data):
             continue
         storages |= {decl["storage"], _storage_of(job)}
         before = _live_vmids(job)
-        (removes if set(before) - set(entry["vmids"]) else adds).append((job_id, body))
+        # A job that gains any guest writes before every job that only loses guests, so a guest moving
+        # between two existing jobs is never in neither if the run stops between them.
+        (adds if set(entry["vmids"]) - set(before) else removes).append((job_id, body))
         report.append({"id": job_id, "before_keep": _keep(job), "after_keep": want["prune-backups"],
                        "before_vmids": before, "after_vmids": entry["vmids"]})
         if "prune-backups" in body:

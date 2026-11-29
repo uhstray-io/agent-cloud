@@ -265,6 +265,35 @@ fn operations_run_posts_then_adding_puts_then_removing_puts_then_disables() {
     assert_eq!(out["operations"][3]["body"], json!({"enabled": "0"}));
 }
 
+/// J3 gains 102 from J1 and loses 205: a job that gains any guest writes before one that only loses guests,
+/// whatever the declaration order, so an interrupted run leaves 102 in two jobs, not in neither.
+#[test]
+fn a_job_that_gains_and_loses_guests_writes_before_a_job_that_only_loses_them() {
+    let mut d = decl(json!([entry(J1, json!([101])), entry(J3, json!([102]))]));
+    d["not_backed_up"] = json!([205]);
+    let jobs = json!([
+        job(J1, "101,102", json!("keep-last=3")),
+        job(J3, "205", json!("keep-last=3"))
+    ]);
+    let mut p = payload(d, jobs);
+    p["guests"] = json!([{"vmid": 101, "node": "n1"}, {"vmid": 102, "node": "n1"},
+                         {"vmid": 205, "node": "n2"}]);
+    let out = ok("plan", &p);
+    let paths: Vec<&str> = out["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            format!("cluster/backup/{J3}"),
+            format!("cluster/backup/{J1}")
+        ]
+    );
+}
+
 #[test]
 fn a_declared_guest_this_token_cannot_see_is_refused() {
     let mut p = payload(decl1(), converged_jobs());
