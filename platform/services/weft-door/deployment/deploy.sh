@@ -64,7 +64,9 @@ read_env() {
   [ -f .env ] || error "${SCRIPT_DIR}/.env not found. Run the weft front door deploy first."
   local key value
   for key in "${REQUIRED[@]}"; do
-    value=$(grep -E "^${key}=" .env | tail -1 | cut -d= -f2-)
+    # `|| true`: an absent key makes grep exit 1, which under pipefail and errexit would end the
+    # script here, silently, before the message below says which key is missing.
+    value=$(grep -E "^${key}=" .env | tail -1 | cut -d= -f2- || true)
     [ -n "$value" ] || error ".env has no value for ${key}"
     printf -v "$key" '%s' "$value"
   done

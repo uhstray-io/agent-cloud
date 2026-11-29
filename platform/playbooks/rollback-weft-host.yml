@@ -126,7 +126,7 @@
 
     - name: "Check mode: report and stop here"
       ansible.builtin.debug:
-        msg: "check mode: {{ _weft_label }} would be rolled back to {{ weft_release }} from {{ weft_restore_from }}."
+        msg: "check mode: {{ _weft_label }} would be rolled back to {{ _weft_pin }} from {{ weft_restore_from }}."
       when: ansible_check_mode
 
     - name: "Check mode: end this host"

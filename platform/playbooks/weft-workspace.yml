@@ -106,11 +106,22 @@
           - weft_default_provider | default('') in weft_providers | default({})
           - weft_daily_tokens is defined
           - weft_tracker_bot_login | default('') | length > 0
+          # weft.toml is rendered after the stop, so a provider missing a field would fail the
+          # template with every container already down. Every field it reads is required here.
+          - weft_providers | dict2items | rejectattr('key', 'match', '^[a-z0-9][a-z0-9_-]*$') | list | length == 0
+          - weft_providers | dict2items | map(attribute='value') | rejectattr('name', 'defined') | list | length == 0
+          - weft_providers | dict2items | map(attribute='value') | rejectattr('endpoint', 'defined') | list | length == 0
+          - weft_providers | dict2items | map(attribute='value') | rejectattr('wire', 'defined') | list | length == 0
+          - weft_providers | dict2items | map(attribute='value') | rejectattr('budget', 'defined') | list | length == 0
+          - weft_providers | dict2items | map(attribute='value') | rejectattr('models', 'mapping') | list | length == 0
+          # A clone's name is a directory under repos/: one path segment, never `..`.
+          - weft_clones | default({}) | dict2items | map(attribute='value') | reject('match', '^[A-Za-z0-9_][A-Za-z0-9._-]*$') | list | length == 0
         fail_msg: >-
           {{ inventory_hostname }} is missing part of its weft declaration (weft_release, weft_workspace_id
           and weft_workspace_name as DNS labels, weft_domain, weft_environment, weft_providers with
-          weft_default_provider among them,
-          weft_daily_tokens and weft_tracker_bot_login). See
+          weft_default_provider among them, each provider id a lowercase label with name, endpoint,
+          wire, budget and a models table, weft_daily_tokens, weft_tracker_bot_login, and each
+          weft_clones name one path segment). See
           platform/services/weft-workspace/deployment/README.md.
 
     - name: "Refuse a cleartext OpenBao endpoint"
