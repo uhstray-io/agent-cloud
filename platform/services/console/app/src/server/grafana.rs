@@ -733,6 +733,11 @@ mod usage_tests {
         assert_eq!(cache.tokens_for("alpha"), Some(1234));
         let view = cache.view();
         assert_eq!(view.state, UsageState::Error);
+        assert_eq!(
+            view.refreshed_at.as_deref(),
+            Some("t1"),
+            "the last good read's time stays"
+        );
         let sentence = view.error.expect("sentence");
         assert_eq!(
             sentence,

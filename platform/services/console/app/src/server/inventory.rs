@@ -1578,16 +1578,10 @@ mod tests {
 
         let (_, text) = get_json(&acme_url, Some(&acme_cookie), "/v1/tenants/acme/inventory").await;
         let acme: serde_json::Value = serde_json::from_str(&text).expect("json");
-        assert_eq!(
-            node_names(&acme["sites"][0]["clusters"][0]),
-            ["pve-01", "pve-02", "pve-03"],
-            "{text}"
-        );
+        let prod = &acme["sites"][0]["clusters"][0];
+        assert_eq!(node_names(prod), ["pve-01", "pve-02", "pve-03"], "{text}");
         // pve-03 is offline and no guest runs on it: it is listed anyway.
-        assert_eq!(
-            acme["sites"][0]["clusters"][0]["nodes"][2]["status"],
-            "offline"
-        );
+        assert_eq!(prod["nodes"][2]["status"], "offline");
 
         // Initech holds no cluster of that name, so the prod nodes never reach its answer.
         let (_, text) = get_json(
