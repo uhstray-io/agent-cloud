@@ -371,6 +371,16 @@ fn a_declared_guest_an_undeclared_enabled_job_also_holds_is_refused() {
 }
 
 #[test]
+fn a_declared_job_that_is_not_vzdump_is_refused() {
+    let mut live = job(J1, "101,102", json!("keep-last=3"));
+    live["type"] = json!("other");
+    assert!(
+        refusal("plan", &payload(decl1(), json!([live])))
+            .contains(&format!("Declared backup job {J1} is not a vzdump job"))
+    );
+}
+
+#[test]
 fn a_declared_job_selecting_by_all_pool_or_exclude_is_refused() {
     for (key, value) in [
         ("all", json!(1)),
@@ -427,6 +437,15 @@ fn a_malformed_declaration_is_refused_naming_its_field() {
     node["node"] = json!("bad node");
     let mut keys = entry(J1, json!([101]));
     keys["from"] = json!(J2);
+    let mut schedule = entry(J1, json!([101]));
+    schedule["schedule"] = json!("mon\n00:00");
+    let mut keep = entry(J1, json!([101]));
+    keep["keep_last"] = json!(0);
+    let with = |key: &str, value: Value| {
+        let mut d = decl1();
+        d[key] = value;
+        d
+    };
     let cases = [
         (extra, "must have exactly the keys storage, keep_last"),
         (
@@ -450,6 +469,36 @@ fn a_malformed_declaration_is_refused_naming_its_field() {
             json!({"storage": "backups", "keep_last": 3, "jobs": [entry(J1, json!([101]))],
                    "not_backed_up": [], "disable": [J1]}),
             "both in jobs and in disable",
+        ),
+        (decl(json!([schedule])), "schedule must be one line of text"),
+        (
+            decl(json!([keep])),
+            "keep_last must be an integer of at least 1",
+        ),
+        (
+            decl(json!([entry(J1, json!([101, 101]))])),
+            "vmids lists a guest twice",
+        ),
+        (
+            with("not_backed_up", json!([205, 205])),
+            "not_backed_up lists a guest twice",
+        ),
+        (
+            with("copy_from", json!("bad id")),
+            "copy_from is not a backup job id",
+        ),
+        (with("jobs", json!({})), "jobs must be a list"),
+        (
+            with("disable", json!(J4)),
+            "disable must be a list of job ids",
+        ),
+        (
+            with("disable", json!(["bad id"])),
+            "disable entry is not a backup job id",
+        ),
+        (
+            with("disable", json!([J4, J4])),
+            "disable lists a job id twice",
         ),
     ];
     for (d, field) in cases {
