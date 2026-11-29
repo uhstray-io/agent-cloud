@@ -87,8 +87,10 @@ RELEASE_STUB = [
      "ansible.builtin.include_tasks": "weft-verify-images.yml",
      "vars": {"_wvi_release": "{{ _weft_release_json }}"}},
     {"name": "Stub: take the images",
-     "ansible.builtin.set_fact": {"_weft_images": "{{ _weft_release_json.images }}",
-                                  "_weft_release_name": "{{ _weft_release_json.version or _weft_release_json.commit }}"}},
+     "ansible.builtin.set_fact": {
+         "_weft_images": "{{ _weft_release_json.images }}",
+         "_weft_release_name": "{{ _weft_release_json.version or _weft_release_json.commit }}",
+     }},
     {"name": "Stub: the real header check", "ansible.builtin.include_tasks": "weft-board-header.yml"},
     {"name": "Stub: the real bind check", "ansible.builtin.include_tasks": "weft-bind.yml"},
 ]
