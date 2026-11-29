@@ -98,7 +98,6 @@ MANAGED = ("schedule", "storage", "vmid", "prune-backups", "remove", "notificati
 # copy_from keys a new job inherits; any other key it holds outside MANAGED is named in `not_copied`.
 # mailto and mailnotification are not copied: notification-system ignores them (pve-guest-common
 # PVE/VZDump/Common.pm:256-269 at 17c2695a), and copying them would only carry an address into the bodies.
-# fleecing is copied unchanged: a new job backs up as its source job does.
 COPIED = ("mode", "compress", "notes-template", "repeat-missed", "fleecing")
 NEVER_COPIED = {"id", "type", "comment", "next-run"}
 ROOT_ONLY = ("tmpdir", "dumpdir", "script")
