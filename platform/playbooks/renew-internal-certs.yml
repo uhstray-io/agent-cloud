@@ -3,6 +3,7 @@
 # `internal_leaves`, per consumer host, and prove each renewed leaf is the one in use
 # (openspec production-internal-ca task 6.1; design decisions 6, 8 and 10). Runs daily from
 # the `Renew Internal Certs (Dev)` schedule (task 6.2).
+# A consumer whose inventory sets `connection_ssh_key` is reached with that key from OpenBao (tasks/connect-with-host-key.yml).
 #
 #   for each consumer host:
 #     read every declared leaf's current certificate on that host
@@ -622,6 +623,12 @@
     # proves the ones in use as they are now, and issues, reloads and pushes nothing.
     - name: "Renew and prove this host's leaves"
       block:
+        - name: "Connect with the host's own key when its inventory names one"
+          tags: [always]
+          ansible.builtin.include_tasks:
+            file: tasks/connect-with-host-key.yml
+            apply: {tags: [always]}
+
         - name: "Read each declared leaf's current certificate"
           tags: [verify]
           ansible.builtin.command:
@@ -1000,6 +1007,14 @@
               {{ inventory_hostname }}: '{{ ansible_failed_task.name }}' failed
               {{- '' if (ansible_failed_result.censored is defined or (ansible_failed_task.no_log | default(false) | bool))
                   else (': ' ~ (ansible_failed_result.msg | default('') | string | truncate(300))) }}
+      always:
+        - name: "Wipe the runner-local connection key"
+          tags: [always]
+          ansible.builtin.include_tasks:
+            file: tasks/remove-ssh-key.yml
+            apply: {tags: [always]}
+          vars:
+            ssh_key_result_var: _chk_ssh
 
 - name: "Report the renewal to Loki and record the run"
   hosts: o11y_svc

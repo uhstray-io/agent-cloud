@@ -137,6 +137,9 @@ def test_every_step_result_emitter_is_a_registry_executor():
 
 GUARD_TASK = playbook_yaml.load(PLAYBOOKS / GUARD)[0]["tasks"][0]
 GUARD_PATTERN = re.search(r"select\('match', '([^']+)'\)", GUARD_TASK["ansible.builtin.assert"]["that"]).group(1)
+# The connection names the guard's second task refuses as extra vars, read from the guard itself
+# as test_connection_identity_vars.py reads them.
+GUARD_CONN_NAMES = frozenset(playbook_yaml.load(PLAYBOOKS / GUARD)[0]["tasks"][1]["vars"]["_conn_names"])
 
 
 INCLUDE_KEYS = ("ansible.builtin.import_playbook", "import_playbook", "ansible.builtin.include_tasks",
@@ -184,7 +187,9 @@ def test_every_value_a_launched_run_computes_is_refused_by_the_guard(path):
     # A register or set_fact the guard does not cover can be replaced by an extra var (PR #459
     # reviews: `all_vms` let a forged cluster read classify a foreign VM as owned, and a JSON
     # `validation_results` suppressed Proxmox validation's final failure).
-    public = sorted(n for n in _computed(path) if not re.match(GUARD_PATTERN, n))
+    # A connection name the guard refuses as an extra var cannot be replaced by one either, so
+    # a playbook may set it (tasks/connect-with-host-key.yml points a host at its own key).
+    public = sorted(n for n in _computed(path) if not re.match(GUARD_PATTERN, n) and n not in GUARD_CONN_NAMES)
     assert public == [], f"{path.name}: name a computed value with a leading underscore: {public}"
 
 

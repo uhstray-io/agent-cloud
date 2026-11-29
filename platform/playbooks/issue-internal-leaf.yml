@@ -17,6 +17,11 @@
 # counts the issuance's temporary files left in the CA container (none expected). Every step
 # is safe under --check. Verification is tagged `verify` (plan/architecture/08, standard 3):
 # `--tags verify` runs the inspection, whatever the action, and changes nothing.
+#
+# A consumer whose inventory sets `connection_ssh_key` is reached with that key, read from
+# OpenBao at secret/services/ssh/<connection_ssh_key> and written to a runner-local file for
+# the run (tasks/connect-with-host-key.yml); the file is wiped in the play's `always:`. A
+# consumer without it connects with Semaphore's own key.
 
 # An extra var outranks every value this playbook computes, so refuse any that sets an
 # internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
@@ -188,149 +193,167 @@
           if targets or empty:
               print("CHANGED")
   tasks:
-    - name: "Refuse an incomplete or unknown request"
-      tags: [verify]
-      ansible.builtin.assert:
-        that:
-          - leaf_name | default('') | length > 0
-          - _leaf_action in ['issue', 'remove', 'inspect']
-          - (groups['step_ca_svc'] | default([]) | length) == 1
-          - (internal_leaves | default([]) | selectattr('name', 'equalto', leaf_name | default('')) | list | length) == 1
-          # inspect compares against the profile, and issue/remove assume it (review of #370).
-          - (internal_leaves | default([]) | selectattr('name', 'equalto', leaf_name | default('')) | map(attribute='profile') | first | default('')) in ['client', 'server']
-        fail_msg: >-
-          Pass -e leaf_name=<a leaf declared once in internal_leaves> and leaf_action issue,
-          remove or inspect; the inventory must hold exactly one step_ca_svc host
-          (it holds {{ groups['step_ca_svc'] | default([]) | length }}).
-        quiet: true
+    # Every task is in this block so its `always:` wipes the connection key on failure too.
+    # The two includes are tagged `always`: a `--tags verify` run connects to the host as well.
+    - name: "Issue, remove or inspect the leaf on its host"
+      block:
+        - name: "Connect with the host's own key when its inventory names one"
+          tags: [always]
+          ansible.builtin.include_tasks:
+            file: tasks/connect-with-host-key.yml
+            apply: {tags: [always]}
 
-    - name: "Name the declared leaf"
-      tags: [verify]
-      ansible.builtin.set_fact:
-        _leaf_decl: "{{ internal_leaves | selectattr('name', 'equalto', leaf_name) | first }}"
+        - name: "Refuse an incomplete or unknown request"
+          tags: [verify]
+          ansible.builtin.assert:
+            that:
+              - leaf_name | default('') | length > 0
+              - _leaf_action in ['issue', 'remove', 'inspect']
+              - (groups['step_ca_svc'] | default([]) | length) == 1
+              - (internal_leaves | default([]) | selectattr('name', 'equalto', leaf_name | default('')) | list | length) == 1
+              # inspect compares against the profile, and issue/remove assume it (review of #370).
+              - (internal_leaves | default([]) | selectattr('name', 'equalto', leaf_name | default('')) | map(attribute='profile') | first | default('')) in ['client', 'server']
+            fail_msg: >-
+              Pass -e leaf_name=<a leaf declared once in internal_leaves> and leaf_action issue,
+              remove or inspect; the inventory must hold exactly one step_ca_svc host
+              (it holds {{ groups['step_ca_svc'] | default([]) | length }}).
+            quiet: true
 
-    - name: "Refuse a target group that does not hold the leaf's host"
-      tags: [verify]
-      ansible.builtin.assert:
-        that:
-          - _leaf_decl.host in ansible_play_hosts_all
-          # The issuance task's own directory rule, so removal matches the paths find returns.
-          # No `.` or `..` component: the walk below would follow `..` out of the tree.
-          - _leaf_decl.dir is match('^(/(?!\\.\\.?(/|$))[A-Za-z0-9._-]+)+$')
-        fail_msg: >-
-          {{ leaf_name }} must be declared for a host in {{ target_service }} (it names
-          {{ _leaf_decl.host }}) with an absolute directory of plain names and no trailing slash.
-        quiet: true
+        - name: "Name the declared leaf"
+          tags: [verify]
+          ansible.builtin.set_fact:
+            _leaf_decl: "{{ internal_leaves | selectattr('name', 'equalto', leaf_name) | first }}"
 
-    # The directory must resolve to itself: a symlink at the leaf OR at any ancestor would
-    # send issuance and removal into another tree (reviews of #369). The removal below also
-    # works through a descriptor opened without following links, so a link swapped in after
-    # this check cannot redirect it.
-    - name: "Resolve the leaf's directory"
-      tags: [verify]
-      ansible.builtin.command:
-        argv: [python3, -c, "import os, sys; print(os.path.realpath(sys.argv[1]))", "{{ _leaf_decl.dir }}"]
-      register: _leaf_dir_real
-      changed_when: false
-      check_mode: false
-      when: inventory_hostname == _leaf_decl.host
+        - name: "Refuse a target group that does not hold the leaf's host"
+          tags: [verify]
+          ansible.builtin.assert:
+            that:
+              - _leaf_decl.host in ansible_play_hosts_all
+              # The issuance task's own directory rule, so removal matches the paths find returns.
+              # No `.` or `..` component: the walk below would follow `..` out of the tree.
+              - _leaf_decl.dir is match('^(/(?!\\.\\.?(/|$))[A-Za-z0-9._-]+)+$')
+            fail_msg: >-
+              {{ leaf_name }} must be declared for a host in {{ target_service }} (it names
+              {{ _leaf_decl.host }}) with an absolute directory of plain names and no trailing slash.
+            quiet: true
 
-    - name: "Refuse a leaf directory reached through a symbolic link"
-      tags: [verify]
-      ansible.builtin.assert:
-        that:
-          - _leaf_dir_real.stdout == _leaf_decl.dir
-        fail_msg: "{{ _leaf_decl.dir }} on {{ inventory_hostname }} resolves through a symbolic link; declare the real directory."
-        quiet: true
-      when: inventory_hostname == _leaf_decl.host
+        # The directory must resolve to itself: a symlink at the leaf OR at any ancestor would
+        # send issuance and removal into another tree (reviews of #369). The removal below also
+        # works through a descriptor opened without following links, so a link swapped in after
+        # this check cannot redirect it.
+        - name: "Resolve the leaf's directory"
+          tags: [verify]
+          ansible.builtin.command:
+            argv: [python3, -c, "import os, sys; print(os.path.realpath(sys.argv[1]))", "{{ _leaf_decl.dir }}"]
+          register: _leaf_dir_real
+          changed_when: false
+          check_mode: false
+          when: inventory_hostname == _leaf_decl.host
 
-    - name: "Issue the leaf"
-      ansible.builtin.include_tasks: tasks/mint-internal-cert.yml
-      vars:
-        _mint_name: "{{ leaf_name }}"
-        _mint_ca_host: "{{ groups['step_ca_svc'] | first }}"
-        _mint_reissue: "{{ leaf_reissue | default(false) | bool }}"
-      when: _leaf_action == 'issue' and inventory_hostname == _leaf_decl.host
+        - name: "Refuse a leaf directory reached through a symbolic link"
+          tags: [verify]
+          ansible.builtin.assert:
+            that:
+              - _leaf_dir_real.stdout == _leaf_decl.dir
+            fail_msg: "{{ _leaf_decl.dir }} on {{ inventory_hostname }} resolves through a symbolic link; declare the real directory."
+            quiet: true
+          when: inventory_hostname == _leaf_decl.host
 
-    # Read-only on the CA host: the root (public) for the verification, and how many of the
-    # temporary names the CA-side tasks use remain in the container's /tmp (each removes its
-    # own; `pw` and `ipw` would hold a password). platform/tests/test_issue_internal_leaf_playbook.py
-    # holds this list to every /tmp name those tasks write.
-    - name: "Read the CA root and the issuance's leftovers on the CA host"
-      tags: [verify]
-      ansible.builtin.command:
-        argv:
-          - "{{ hostvars[groups['step_ca_svc'] | first].container_engine | default('podman') }}"
-          - exec
-          - step-ca
-          - sh
-          - -c
-          - >-
-            set -e; cat /home/step/certs/root_ca.crt;
-            names=$(ls -A /tmp) || { echo "cannot read /tmp in the CA container" >&2; exit 1; };
-            echo "LEFTOVERS=$(printf '%s\n' "$names" | grep -cE '^(pw|ipw|x509[.]tpl|mint[.](crt|key))$|^(ipw|req|crt|err)[.]' || true)"
-      delegate_to: "{{ groups['step_ca_svc'] | first }}"
-      register: _leaf_ca_read
-      changed_when: false
-      check_mode: false
-      when: (_leaf_action == 'inspect' or 'verify' in ansible_run_tags) and inventory_hostname == _leaf_decl.host
+        - name: "Issue the leaf"
+          ansible.builtin.include_tasks: tasks/mint-internal-cert.yml
+          vars:
+            _mint_name: "{{ leaf_name }}"
+            _mint_ca_host: "{{ groups['step_ca_svc'] | first }}"
+            _mint_reissue: "{{ leaf_reissue | default(false) | bool }}"
+          when: _leaf_action == 'issue' and inventory_hostname == _leaf_decl.host
 
-    - name: "Inspect the leaf on its host"
-      tags: [verify]
-      ansible.builtin.command:
-        argv: [python3, -c, "{{ _leaf_inspector }}", "{{ _leaf_decl.dir }}"]
-        stdin: "{{ _leaf_ca_read.stdout | regex_replace('\\nLEFTOVERS=[0-9]+\\s*$', '') }}"
-      register: _leaf_inspected
-      changed_when: false
-      check_mode: false
-      when: (_leaf_action == 'inspect' or 'verify' in ansible_run_tags) and inventory_hostname == _leaf_decl.host
+        # Read-only on the CA host: the root (public) for the verification, and how many of the
+        # temporary names the CA-side tasks use remain in the container's /tmp (each removes its
+        # own; `pw` and `ipw` would hold a password). platform/tests/test_issue_internal_leaf_playbook.py
+        # holds this list to every /tmp name those tasks write.
+        - name: "Read the CA root and the issuance's leftovers on the CA host"
+          tags: [verify]
+          ansible.builtin.command:
+            argv:
+              - "{{ hostvars[groups['step_ca_svc'] | first].container_engine | default('podman') }}"
+              - exec
+              - step-ca
+              - sh
+              - -c
+              - >-
+                set -e; cat /home/step/certs/root_ca.crt;
+                names=$(ls -A /tmp) || { echo "cannot read /tmp in the CA container" >&2; exit 1; };
+                echo "LEFTOVERS=$(printf '%s\n' "$names" | grep -cE '^(pw|ipw|x509[.]tpl|mint[.](crt|key))$|^(ipw|req|crt|err)[.]' || true)"
+          delegate_to: "{{ groups['step_ca_svc'] | first }}"
+          register: _leaf_ca_read
+          changed_when: false
+          check_mode: false
+          when: (_leaf_action == 'inspect' or 'verify' in ansible_run_tags) and inventory_hostname == _leaf_decl.host
 
-    - name: "Report the leaf"
-      tags: [verify]
-      ansible.builtin.debug:
-        msg: "{{ {'leaf': leaf_name, 'profile': _leaf_decl.profile,
-                  'ca_leftovers': (_leaf_ca_read.stdout | regex_findall('LEFTOVERS=([0-9]+)') | first | int)}
-                 | combine(_leaf_inspected.stdout | from_json) }}"
-      when: (_leaf_action == 'inspect' or 'verify' in ansible_run_tags) and inventory_hostname == _leaf_decl.host
+        - name: "Inspect the leaf on its host"
+          tags: [verify]
+          ansible.builtin.command:
+            argv: [python3, -c, "{{ _leaf_inspector }}", "{{ _leaf_decl.dir }}"]
+            stdin: "{{ _leaf_ca_read.stdout | regex_replace('\\nLEFTOVERS=[0-9]+\\s*$', '') }}"
+          register: _leaf_inspected
+          changed_when: false
+          check_mode: false
+          when: (_leaf_action == 'inspect' or 'verify' in ansible_run_tags) and inventory_hostname == _leaf_decl.host
 
-    # The proof: the key matches, is 0600, the certificate verifies for its profile and NOT
-    # for the other one, and nothing of the issuance is left on the CA host.
-    - name: "Refuse a leaf that is not what its declaration says"
-      tags: [verify]
-      ansible.builtin.assert:
-        that:
-          - _leaf_i.current
-          - _leaf_i.key_matches
-          - _leaf_i.key_mode == '0o600'
-          - _leaf_i.verifies_sslclient == (_leaf_decl.profile == 'client')
-          - _leaf_i.verifies_sslserver == (_leaf_decl.profile == 'server')
-          - (_leaf_ca_read.stdout | regex_findall('LEFTOVERS=([0-9]+)') | first | int) == 0
-        fail_msg: "{{ leaf_name }} does not match its {{ _leaf_decl.profile }} declaration: {{ _leaf_i }}"
-        quiet: true
-      vars:
-        _leaf_i: "{{ _leaf_inspected.stdout | from_json }}"
-      when: (_leaf_action == 'inspect' or 'verify' in ansible_run_tags) and inventory_hostname == _leaf_decl.host
+        - name: "Report the leaf"
+          tags: [verify]
+          ansible.builtin.debug:
+            msg: "{{ {'leaf': leaf_name, 'profile': _leaf_decl.profile,
+                      'ca_leftovers': (_leaf_ca_read.stdout | regex_findall('LEFTOVERS=([0-9]+)') | first | int)}
+                     | combine(_leaf_inspected.stdout | from_json) }}"
+          when: (_leaf_action == 'inspect' or 'verify' in ansible_run_tags) and inventory_hostname == _leaf_decl.host
 
-    # Only what issuance makes, each by its kind: serial and pending directories, the two
-    # links, the lock file. Everything goes through a descriptor opened with O_NOFOLLOW, and
-    # nothing is followed below it. `list` only reports; `remove` also deletes, then removes
-    # the directory if it is empty.
-    - name: "List what issuance created in the leaf's directory"
-      ansible.builtin.command:
-        argv: [python3, -c, "{{ _leaf_remover }}", "{{ _leaf_decl.dir }}", list]
-      register: _leaf_listed
-      changed_when: false
-      check_mode: false
-      when: _leaf_action == 'remove' and inventory_hostname == _leaf_decl.host
+        # The proof: the key matches, is 0600, the certificate verifies for its profile and NOT
+        # for the other one, and nothing of the issuance is left on the CA host.
+        - name: "Refuse a leaf that is not what its declaration says"
+          tags: [verify]
+          ansible.builtin.assert:
+            that:
+              - _leaf_i.current
+              - _leaf_i.key_matches
+              - _leaf_i.key_mode == '0o600'
+              - _leaf_i.verifies_sslclient == (_leaf_decl.profile == 'client')
+              - _leaf_i.verifies_sslserver == (_leaf_decl.profile == 'server')
+              - (_leaf_ca_read.stdout | regex_findall('LEFTOVERS=([0-9]+)') | first | int) == 0
+            fail_msg: "{{ leaf_name }} does not match its {{ _leaf_decl.profile }} declaration: {{ _leaf_i }}"
+            quiet: true
+          vars:
+            _leaf_i: "{{ _leaf_inspected.stdout | from_json }}"
+          when: (_leaf_action == 'inspect' or 'verify' in ansible_run_tags) and inventory_hostname == _leaf_decl.host
 
-    - name: "Report what the removal takes away"
-      ansible.builtin.debug:
-        msg: "{{ leaf_name }}: {{ 'would remove' if ansible_check_mode else 'removing' }} {{ _leaf_listed.stdout_lines | first | default('nothing') }} in {{ _leaf_decl.dir }}"
-      when: _leaf_action == 'remove' and inventory_hostname == _leaf_decl.host
+        # Only what issuance makes, each by its kind: serial and pending directories, the two
+        # links, the lock file. Everything goes through a descriptor opened with O_NOFOLLOW, and
+        # nothing is followed below it. `list` only reports; `remove` also deletes, then removes
+        # the directory if it is empty.
+        - name: "List what issuance created in the leaf's directory"
+          ansible.builtin.command:
+            argv: [python3, -c, "{{ _leaf_remover }}", "{{ _leaf_decl.dir }}", list]
+          register: _leaf_listed
+          changed_when: false
+          check_mode: false
+          when: _leaf_action == 'remove' and inventory_hostname == _leaf_decl.host
 
-    - name: "Remove the leaf's issued files"
-      ansible.builtin.command:
-        argv: [python3, -c, "{{ _leaf_remover }}", "{{ _leaf_decl.dir }}", remove]
-      register: _leaf_removed
-      changed_when: "'CHANGED' in _leaf_removed.stdout_lines"
-      when: not ansible_check_mode and _leaf_action == 'remove' and inventory_hostname == _leaf_decl.host
+        - name: "Report what the removal takes away"
+          ansible.builtin.debug:
+            msg: "{{ leaf_name }}: {{ 'would remove' if ansible_check_mode else 'removing' }} {{ _leaf_listed.stdout_lines | first | default('nothing') }} in {{ _leaf_decl.dir }}"
+          when: _leaf_action == 'remove' and inventory_hostname == _leaf_decl.host
+
+        - name: "Remove the leaf's issued files"
+          ansible.builtin.command:
+            argv: [python3, -c, "{{ _leaf_remover }}", "{{ _leaf_decl.dir }}", remove]
+          register: _leaf_removed
+          changed_when: "'CHANGED' in _leaf_removed.stdout_lines"
+          when: not ansible_check_mode and _leaf_action == 'remove' and inventory_hostname == _leaf_decl.host
+      always:
+        - name: "Wipe the runner-local connection key"
+          tags: [always]
+          ansible.builtin.include_tasks:
+            file: tasks/remove-ssh-key.yml
+            apply: {tags: [always]}
+          vars:
+            ssh_key_result_var: _chk_ssh
