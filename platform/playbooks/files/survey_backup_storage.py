@@ -190,12 +190,14 @@ def plan(data):
     if not [_name(n.get("node"), "node name") for n in data["nodes"] if n.get("status") == "online"]:
         raise Refusal("No Proxmox node is online.")
     configs = {c.get("storage"): c for c in data.get("storage_config") or []}
+    # storage ID -> {(retention, the job's node or "")}: a node-local storage reads only the jobs on its node.
     retentions = {}
     for job in data["jobs"]:
         # A job whose own remove is off never prunes, so no retention is previewed for it.
         if job.get("type", "vzdump") == "vzdump" and job.get("storage") and _enabled(job) \
                 and not ("remove" in job and _remove(job["remove"]) is False):
-            retentions.setdefault(_name(job["storage"], "job storage ID"), set()).add(_retention(job))
+            retentions.setdefault(_name(job["storage"], "job storage ID"), set()).add(
+                (_retention(job), str(job.get("node") or "")))
     reads, seen = [], set()
     for listing in data["storage_listings"]:  # raw uri results, one per online node
         node = _name(listing.get("item"), "node name")
@@ -207,13 +209,16 @@ def plan(data):
             if not (_has_backup(row.get("content")) and _flag(row.get("active"))) \
                     or _flag(configs.get(storage, {}).get("disable")):
                 continue
-            key = storage if _flag(row.get("shared")) else f"{node}/{storage}"
+            shared = _flag(row.get("shared"))
+            key = storage if shared else f"{node}/{storage}"
             if key in seen:
                 continue
             seen.add(key)
             # Only the retentions of jobs on this storage are previewed; Proxmox errors on a preview with
             # no retention when the storage sets none, so the storage default is then never asked.
-            wanted = retentions.get(storage, set())
+            # A node-local storage takes only the jobs that run on its node (a job naming no node runs on every one).
+            wanted = {retention for retention, job_node in retentions.get(storage, set())
+                      if shared or job_node in ("", node)}
             if not _storage_prunes(configs.get(storage)):
                 wanted = wanted - {DEFAULT_RETENTION}
             reads.append({"node": node, "storage": storage,
@@ -221,7 +226,7 @@ def plan(data):
                           "retentions": sorted(wanted)})
     if not reads:
         raise Refusal("No active backup-capable storage is visible to the Proxmox token.")
-    return {"reads": reads, "ceph": any(_own_cephfs(c) for c in data.get("storage_config") or [])}
+    return {"reads": reads, "ceph": _has_own_cephfs(data.get("storage_config") or [])}
 
 
 def _gib(n):
@@ -248,31 +253,97 @@ def _ok(read, what, storage, privilege):
 def _backend(cfg):
     """What two storage IDs would share if they sat on the same filesystem. Never printed."""
     kind = cfg.get("type")
+    # A trailing slash names the same directory of a path, so export and subdir are compared without it. pve-storage
+    # also accepts a mounted source with one when its config has none (NFSPlugin.pm and CIFSPlugin.pm :28 at 3ac027fd).
     if kind == "nfs":
-        return ("nfs", cfg.get("server"), cfg.get("export"))
+        return ("nfs", cfg.get("server"), _norm_path(cfg.get("export")))
     if kind == "cifs":
-        return ("cifs", cfg.get("server"), cfg.get("share"))
+        # A CIFS storage mounts //<server>/<share><subdir> (pve-storage CIFSPlugin.pm :15-23 and :80-87 at 3ac027fd),
+        # so two IDs on one share with different subdirs list different directories.
+        return ("cifs", cfg.get("server"), cfg.get("share"), _norm_path(cfg.get("subdir")))
     if kind == "pbs":
         return ("pbs", cfg.get("server"), cfg.get("datastore"))
     return None
 
 
+def _norm_path(text):
+    """A path with its trailing slashes dropped, so "/one" and "/one/" are one directory; None is the empty path.
+
+    A value that is not a string refuses the survey at the step reading it, as any malformed storage config does.
+    """
+    return ("" if text is None else text).rstrip("/")
+
+
+def _plain_path(path):
+    """Whether `path` is absolute with no empty, `.` or `..` segment: the only form a string compare can place."""
+    return isinstance(path, str) and path.startswith("/") and all(
+        part not in ("", ".", "..") for part in path.split("/")[1:])
+
+
 def _path_of(cfg):
     if cfg.get("path"):
-        return cfg["path"].rstrip("/")
+        return _norm_path(cfg["path"])
     if cfg.get("type") in ("nfs", "cifs"):
         return f"/mnt/pve/{cfg['storage']}"  # where Proxmox mounts a network storage
     return None
 
 
+# pve-common's boolean spellings (PVE/JSONSchema.pm parse_boolean, HEAD, read 2026-11-27 at :1062-1067), any case.
+BOOL_TRUE = re.compile(r"1|on|yes|true", re.IGNORECASE)
+BOOL_FALSE = re.compile(r"0|off|no|false", re.IGNORECASE)
+
+
+def _mount_point(cfg):
+    """Where a dir storage's externally managed mount point is, or None when Proxmox takes none.
+
+    pve-storage DirPlugin.pm (3ac027fd, :62-68 and :110-118, parse_is_mountpoint): an absent option means none; a true
+    boolean means the storage's own path; a false boolean means none; any other string is the mount point's path.
+    """
+    value = cfg.get("is_mountpoint")
+    if value is None:
+        return None
+    text = str(value)
+    if BOOL_TRUE.fullmatch(text):
+        return _path_of(cfg)
+    if BOOL_FALSE.fullmatch(text):
+        return None
+    return _norm_path(text)
+
+
+def _own_filesystem(inner, outer_path):
+    """Whether a dir storage inside another's path may be a filesystem of its own, so the two are not known to share.
+
+    pve-storage does not tie a dir storage's data to its mount point, so only a mount point on the storage's own path
+    chain (its path or an ancestor of it) can make it one. That mount point must also lie strictly inside the outer
+    path: a mount at or above the outer path, or beside the inner path, makes nothing. Only a dir storage can be one.
+    The compare is of strings, so a path that is not plain (`_plain_path`) makes nothing either. Even then it is not
+    proof: pve-storage checks `is_mountpoint` only against the mount point names in /proc/mounts (DirPlugin.pm at
+    3ac027fd), and a bind mount of a directory of the outer storage passes that check while sharing its filesystem.
+    """
+    if inner.get("type") != "dir":
+        return False
+    mount = _mount_point(inner)
+    if mount is None:
+        return False
+    own_path = _path_of(inner)
+    if not all(_plain_path(p) for p in (mount, own_path, outer_path)):
+        return False
+    return (own_path == mount or own_path.startswith(mount + "/")) and mount.startswith(outer_path + "/")
+
+
 def _same_backend(a, b):
-    if _backend(a) and _backend(a) == _backend(b):
+    """The reason two storages share a backend, or None when nothing relates them or the relation is unknown."""
+    ba, bb = _backend(a), _backend(b)
+    if ba and ba == bb:
         return "same server and export"
+    if ba and bb and ba[0] == "cifs" and bb[0] == "cifs" and ba[:3] == bb[:3]:
+        return "same server and share, different subdirectories"
     pa, pb = _path_of(a), _path_of(b)
     if pa and pb and pa == pb:
         return "same path"
     if pa and pb and (pa.startswith(pb + "/") or pb.startswith(pa + "/")):
-        return "one path inside the other"
+        inner, outer_path = (a, pb) if pa.startswith(pb + "/") else (b, pa)
+        return None if _own_filesystem(inner, outer_path) else "one path inside the other"
     return None
 
 
@@ -311,13 +382,61 @@ def _own_cephfs(cfg):
     return cfg.get("type") == "cephfs" and "monhost" not in cfg and not _flag(cfg.get("disable"))
 
 
+def _has_own_cephfs(configs):
+    """Whether any of `configs` is a CephFS storage on this cluster's own Ceph: the one gate on every Ceph read."""
+    return any(_own_cephfs(c) for c in configs)
+
+
 def _cephfs_configs(config):
     """The enabled CephFS storages in storage-ID order. A disabled one is left out of every CephFS figure."""
     return sorted((c for c in config.values() if c.get("type") == "cephfs" and not _flag(c.get("disable"))),
                   key=lambda c: str(c.get("storage")))
 
 
-def _cephfs(config, ceph_reads):
+CEPH_FRACTION_FROM = 13  # the first Ceph release whose pool percent_used is a fraction of 1
+
+
+def _ceph_major(version):
+    """The major release a Ceph version names: the digits before its first dot, or None when it names none."""
+    match = re.match(r"([0-9]+)\.", version) if isinstance(version, str) else None
+    return int(match.group(1)) if match else None
+
+
+def _live_read(reads, wanted):
+    """The first read among `reads` whose item `wanted` accepts, or None. A skipped read is not a read."""
+    return next((r for r in reads or [] if not r.get("skipped") and wanted(r.get("item"))), None)
+
+
+def _percent_scale(capacity_reads):
+    """How a pool's percent_used reads, as (the receipt's name for the scale, the factor to multiply by, or None).
+
+    Ceph 13 or later sends a fraction of 1 (src/mon/PGMap.cc v13.2.0 :881), so it is multiplied by 100 here. Ceph 12
+    sent a percent already (src/mon/PGMap.cc v12.2.13 :839), so it is read as reported. The release is read from every
+    OSD leaf of the OSD tree (`nodes/<node>/ceph/osd`, only when it answered 200), each of which carries
+    `ceph_version_short` (pve-manager PVE/API2/Ceph/OSD.pm at e5ac6d6f :190-192). Any doubt is unknown (None), never a
+    guessed scale: no tree, an empty tree, a leaf with no readable version, or releases on both sides of 13.
+    The figure itself comes from the monitors' `df`, so the OSD release stands in for theirs: a cluster whose monitors
+    and OSDs sit on different sides of 13 during an upgrade is read on the OSDs' scale. This is a known limit.
+    """
+    osd_read = _live_read(capacity_reads, _is_osd_item)
+    tree = (osd_read.get("json") or {}).get("data") if osd_read and osd_read.get("status") == 200 else None
+    root = tree.get("root") if isinstance(tree, dict) else None
+    if not isinstance(root, dict):
+        return "unknown: the Ceph OSD tree was not read", None
+    leaves = _osd_leaves(root, None, [])
+    if not leaves:
+        return "unknown: the Ceph OSD tree lists no OSD", None
+    majors = [_ceph_major(leaf.get("ceph_version_short")) for leaf, _ in leaves]
+    if None in majors:
+        return "unknown: an OSD reports no Ceph version", None
+    if min(majors) >= CEPH_FRACTION_FROM:
+        return "fraction, scaled (Ceph 13 or later)", 100
+    if max(majors) < CEPH_FRACTION_FROM:
+        return "percent, as reported (Ceph 12 or earlier)", 1
+    return "unknown: OSDs report Ceph releases on both sides of 13", None
+
+
+def _cephfs(config, ceph_reads, capacity_reads):
     """Each CephFS storage's filesystem, its data pools and the storages that share it, and those pools' usage.
 
     A storage with a monitor list (`monhost`) names another cluster: it is listed as external with no
@@ -327,7 +446,8 @@ def _cephfs(config, ceph_reads):
     # The playbook reads the Ceph listing only when the plan's `ceph` flag is set (plan(): the one gate).
     # A looped read that the flag skipped carries "skipped" and is not a read.
     reads = {r.get("item"): r for r in ceph_reads if not r.get("skipped")}
-    if not any(_own_cephfs(c) for c in config.values()):
+    own = _has_own_cephfs(config.values())
+    if not own:
         status, reason = "not read", "no CephFS storage on this cluster's own Ceph"
     elif not reads:
         status, reason = "not read", "the Ceph listing was not read"
@@ -374,19 +494,24 @@ def _cephfs(config, ceph_reads):
                 if other is not row and other["filesystem"] == row["filesystem"])
     named = {pool for row in rows for pool in row["data_pools"]}
     # Proxmox sets bytes_used and percent_used only when ceph df has stats for the pool; without them both are unknown.
-    # From Ceph 13 on, percent_used is a fraction of 1 (src/mon/PGMap.cc: used / (used + avail)) and Proxmox passes
-    # it on unscaled, so it is multiplied by 100 here. Ceph 12 sent it already multiplied, so on a Ceph 12 cluster
-    # ceph_percent_used reads 100 times too high: a value over 100 shows it, one of 100 or less cannot.
+    # percent_used's scale depends on the Ceph release; _percent_scale's docstring gives the rule and its sources.
     # bytes_used and percent_used are Ceph's own pool figures (ceph df). What they count depends on the Ceph release
     # and on whether every OSD reports per-pool stats, and Proxmox does not say which, so both keep Ceph's name in
     # the receipt and are not comparable with a storage's used_gib. size is Proxmox's
     # pool size: replicas for a replicated pool, data plus coding chunks for an erasure-coded one, so type is printed.
+    # The release comes from the Ceph capacity reads, so data there that this survey cannot read is refused under
+    # that step's name, not this one's.
+    _at("ceph-capacity")
+    # The release is read only with an own CephFS: with none, no pool is listed, so no scale is needed.
+    scale, factor = _percent_scale(capacity_reads) if own else (None, None)
+    _at("cephfs")
     usage = [{"pool": p.get("pool_name"),
               "ceph_used_gib": None if p.get("bytes_used") is None else _gib(p["bytes_used"]),
-              "ceph_percent_used": None if p.get("percent_used") is None else round(float(p["percent_used"]) * 100, 1),
+              "ceph_percent_used": None if p.get("percent_used") is None or factor is None
+              else round(float(p["percent_used"]) * factor, 1),
               "type": p.get("type"), "size": p.get("size")}
              for p in sorted(pools, key=lambda p: str(p.get("pool_name"))) if p.get("pool_name") in named]
-    return {"status": status, "reason": reason, "storages": rows, "pools": usage}
+    return {"status": status, "reason": reason, "storages": rows, "pools": usage, "percent_scale": scale}
 
 
 CEPH_STATUS_ITEM = "cluster/ceph/status"
@@ -459,10 +584,10 @@ def _ceph_capacity(config, reads):
     of its OSDs reports no usage, so a partial sum never reads as the whole.
     """
     _at("ceph-capacity")
-    if not any(_own_cephfs(c) for c in config.values()):
+    if not _has_own_cephfs(config.values()):
         return _capacity_not_read("no CephFS storage on this cluster's own Ceph")
-    osd_read = next((r for r in reads if not r.get("skipped") and _is_osd_item(r.get("item"))), None)
-    status_read = next((r for r in reads if not r.get("skipped") and r.get("item") == CEPH_STATUS_ITEM), None)
+    osd_read = _live_read(reads, _is_osd_item)
+    status_read = _live_read(reads, lambda item: item == CEPH_STATUS_ITEM)
     if osd_read is None or status_read is None:
         return _capacity_not_read("the Ceph OSD tree and health were not read")
     reason = _ceph_problem({"osd": osd_read, "status": status_read})
@@ -726,7 +851,8 @@ def summarize(data):
         files = {str(v.get("volid")).split(":", 1)[-1]: int(v.get("size") or 0) for v in volumes}
         measured.append((storages[-1], (total, used, files)))
 
-    cephfs = _cephfs(config, data.get("ceph_reads", []))
+    capacity_reads = data.get("ceph_capacity_reads", [])
+    cephfs = _cephfs(config, data.get("ceph_reads", []), capacity_reads)
     cephfs_rows = {row["storage"]: row for row in cephfs["storages"]}
     shared_backends = []
     _at("shared-backends")
@@ -744,7 +870,7 @@ def summarize(data):
                                         "reason": "same CephFS filesystem", "combined_unaccounted_gib": None})
             continue
         reason = _same_backend(config.get(a["storage"], {}), config.get(b["storage"], {}))
-        if not reason and a_total and a_total == b_total and a_used == b_used:
+        if reason is None and a_total and a_total == b_total and a_used == b_used:
             reason = "identical total and used bytes (inferred, not proven)"
         if reason:
             if config.get(a["storage"], {}).get("content-dirs") or config.get(b["storage"], {}).get("content-dirs"):
@@ -754,7 +880,7 @@ def summarize(data):
             elif reason in ("same server and export", "same path"):
                 # One directory under two IDs lists the same files: count each relative path once.
                 listed = sum(max(a_files.get(f, 0), b_files.get(f, 0)) for f in a_files.keys() | b_files.keys())
-            elif reason == "one path inside the other":
+            elif reason in ("one path inside the other", "same server and share, different subdirectories"):
                 listed = sum(a_files.values()) + sum(b_files.values())  # different directories, different files
             else:
                 listed = None  # inferred from byte counts alone: whether the listings overlap is unknown
@@ -779,7 +905,7 @@ def summarize(data):
     return {"storages": storages, "shared_backends": shared_backends, "jobs": job_rows,
             "guests": _guests(storages),
             "cephfs": cephfs,
-            "ceph_capacity": _ceph_capacity(config, data.get("ceph_capacity_reads", [])),
+            "ceph_capacity": _ceph_capacity(config, capacity_reads),
             "disks": _disks(data.get("disk_reads", [])),
             "vzdump_defaults": node_rows}
 
