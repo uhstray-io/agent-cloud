@@ -849,10 +849,9 @@ while their switch is off, `vllm-server` and `image-server` get the switch-off c
    admission records an error for a row's leaf when the row has a `tls_var` the host has off, as
    for any other condition of the row the leaf fails: its name, reload `none`, its SAN and its
    directory (`platform/playbooks/renew-internal-certs.yml:190-196`, error `:199-202`). One such
-   error stops the
-   run for every host: the assert at `:300-304` refuses it, the rescue at `:319-323` empties the
-   plan, so no host joins the renewal play (`:312-317`, `:327`), and the run fails naming the
-   refusal (`:1013`, `:1102-1106`). Every admitted leaf of a listener class is in the renewal list
+   error stops the run for every host: the assert at `:300-304` refuses it, the rescue at
+   `:319-323` empties the plan, so no host joins the renewal play (`:312-317`, `:327`), and the
+   run fails naming the refusal (`:1013`, `:1102-1106`). Every admitted leaf of a listener class is in the renewal list
    (`:348`), and the listener proof runs for each of them (`:814-835`): from the leaf's own host
    (each host proves only its own leaves, `:333`), it connects to the bind and port the row names,
    a wildcard bind mapped to `127.0.0.1` (`:829-831`), verifies the server under its name against
