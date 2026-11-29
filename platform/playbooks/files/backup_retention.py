@@ -19,18 +19,18 @@ listed in `unchanged`.
 
   plan       {declaration, jobs, guests [{vmid, node}], nodes [online node name], version, confirm_apply,
              check_mode}
-             -> `operations` in four groups: every POST cluster/backup, then the PUTs of jobs that gain a guest,
-             then the other PUTs, then the `disable` PUTs (the last group can be dropped alone). A guest moving
-             between existing jobs is held by its new job before its old job drops it, unless its old job also
-             gains a guest and is declared first; an interrupted run is then red at the verify until rerun. One PUT per job carrying only
-             the keys that change; form values all strings. Also their `sha256`, a `report` per touched job (keep
-             and vmids before and after), `nodes` (per declared job, the nodes its guests live on now, so the
-             operator can stagger the schedules), `placement` (the node of every guest a live enabled job lists or the
-             declaration names, null when the token cannot see it), `dropped_gone` (guests no enabled job will list after the plan
-             that the token cannot see), `needed` privileges, `previews` for the prune dry-runs, `not_copied`
-             (copy_from keys a new job does not inherit), `unchanged`, the `version` echoed, and `apply`: true
-             only for a real run (not check mode) whose operations are non-empty and whose confirm_apply equals
-             their sha256; a real run with any other confirm_apply is refused. No operations means converged.
+             -> `operations` in four groups: every POST cluster/backup, then the PUTs of jobs that gain a guest, then
+             the other PUTs, then the `disable` PUTs (the last group can be dropped alone). A guest moving between
+             existing jobs is held by its new job before its old job drops it, unless its old job also gains a guest and
+             is declared first; an interrupted run is then red at the verify until rerun. One PUT per job carrying only
+             the keys that change; form values all strings. Also their `sha256`, a `report` per touched job (keep and
+             vmids before and after), `nodes` (per declared job, the nodes its guests live on now, so the operator can
+             stagger the schedules), `placement` (the node of every guest a live enabled job lists or a declared job
+             names, null when the token cannot see it), `dropped_gone` (guests no enabled job will list after the plan
+             that the token cannot see), `needed` privileges, `previews` for the prune dry-runs, `not_copied` (copy_from
+             keys a new job does not inherit), `unchanged`, the `version` echoed, and `apply`: true only for a real run
+             (not check mode) whose operations are non-empty and whose confirm_apply equals their sha256; a real run
+             with any other confirm_apply is refused. No operations means converged.
   authorize  {needed, permission_reads} -> refused unless the token holds every needed privilege
              (Sys.Modify on / for any backup-job write; Datastore.Allocate on /storage/<storage> for each storage,
              old and new, of a job created, updated or disabled; VM.Audit on /vms/<vmid> for each `dropped_gone`
@@ -371,11 +371,12 @@ def plan(data):
         if _active(job) and not job.get("pool"):
             after |= survey._job_guests({k: v for k, v in job.items() if k != "node"}, existing)[1]
     # Every stranded guest is named at once, so one dry run shows the whole gap in the declaration.
-    stranded = [v for v in sorted(before - after) if v in guests and v not in decl["not_backed_up"]]
+    leaving = sorted(before - after)
+    stranded = [v for v in leaving if v in guests and v not in decl["not_backed_up"]]
     if stranded:
         raise Refusal(f"Guest{'s' if len(stranded) > 1 else ''} {', '.join(map(str, stranded))} would end in no "
                       "enabled backup job; declare each in a job or in not_backed_up.")
-    dropped_gone = [v for v in sorted(before - after) if v not in guests]
+    dropped_gone = [v for v in leaving if v not in guests]
     # The node of every guest a live enabled job lists or the declaration names (None: not visible to the token),
     # so the operator can group guests by node for staggered schedules.
     placement = {str(v): guests.get(v) for v in sorted(before | set(decl["owner"]))}
