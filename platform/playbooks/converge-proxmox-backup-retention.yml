@@ -219,8 +219,7 @@
         _plan: "{{ _plan_run.stdout | from_json }}"
 
     # Printed before anything that needs write rights, so a token without them still shows the plan. The
-    # operations' bodies are left out of this report (they carry copy_from's notes); "Keep the plan" above
-    # prints them only at -v, and they hold no secret.
+    # operations' bodies are left out of this report: they carry copy_from's notes, which hold no secret.
     - name: Report the plan (a dry run writes nothing)
       ansible.builtin.debug:
         msg:

@@ -367,16 +367,11 @@ def plan(data):
     # a declared or disabled one is refused above, and an undeclared one is left as it is.
     existing = {v: {"node": n} for v, n in guests.items()}
 
-    def held(job_ids):
-        out = set()
-        for job_id in job_ids:
-            job = by_id[job_id]
-            if _active(job) and not job.get("pool"):
-                out |= survey._job_guests(job, existing)[1]
-        return out
+    def held(jobs):
+        return set().union(*(survey._job_guests(j, existing)[1] for j in jobs if _active(j) and not j.get("pool")))
 
-    before = held(by_id)
-    after = set(decl["owner"]) | held(others)
+    before = held(by_id.values())
+    after = set(decl["owner"]) | held(by_id[j] for j in others)
     # Every stranded guest is named at once, so one dry run shows the whole gap in the declaration.
     leaving = sorted(before - after)
     stranded = [v for v in leaving if v in guests and v not in decl["not_backed_up"]]
