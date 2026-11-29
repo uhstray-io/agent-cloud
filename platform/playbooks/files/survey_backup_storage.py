@@ -253,8 +253,8 @@ def _ok(read, what, storage, privilege):
 def _backend(cfg):
     """What two storage IDs would share if they sat on the same filesystem. Never printed."""
     kind = cfg.get("type")
-    # A trailing slash names the same mount: pve-storage matches a mounted source with an optional one
-    # (NFSPlugin.pm :28 and CIFSPlugin.pm :28 at 3ac027fd, m|^\Q$source\E/?$|), so export and subdir are normalised.
+    # A trailing slash names the same directory of a path, so export and subdir are compared without it. pve-storage
+    # also accepts a mounted source with one when its config has none (NFSPlugin.pm and CIFSPlugin.pm :28 at 3ac027fd).
     if kind == "nfs":
         return ("nfs", cfg.get("server"), _norm_path(cfg.get("export")))
     if kind == "cifs":
@@ -311,12 +311,14 @@ def _mount_point(cfg):
 
 
 def _own_filesystem(inner, outer_path):
-    """Whether a dir storage inside another's path is a filesystem of its own, whose files the outer listing lacks.
+    """Whether a dir storage inside another's path may be a filesystem of its own, so the two are not known to share.
 
     pve-storage does not tie a dir storage's data to its mount point, so only a mount point on the storage's own path
-    chain (its path or an ancestor of it) proves one. That mount point must also lie strictly inside the outer path: a
-    mount at or above the outer path, or beside the inner path, proves nothing. Only a dir storage can be one. The
-    compare is of strings, so a path that is not plain (`_plain_path`) proves nothing either.
+    chain (its path or an ancestor of it) can make it one. That mount point must also lie strictly inside the outer
+    path: a mount at or above the outer path, or beside the inner path, makes nothing. Only a dir storage can be one.
+    The compare is of strings, so a path that is not plain (`_plain_path`) makes nothing either. Even then it is not
+    proof: pve-storage checks `is_mountpoint` only against the mount point names in /proc/mounts (DirPlugin.pm at
+    3ac027fd), and a bind mount of a directory of the outer storage passes that check while sharing its filesystem.
     """
     if inner.get("type") != "dir":
         return False
@@ -330,8 +332,7 @@ def _own_filesystem(inner, outer_path):
 
 
 def _same_backend(a, b):
-    """The reason two storages share a backend: a string when they do, False when the inner one is proven its own
-    filesystem, and None when nothing relates them or the relation is unknown."""
+    """The reason two storages share a backend, or None when nothing relates them or the relation is unknown."""
     ba, bb = _backend(a), _backend(b)
     if ba and ba == bb:
         return "same server and export"
@@ -342,7 +343,7 @@ def _same_backend(a, b):
         return "same path"
     if pa and pb and (pa.startswith(pb + "/") or pb.startswith(pa + "/")):
         inner, outer_path = (a, pb) if pa.startswith(pb + "/") else (b, pa)
-        return False if _own_filesystem(inner, outer_path) else "one path inside the other"
+        return None if _own_filesystem(inner, outer_path) else "one path inside the other"
     return None
 
 
@@ -414,6 +415,8 @@ def _percent_scale(capacity_reads):
     OSD leaf of the OSD tree (`nodes/<node>/ceph/osd`, only when it answered 200), each of which carries
     `ceph_version_short` (pve-manager PVE/API2/Ceph/OSD.pm at e5ac6d6f :190-192). Any doubt is unknown (None), never a
     guessed scale: no tree, an empty tree, a leaf with no readable version, or releases on both sides of 13.
+    The figure itself comes from the monitors' `df`, so the OSD release stands in for theirs: a cluster whose monitors
+    and OSDs sit on different sides of 13 during an upgrade is read on the OSDs' scale. This is a known limit.
     """
     osd_read = _live_read(capacity_reads, _is_osd_item)
     tree = (osd_read.get("json") or {}).get("data") if osd_read and osd_read.get("status") == 200 else None
@@ -866,7 +869,6 @@ def summarize(data):
                 shared_backends.append({"storages": [a["storage"], b["storage"]],
                                         "reason": "same CephFS filesystem", "combined_unaccounted_gib": None})
             continue
-        # A proven-separate pair (False) is never paired by its bytes; only an unknown one (None) may be.
         reason = _same_backend(config.get(a["storage"], {}), config.get(b["storage"], {}))
         if reason is None and a_total and a_total == b_total and a_used == b_used:
             reason = "identical total and used bytes (inferred, not proven)"

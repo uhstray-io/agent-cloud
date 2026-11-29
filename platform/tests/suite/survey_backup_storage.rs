@@ -2234,7 +2234,7 @@ fn a_dir_storage_that_is_its_own_mount_point_inside_another_is_not_paired_with_i
 }
 
 #[test]
-fn a_dir_storage_that_is_its_own_filesystem_inside_another_is_not_paired_even_with_equal_bytes() {
+fn a_dir_storage_that_may_be_its_own_filesystem_inside_another_is_still_paired_by_equal_bytes() {
     // Arrange: `inner` is its own mount point inside `outer`, and both report the same total and used bytes.
     let config = json!([
         {"storage": "outer", "type": "dir", "path": "/srv"},
@@ -2244,8 +2244,13 @@ fn a_dir_storage_that_is_its_own_filesystem_inside_another_is_not_paired_even_wi
     // Act
     let out = pair_receipt_with_used("outer", "inner", config, "dir", 0, [100 * GIB, 100 * GIB]);
 
-    // Assert: a filesystem proven separate is not paired by a byte coincidence, so no row is listed.
-    assert_eq!(out["shared_backends"], json!([]), "{out}");
+    // Assert: its own mount point does not prove a filesystem of its own (a bind mount passes that check), so the
+    // equal bytes still pair the two as an inference.
+    assert_eq!(
+        out["shared_backends"][0]["reason"],
+        json!("identical total and used bytes (inferred, not proven)"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -2322,6 +2327,7 @@ fn a_dir_storage_below_its_own_mount_point_inside_another_is_not_paired_with_it(
 #[test]
 fn a_mount_point_at_or_above_the_outer_path_keeps_the_pair() {
     // Arrange: `inner` names / or /srv (the outer path itself) as its mount point, so both paths sit on one filesystem.
+    // /srv is refused by the outer-path clause; / normalises to the empty path, which the plain-path rule refuses.
     for mount in ["/", "/srv"] {
         let config = json!([
             {"storage": "outer", "type": "dir", "path": "/srv"},

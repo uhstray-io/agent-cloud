@@ -508,11 +508,11 @@ def test_only_a_dir_storage_can_be_its_own_filesystem_inside_another():
     assert survey._same_backend(inner, outer) == "one path inside the other"
 
 
-def test_a_dir_storage_proven_its_own_filesystem_inside_another_is_separate_not_unknown():
+def test_a_dir_storage_that_may_be_its_own_filesystem_inside_another_is_unknown_not_shared():
     outer = {"storage": "outer", "type": "dir", "path": "/srv"}
     inner = {"storage": "inner", "type": "dir", "path": "/srv/inner", "is_mountpoint": "yes"}
-    assert survey._same_backend(outer, inner) is False
-    assert survey._same_backend(inner, outer) is False
+    assert survey._same_backend(outer, inner) is None
+    assert survey._same_backend(inner, outer) is None
 
 
 @pytest.mark.parametrize(("path", "mount"), [

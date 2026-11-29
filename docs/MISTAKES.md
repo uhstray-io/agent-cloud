@@ -72,7 +72,7 @@ and why.
 | 1.40 | Posted an earlier round's reply text in three review threads after a refused command left old files in place | Unverified claim | 5 | Convention; guard proposed (count 3, AC-1084) |
 | 1.41 | Reported a state carried across a context compaction without reading it again (a mutation result in #1190's description) | Unverified claim | 1 | Convention |
 | 1.42 | Read a send's message id as delivery | Unverified claim | 2 | Convention |
-| 1.43 | Wrote a time into the batch record without reading the clock | Unverified claim | 3 | Convention; guard proposed (count 3, AC-1085) |
+| 1.43 | Wrote a time into the batch record without reading the clock (widened by 1.46) | Unverified claim | 3 | Convention; guard proposed (count 3, AC-1085) |
 | 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15) | Unverified claim | 5 | Convention; proof-sentence table proposed (AC-1088) |
 | 1.45 | Counted a pull request's undismissed reviews from the first page of an API list, then "corrected" a right ledger line from that read (widens 1.35) | Unverified claim | 1 | Convention |
 | 1.46 | Named the `dev` commit a local merge took in without reading the merge (widens 1.43) | Unverified claim | 1 | Convention |
