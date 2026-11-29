@@ -327,6 +327,8 @@ TEMPFILE_USERS = {
     "token, contains no SSH key, removed in an always: block",
     "provision-template.yml": "Windows seed source and ISO with the one-time administrator password and the "
     "management public key, contains no SSH private key, removed in an always: block",
+    "cleanup-proxmox-backup-archives.yml": "the reviewed helpers' per-run scratch directory, contains no SSH key, "
+    "removed in an always: block",
 }
 
 

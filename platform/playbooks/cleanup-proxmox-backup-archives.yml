@@ -60,6 +60,8 @@
   hosts: localhost
   connection: local
   gather_facts: false
+  # The runner container has no sudo; its scratch writes must not inherit privilege escalation.
+  become: false
   module_defaults:
     ansible.builtin.uri:
       validate_certs: "{{ proxmox_validate_certs | default(false) | bool }}"
