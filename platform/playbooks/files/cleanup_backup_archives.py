@@ -62,6 +62,17 @@ Refusal = survey.Refusal
 # parse_config sets `shared` for these). For any other type `shared` is only what storage.cfg says.
 SHARED_TYPES = frozenset({"iscsi", "nfs", "cifs", "rbd", "cephfs", "iscsidirect", "zfs", "drbd", "pbs", "nvmeof"})
 
+# GET /storage joins these from unsorted hash keys (pve-storage src/PVE/Storage/Plugin.pm encode_value:
+# `nodes` is join(',', keys(%$value)), `content` comes from content_hash_to_string over keys %$hash), so two
+# reads of one configuration can list them in another order.
+SET_VALUED = frozenset({"content", "nodes"})
+
+
+def _config_rows(entry):
+    """A storage.cfg entry as sorted [key, value] rows without `digest`, its set-valued lists sorted."""
+    return sorted([k, ",".join(sorted(v.split(","))) if k in SET_VALUED and isinstance(v, str) else v]
+                  for k, v in entry.items() if k != "digest")
+
 
 def _is_backup(volume):
     return volume.get("content") == "backup" or ":backup/" in str(volume.get("volid"))
@@ -200,7 +211,7 @@ def list_archives(data):
             continue
         status = read.get("status") or {}
         storage_rows.append([read["storage"], read["node"], status.get("type"), survey._flag(status.get("shared")),
-                             sorted([k, v] for k, v in config.get(read["storage"], {}).items() if k != "digest")])
+                             _config_rows(config.get(read["storage"], {}))])
     storage_sha = digest(sorted(storage_rows))
     confirm = data.get("confirm_delete") or ""
     check_mode = bool(data.get("check_mode"))

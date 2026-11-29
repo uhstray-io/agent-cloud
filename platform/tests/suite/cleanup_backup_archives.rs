@@ -733,6 +733,23 @@ fn the_storage_sha256_follows_the_listed_storages_configuration() {
     let mut dig = listed();
     dig["storage_config"][1]["digest"] = json!("abc");
     assert_eq!(storage_sha(&dig), first, "digest");
+    // Proxmox joins `content` and `nodes` from unsorted hash keys, so only their members count.
+    let sets = |content: &str, nodes: &str| {
+        let mut p = listed();
+        p["storage_config"][1]["content"] = json!(content);
+        p["storage_config"][1]["nodes"] = json!(nodes);
+        storage_sha(&p)
+    };
+    assert_eq!(
+        sets("backup,images", "n1,n2"),
+        sets("images,backup", "n2,n1"),
+        "set order"
+    );
+    assert_ne!(
+        sets("backup,images", "n1,n2"),
+        sets("backup", "n1,n2"),
+        "set members"
+    );
 
     // Nothing listed gives the digest of an empty list.
     let empty = storage_sha(&base(vec![]));
