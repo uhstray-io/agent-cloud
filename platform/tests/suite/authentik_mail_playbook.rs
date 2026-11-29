@@ -33,7 +33,7 @@ use tempfile::TempDir;
 const TASKS_DIR: &str = "platform/playbooks/tasks";
 const LIST: &str = "/api/v1/messages";
 /// The sender address of the fixtures (`smtp_from_address`).
-const RECIPIENT: &str = "proof@example.test";
+const SENDER: &str = "proof@example.test";
 /// The recipient pinned for most runs, in place of the one the proof makes.
 const PINNED: &str = "mail-proof-pinned@example.test";
 const SUBJECT: &str = "authentik Test-Email";
@@ -277,8 +277,8 @@ fn phase3_task(name: &str) -> Value {
         .clone()
 }
 
-/// The Phase 3 proof task, parsed from the deploy playbook unchanged. With `catcher` set, the catcher read's
-/// `mail_captured_api_url` is `catcher` in place of the deploy's literal; nothing else in the task changes.
+/// The Phase 3 proof task, parsed from the deploy playbook unchanged except for the catcher read's URL, which is set to
+/// `url` (the fake catcher).
 fn proof_task(url: &str) -> Value {
     let mut task = phase3_task(PROOF);
     let read = task["block"]
@@ -332,7 +332,7 @@ fn run_proof_extras(case: &Case, extras: &[&str]) -> Proof {
 
     let mut vars = json!({
         "ansible_connection": "local",
-        "smtp_from_address": RECIPIENT,
+        "smtp_from_address": SENDER,
         "mail_captured_retries": 1,
         "mail_captured_delay": 0,
     });
@@ -448,7 +448,7 @@ fn a_message_to_another_recipient_that_the_since_time_lets_through_does_not_coun
         check: false,
         catcher: json!([message(
             "other",
-            RECIPIENT,
+            SENDER,
             SUBJECT,
             "2999-01-01T00:00:00.000Z"
         )]),
@@ -476,7 +476,7 @@ fn unpinned_the_proof_sends_to_a_recipient_made_for_the_run() {
         check: false,
         catcher: json!([message(
             "sender",
-            RECIPIENT,
+            SENDER,
             SUBJECT,
             "2999-01-01T00:00:00.000Z"
         )]),

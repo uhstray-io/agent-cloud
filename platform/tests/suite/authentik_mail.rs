@@ -64,6 +64,15 @@ const PROOF_GATES: [&str; 4] = [
 /// The recipient the proof makes for its run: unique to the run, so a message an earlier or another run left in the shared
 /// catcher, to the sender or to another proof recipient, does not match.
 const RECIPIENT_EXPR: &str = "mail-proof-{{ now(utc=true).strftime('%Y%m%d%H%M%S%f') }}-{{ 1000000 | random }}@{{ smtp_from_address | string | split('@') | last }}";
+/// The send's argv: from the worker, to the recipient made for the run.
+const SEND_ARGV: [&str; 6] = [
+    "{{ _engine }}",
+    "exec",
+    "authentik-worker",
+    "ak",
+    "test_email",
+    "{{ _authentik_mail_recipient }}",
+];
 /// The seven names env.j2 writes inside the mail span, without their prefix.
 const MAIL_NAMES: [&str; 7] = [
     "HOST", "PORT", "USERNAME", "PASSWORD", "USE_TLS", "FROM", "TIMEOUT",
@@ -285,16 +294,7 @@ fn proof_problems(task: &Node) -> Vec<String> {
         send.get("ansible.builtin.command")
             .and_then(|command| command.get("argv")),
     );
-    if argv
-        != [
-            "{{ _engine }}",
-            "exec",
-            "authentik-worker",
-            "ak",
-            "test_email",
-            "{{ _authentik_mail_recipient }}",
-        ]
-    {
+    if argv != SEND_ARGV {
         problems.push(format!("the send's argv is {argv:?}"));
     }
     let expand = send
@@ -449,8 +449,14 @@ fn a_name_with_one_underscore_or_in_lower_case_is_not_a_mail_name() {
 fn a_mail_setting_written_twice_is_refused() {
     let body = mail_span(&text::read(ENV)).body;
     let doubled = format!("{body}AUTHENTIK_EMAIL__PASSWORD=wrong\n");
+    let names = email_names(&doubled);
+    assert_eq!(
+        names.iter().filter(|name| *name == "PASSWORD").count(),
+        2,
+        "the list keeps both PASSWORD lines"
+    );
     assert_ne!(
-        email_names(&doubled),
+        names,
         expected_names(),
         "a duplicate AUTHENTIK_EMAIL__PASSWORD must not pass as the seven names"
     );
@@ -692,18 +698,16 @@ fn the_proof_check_refuses_each_break_it_guards_against() {
     );
 
     // A send from another container: the proof sends from the worker.
-    let server_argv = Node::Map(vec![(
-        Node::Str("argv".to_owned()),
-        seq_of(&[
-            "{{ _engine }}",
-            "exec",
-            "authentik-server",
-            "ak",
-            "test_email",
-            "{{ _authentik_mail_recipient }}",
-        ]),
-    )]);
-    let server_send = with_key(&kids[1], "ansible.builtin.command", server_argv);
+    let command = kids[1]
+        .get("ansible.builtin.command")
+        .expect("the send's command");
+    let mut server_argv = SEND_ARGV;
+    server_argv[2] = "authentik-server";
+    let server_send = with_key(
+        &kids[1],
+        "ansible.builtin.command",
+        with_key(command, "argv", seq_of(&server_argv)),
+    );
     let from_server = with_key(
         &good,
         "block",
@@ -808,20 +812,13 @@ fn the_proof_check_refuses_each_break_it_guards_against() {
     );
 
     // The recipient back to the sender: a message an earlier run left to the sender would match.
-    let sender_fact = Node::Map(vec![
-        (
-            Node::Str("_authentik_mail_since".to_owned()),
-            kids[0]
-                .get("ansible.builtin.set_fact")
-                .and_then(|set| set.get("_authentik_mail_since"))
-                .expect("the since fact")
-                .clone(),
-        ),
-        (
-            Node::Str("_authentik_mail_recipient".to_owned()),
-            Node::Str("{{ smtp_from_address }}".to_owned()),
-        ),
-    ]);
+    let sender_fact = with_key(
+        kids[0]
+            .get("ansible.builtin.set_fact")
+            .expect("the first task's set_fact"),
+        "_authentik_mail_recipient",
+        Node::Str("{{ smtp_from_address }}".to_owned()),
+    );
     let sender_first = with_key(&kids[0], "ansible.builtin.set_fact", sender_fact);
     let sender_recipient = with_key(
         &good,
@@ -836,23 +833,13 @@ fn the_proof_check_refuses_each_break_it_guards_against() {
     );
 
     // The send to the sender address, not to the run's recipient.
-    let mut send_command = kids[1]
-        .get("ansible.builtin.command")
-        .expect("the send's command")
-        .clone();
-    send_command = with_key(
-        &send_command,
-        "argv",
-        seq_of(&[
-            "{{ _engine }}",
-            "exec",
-            "authentik-worker",
-            "ak",
-            "test_email",
-            "{{ smtp_from_address }}",
-        ]),
+    let mut sender_argv = SEND_ARGV;
+    sender_argv[5] = "{{ smtp_from_address }}";
+    let to_sender = with_key(
+        &kids[1],
+        "ansible.builtin.command",
+        with_key(command, "argv", seq_of(&sender_argv)),
     );
-    let to_sender = with_key(&kids[1], "ansible.builtin.command", send_command);
     assert!(
         proof_problems(&with_key(
             &good,
@@ -883,17 +870,14 @@ fn the_proof_check_refuses_each_break_it_guards_against() {
     );
 
     // The send without `expand_argument_vars: false`: a `$` in the recipient would be expanded on the controller.
-    let Node::Map(command_entries) = kids[1]
-        .get("ansible.builtin.command")
-        .expect("the send's command")
-        .clone()
-    else {
+    let Node::Map(command_entries) = command else {
         panic!("the send's command is a mapping");
     };
     let expanding = Node::Map(
         command_entries
-            .into_iter()
+            .iter()
             .filter(|(k, _)| k.as_str() != Some("expand_argument_vars"))
+            .cloned()
             .collect(),
     );
     let expanding_send = with_key(&kids[1], "ansible.builtin.command", expanding);
