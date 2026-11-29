@@ -567,13 +567,13 @@ open to review.
      off is never compared with `current` (decision (h) of 2026-11-28 adds a check that fails on any TLS answer then). Once the switch is on, the served serial is
      read and compared. And, with `vllm_tls_require_client` on, the `vllm-server` proof presents
      the host's own `vllm-lifecycle` leaf, where today's listener proof presents no client
-     certificate (its certificate and key arguments are empty, `renew-internal-certs.yml:832-833`). Reload stays `none`: agent-cloud's account has
+     certificate (its certificate and key arguments are empty, `renew-internal-certs.yml:845-846`). Reload stays `none`: agent-cloud's account has
      no right to restart a dgx-spark service. With the switch on, the served-serial proof in the run
      that renewed the leaf fails that run if `--enable-ssl-refresh` does not follow the swap, which
      the rotation drill (dgx-spark task 3.4) tests before anything relies on it; dgx-spark owns the
      fallback (a restart or a fixed-name copy). The existing rows that have a switch (OPA, skynet, o11y OTLP/HTTP: `tls_var`
      at `platform/playbooks/vars/renew-listener-servers.yml:42`, `:58`, `:66`) keep refusing a leaf whose switch is off: its error (`renew-internal-certs.yml:191`, `:200-203`) stops the run for every host (`:301-305`,
-     `:320-324`, `:1028`, `:1117-1121`); the launch gate's row has none (`vars/renew-listener-servers.yml:50`).
+     `:320-324`, `:1041`, `:1130-1134`); the launch gate's row has none (`vars/renew-listener-servers.yml:50`).
    - `vllm-lifecycle` gets a node client class: with `vllm_tls_require_client` off, nothing presents
      it, so it is renewed with its host and not checked (amended 2026-11-28, below). With it on, the leaf's host
      completes a handshake with its own vLLM listener presenting the new files, and the same
@@ -685,8 +685,8 @@ and launch 7 also needs task 10.10's code merged. Task 10.4's declaration is syn
 `Renew Internal Certs (Dev)` run (`platform/semaphore/templates.yml:930-931`) for every host: the
 classification records an error for it (`platform/playbooks/renew-internal-certs.yml:150-255`), the
 assert at `:301-305` refuses the run, the rescue at `:320-324` empties the plan, so no host joins
-the renewal play (`:313-318`, `:328`), and the run fails naming the refusal (`:1028`,
-`:1117-1121`). Launch 9 must run in dgx-spark's Phase A window together with the head node's launch
+the renewal play (`:313-318`, `:328`), and the run fails naming the refusal (`:1041`,
+`:1130-1134`). Launch 9 must run in dgx-spark's Phase A window together with the head node's launch
 7 (decision (f) of 2026-11-21). Launch 8 must run after launch 7 on both nodes and after launch 9.
 Launch 10 must run last. The numbers name the launches; after launch 6 they are not the order.
 
@@ -726,15 +726,15 @@ Launch 10 must run last. The numbers name the launches; after launch 6 they are 
      (`platform/semaphore/templates.yml:887-922`). The node hosts need tasks 10.1 and 10.2 merged.
    - Changes: the real run makes the key and request on the head node and has the CA host sign
      them (`platform/playbooks/tasks/issue-internal-leaf.yml:129`, `:182`). `inspect` writes
-     nothing: after the extra-var guard (`platform/playbooks/issue-internal-leaf.yml:28-29`),
+     nothing: after the extra-var guard (`platform/playbooks/issue-internal-leaf.yml:29-30`),
      every task it reaches is an assert, a `set_fact`, a `debug` or a command with
-     `changed_when: false` (`:32-42`, `:196-328`), and issuance (`:263-269`) and removal
-     (`:334-352`) run only for their own `leaf_action`.
+     `changed_when: false` (`:33-43`, `:197-339`), and issuance (`:264-270`) and removal
+     (`:345-363`) run only for their own `leaf_action`.
    - Read: the inspect output, printed by the task "Report the leaf"
-     (`platform/playbooks/issue-internal-leaf.yml:304-310`), which reports serial, expiry, SANs
-     and extended key usage (`:122-131`); the assert that refuses a leaf unless
+     (`platform/playbooks/issue-internal-leaf.yml:315-321`), which reports serial, expiry, SANs
+     and extended key usage (`:123-132`); the assert that refuses a leaf unless
      the key matches, is mode 0600 and the certificate verifies against its profile's root is at
-     `:314-328`.
+     `:325-339`.
    - Pass: the inspect run succeeds and shows the leaf's declared SANs.
 3. The same as launch 2 for `leaf_name=vllm-lifecycle` on the head node.
 4. The same as launch 2 for `leaf_name=image-server` on the second node.
@@ -743,10 +743,10 @@ Launch 10 must run last. The numbers name the launches; after launch 6 they are 
    - Inputs: survey `renew_threshold` left empty, which means one third
      (`platform/semaphore/templates.yml:933-936`).
    - Changes: nothing. In check mode the re-issue
-     (`platform/playbooks/renew-internal-certs.yml:706`), the reload actions (`:747`, `:754`) and
+     (`platform/playbooks/renew-internal-certs.yml:706`), the reload actions (`:760`, `:767`) and
      the Loki pushes (`platform/playbooks/tasks/push-loki-lines.yml:63`) are skipped.
    - Read: the `renewal` stats (status, check_mode, threshold, leaves, certs, errors)
-     (`platform/playbooks/renew-internal-certs.yml:1082-1094`).
+     (`platform/playbooks/renew-internal-certs.yml:1095-1107`).
    - Pass: the assert that refuses a leaf with no proof path
      (`platform/playbooks/renew-internal-certs.yml:301-305`) passes: task 10.3 (a) admits
      `vllm-server` and `image-server` as node listener rows, and task 10.3 (e) admits
@@ -757,7 +757,7 @@ Launch 10 must run last. The numbers name the launches; after launch 6 they are 
    - Inputs: the survey input of task 10.10 set to `renew_verify_only=true`;
      `vllm_tls_require_client` still off.
    - Changes: the inventory switch.
-   - Read: the `renewal` stats (`platform/playbooks/renew-internal-certs.yml:1082-1094`).
+   - Read: the `renewal` stats (`platform/playbooks/renew-internal-certs.yml:1095-1107`).
    - Pass, by class: the server leaf of the node switched on (`vllm-server` or `image-server`)
      passes the listener proof of the row task 10.3 (a) admits; a node server leaf whose switch is
      still off passes task 10.3 (b)'s switch-off check; once the head node's switch is on, task
@@ -771,10 +771,10 @@ Launch 10 must run last. The numbers name the launches; after launch 6 they are 
      every current leaf is due.
    - Changes: every consumer host renews and runs each of its reload actions once, the gateway
      restart or the Caddy reload when a proven leaf declares it
-     (`platform/playbooks/renew-internal-certs.yml:354`, `:743-754`), the gateway host's included.
-   - Read: the `renewal` stats (`platform/playbooks/renew-internal-certs.yml:1082-1094`) and the
+     (`platform/playbooks/renew-internal-certs.yml:354`, `:756-767`), the gateway host's included.
+   - Read: the `renewal` stats (`platform/playbooks/renew-internal-certs.yml:1095-1107`) and the
      Loki expiry lines, one `kind="cert"` line per leaf with a current certificate the run read
-     (`:1036-1045`), pushed outside check mode (`:1096-1101`).
+     (`:1049-1058`), pushed outside check mode (`:1109-1114`).
    - Pass, by class, with both switches on, `vllm_tls_require_client` off and before Phase B:
      `vllm-server` and `image-server` pass the listener proof of the rows task 10.3 (a) admits, and
      task 10.3 (d)'s probe reads SERVED; `vllm-lifecycle` and `agw-upstream` are not checked in this
@@ -851,14 +851,14 @@ while their switch is off, `vllm-server` and `image-server` get the switch-off c
    directory (`platform/playbooks/renew-internal-certs.yml:191-197`, error `:200-203`). One such
    error stops the run for every host: the assert at `:301-305` refuses it, the rescue at
    `:320-324` empties the plan, so no host joins the renewal play (`:313-318`, `:328`), and the
-   run fails naming the refusal (`:1028`, `:1117-1121`). Every admitted leaf of a listener class is in the renewal list
-   (`:349`), and the listener proof runs for each of them (`:821-842`): from the leaf's own host
+   run fails naming the refusal (`:1041`, `:1130-1134`). Every admitted leaf of a listener class is in the renewal list
+   (`:349`), and the listener proof runs for each of them (`:834-855`): from the leaf's own host
    (each host proves only its own leaves, `:334`), it connects to the bind and port the row names,
-   a wildcard bind mapped to `127.0.0.1` (`:836-838`), verifies the server under its name against
-   the bundle beside the leaf (`:831`, `:839-841`), presents no client certificate (`:832-833`),
-   and passes when the served serial equals the issued one (`:849-851`). The proofs run only
+   a wildcard bind mapped to `127.0.0.1` (`:849-851`), verifies the server under its name against
+   the bundle beside the leaf (`:844`, `:852-854`), presents no client certificate (`:845-846`),
+   and passes when the served serial equals the issued one (`:862-864`). The proofs run only
    outside check mode, in a run that re-issued the host's leaves or runs the verify path
-   (`_renew_prove`, `:740`, `:852`). The operator decided on 2026-11-28 that the existing rows
+   (`_renew_prove`, `:753`, `:865`). The operator decided on 2026-11-28 that the existing rows
    (OPA, skynet, o11y OTLP/HTTP) keep that refusal; AC-1185 tracks it outside this build.
 
    Decided for the two node rows only (`vllm-server`, `image-server`), built by task 10.3 (a) and
@@ -880,14 +880,14 @@ while their switch is off, `vllm-server` and `image-server` get the switch-off c
    - While the switch is off, the renewal also runs the leaf-file checks of `Issue Internal Leaf`'s
      inspect for these two leaves: a current certificate, a key that matches it with mode `0600`,
      and a certificate that verifies for its profile and not for the other
-     (`platform/playbooks/issue-internal-leaf.yml:318-322`). On `dev` the renewal's leaf reader opens
+     (`platform/playbooks/issue-internal-leaf.yml:329-333`). On `dev` the renewal's leaf reader opens
      only each leaf's certificate, for its dates and serial (`_renew_reader`,
      `renew-internal-certs.yml:366`, `:377-380`, `:385-390`), and no renewal task makes those
      checks.
-   - When it runs: gated like the listener proofs (`:740`), which run outside check mode when the
+   - When it runs: gated like the listener proofs (`:753`), which run outside check mode when the
      run re-issued the host's leaves or runs the verify path. A run re-issues a host's leaves, and
      records that it did, when any leaf in its renewal list is due and the run is neither in check
-     mode nor on the verify path (`:674-676`, `:696-706`, `:716-720`; neither task carries a tag, so
+     mode nor on the verify path (`:674-676`, `:696-706`, `:729-733`; neither task carries a tag, so
      `--tags verify` skips both), due meaning a leaf with no current certificate, or one that does
      not parse, or less than the threshold times its lifetime left (`:373`, `:380`, `:390`). So the check does not run in launch 6, a check-mode run, and between a node
      leaf's first issuance (launches 2 and 4) and launch 7, which runs the verify path (task 10.10),
@@ -949,11 +949,11 @@ while their switch is off, `vllm-server` and `image-server` get the switch-off c
      accepts the new files, not which leaf the process holds.
    - The restart stays. On `dev` the renewal restarts the gateway container once per host, outside
      check mode, in a run that re-issued the host's leaves, when a leaf in its renewal list declares
-     reload `restart` (`renew-internal-certs.yml:354`, `:743-747`). Decision (b) allows reload
+     reload `restart` (`renew-internal-certs.yml:354`, `:756-760`). Decision (b) allows reload
      `none` only when the renewal also checks the leaf the process presents (lines 595-597), which
      this proof does not.
    - Accepted cost: the restart is the engine's `restart` and runs no `deploy.sh`
-     (`renew-internal-certs.yml:743-747`), and `deploy.sh` writes its inputs label only when it
+     (`renew-internal-certs.yml:756-760`), and `deploy.sh` writes its inputs label only when it
      recreates the container (`platform/services/agentgateway/deployment/deploy.sh:182-201`, the one
      `compose up --force-recreate` at `:199`). A real `Deploy agentgateway (Dev)` runs `deploy.sh`
      (`platform/playbooks/deploy-agentgateway.yml:914-926`), which compares the label with the

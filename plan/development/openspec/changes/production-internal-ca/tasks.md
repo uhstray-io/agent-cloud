@@ -474,23 +474,23 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       (a) the two node listener rows, admitted while their switch is off, with no `default_port`,
       refused at admission when the bind or the port variable the listener proof reads is
       undeclared: `<prefix>_bind` and `<prefix>_port`, or the host variables a row names in
-      `bind_var` and `port_var` (`renew-internal-certs.yml:836`, `:838`);
+      `bind_var` and `port_var` (`renew-internal-certs.yml:849`, `:851`);
       (b) while a node's switch is off, a TLS check run on the leaf's own host against the declared
       bind and port of (a), dialled through the own-host mapping of a wildcard bind
-      (`renew-internal-certs.yml:836-837`), making one connection and presenting no client leaf:
+      (`renew-internal-certs.yml:849-850`), making one connection and presenting no client leaf:
       any TLS answer, a ServerHello or an alert, fails and
       names the switch; a refused connection, a close before any byte, or a first answer that is
       not TLS passes; no answer within the time limit, or an unreachable connect (host or network
       unreachable), fails and names the address. It runs in place of the listener proof, which on
-      the base runs for every admitted listener leaf (`renew-internal-certs.yml:349`, `:842`). It
+      the base runs for every admitted listener leaf (`renew-internal-certs.yml:349`, `:855`). It
       is gated like the listener proofs
-      (`renew-internal-certs.yml:740`), and the leaf-file checks of the inspect assert for these
+      (`renew-internal-certs.yml:753`), and the leaf-file checks of the inspect assert for these
       two leaves (a current certificate, a matching key with mode `0600`, a certificate that
-      verifies for its profile and not the other: `issue-internal-leaf.yml:318-322`) run with it
+      verifies for its profile and not the other: `issue-internal-leaf.yml:329-333`) run with it
       while the switch is off;
       (c) with the switch on and `vllm_tls_require_client` on, the `vllm-server` listener proof
       presenting the head node's `vllm-lifecycle` leaf, run on the head node against its own
-      declared bind and port through the own-host mapping (`renew-internal-certs.yml:836-837`);
+      declared bind and port through the own-host mapping (`renew-internal-certs.yml:849-850`);
       (d) the no-certificate prover extended to take address, port and verified name separately;
       the `vllm_tls_require_client` probe that uses it, gated like the listener proofs and run
       with `vllm_tls` on, verifying `vllm-primary.<site>.<zone>`, on the head node against its own
@@ -532,7 +532,7 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       every host: the classification records an error for it (`renew-internal-certs.yml:150-255`),
       the assert at `:301-305` refuses the run, the rescue at `:320-324` empties the plan, so no
       host joins the renewal play (`:313-318`, `:328`), and the run fails naming the refusal
-      (`:1028`, `:1117-1121`).
+      (`:1041`, `:1130-1134`).
 - [ ] 10.5 Launches 0 to 6 of the launch list recorded 2026-11-28 in design.md, in order; record
       each task id and the inspect output.
 - [ ] 10.6 Hand dgx-spark the reply: names, leaf directory `image-server` confirmed, `current`
@@ -542,7 +542,7 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       node's together with launch 9, task 10.10), then launch 8 once, after launch 9.
 - [ ] 10.8 Validation gate, read on launch 8's run: each new leaf with a current certificate
       shows in the renewal's expiry lines in Loki (one `kind="cert"` line per leaf the run read,
-      `renew-internal-certs.yml:1036-1045`, pushed at `:1096-1101` outside check mode). By class:
+      `renew-internal-certs.yml:1049-1058`, pushed at `:1109-1114` outside check mode). By class:
       `vllm-server` and `image-server` pass the listener proof of the rows task 10.3 (a) admits,
       and task 10.3 (d)'s probe reads SERVED; `vllm-lifecycle` and `agw-upstream` are not checked
       while `vllm_tls_require_client` is off and before Phase B, the state of launch 8 (task 10.3
@@ -561,8 +561,8 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       `renew_verify_only` on `Renew Internal Certs (Dev)`, a closed list `false`|`true`, default
       `false`, that selects the verify path (`_verify_only`, `renew-internal-certs.yml:356`): every
       leaf proven in use, nothing issued and no Loki line pushed, as `--tags verify` does today,
-      where the re-issue task (`renew-internal-certs.yml:696`) and the two Loki pushes (`:1096`,
-      `:1105`) are untagged and so skipped. A launch cannot set tags: the launcher sends survey
+      where the re-issue task (`renew-internal-certs.yml:696`) and the two Loki pushes (`:1109`,
+      `:1118`) are untagged and so skipped. A launch cannot set tags: the launcher sends survey
       values and the dry-run flag only (`scripts/semaphore-launch.py:94-105`), and no template in
       `platform/semaphore/templates.yml` declares arguments. With a test that `true` selects the
       verify path, issues nothing and pushes no Loki line, and `false` does not. Launches 7 and
