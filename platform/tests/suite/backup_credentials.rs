@@ -353,13 +353,23 @@ fn the_branch_name_is_frozen_by_a_set_fact_task() {
 
 #[test]
 fn the_frozen_branch_is_written_as_a_folded_scalar() {
-    // Candidate: pins source text. A parsed value cannot show its folded style, so this reads the
-    // file. It holds the value's form, not its behaviour.
-    let text = fs::read_to_string(repo::path(CLONE)).unwrap_or_else(|e| panic!("{CLONE}: {e}"));
+    // Arrange
+    let tasks = repo::tasks(CLONE);
 
+    // Act
+    let freeze = starting(&tasks, "Freeze the branch name");
+    let facts = args(freeze, "set_fact").expect("the freeze task is a set_fact");
+
+    // Assert: the parsed value is one Jinja expression and nothing else. Its own line breaks sit
+    // inside `{{ }}`, where Jinja ignores them; a literal (`|`) or clipped (`>`) block would add a
+    // newline after `}}`, and the rendered branch name would end with it.
+    let branch = facts
+        .get("_sc_branch")
+        .and_then(Node::as_str)
+        .expect("the freeze task sets _sc_branch");
     assert!(
-        text.contains("_sc_branch: >-"),
-        "{CLONE} must write _sc_branch as a folded scalar"
+        branch.starts_with("{{") && branch.ends_with("}}"),
+        "the frozen branch must parse to one expression with no text around it: {branch:?}"
     );
 }
 

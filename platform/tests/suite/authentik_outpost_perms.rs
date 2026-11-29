@@ -10,6 +10,7 @@
 use agent_cloud_tests::repo;
 use agent_cloud_tests::text::{assert_precedes, read};
 use agent_cloud_tests::yaml::{self, Node};
+use regex::Regex;
 
 const PLAYBOOK: &str = "platform/playbooks/deploy-authentik.yml";
 const TEMPLATE: &str =
@@ -257,11 +258,13 @@ fn script_takes_its_mode_from_the_environment_and_repairs_only_when_told_to() {
 #[test]
 fn script_refuses_without_the_grant_and_rereads_after_the_repair() {
     let text = read(TEMPLATE);
-    let refusal = "outpost-perms: Outpost.build_user_permissions is not available on this \
-                   Authentik image; refusing to guess a repair";
+    let missing_permissions = Regex::new(
+        r#"(?m)^if not hasattr\(Outpost, "build_user_permissions"\):\n(?:    .*\n)*?    sys\.exit\(3\)$"#,
+    )
+    .unwrap();
     assert!(
-        text.contains(refusal),
-        "{TEMPLATE}: the refusal message is missing or changed"
+        missing_permissions.is_match(&text),
+        "{TEMPLATE}: the build_user_permissions branch does not end in sys.exit(3)"
     );
     assert!(
         text.contains("sys.exit(3)"),
@@ -278,12 +281,11 @@ fn script_refuses_without_the_grant_and_rereads_after_the_repair() {
         r"^if not hasattr\(Outpost, .build_user_permissions.\):",
         r"^    from authentik\.outposts\.tasks import outpost_send_update$",
     );
+    let missing_update =
+        Regex::new(r#"(?m)^except ImportError:\n(?:    .*\n)*?    sys\.exit\(3\)$"#).unwrap();
     assert!(
-        text.contains(
-            "outpost-perms: authentik.outposts.tasks.outpost_send_update is not available on this \
-             Authentik image; refusing to guess a repair"
-        ),
-        "{TEMPLATE}: the refusal for a missing outpost_send_update is missing or changed"
+        missing_update.is_match(&text),
+        "{TEMPLATE}: the ImportError branch does not end in sys.exit(3)"
     );
     let call = text
         .find("\noutpost_send_update(outpost)")
