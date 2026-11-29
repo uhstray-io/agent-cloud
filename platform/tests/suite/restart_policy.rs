@@ -11,6 +11,8 @@
 
 use std::collections::BTreeMap;
 
+use regex::Regex;
+
 use agent_cloud_tests::repo;
 use agent_cloud_tests::yaml::{self, Node};
 
@@ -226,7 +228,11 @@ fn the_linger_task_links_podmans_user_boot_unit_as_the_container_user() {
     assert_eq!(become_user, "{{linger_user|default(ansible_user)}}");
 }
 
-/// The text with every whitespace character removed, so Jinja spacing does not matter.
+/// The text with whitespace removed beside Jinja's `{{`, `}}`, `|`, `(` and `)`, so Jinja spacing does
+/// not matter. A space inside a name or a path stays and fails the comparison.
 fn without_whitespace(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace()).collect()
+    Regex::new(r"\s*(\{\{|\}\}|\||\(|\))\s*")
+        .expect("a valid pattern")
+        .replace_all(text, "$1")
+        .into_owned()
 }

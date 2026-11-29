@@ -926,39 +926,12 @@ fn deploy_sh_waits_on_the_app_container() {
 
 #[test]
 fn deploy_sh_hashes_the_config_file_into_the_recreate_decision() {
-    // Every branch of step_start must recreate through compose_up_if_changed naming the file: a
-    // branch that runs a plain `up` leaves the app on stale config. One call per branch.
-    let body = non_comment_lines(DEPLOY_SH);
-    let start = body
-        .find("step_start() {")
-        .unwrap_or_else(|| panic!("{DEPLOY_SH}: no step_start function"));
-    let func = &body[start..];
-    let func = &func[..func.find("\n}").expect("step_start closes")];
-    let branch = Regex::new(r"^\s*(else|elif)\b").expect("a valid pattern");
-    let call = Regex::new(r"\bcompose_up_if_changed\b").expect("a valid pattern");
-    let branches = 1 + func.lines().filter(|line| branch.is_match(line)).count();
-    // An `if` with no `else` has an empty arm that recreates nothing.
-    let opening = Regex::new(r"^\s*if\b").expect("a valid pattern");
-    let closing = Regex::new(r"^\s*else\b").expect("a valid pattern");
-    let count = |re: &Regex| func.lines().filter(|line| re.is_match(line)).count();
+    // Both the prod and the local call must name the file.
     assert_eq!(
-        count(&opening),
-        count(&closing),
-        "{DEPLOY_SH}: an if in step_start has no else, so one path runs no compose_up_if_changed"
+        count_lines(DEPLOY_SH, r"^ *compose_up_if_changed .*config/postiz\.env"),
+        2,
+        "{DEPLOY_SH}: the compose_up_if_changed calls that name the config file"
     );
-    let calls: Vec<&str> = func.lines().filter(|line| call.is_match(line)).collect();
-    assert_eq!(
-        calls.len(),
-        branches,
-        "{DEPLOY_SH}: step_start has {branches} branches but {} compose_up_if_changed calls",
-        calls.len()
-    );
-    for line in calls {
-        assert!(
-            line.contains("config/postiz.env"),
-            "{DEPLOY_SH}: this compose_up_if_changed call does not hash the config file: {line}"
-        );
-    }
 }
 
 #[test]

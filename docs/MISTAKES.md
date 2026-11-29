@@ -119,7 +119,7 @@ and why.
 | 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
 | 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts | False-green coverage claim | 1 | Test (per-part cases for #1245's patterns); class Convention |
-| 2.44 | A prune rewrite replaced an exact count of two calls with "each call names the file", which passes when one branch drops its call; its mutation proof removed only the file name (widens 2.40) | False-green test | 1 | Test for this instance (`service_postiz.rs` counts one call per `step_start` branch and needs an `else` per `if`); class Convention |
+| 2.44 | A prune rewrite replaced an exact count of two calls with "each call names the file", which passes when one branch drops its call; its mutation proof removed only the file name (widens 2.40) — **x2** (2026-11-29: the corrected rewrite matched the helper's name anywhere on a line, and a collapsed if/else passed) | False-green test | 2 | Test for this instance (`service_postiz.rs` restored to the base's exact count); class Convention (base-mutant sweep of every rewrite, proposed; count 2) |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -3622,6 +3622,8 @@ return-3 fix, `bats_is_already_running_while_pytest_runs`, holds the fake bats u
 pytest releases it (`FAKE_BATS_RELEASE`, `7fa584cc`). In that sweep a copy of the hook made
 sequential turned it red.
 
+**Widened by 2.44 — 2026-11-29.** A test rewritten under a prune is held to the same bar as a port: it must still fail on every mutant the original fails on.
+
 ### 2.41 A stop-point test passed when the play died one task before the stop (widens 2.28)
 
 **Occurrences: 1** — 2026-11-17
@@ -3694,7 +3696,7 @@ was run and the check that decides first is named.
 
 ### 2.44 A prune rewrite kept the property its proof mutated and dropped the one the original caught (widens 2.40)
 
-**Occurrences: 1** — 2026-11-29
+**Occurrences: 2** — 2026-11-29, 2026-11-29
 
 **What happened.** PR #1261 (AC-1267) rewrote `deploy_sh_hashes_the_config_file_into_the_recreate_decision` in
 `platform/tests/suite/service_postiz.rs` (commit `d0fafac6b`). The original counted exactly two `compose_up_if_changed` lines naming
@@ -3711,9 +3713,25 @@ not what the original caught, so it could not show the loss.
 rewrite. A rewrite that lets one pass keeps that property in another form or is not made. Here: one call per
 branch of the function, each naming the file.
 
-**Enforced by.** For this test, the branch count and the if/else pairing in `service_postiz.rs`, red for the
-production call replaced by a plain `up`, by `true`, with its file name removed, and with the `else` arm deleted. For
-the class, Convention.
+**Enforced by.** For this test, its base form, restored in `service_postiz.rs`: exactly two lines that start with a
+`compose_up_if_changed` call naming the file. For the class, Convention.
+
+**Occurrence 2 — 2026-11-29.** The correction counted one call per `step_start` branch and required an `else` for
+every `if`, and its proof ran the mutants named in return 1 and one the owner's simplify round found. The call
+pattern was `\bcompose_up_if_changed\b`, loosened from a line-start anchor by the PR's first simplify round
+(`7d37d6a23`). The second review round, on `d95d2dd73`, put the helper's name in a trailing comment after a plain
+`up`, and in an `info` string, and collapsed the if/else into one call: each passed the rewrite and failed the base.
+Why the rule did not fire: the proof listed mutants from the reviewer's examples, not from the base test's own
+pattern, and a quality pass changed the pattern after the rewrite's proof had run. The test is now the base test.
+Every other rewrite of the PR was then run against the base test's mutants before the owner's check. That sweep
+found two more gaps. `the_linger_task_links_podmans_user_boot_unit_as_the_container_user` in
+`platform/tests/suite/restart_policy.rs` compared `dest` and `become_user` with all whitespace removed, so a space
+inside a variable name, a filter argument or the unit file name passed where the base's exact comparison failed. It
+now removes whitespace only beside Jinja's delimiters.
+`the_playbook_reads_each_online_nodes_vzdump_defaults_and_hands_them_to_the_summarizer` in
+`platform/tests/suite/survey_backup_storage.rs` dropped the register-name pin, so a register renamed to the disk
+read's `_disk_reads`, or to a name without the `_` prefix, passed. It now requires a `_` name that no other task
+registers.
 
 ## 3. Acting on live state
 
