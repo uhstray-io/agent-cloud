@@ -125,23 +125,14 @@ fn the_cleanup_declarations_are_read_from_inventory_and_refused_as_extra_vars() 
         both[*name] = value.clone();
     }
 
-    // Act: one run with both from inventory, then one per declaration sent as an extra var.
+    // Act and assert: one run with both from inventory passes; each one sent as an extra var is refused
+    // with the task's message.
     let from_inventory = run(vec![refusal.clone()], both, None, false);
-    let as_extra_vars: Vec<_> = values
-        .iter()
-        .map(|(name, value)| {
-            let mut declared = json!({});
-            declared[*name] = value.clone();
-            (
-                *name,
-                run(vec![refusal.clone()], json!({}), Some(declared), false),
-            )
-        })
-        .collect();
-
-    // Assert: inventory passes; each value as an extra var is refused with the task's message.
     assert!(from_inventory.ok, "{}", from_inventory.out);
-    for (name, as_extra_var) in as_extra_vars {
+    for (name, value) in values {
+        let mut declared = json!({});
+        declared[name] = value;
+        let as_extra_var = run(vec![refusal.clone()], json!({}), Some(declared), false);
         assert!(!as_extra_var.ok, "{name}: {}", as_extra_var.out);
         assert!(
             as_extra_var.out.contains("declared in inventory only"),
