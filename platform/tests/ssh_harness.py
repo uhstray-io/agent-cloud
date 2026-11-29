@@ -92,7 +92,8 @@ def _stub(tmp: Path, refuse: bool = False) -> Path:
         f'n=$(ls "{tmp}"/stdin.* 2>/dev/null | wc -l | tr -d " "); ' + cert("0x$(( n + 10 ))"))
     stub.write_text(
         "#!/bin/sh\n"
-        f'if [ "$*" = "exec step-ca cat /home/step/certs/root_ca.crt /home/step/certs/intermediate_ca.crt" ]; then {cert("0x1")}; {cert("0x2")}; exit 0; fi\n'
+        'if [ "$*" = "exec step-ca cat /home/step/certs/root_ca.crt /home/step/certs/intermediate_ca.crt" ]; then '
+        f'{cert("0x1")}; {cert("0x2")}; exit 0; fi\n'
         f'if [ "$1" = exec ]; then cat > "{tmp}/stdin.$$"; {answer}; fi\n'
     )
     stub.chmod(0o755)
