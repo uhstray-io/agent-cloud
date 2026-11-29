@@ -180,6 +180,6 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 
 ### L-030 · 2026-11-29 · playbooks
 
-- **ACCEPTED:** the pull request of AC-1002, the backup cleanup's helpers run from the reviewed bytes.
+- **ACCEPTED:** PR #1256 (AC-1002): the backup cleanup's helpers run from the reviewed bytes.
 - **DERIVED:** A playbook that runs a helper reading its JSON input on stdin cannot run the reviewed bytes the way `survey-o11y-alloy-health.yml` does, by piping the code to `python3 -` on stdin. It writes the `_reviewed_checkout_payloads` it needs into a per-run directory and runs them from there with `python3 -I`. If the dry run runs the helper too, those writes run in check mode, and `platform/tests/test_check_mode_contract.py` then allows them only in RELEASE's shape. That means a `tempfile` with its own prefix under the pinned temp root, `delegate_to: localhost`, literal destinations, the directory removed in `always:`, and no play-level `vars:`. It also needs that playbook's constants, `SCRATCH_TARGETS` entry, `PINNED_DEFINITIONS` entry and `_in_runner_scratch` branch in the test. A helper that loads a sibling module by path, as `cleanup_backup_archives.py` loads `survey_backup_storage.py`, needs both files in that directory.
 - **APPLIES TO:** playbooks under `platform/playbooks/` that import `require-reviewed-checkout.yml` and run a Python helper, such as the survey and retention playbooks of AC-1255.
