@@ -845,10 +845,10 @@ fn every_helper_runs_isolated_from_the_reviewed_bytes() {
     );
 }
 
-/// Runs the helper block as one localhost play with the reviewed payloads, in a temporary directory the
-/// test keeps, and asserts the helper directory the run printed lay in it and is gone afterwards.
-fn run_helper_block(block: Value) -> Run {
-    let tmp = TempDir::new().unwrap();
+/// Runs the helper block as one localhost play with the reviewed payloads, in `tmp`. Returns the run and
+/// the helper directory it printed, asserted to lie in `tmp`. The caller keeps `tmp` alive while it checks
+/// that directory: dropping `tmp` deletes the whole tree, which would hide a directory the run left behind.
+fn run_helper_block(tmp: &TempDir, block: Value) -> (Run, String) {
     let out = run_in(
         tmp.path(),
         vec![block],
@@ -863,8 +863,7 @@ fn run_helper_block(block: Value) -> Run {
         "{dir} is outside {}",
         tmp.path().display()
     );
-    assert!(!std::path::Path::new(&dir).exists(), "{dir} remains");
-    out
+    (out, dir)
 }
 
 /// A debug task that prints the helper directory on a `HELPER-DIR` line, for `printed_helper_dir`.
@@ -882,13 +881,16 @@ fn the_helpers_run_from_the_retained_bytes_and_leave_no_directory() {
         json!({"name": "Show the helper output", "ansible.builtin.debug": {"msg": "{{ _helper_run.stdout }}"}}),
     ];
 
-    // Act: the run's helper directory is removed afterwards (run_helper_block asserts it).
-    let out = run_helper_block(helper_block_with(&play, tail));
+    // Act
+    let tmp = TempDir::new().unwrap();
+    let (out, dir) = run_helper_block(&tmp, helper_block_with(&play, tail));
 
-    // Assert: the run passes, and the helper ran from the retained bytes and read its sibling.
+    // Assert: the run passes; the helper ran from the retained bytes and read its sibling; and the
+    // directory the run made is gone.
     assert!(out.ok, "{}", out.out);
     assert!(out.out.contains("retained-cleanup"), "{}", out.out);
     assert!(out.out.contains(SURVEY_SHA256), "{}", out.out);
+    assert!(!std::path::Path::new(&dir).exists(), "{dir} remains");
 }
 
 #[test]
@@ -900,11 +902,13 @@ fn the_helper_directory_is_removed_when_a_later_task_fails() {
         json!({"name": "Fail later", "ansible.builtin.fail": {"msg": "a later task fails"}}),
     ];
 
-    // Act: the directory is removed on that failure too (run_helper_block asserts it).
-    let out = run_helper_block(helper_block_with(&play, tail));
+    // Act
+    let tmp = TempDir::new().unwrap();
+    let (out, dir) = run_helper_block(&tmp, helper_block_with(&play, tail));
 
-    // Assert
+    // Assert: the run fails, and the directory it made is removed on that failure too.
     assert!(!out.ok, "{}", out.out);
+    assert!(!std::path::Path::new(&dir).exists(), "{dir} remains");
 }
 
 #[test]
@@ -913,7 +917,7 @@ fn a_written_helper_that_differs_from_the_reviewed_bytes_is_refused() {
     // cleanup helper, and a debug of the directory before the sha256 read.
     let play = cleanup_play();
     let mut block = helper_block_with(&play, vec![]);
-    let mut tasks = block["block"].as_array().expect("block").clone();
+    let tasks = block["block"].as_array_mut().expect("block");
     let read = tasks
         .iter()
         .position(|t| t["name"] == "Read the written helpers' sha256")
@@ -923,12 +927,12 @@ fn a_written_helper_that_differs_from_the_reviewed_bytes_is_refused() {
         json!({"name": "Append a line to the written cleanup helper", "ansible.builtin.lineinfile": {"path": "{{ _bc_tmp.path }}/cleanup_backup_archives.py", "line": "# changed after the guard"}}),
     );
     tasks.insert(read + 1, show_helper_dir());
-    block["block"] = json!(tasks);
 
-    // Act: the directory is removed after the refusal (run_helper_block asserts it).
-    let out = run_helper_block(block);
+    // Act
+    let tmp = TempDir::new().unwrap();
+    let (out, dir) = run_helper_block(&tmp, block);
 
-    // Assert: the run fails at the sha256 assert, and its message names the file.
+    // Assert: the run fails at the sha256 assert, its message names the file, and the directory is gone.
     assert!(!out.ok, "{}", out.out);
     assert!(
         out.out
@@ -943,4 +947,5 @@ fn a_written_helper_that_differs_from_the_reviewed_bytes_is_refused() {
         "{}",
         out.out
     );
+    assert!(!std::path::Path::new(&dir).exists(), "{dir} remains");
 }
