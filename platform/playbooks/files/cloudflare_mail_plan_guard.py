@@ -6,8 +6,9 @@ The zone's existing mail records (MX, TXT, CNAME) are adopted into OpenTofu by i
 map), so the apply playbook renders a gitignored file of literal import blocks at run time, one per
 declared key, and this script supplies that text and checks the saved plan afterwards.
 
-``ids`` reads ``{"zone_id", "declared", "live"}`` JSON on stdin, validates every declaration, matches each
-declared key to exactly one live record and prints ``{"ok", "keys", "refused", "imports_hcl"}``. A refusal
+``ids`` reads ``{"zone_id", "declared", "live", "page_size"}`` JSON on stdin, validates every declaration,
+matches each declared key to exactly one live record (a live list of page_size or more rows is refused as
+an incomplete lookup) and prints ``{"ok", "keys", "refused", "imports_hcl"}``. A refusal
 carries the key (empty when the key itself is invalid) and a fixed reason code only.
 
 ``plan`` reads ``tofu show -json`` text on stdin and ``--declared-keys`` (a JSON list) on argv, and prints
@@ -92,6 +93,10 @@ def run_ids(text):
     zone_id = payload.get("zone_id")
     if not isinstance(zone_id, str) or HEX32_RE.fullmatch(zone_id) is None:
         refused.append({"key": "", "reason": "invalid_zone_id"})
+    page_size = payload.get("page_size")
+    if not _is_int(page_size) or page_size < 1:
+        refused.append({"key": "", "reason": "invalid_page_size"})
+        page_size = None
     live = payload.get("live")
     if not isinstance(live, dict):
         live = {}
@@ -106,11 +111,11 @@ def run_ids(text):
             refused.append({"key": key, "reason": "invalid_declaration"})
             continue
         records = live.get(key)
-        if records == "incomplete":
-            refused.append({"key": key, "reason": "incomplete_lookup"})
-            continue
         if not isinstance(records, list):
             refused.append({"key": key, "reason": "no_match"})
+            continue
+        if page_size is not None and len(records) >= page_size:
+            refused.append({"key": key, "reason": "incomplete_lookup"})
             continue
         candidates = [r for r in records if _matches(r, decl)]
         if not candidates:

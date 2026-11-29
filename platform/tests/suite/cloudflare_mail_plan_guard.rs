@@ -34,7 +34,12 @@ fn run(args: &[&str], stdin: &str) -> (i32, String, Value) {
     (out.status.code().expect("an exit code"), raw, parsed)
 }
 
+/// Runs `ids` on `payload`, adding `"page_size": 100` unless the payload sets its own.
 fn ids(payload: &Value) -> (i32, String, Value) {
+    let mut payload = payload.clone();
+    if let Some(map) = payload.as_object_mut() {
+        map.entry("page_size").or_insert(json!(100));
+    }
     run(&["ids"], &payload.to_string())
 }
 
@@ -416,10 +421,39 @@ fn plan_unreadable_input_exits_2() {
 }
 
 #[test]
-fn ids_refuses_an_incomplete_lookup_naming_the_key() {
-    let mut payload = one("spf", txt(), vec![rec(ID_A, &txt())]);
-    let (code, _, out) = ids(&payload);
-    assert_eq!(code, 0, "near miss: the whole answer resolves: {out}");
-    payload["live"]["spf"] = json!("incomplete");
-    refused_with(&payload, "spf", "incomplete_lookup");
+fn ids_refuses_a_live_list_that_fills_the_page_naming_the_key() {
+    let mut full = one("spf", txt(), vec![rec(ID_A, &txt()), rec(ID_B, &txt())]);
+    full["live"]["spf"][1]["content"] = json!("v=spf1 -all");
+    full["page_size"] = json!(2);
+    refused_with(&full, "spf", "incomplete_lookup");
+    let mut near = one("spf", txt(), vec![rec(ID_A, &txt())]);
+    near["page_size"] = json!(2);
+    let (code, _, out) = ids(&near);
+    assert_eq!(
+        code, 0,
+        "near miss: one row under a page of two resolves: {out}"
+    );
+}
+
+#[test]
+fn ids_refuses_a_missing_or_invalid_page_size() {
+    let base = one("spf", txt(), vec![rec(ID_A, &txt())]);
+    let (code, _, out) = run(&["ids"], &base.to_string());
+    assert_eq!(code, 1, "missing: {out}");
+    assert_eq!(
+        out["refused"],
+        json!([{"key": "", "reason": "invalid_page_size"}]),
+        "missing: {out}"
+    );
+    for bad in [json!(0), json!(true), json!("100")] {
+        let mut payload = base.clone();
+        payload["page_size"] = bad.clone();
+        let (code, _, out) = ids(&payload);
+        assert_eq!(code, 1, "{bad}: {out}");
+        assert_eq!(
+            out["refused"],
+            json!([{"key": "", "reason": "invalid_page_size"}]),
+            "{bad}: {out}"
+        );
+    }
 }

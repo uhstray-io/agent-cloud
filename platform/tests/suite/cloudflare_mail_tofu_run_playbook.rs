@@ -41,9 +41,10 @@ const LIFTED: [&str; 13] = [
 ];
 
 /// A fake tofu: init fills the data directory, plan saves its -out file, show prints
-/// $FAKE_VERIFY_SHOW_JSON for the post-apply verify plan when that is set, else $FAKE_SHOW_JSON. Each call logs, `|`-separated: the command, its physical working directory,
-/// whether mail-imports.tf is there, the number of TF_VAR_ variables, whether AC_MAIL_IMPORTS is
-/// set, and its arguments. A present mail-imports.tf is copied beside the log, one per call.
+/// $FAKE_VERIFY_SHOW_JSON for the post-apply verify plan when that is set, else $FAKE_SHOW_JSON.
+/// Each call logs, `|`-separated: the command, its physical working directory, whether
+/// mail-imports.tf is there, the number of TF_VAR_ variables, whether AC_MAIL_IMPORTS is set, and
+/// its arguments. A present mail-imports.tf is copied beside the log, one per call.
 const FAKE_TOFU: &str = r##"d="${TF_DATA_DIR:-.terraform}"
 n=$(wc -l < "$FAKE_TOFU_LOG" 2>/dev/null | tr -d ' ')
 if [ -f mail-imports.tf ]; then imp=yes; cp mail-imports.tf "$FAKE_TOFU_LOG.${n:-0}"; else imp=no; fi
@@ -60,9 +61,7 @@ case "$1" in
     exit 0 ;;
   show)
     j="$FAKE_SHOW_JSON"
-    for a in "$@"; do
-      case "$a" in *edge-dns-verify.tfplan) [ -n "${FAKE_VERIFY_SHOW_JSON+x}" ] && j="$FAKE_VERIFY_SHOW_JSON" ;; esac
-    done
+    case "$*" in *edge-dns-verify.tfplan*) j="${FAKE_VERIFY_SHOW_JSON-$j}" ;; esac
     printf '%s\n' "$j"
     exit "${FAKE_SHOW_RC:-0}" ;;
   apply)

@@ -27,22 +27,15 @@ fn declared() -> Value {
     })
 }
 
-/// Serves `result` as the whole answer: `result_info.total_count` is its length.
 fn mount(server: &Server, record_type: &str, result: Value) {
-    let total = result.as_array().map_or(0, Vec::len);
-    mount_body(
-        server,
-        record_type,
-        json!({"success": true, "result": result, "result_info": {"total_count": total}}),
-    );
-}
-
-fn mount_body(server: &Server, record_type: &str, body: Value) {
     server.mount(
         Mock::given(matchers::method("GET"))
             .and(matchers::path(format!("/zones/{ZONE}/dns_records")))
             .and(matchers::query_param("type", record_type))
-            .respond_with(ResponseTemplate::new(200).set_body_json(body)),
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"success": true, "result": result})),
+            ),
     );
 }
 
@@ -52,6 +45,11 @@ struct Run {
 }
 
 fn run(tmp: &Path, server: &Server) -> Run {
+    run_with(tmp, server, 100)
+}
+
+/// Runs the lookup with `_mail_page_size` set to `page_size`.
+fn run_with(tmp: &Path, server: &Server, page_size: u32) -> Run {
     let tasks = repo::path(TASKS).display().to_string();
     let play = json!([{
         "hosts": "localhost", "connection": "local", "gather_facts": false,
@@ -61,6 +59,7 @@ fn run(tmp: &Path, server: &Server) -> Run {
             "_cf": {"api_token": TOKEN},
             "_mail_records": declared(),
             "_mail_guard_script": repo::path(MAIL_GUARD).display().to_string(),
+            "_mail_page_size": page_size,
         },
         "tasks": [
             {"name": "Run the lookup", "ansible.builtin.include_tasks": tasks},
@@ -153,35 +152,45 @@ fn a_record_with_no_live_match_fails_naming_the_key_and_never_the_token() {
 }
 
 #[test]
-fn a_lookup_that_is_not_the_whole_answer_fails_as_incomplete_naming_the_key() {
-    let spf =
-        json!([{"id": SPF_ID, "type": "TXT", "name": "example.test", "content": "v=spf1 -all"}]);
-    for (case, body) in [
-        (
-            "more records than returned",
-            json!({"success": true, "result": spf, "result_info": {"total_count": 2}}),
-        ),
-        ("no result_info", json!({"success": true, "result": spf})),
-    ] {
-        let tmp = TempDir::new().unwrap();
-        let server = Server::start();
-        mount(
-            &server,
-            "MX",
-            json!([{"id": MX_ID, "type": "MX", "name": "example.test", "content": "mx1.example.test",
-                    "priority": 10}]),
-        );
-        mount_body(&server, "TXT", body);
-        let run = run(tmp.path(), &server);
-        assert!(!run.success, "{case}: {}", run.out);
+fn a_lookup_that_fills_the_page_fails_as_incomplete_naming_each_key() {
+    let tmp = TempDir::new().unwrap();
+    let server = Server::start();
+    mount(
+        &server,
+        "MX",
+        json!([{"id": MX_ID, "type": "MX", "name": "example.test", "content": "mx1.example.test",
+                "priority": 10}]),
+    );
+    mount(
+        &server,
+        "TXT",
+        json!([{"id": SPF_ID, "type": "TXT", "name": "example.test", "content": "v=spf1 -all"}]),
+    );
+    let run = run_with(tmp.path(), &server, 1);
+    assert!(!run.success, "{}", run.out);
+    assert!(
+        run.out.contains("Cloudflare mail record lookup refused"),
+        "{}",
+        run.out
+    );
+    for key in ["mx1", "spf"] {
         assert!(
-            run.out.contains("Cloudflare mail record lookup refused"),
-            "{case}: {}",
+            run.out.contains(&format!(
+                "{{'key': '{key}', 'reason': 'incomplete_lookup'}}"
+            )),
+            "{key}: {}",
             run.out
         );
-        assert!(run.out.contains("'key': 'spf'"), "{case}: {}", run.out);
-        assert!(run.out.contains("incomplete_lookup"), "{case}: {}", run.out);
-        assert!(!run.out.contains("'key': 'mx1'"), "{case}: {}", run.out);
-        assert!(!run.out.contains(TOKEN), "{case}: {}", run.out);
     }
+    for request in server.requests() {
+        assert!(
+            request
+                .url
+                .query_pairs()
+                .any(|(k, v)| k == "per_page" && v == "1"),
+            "{}",
+            request.url
+        );
+    }
+    assert!(!run.out.contains(TOKEN), "{}", run.out);
 }

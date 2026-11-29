@@ -6,21 +6,21 @@
 # them to platform/playbooks/files/cloudflare_mail_plan_guard.py (`ids`), which validates every
 # declaration, matches each key to exactly one live record and renders the import blocks.
 #
-# Inputs: _cf_api, _zone_id, _cf.api_token, _mail_records (the declared map), _mail_guard_script.
+# Inputs: _cf_api, _zone_id, _cf.api_token, _mail_records (the declared map), _mail_guard_script,
+# _mail_page_size.
 # Output: _mail_ids = {ok, keys, refused, imports_hcl}; the run fails here unless ok is true.
 #
 # The bearer token rides only in no_log tasks. No visible task loops over or prints a register of
 # this file: the lookup loops over the clean input and the script reads its results by index.
 #
-# A lookup is passed on only when result_info.total_count is an integer no larger than the rows
-# returned; a missing or larger count (a result page that is not the whole answer) is passed as
-# the string 'incomplete', which the script refuses as incomplete_lookup.
+# Each read asks for _mail_page_size rows. A read that returns a full page may not be the whole
+# answer, so the script refuses it as incomplete_lookup.
 
 - name: "Read the live Cloudflare records for each declared mail record"
   ansible.builtin.uri:
     url: >-
       {{ _cf_api }}/zones/{{ _zone_id }}/dns_records?type={{ item.value.type | urlencode
-      }}&name={{ item.value.name | urlencode }}&per_page=100
+      }}&name={{ item.value.name | urlencode }}&per_page={{ _mail_page_size }}
     method: GET
     headers:
       Authorization: "Bearer {{ _cf.api_token }}"
@@ -37,14 +37,11 @@
     stdin: >-
       {%- set live = {} -%}
       {%- for i in range(_mail_lookup.results | length) -%}
-      {%- set body = _mail_lookup.results[i].json | default({}) -%}
-      {%- set rows = body.result | default([]) -%}
-      {%- set total = (body.result_info | default({})).total_count | default(none) -%}
-      {%- set complete = total is integer and rows is sequence and total <= (rows | length) -%}
       {%- set _ = live.update({_mail_lookup.results[i].item.key:
-                               rows if complete else 'incomplete'}) -%}
+                               _mail_lookup.results[i].json.result | default([])}) -%}
       {%- endfor -%}
-      {{ {'zone_id': _zone_id, 'declared': _mail_records, 'live': live} | to_json }}
+      {{ {'zone_id': _zone_id, 'declared': _mail_records, 'live': live,
+          'page_size': _mail_page_size} | to_json }}
     stdin_add_newline: false
   register: _mail_ids_raw
   no_log: true
