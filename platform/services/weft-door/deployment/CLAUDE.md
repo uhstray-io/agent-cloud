@@ -36,6 +36,12 @@ Every weft deploy is launched by a person. Nothing is scheduled, and nothing rol
   yet and 404 otherwise. A fragment rendered from a subset would drop the routes of the
   workspaces left out. `weft-edge.yml` renders it before every front door deploy and for Stand Up
   weft Workspace.
+- **The door takes its own scheduled backups, on the VM's disk.** `compose.yml` sets
+  `WEFT_FRONT_DOOR_BACKUPS` to `<weft_door_dir>/backups` (24 hours, newest 7 kept, the
+  workspace's policy) and `weft-door.yml` makes that directory, owned by the deploy user, 0700.
+  Left unset, the door takes none and `front-door health` reports `not_scheduled`, which on the
+  rack meant the only copies were the deploy-time ones in `deploys/` (weft #556). These copies
+  are on the same disk as the records: they cover a bad write or a bad deploy, not the VM.
 - **A company's content is never logged**, as agentgateway never logs prompt and completion
   content (`../../agentgateway/context/agent-practices.md`, "Secrets boundary"). The front door
   writes process logs to stdout, which reach Loki like every service's; no text a person wrote and

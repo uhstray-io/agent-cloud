@@ -98,6 +98,18 @@
         mode: "0700"
       become: true
 
+    # The door's scheduled backups (WEFT_FRONT_DOOR_BACKUPS, compose.yml). The deploy user is the
+    # container's uid 10001 under keep-id, so owning it is what lets the door write there; the door
+    # makes `scheduled/` inside it 0700 itself, and a backup set holds every company's password
+    # hashes, so this is 0700 as well.
+    - name: "Make the scheduled backups' directory beside the records"
+      ansible.builtin.file:
+        path: "{{ _weft_door_dir }}/backups"
+        state: directory
+        owner: "{{ ansible_user }}"
+        mode: "0700"
+      become: true
+
     # The deploy's record of how its last run here ended (tasks/weft-deploy.yml): root's, mounted
     # by no container.
     - name: "Make the deploy's state directory, root's"
