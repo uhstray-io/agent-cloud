@@ -199,6 +199,10 @@
       ansible.builtin.include_tasks: tasks/assert-o11y-otlp-tls.yml
       when: o11y_otlp_tls_enabled | default(false) | bool
 
+    - name: Validate the Proxmox metric listener TLS contract before placement or rendering
+      ansible.builtin.include_tasks: tasks/assert-o11y-otlp-http-tls.yml
+      when: o11y_otlp_http_tls_enabled | default(false) | bool
+
     - name: Require one declared CA host when an internal-CA availability target is reviewed
       ansible.builtin.assert:
         that: groups.get('step_ca_svc', []) | length == 1
@@ -903,7 +907,7 @@
             CONTAINER_ENGINE: "{{ container_engine | default('podman') }}"
             LOCAL_MODE: "{{ 'true' if (local_mode | default(false) | bool) else '' }}"
             # Production always scrapes capacity; local mode enables textfiles for the probe only.
-            COMPOSE_OVERLAYS: "{{ ((['capacity/compose.textfile.yml'] if (not (local_mode | default(false) | bool) or (o11y_inference_probe_enabled | default(false) | bool)) else []) + (['compose.otlp-tls.yml'] if (o11y_otlp_tls_enabled | default(false) | bool) else []) + (['compose.availability.yml'] if ((_o11y_availability | default({})).get('enabled', false) | bool) else []) + (['compose.availability-ca.yml'] if (((_o11y_availability | default({})).get('targets', []) | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0) and not (o11y_otlp_tls_enabled | default(false) | bool)) else [])) | join(' ') }}"
+            COMPOSE_OVERLAYS: "{{ ((['capacity/compose.textfile.yml'] if (not (local_mode | default(false) | bool) or (o11y_inference_probe_enabled | default(false) | bool)) else []) + (['compose.otlp-tls.yml'] if (o11y_otlp_tls_enabled | default(false) | bool) else []) + (['compose.otlp-http-tls.yml'] if (o11y_otlp_http_tls_enabled | default(false) | bool) else []) + (['compose.availability.yml'] if ((_o11y_availability | default({})).get('enabled', false) | bool) else []) + (['compose.availability-ca.yml'] if (((_o11y_availability | default({})).get('targets', []) | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0) and not (o11y_otlp_tls_enabled | default(false) | bool)) else [])) | join(' ') }}"
             O11Y_AVAILABILITY_ENABLED: "{{ 'true' if ((_o11y_availability | default({})).get('enabled', false) | bool) else 'false' }}"
             O11Y_EXPECTED_NAMESPACE_SNAPSHOT_SHA256: "{{ (_o11y_namespace_preplacement_result | default({})).get('namespace_snapshot_sha256', '') }}"
             O11Y_EXPECTED_RUNTIME_CONTEXT_SHA256: "{{ (_o11y_namespace_preplacement_result | default({})).get('runtime_context_sha256', '') }}"
@@ -996,23 +1000,95 @@
       ansible.builtin.set_fact:
         _o11y_otlp_runtime_mounts: >-
           {{ (_o11y_otlp_runtime_mount_readback.stdout | from_json)
-             | selectattr('Destination', 'in', ['/certs/otlp-server', '/certs/step-ca-bundle.crt']) | list }}
+             | selectattr('Destination', 'in', ['/certs/otlp-server', '/certs/step-ca-bundle.crt', '/certs/otlp-http-server']) | list }}
       no_log: true
       when: not ansible_check_mode
 
     - name: Require exact read-only runtime receiver TLS mounts
       ansible.builtin.assert:
         that:
-          - (_o11y_otlp_runtime_mounts | length) == ((1 if (o11y_otlp_tls_enabled | default(false) | bool) else 0) + (1 if ((o11y_otlp_tls_enabled | default(false) | bool) or (_o11y_availability_internal_ca | bool)) else 0))
+          - (_o11y_otlp_runtime_mounts | length) == ((1 if (o11y_otlp_tls_enabled | default(false) | bool) else 0) + (1 if ((o11y_otlp_tls_enabled | default(false) | bool) or (_o11y_availability_internal_ca | bool)) else 0) + (1 if (o11y_otlp_http_tls_enabled | default(false) | bool) else 0))
           - not (o11y_otlp_tls_enabled | default(false) | bool) or
             (_o11y_otlp_runtime_mounts | selectattr('Source', 'equalto', _deploy_dir ~ '/certs/o11y-otlp-server')
              | selectattr('Destination', 'equalto', '/certs/otlp-server') | selectattr('RW', 'equalto', false) | list | length) == 1
           - not ((o11y_otlp_tls_enabled | default(false) | bool) or (_o11y_availability_internal_ca | bool)) or
             (_o11y_otlp_runtime_mounts | selectattr('Source', 'equalto', _deploy_dir ~ '/certs/step-ca-bundle.crt')
              | selectattr('Destination', 'equalto', '/certs/step-ca-bundle.crt') | selectattr('RW', 'equalto', false) | list | length) == 1
+          - not (o11y_otlp_http_tls_enabled | default(false) | bool) or
+            (_o11y_otlp_runtime_mounts | selectattr('Source', 'equalto', _deploy_dir ~ '/certs/o11y-otlp-http-server')
+             | selectattr('Destination', 'equalto', '/certs/otlp-http-server') | selectattr('RW', 'equalto', false) | list | length) == 1
         fail_msg: "The live Alloy receiver does not have exactly the declared read-only TLS mounts."
         quiet: true
       when: not ansible_check_mode
+
+    - name: Name the Proxmox metric listener bind, port, and probe address for the runtime checks
+      ansible.builtin.set_fact:
+        _o11y_http_port: "{{ o11y_otlp_http_tls_port | default(4319) | string }}"
+        _o11y_http_bind: "{{ o11y_otlp_bind | default('') | string | trim or '127.0.0.1' }}"
+      when: o11y_otlp_http_tls_enabled | default(false) | bool
+
+    - name: Read the live Alloy published port bindings
+      ansible.builtin.command:
+        argv: ["{{ _engine }}", inspect, --format, "{{ '{{' }}json .NetworkSettings.Ports{{ '}}' }}", o11y-alloy]
+      register: _o11y_alloy_ports_readback
+      changed_when: false
+      when:
+        - not ansible_check_mode
+        - o11y_otlp_http_tls_enabled | default(false) | bool
+
+    - name: Require the live Alloy to publish the Proxmox metric listener port on the declared bind
+      ansible.builtin.assert:
+        that:
+          - ((_o11y_alloy_ports_readback.stdout | from_json) or {}).get(_o11y_http_port ~ '/tcp', []) | selectattr('HostIp', 'equalto', _o11y_http_bind) | selectattr('HostPort', 'equalto', _o11y_http_port) | list | length == 1
+        fail_msg: "The live Alloy receiver does not publish the Proxmox metric listener port on the declared bind. The compose overlay or .env is out of step with o11y_otlp_http_tls_port."
+        quiet: true
+      when:
+        - not ansible_check_mode
+        - o11y_otlp_http_tls_enabled | default(false) | bool
+
+    - name: Prove the Proxmox metric listener answers over its declared TLS name
+      ansible.builtin.command:
+        argv:
+          - curl
+          - -sS
+          - --max-time
+          - "10"
+          - -o
+          - /dev/null
+          - -w
+          - "%{http_code}"
+          - -X
+          - POST
+          - -H
+          - "Content-Type: application/json"
+          - --data
+          - "{}"
+          - --cacert
+          - "{{ _deploy_dir }}/certs/step-ca-bundle.crt"
+          - --resolve
+          - "{{ o11y_otlp_http_tls_server_name }}:{{ _o11y_http_port }}:{{ '127.0.0.1' if _o11y_http_bind in ['0.0.0.0', '::'] else _o11y_http_bind }}"
+          - "https://{{ o11y_otlp_http_tls_server_name }}:{{ _o11y_http_port }}/v1/metrics"
+      register: _o11y_http_probe
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      retries: 6
+      delay: 5
+      until: _o11y_http_probe.rc == 0 and (_o11y_http_probe.stdout | trim) in ['200', '400']
+      when:
+        - not ansible_check_mode
+        - o11y_otlp_http_tls_enabled | default(false) | bool
+
+    - name: Require the Proxmox metric listener to answer over the verified TLS name
+      ansible.builtin.assert:
+        that:
+          - _o11y_http_probe.rc == 0
+          - (_o11y_http_probe.stdout | trim) in ['200', '400']
+        fail_msg: "The Proxmox metric listener did not answer over its verified TLS name: curl exit {{ _o11y_http_probe.rc }}, HTTP code '{{ _o11y_http_probe.stdout | default('') | trim }}'."
+        quiet: true
+      when:
+        - not ansible_check_mode
+        - o11y_otlp_http_tls_enabled | default(false) | bool
 
     - name: "Grafana health (/api/health -> 200)"
       ansible.builtin.command: "{{ _engine }} exec o11y-grafana wget -q -O /dev/null http://127.0.0.1:3000/api/health"
@@ -1408,7 +1484,7 @@
         COMPOSE_CMD: podman-compose
         O11Y_DEPLOYMENT_DIR: "{{ _deploy_dir }}"
         O11Y_AVAILABILITY_ENABLED: "{{ 'true' if ((_o11y_availability | default({})).get('enabled', false) | bool) else 'false' }}"
-        COMPOSE_OVERLAYS: "{{ ((['capacity/compose.textfile.yml'] if (not (local_mode | default(false) | bool) or (o11y_inference_probe_enabled | default(false) | bool)) else []) + (['compose.otlp-tls.yml'] if (o11y_otlp_tls_enabled | default(false) | bool) else []) + (['compose.availability.yml'] if ((_o11y_availability | default({})).get('enabled', false) | bool) else []) + (['compose.availability-ca.yml'] if (((_o11y_availability | default({})).get('targets', []) | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0) and not (o11y_otlp_tls_enabled | default(false) | bool)) else [])) | join(' ') }}"
+        COMPOSE_OVERLAYS: "{{ ((['capacity/compose.textfile.yml'] if (not (local_mode | default(false) | bool) or (o11y_inference_probe_enabled | default(false) | bool)) else []) + (['compose.otlp-tls.yml'] if (o11y_otlp_tls_enabled | default(false) | bool) else []) + (['compose.otlp-http-tls.yml'] if (o11y_otlp_http_tls_enabled | default(false) | bool) else []) + (['compose.availability.yml'] if ((_o11y_availability | default({})).get('enabled', false) | bool) else []) + (['compose.availability-ca.yml'] if (((_o11y_availability | default({})).get('targets', []) | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0) and not (o11y_otlp_tls_enabled | default(false) | bool)) else [])) | join(' ') }}"
       when:
         - not ansible_check_mode
         - _o11y_source_review_required | bool

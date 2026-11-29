@@ -31,7 +31,7 @@ and why.
 | # | Mistake | Class | Count | Enforced by |
 |---|---------|-------|-------|-------------|
 | 1.1 | Claimed a value was copied verbatim when it had been retyped through a string literal | Unverified claim | 1 | Convention + test |
-| 1.2 | Asserted a config gap that did not exist, without reading the file — **x11** (2026-11-18: called two modified test files deleted from a name-only diff; 2026-11-18: called a port's weakened comparisons copied from deleted originals, unread; 2026-11-17, recorded late: said a rule was absent after searching only the repository) | Unverified claim | 11 | Convention + loader test; hook proposed (count ≥ 3) |
+| 1.2 | Asserted a config gap that did not exist, without reading the file — **x12** (2026-11-28: called two CA bundle writes different files without reading the shared task; 2026-11-18: called two modified test files deleted from a name-only diff; 2026-11-18: called a port's weakened comparisons copied from deleted originals, unread; 2026-11-17, recorded late: said a rule was absent after searching only the repository) | Unverified claim | 12 | Convention + loader test; hook proposed (count ≥ 3) |
 | 1.3 | Reported a background job as successful when its exit code had been masked by a pipe — **x5** | Unverified claim | 5 | Test for committed scripts (`test_scripts_set_pipefail.bats` + ratchet); agent side Convention (operator PreToolUse hook outside repo) |
 | 1.4 | **x2** — Guessed a resource id instead of reading the one the create call returned (x2: reported Semaphore task ids from memory, one guessed, one mistyped) | Unverified claim | 2 | Convention |
 | 1.5 | **x2** — Claimed per-job containerisation as an enforced control; a job that asked for nothing ran on the host | Unverified claim | 2 | Test (runner containerisation); Convention (occurrence 2, launch containment) |
@@ -64,12 +64,12 @@ and why.
 | 1.32 | Diagnosed a survey refusal from raise sites its path never reaches, missing the exception handler, after the fix had already merged (widens 1.18) — **x2** (2026-11-10: called a survey a read-only reproduction of a deploy refusal because the category word matched; it failed at a different step) | Unverified claim | 2 | Convention; one helper test-guarded (`test_o11y_availability_namespace_survey.py`) |
 | 1.33 | Called the Plane GitHub integration "working end to end" from webhook deliveries alone; the in-app integration page, the part a person uses, did not list GitHub | Unverified claim | 1 | Test (Phase 3e of Deploy Plane asserts every marketplace application exists, `test_the_marketplace_phase_judges_the_script_summary`); the general rule Convention |
 | 1.34 | Recorded that a PR changed exactly a task's scoped files from one commit's stat; the PR's merge diff carried four more files from another task | Unverified claim | 1 | Convention |
-| 1.35 | Offered an operator a drill option, then recorded it, from a truncated read of a playbook header; the fault drill has three modes and stops Grafana (widens 1.19) (widened by 1.45) | Unverified claim | 1 | Convention |
+| 1.35 | Offered an operator a drill option, then recorded it, from a truncated read of a playbook header; the fault drill has three modes and stops Grafana (widens 1.19) (widened by 1.45) — **x2** (2026-11-27: called a receiver port free from one block of the Alloy template; the conformance receiver listens there) | Unverified claim | 2 | Convention |
 | 1.36 | Briefed a fix's guarantee from a comment's citation; the cited file says `-e` can set the `inventory_hostname` the fix keyed on (widens 1.29) — **x2** (2026-11-12: wrote "refused before changing anything" from a refusing assert's message; the deploy had already moved the checkout and re-rendered the Alloy config) | Unverified claim | 2 | Instance: tests pin both playbooks' shared derivation; class Convention, no detector |
 | 1.37 | Called a fix impossible ("a wrapper cannot repair" parallel's ignored SIGALRM) from a fact about shells, built a serial fallback on it; a perl job shell fixed it (widens 1.19) | Unverified claim | 1 | Instance: wrapper test with control; class Convention, no detector |
 | 1.38 | Recorded that the console accepts only RS256 ID tokens because that is openidconnect's default and the console never overrides it; the library overrides it on the console's behalf from the discovery document | Unverified claim | 1 | Convention (review caught it; the corrected note cites the library lines) |
 | 1.39 | Told the operator a paid plan would unlock a vendor role, from the code's flag name, without the vendor's plan matrix; Plane's Admin role is Business-only | Unverified claim | 1 | Convention |
-| 1.40 | Posted an earlier round's reply text in three review threads after a refused command left old files in place | Unverified claim | 4 | Convention; guard proposed (count 3, AC-1084) |
+| 1.40 | Posted an earlier round's reply text in three review threads after a refused command left old files in place | Unverified claim | 5 | Convention; guard proposed (count 3, AC-1084) |
 | 1.41 | Reported a state carried across a context compaction without reading it again (a mutation result in #1190's description) | Unverified claim | 1 | Convention |
 | 1.42 | Read a send's message id as delivery | Unverified claim | 2 | Convention |
 | 1.43 | Wrote a time into the batch record without reading the clock | Unverified claim | 3 | Convention; guard proposed (count 3, AC-1085) |
@@ -117,6 +117,7 @@ and why.
 | 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) | False-green test | 1 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) |
 | 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
+| 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts | False-green coverage claim | 1 | Test (per-part cases for #1245's patterns); class Convention |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -155,7 +156,7 @@ and why.
 | 4.11 | A workstation home path reached a committed ledger entry; the audit grep for it ran by hand only | Data handling | 1 | Pre-commit hook (`no-machine-paths`) |
 | 4.12 | A brief carried an instance detail (a person) into the public template (widens 4.9) | Data handling | 1 | Convention |
 | 5.1 | Security check duplicated per caller; a fix reached three copies and missed two | Duplication | 1 | Test |
-| 5.2 | Committed while a test was failing, because the check did not gate the commit (repeat 2026-09-25: a merge after a mergeability read, joined by `;`; 2026-10-30: a push under `SKIP_TESTS=1`; 2026-11-02: another, past two repo-wide guards; 2026-11-03: past the TLS guard again; 2026-11-04: a ledger edit past the citation guard; 2026-11-05: a playbook change past the check-mode contract test; 2026-11-08: a template comment past the check-mode injection guard; 2026-11-09: a template-order test the fast subset skips; 2026-11-11: a new test file past the spawn guard; 2026-11-11: a test-only push under `SKIP_TESTS=1`, past the line-window ratchet; 2026-11-17: a merge go sent in the same step as a CONFLICTING read; 2026-11-20: a registry row reported to a peer in the same step as a write that failed; 2026-11-27: a new tempfile user past the tempfile allowlist) | Process | 17 | Pre-push hook (bypassed whole by `SKIP_TESTS=1`; narrower skip proposed); ledger citation test at pre-commit when `docs/MISTAKES.md` is staged |
+| 5.2 | Committed while a test was failing, because the check did not gate the commit (repeat 2026-09-25: a merge after a mergeability read, joined by `;`; 2026-10-30: a push under `SKIP_TESTS=1`; 2026-11-02: another, past two repo-wide guards; 2026-11-03: past the TLS guard again; 2026-11-04: a ledger edit past the citation guard; 2026-11-05: a playbook change past the check-mode contract test; 2026-11-08: a template comment past the check-mode injection guard; 2026-11-09: a template-order test the fast subset skips; 2026-11-11: a new test file past the spawn guard; 2026-11-11: a test-only push under `SKIP_TESTS=1`, past the line-window ratchet; 2026-11-17: a merge go sent in the same step as a CONFLICTING read; 2026-11-20: a registry row reported to a peer in the same step as a write that failed; 2026-11-27: a new tempfile user past the tempfile allowlist; 2026-11-28: a fixture certificate under `SKIP_TESTS=1` past the strict-chain guard) | Process | 18 | Pre-push hook (bypassed whole by `SKIP_TESTS=1`; narrower skip proposed); ledger citation test at pre-commit when `docs/MISTAKES.md` is staged |
 | 5.3 | Merged a PR while its review was rate-limited | Process | 1 | Convention (user-stated) |
 | 5.4 | A command's own planning boundary honoured over an explicit instruction to implement (widened by 5.47) | Process | 1 | Convention + stop hook |
 | 5.5 | Repeated 5.2 — committed with a failing test; hooks do not gate the suite | Process | 1 | Pre-push hook |
@@ -314,7 +315,7 @@ confirmed you searched the right artifact. When two files could plausibly be
 
 **Enforced by.** Convention.
 
-**Occurrences: 11** — (first undated), 2026-09-05, 2026-09-25, 2026-09-25, 2026-10-07, 2026-11-03, 2026-11-07, 2026-11-12, 2026-11-18, 2026-11-17 (recorded late), 2026-11-18
+**Occurrences: 12** — (first undated), 2026-09-05, 2026-09-25, 2026-09-25, 2026-10-07, 2026-11-03, 2026-11-07, 2026-11-12, 2026-11-18, 2026-11-17 (recorded late), 2026-11-18, 2026-11-28
 
 **Repeat (2026-09-05).** Stale Postiz agent notes said the container sourced its
 configuration. Without checking the actual compose command, a change added shell
@@ -425,6 +426,8 @@ reading it (1.28). A claim about a deleted file is checked with `git show <paren
 **Occurrence 10 — 2026-11-17.** The v0.17.0 batch coordinator told an owner that this repository has no `docs/LESSONS.md` rule, after searching only the repository. The rule was in the operator's global instructions, changed at 09:30 EST that day together with the lanes, the review returns, the three-returns rule and the scope check; the coordinator's session still held the older text until an owner pointed at it, and the change was applied from 12:06 EST (the v0.17.0 batch index, decision 24). The batch ran for about two and a half hours without those rules. Why the rule did not fire: the search was of the wrong artifact. The instructions a session runs under are loaded from more than one place, and the one that held the rule was read once at session start and never re-read. The rule covers it: establish which file the runtime loads before calling something absent.
 
 **Occurrence 11 — 2026-11-18.** Brief 28 (the v0.17.0 batch's review-pass remediation, written by the coordinator) called two pytest files, the ufw rules filter tests and the backup storage survey tests, deleted in its DEV range (the range ending at `ec2f3e2d`). Both are modified in that range: `git diff --name-status v0.16.1...ec2f3e2d` lists each as `M`. Both chunk executors caught it before it misled a result. Why the rule did not fire: the status was inferred from a `git diff --name-only` list, which names a file without saying what happened to it, and the list read as the evidence. A file's status in a range is read from `--name-status`.
+
+**Occurrence 12 — 2026-11-28.** On pull request #1245 (AC-1147) I answered a `/simplify` finding in a pull request comment by saying the listener's CA bundle write (`tasks/assert-o11y-otlp-http-tls.yml:79` (at `1bef78b00`)) and the availability bundle write (`deploy-o11y.yml:759-765`) are two different files. I had read both callers and not the task they include: `tasks/distribute-ca-root.yml:44-45` resolves `_ca_root_dest_dir` to `<dir>/certs/step-ca-bundle.crt`, so both write `_deploy_dir/certs/step-ca-bundle.crt`. The pull-request reviewer caught it, and the comment was corrected in place. Why the rule did not fire: the claim was about where a path ends up, and the callers' arguments looked different, so the shared task that turns those arguments into a path was never opened. A claim that two calls write different files is checked by reading the task that builds the path.
 
 ### 1.3 A masked exit code reported as success
 
@@ -1872,6 +1875,8 @@ the producer identity and Prometheus targets read now have their own words, so t
 
 ### 1.35 Offered an operator a drill option, and then recorded it, from a truncated read (widens 1.19)
 
+**Occurrences: 2** — 2026-11-11, 2026-11-27
+
 **What happened.** On 2026-11-11 I asked Joseph whether to run the endpoint absent-series proof (the open "Endpoint availability live receipt" in 2.3). The recommended option said Alloy would be stopped "through a Semaphore playbook", that the missing-probe alert would fire, and that Alloy would then be restarted. He chose "Run it next slot". I then told him no such mechanism existed, and wrote the first draft of this entry saying `o11y-fault-drill.yml` "only stops DGX node exporters" and that "no template stops the receiver's Alloy". Both were read from a filtered `head -40` of the playbook's header comment. The PR #1087 review found the facts:
 
 - `o11y-fault-drill.yml` has three modes: `exporter`, `probe` and `grafana` (`:10-37`, the mode guard at `:83`). `grafana` stops the `o11y-grafana` container for up to fifteen minutes.
@@ -1885,6 +1890,18 @@ The alert outcome was also unchecked when I offered it. Traced afterwards, it ho
 **The rule.** A claim that a mechanism exists, or does not, needs the whole file or an exhaustive search (for example `git grep` over `platform/playbooks` and `platform/semaphore/templates.yml`), never a truncated header. An option offered to an operator names the playbook that carries it out and the alert expression it will fire. If either is missing, the option is "build X first", with that work named.
 
 **Enforced by.** Convention.
+
+**Occurrence 2, 2026-11-27.** Planning the Proxmox metric server's HTTPS listener on the o11y receiver (AC-858),
+I told the batch coordinator that port 4318 was published but Alloy had no HTTP listener on it, so the Proxmox
+receiver could take it. I had read only the gRPC receiver block of `config.alloy.j2` (`:275-291` at `bd285d1ab`).
+The claim went into two dialogs put to Joseph. The coordinator's correction (batch decision 22) found the plain-HTTP
+conformance receiver already listening there (`config.alloy.j2:360-367`, published at `compose.yml:110`,
+documented at the o11y `README.md:1560-1562`). No code had been written on it; the listener moved to 4319.
+
+Why the rule did not prevent it: the rule names a whole-file read or an exhaustive search for a claim that a
+mechanism does not exist. I treated "the port is free" as a fact about one block, not as a does-not-exist claim, so
+the rule never came to mind. A free port, name or path is a does-not-exist claim: `git grep` the number across the
+service directory before calling it free.
 
 
 ### 1.36 Briefed a fix's guarantee from a comment's citation, without reading the cited code (widens 1.29)
@@ -2007,7 +2024,7 @@ by measurement); this is the reverse, a capability assumed without the documenta
 
 ### 1.40 Posted an earlier round's reply text in three review threads after a refused command
 
-**Occurrences: 4** — 2026-11-17, 2026-11-21, 2026-11-26, 2026-11-26
+**Occurrences: 5** — 2026-11-17, 2026-11-21, 2026-11-26, 2026-11-26, 2026-11-28
 
 **What happened.** On #1172 (AC-793), three replies posted at 10:22:19Z to 10:22:22Z (comments 4598224107, 4598224479, 4598224815) carried an earlier round's bodies, naming `a2e20ade`, `2e3396cf` and `77394853`, instead of the reply for `781bd27d`. The command that wrote the new reply files was refused by a pre-tool hook; the next attempt word-split in zsh and sent empty bodies (HTTP 422); the retry then posted the same-named old files still in the scratch directory. The claims had been re-checked against the text intended, not against the files posted. Corrected 10:42:59Z to 10:43:00Z by editing the three comments, with a new reply 4598452866 (AC-793 comment of 2026-11-17 05:45 EST).
 
@@ -2022,6 +2039,8 @@ by measurement); this is the reverse, a capability assumed without the documenta
 **Occurrence 3 — 2026-11-26.** #1226 (AC-1034) opened at 13:51:43Z with an empty body; the body was set at 13:51:56Z (GitHub edit history; cause per the owner's report). Why the rule did not fire: same cause as occurrence 2.
 
 **Occurrence 4 — 2026-11-26.** #1219's body was emptied at 16:11:44Z by an edit command that ran with a missing draft file after the write step failed in the same command. It was restored from GitHub's edit history at 16:12:05Z (times from the edit history; cause per the owner's report). Why the rule did not fire: same cause as occurrence 2.
+
+**Occurrence 5 — 2026-11-28.** On #1245 (AC-1147) one command both edited a draft comment file (a python replacement correcting a false claim) and posted it with `gh api -X PATCH`. A pre-tool hook refused the whole command, so the edit never ran. I re-ran only the PATCH, which re-posted the unchanged file, and then told the pull request (comment 7242535226) and the batch coordinator that the comment was corrected. The next review round read the comment back and found the old text; it was corrected and read back from GitHub the same afternoon. Why the rule did not fire: the retry repeated only the half of the refused command that the hook had named, and nothing read the posted body back before the correction was reported as done.
 
 ### 1.41 Reported a state carried across a context compaction without reading it again
 
@@ -3612,6 +3631,38 @@ several top-level compound statements.
 **Enforced by.** Test for this instance (`platform/tests/suite/authentik_outpost_perms.rs` pins
 `ak shell -c 'import sys; exec(sys.stdin.read())'` on both tasks). The class: Convention.
 
+### 2.43 A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two expressions by their equality
+
+**Occurrences: 1** — 2026-11-28
+
+**What happened.** PR #1245 (AC-1147) was returned twice for conditions of its checks with no test. Batch v0.18.0
+decision 38 then asked for every condition of every assert, refusal and alert rule, each with the test that pins
+it, a mutation and a red result. The sweep posted on `fc91e167c` listed 202 conditions, 199 of them red, and the
+pull request said every condition was pinned. The third review, on `1dc19539a`, mutated parts the sweep had not
+listed and each stayed green: the storage ID length bound `{0,63}` and first-character class in
+`platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml:57`, the `regex_escape` and the escaped dot of the site
+suffix check at `:42`, and the server name's leading character class at `:41`. The warning and critical usage
+expressions (`platform/services/o11y/deployment/templates/alerts.yml.j2:1045`, `:1051`) were pinned only by
+`critical expr == warning expr` (`platform/tests/test_service_o11y.bats:4148` at `1dc19539a`), so dropping `100 *` or
+`/ proxmox_storage_total` from both stayed green, while sweep rows A143 and A144 recorded them red. That was the
+pull request's third return, and it went back to the operator (decision 39).
+
+**Root cause.** The sweep's unit of a condition was a line of the check, or the end anchor of a pattern, so one
+row stood for a whole regular expression whose other character classes, bounds and escapes no input tested. Two
+rules built from one expression were checked against each other, which proves they agree and nothing about what
+either says. The brief that cut the sweep said "every condition" without saying what a condition is inside a
+pattern or an expression, and the count read as complete because every row it held was red.
+
+**The rule.** A sweep or a coverage claim over a pattern counts each part as its own condition: every character
+class, both bounds of every quantifier, every escape, every anchor, every alternation branch and every optional
+group, each with an input that only that part decides, accepted at the bound and refused one past it. An
+expression that an alert, a query or a rule renders is pinned by its exact rendered text, never only by being
+equal to another rendered expression. A part that no input can decide is marked equivalent only after its mutant
+was run and the check that decides first is named.
+
+**Enforced by.** For #1245's patterns and expressions, the per-part cases in `platform/tests/test_service_o11y.bats`
+(`o11y: Proxmox listener assert pins each part of the server name and site suffix patterns`, `... of the storage ID pattern`, `... of the threshold patterns`, `... of the port pattern`, and the exact expression asserts in `o11y: Proxmox storage alerts render inventory thresholds and storages, and are deleted when off`) and the per-part sweep table posted on the pull request. For the class, Convention.
+
 ## 3. Acting on live state
 
 ### 3.1 Overwriting a real credential with a probe value
@@ -5019,6 +5070,8 @@ fast subset of scans that launch nothing includes it and would have stopped the 
 **Occurrence 2026-11-20 (a message sent in the same step as the write it reported).** At 22:57 EST the coordinator told the v0.17.0 coordinator, in an Orca message, that the shared batch registry carried the v0.17.1 row, in the same step as the write. The write had failed on an assertion, because the peer had changed the row it replaced; the row was added about a minute later and read back (coordinator's record). Why the rule did not fire: the message and the write it reported were one step, and nothing read the result before the send.
 
 **Occurrence 2026-11-27 (a new tempfile user past the tempfile allowlist).** PR #1235 (AC-1107) head `1ea80321` added an `ansible.builtin.tempfile` task to `provision-template.yml` for the Windows seed directory and was pushed through the pre-push hook, which passed. CI's Python (5/8) failed on `test_materialise_ssh_key.py::test_exactly_one_file_materialises_an_ssh_probe_key`, which pins the exact set of playbooks that use `tempfile` (1 failed). Fixed before merge by adding the playbook to `TEMPFILE_USERS`. Why the rule did not fire: the fast lane (`platform/tests/shards.py`, `fast_lane`) keeps an unchanged file whose durations entry lists all its tests only when every one ran under 0.25 s and none was skipped in CI, and `test_durations.json` records this file at a 5.932 s maximum with a skipped test. This is the shape of the 2026-11-09 occurrence above.
+
+**Occurrence 2026-11-28 (a fixture certificate past the strict-chain guard).** PR #1245 (AC-1147) head `fc91e167c` added a bats test that signs two fixture certificates with `openssl x509 -req -extfile`. It was pushed with `SKIP_TESTS=1` under batch v0.18.0 decision 35's extension, after the three changed test files ran alone and passed. CI's Python (8/8) failed on `test_fixture_certs_strict_chain.py::test_every_extfile_signing_site_is_followed_by_a_strict_chain_check`, which counts the `-extfile` signing sites in every test file and requires an `assert_strict_chain(` call for each (1 failed, 1211 passed). Fixed in `5832b2c6d` by adding key identifiers and a strict check after each signing. Why the rule did not fire: the extension asks for the test files the head changes or that cover the code it changes, and I read that as the changed files only; this guard scans every test file without naming any. This is the shape of the 2026-11-11 test-only push above, which already says a pushed change to a `*.bats` file is the subject of repo-wide guards that only the full suite runs.
 
 ### 5.3 Merging while the review was rate-limited
 
