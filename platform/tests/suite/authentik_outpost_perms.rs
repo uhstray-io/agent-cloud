@@ -255,20 +255,25 @@ fn script_takes_its_mode_from_the_environment_and_repairs_only_when_told_to() {
     );
 }
 
+/// Whether the top-level block opened by `header` (a regex, without its colon) ends in
+/// `sys.exit(3)`, whatever it prints first.
+fn branch_exits_3(text: &str, header: &str) -> bool {
+    Regex::new(&format!(
+        r"(?m)^{header}:\n(?:    .*\n)*?    sys\.exit\(3\)$"
+    ))
+    .unwrap()
+    .is_match(text)
+}
+
 #[test]
 fn script_refuses_without_the_grant_and_rereads_after_the_repair() {
     let text = read(TEMPLATE);
-    let missing_permissions = Regex::new(
-        r#"(?m)^if not hasattr\(Outpost, "build_user_permissions"\):\n(?:    .*\n)*?    sys\.exit\(3\)$"#,
-    )
-    .unwrap();
     assert!(
-        missing_permissions.is_match(&text),
+        branch_exits_3(
+            &text,
+            r#"if not hasattr\(Outpost, "build_user_permissions"\)"#
+        ),
         "{TEMPLATE}: the build_user_permissions branch does not end in sys.exit(3)"
-    );
-    assert!(
-        text.contains("sys.exit(3)"),
-        "{TEMPLATE}: no sys.exit(3) for the refusal"
     );
     assert!(
         text.contains("sys.exit(75)"),
@@ -281,10 +286,8 @@ fn script_refuses_without_the_grant_and_rereads_after_the_repair() {
         r"^if not hasattr\(Outpost, .build_user_permissions.\):",
         r"^    from authentik\.outposts\.tasks import outpost_send_update$",
     );
-    let missing_update =
-        Regex::new(r#"(?m)^except ImportError:\n(?:    .*\n)*?    sys\.exit\(3\)$"#).unwrap();
     assert!(
-        missing_update.is_match(&text),
+        branch_exits_3(&text, "except ImportError"),
         "{TEMPLATE}: the ImportError branch does not end in sys.exit(3)"
     );
     let call = text
