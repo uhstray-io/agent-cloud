@@ -2368,9 +2368,9 @@ templates:
         type: string
         required: false
 
-  # DESTRUCTIVE in effect: sets each backup job declared in site-config's proxmox_backup_retention to its
-  # keep-last and splits declared guests into jobs of their own; a lower keep-last makes the job's next
-  # successful run prune older archives. Dry run first: it prints the plan, the prune preview and its sha256
+  # DESTRUCTIVE in effect: holds each backup job declared in site-config's proxmox_backup_retention to its
+  # full declaration (schedule, storage, guests, keep-last, remove, notification mode, node) and disables
+  # retired jobs; a lower keep-last makes the job's next successful run prune older archives. Dry run first: it prints the plan, the prune preview and its sha256
   # and writes nothing; the real run writes only when confirm_apply equals that sha256.
   - name: Converge Proxmox Backup Retention (Dev)
     playbook: platform/playbooks/converge-proxmox-backup-retention.yml
