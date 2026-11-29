@@ -463,7 +463,11 @@ def _cephfs(config, ceph_reads, capacity_reads):
     # and on whether every OSD reports per-pool stats, and Proxmox does not say which, so both keep Ceph's name in
     # the receipt and are not comparable with a storage's used_gib. size is Proxmox's
     # pool size: replicas for a replicated pool, data plus coding chunks for an erasure-coded one, so type is printed.
+    # The release comes from the Ceph capacity reads, so data there that this survey cannot read is refused under
+    # that step's name, not this one's.
+    _at("ceph-capacity")
     scale, multiply = _percent_scale(capacity_reads)
+    _at("cephfs")
     usage = [{"pool": p.get("pool_name"),
               "ceph_used_gib": None if p.get("bytes_used") is None else _gib(p["bytes_used"]),
               "ceph_percent_used": None if p.get("percent_used") is None or multiply is None

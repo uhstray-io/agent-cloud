@@ -1019,6 +1019,21 @@ fn a_refusal_for_unexpected_data_names_the_step_that_failed_and_its_error_class(
 }
 
 #[test]
+fn a_refusal_after_the_ceph_release_read_names_the_cephfs_step() {
+    // Arrange: the release is read from the capacity reads and is readable, so the scale is known. The pool's
+    // percent_used is read after that, inside the cephfs step, and `a_data` (cephA's data pool) carries a string
+    // float() cannot read. The refusal names cephfs, not ceph-capacity.
+    let payload = scale_payload(json!("x"), Some(osd_read(200, ceph_tree())));
+
+    // Act
+    let text = refusal(&payload);
+
+    // Assert
+    let expected = "Proxmox returned data this survey does not recognise: cephfs: ValueError";
+    assert_eq!(text, expected, "{text}");
+}
+
+#[test]
 fn a_value_in_the_data_never_prints_in_the_refusal() {
     // Arrange: a content-read volume whose size is a string int() cannot read. int() quotes that string in its
     // message, and the refusal must not carry it.
