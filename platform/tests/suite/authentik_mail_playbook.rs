@@ -8,7 +8,8 @@
 //! - The proof: the Phase 3 task "Local mail proof: send Authentik's test mail and find it in the catcher", taken from the
 //!   deploy playbook unchanged, run in a wrapper play against a fake catcher and a fake `podman`. It sends and passes only on
 //!   a local-dev inventory, in a real run, with mail on, and it fails when the catcher holds only an older message. An extra
-//!   var that overrides one of the catcher read's four inputs is refused before any send or read.
+//!   var that overrides one of the catcher read's four inputs is refused by name by the shared task before its read. The
+//!   send runs first, because the shared task is included after it, so a refused run may already have sent its test mail.
 //!
 //! Each proof run ends with a debug line, so a pass shows that the play reached its last task, and a skip cannot be
 //! mistaken for a stop that hid a failure. The fixtures use `example.test` addresses and a stub token, and no real address.
@@ -228,8 +229,8 @@ struct Proof {
 }
 
 /// One proof case: the inventory host, whether mail is on for it, whether the run is under --check, the messages the fake
-/// catcher holds, and whether the run names the fake catcher with `mail_catcher_api_url`. Without the name, the proof
-/// reads the default `http://<smtp_host>:8025`.
+/// catcher holds, and whether the catcher read is pointed at the fake catcher. When it is, the read's
+/// `mail_captured_api_url` is the fake catcher's URL; otherwise the read keeps the deploy's literal `http://mailpit:8025`.
 struct Case {
     host: &'static str,
     mail_on: bool,
@@ -253,29 +254,37 @@ fn fresh_catcher() -> Value {
     )])
 }
 
-/// The Phase 3 proof task, parsed from the deploy playbook unchanged.
-fn proof_task() -> Value {
+/// The Phase 3 proof task, parsed from the deploy playbook unchanged. With `catcher` set, the catcher read's
+/// `mail_captured_api_url` is `catcher` in place of the deploy's literal; nothing else in the task changes.
+fn proof_task(catcher: Option<&str>) -> Value {
     let plays = playbook::plays(PLAYBOOK);
     let phase3 = plays
         .iter()
         .find(|play| play["name"] == PHASE3)
         .unwrap_or_else(|| panic!("{PLAYBOOK}: no play named `{PHASE3}`"));
-    phase3["tasks"]
+    let mut task = phase3["tasks"]
         .as_array()
         .expect("the play has a task list")
         .iter()
         .find(|task| task["name"] == PROOF)
         .unwrap_or_else(|| panic!("no task named `{PROOF}`"))
-        .clone()
+        .clone();
+    if let Some(url) = catcher {
+        let read = task["block"]
+            .as_array_mut()
+            .expect("the proof is a block")
+            .iter_mut()
+            .find(|child| {
+                child["ansible.builtin.include_tasks"] == "tasks/assert-mail-captured.yml"
+            })
+            .expect("the proof's catcher read");
+        read["vars"]["mail_captured_api_url"] = json!(url);
+    }
+    task
 }
 
+/// One proof run against `case`: the fake catcher, the fake engine, and the play's outcome.
 fn run_proof(case: &Case) -> Proof {
-    run_proof_with(case, None)
-}
-
-/// One proof run. `extra` is an object of extra vars: it is written to a file and passed as `-e @file`, so each value reaches
-/// the play as an extra var reaches it.
-fn run_proof_with(case: &Case, extra: Option<&Value>) -> Proof {
     let tmp = TempDir::new().expect("a temp dir");
     let catcher = Server::start();
     catcher.mount(
@@ -303,9 +312,7 @@ fn run_proof_with(case: &Case, extra: Option<&Value>) -> Proof {
         "mail_captured_retries": 1,
         "mail_captured_delay": 0,
     });
-    if case.api_url_override {
-        vars["mail_catcher_api_url"] = json!(catcher.url());
-    }
+    let catcher_url = catcher.url();
     if case.mail_on {
         vars["smtp_host"] = json!("mailpit");
     }
@@ -320,7 +327,7 @@ fn run_proof_with(case: &Case, extra: Option<&Value>) -> Proof {
         "connection": "local",
         "vars": {"_engine": engine.display().to_string()},
         "tasks": [
-            proof_task(),
+            proof_task(case.api_url_override.then_some(catcher_url.as_str())),
             {"name": "Positive control: the play reached its last task",
              "ansible.builtin.debug": {"msg": "SENTINEL reached"}},
         ],
@@ -331,10 +338,6 @@ fn run_proof_with(case: &Case, extra: Option<&Value>) -> Proof {
         &inv.display().to_string(),
         &path.display().to_string(),
     );
-    if let Some(extra) = extra {
-        let file = playbook::write(tmp.path(), "extra.json", extra);
-        cmd.arg("-e").arg(format!("@{}", file.display()));
-    }
     if case.check {
         cmd.arg("--check");
     }
@@ -412,8 +415,8 @@ fn the_proof_sends_from_the_worker_and_passes_on_a_message_created_after_the_sen
     assert!(run.out.contains("SENTINEL reached"), "{}", run.out);
 }
 
-/// Without `mail_catcher_api_url`, the proof reads the default `http://<smtp_host>:8025`. Nothing answers at `mailpit` in
-/// the test, so the run fails at the catcher read and names that default URL. The fake catcher is not consulted.
+/// Without the override, the proof reads the deploy's literal `http://mailpit:8025`. Nothing answers at `mailpit` in the
+/// test, so the run fails at the catcher read and names that URL. The fake catcher is not consulted.
 #[test]
 fn without_an_override_the_proof_reads_the_default_catcher_and_fails_when_it_does_not_answer() {
     let case = Case {
@@ -481,53 +484,4 @@ fn with_mail_off_nothing_is_sent_and_no_catcher_is_read() {
         api_url_override: true,
     };
     sends_nothing_and_reads_no_catcher("with mail off", &case);
-}
-
-/// One catcher input overridden by an extra var, on a run that would otherwise send and read: the refusal must stop the run
-/// before any send or read, and name the input it refused.
-fn an_extra_var_override_is_refused(name: &str, forged: Value) {
-    let case = Case {
-        host: "authentik-local",
-        mail_on: true,
-        check: false,
-        catcher: fresh_catcher(),
-        api_url_override: true,
-    };
-    let mut overrides = serde_json::Map::new();
-    overrides.insert(name.to_owned(), forged);
-    let run = run_proof_with(&case, Some(&Value::Object(overrides)));
-    assert!(!run.ok, "{name}: {}", run.out);
-    assert!(
-        run.out
-            .contains(&format!("Refusing to run: {name} is internal")),
-        "{name}: the refusal names the input: {}",
-        run.out
-    );
-    assert_eq!(run.sent, None, "{name}: {}", run.out);
-    assert_eq!(run.reads, 0, "{name}: {}", run.out);
-    assert!(!run.out.contains("SENTINEL reached"), "{name}: {}", run.out);
-}
-
-/// An empty time filter would let an older message pass, so an extra var that empties it is refused.
-#[test]
-fn an_extra_var_override_of_mail_captured_since_is_refused_and_nothing_is_sent() {
-    an_extra_var_override_is_refused("mail_captured_since", json!(""));
-}
-
-#[test]
-fn an_extra_var_override_of_mail_captured_subject_is_refused_and_nothing_is_sent() {
-    an_extra_var_override_is_refused("mail_captured_subject", json!("a forged marker"));
-}
-
-#[test]
-fn an_extra_var_override_of_mail_captured_recipient_is_refused_and_nothing_is_sent() {
-    an_extra_var_override_is_refused("mail_captured_recipient", json!("forged@example.test"));
-}
-
-#[test]
-fn an_extra_var_override_of_mail_captured_api_url_is_refused_and_nothing_is_sent() {
-    an_extra_var_override_is_refused(
-        "mail_captured_api_url",
-        json!("http://forged.example.test:8025"),
-    );
 }

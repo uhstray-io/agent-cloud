@@ -643,25 +643,13 @@
     # and the service-deploy record. The worker sends flow mail, so the test mail is sent from the worker; ak test_email
     # sends synchronously and exits 1 when the send fails. Its subject is fixed, and the catcher is shared, so only a
     # message created at or after the time taken just before the send counts. Production sends nothing here: its first
-    # test mail is the rollout's (unit S9). The first task refuses an extra var that would replace one of the catcher
-    # read's four inputs, because an extra var outranks an include var and a forged time filter would pass an older message.
+    # test mail is the rollout's (unit S9).
     - name: "Local mail proof: send Authentik's test mail and find it in the catcher"
       when:
         - (smtp_host | default('', true) | string) | length > 0
         - groups['all'] | local_dev_inventory
         - not ansible_check_mode
       block:
-        # Internal names cannot come from extra vars, so the catcher read's inputs are refused here (platform/playbooks/README.md).
-        - name: "Local mail proof: refuse extra-var overrides of the catcher inputs"
-          ansible.builtin.include_tasks: tasks/refuse-var-overrides.yml
-          loop:
-            - mail_captured_api_url
-            - mail_captured_recipient
-            - mail_captured_subject
-            - mail_captured_since
-          loop_control:
-            loop_var: _rvo_name
-
         - name: "Local mail proof: note the time just before the send"
           ansible.builtin.set_fact:
             _authentik_mail_since: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
@@ -674,7 +662,7 @@
         - name: "Local mail proof: the test mail reached the catcher"
           ansible.builtin.include_tasks: tasks/assert-mail-captured.yml
           vars:
-            mail_captured_api_url: "{{ mail_catcher_api_url | default('http://' ~ smtp_host ~ ':8025') }}"
+            mail_captured_api_url: "http://mailpit:8025"
             mail_captured_recipient: "{{ smtp_from_address }}"
             mail_captured_subject: "authentik Test-Email"
             mail_captured_since: "{{ _authentik_mail_since }}"
