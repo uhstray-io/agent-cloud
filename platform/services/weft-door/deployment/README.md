@@ -31,6 +31,16 @@ Each runs `weft-door.yml`:
    re-rendered. A failure fails the run, leaves the host as it is and prints the backup set; no
    workspace is deployed after it.
 
+**A front door already on its pin does not pick up a change to `.env` or `compose.yml`.** Step 3
+ends the host before it renders `.env` and before `deploy.sh up`, so a successful run of Deploy weft
+Front Door at an unchanged pin leaves the running container with the settings it started with. The
+scheduled backups (`WEFT_FRONT_DOOR_BACKUPS`, the interval and the retention) reach a door that is
+already running when you launch Deploy weft Front Door once with the launch-time extra var
+`weft_force_redeploy: true` (a stop, the before-deploy backup, a start and the health window); after
+it, `front-door health` on the door reports the schedule instead of `not_scheduled`. A door deployed
+for a new pin gets them with that deploy. The unchanged-pin path stays as it is because it is what
+lets a re-launched rollout continue where it stopped without stopping hosts that are already done.
+
 ## Files
 
 ```text
@@ -56,6 +66,7 @@ door's `weft_release` pin are described in the workspace README. The front door'
 | `weft_door_bind` | the front door host | the IP address the Caddy host reaches it on (IPv4 or IPv6); a host name, a wildcard or a loopback address is refused before anything stops (`tasks/weft-bind.yml`), outside local mode | `ansible_host` |
 | `weft_door_port` | the front door host | its published port | `8081` |
 | `weft_door_dir` | optional | the records' directory on the VM's own disk | `/srv/weft-door` |
+| `weft_door_backup_every_hours`, `weft_door_backup_keep` | optional | the door's scheduled copies of its records, into `<weft_door_dir>/backups/scheduled` (the workspace's policy, `weft_backup_every_hours` and `weft_backup_keep`); leaving them out keeps the defaults, so the door still takes scheduled copies. `front-door health` reports `not_scheduled` only when `WEFT_FRONT_DOOR_BACKUPS` is unset in the door's environment (`compose.yml` sets it on every deploy) | `24`, `7` |
 | `weft_door_trusted_proxies` | the front door host, required | the edge Caddy host's address, as a list of CIDR blocks, the only peers the client address header is believed from. The Caddy host alone, as a `/32`: the door is on pasta (compose.yml), and anything on this VM reaches it as the VM's default gateway (podman 4.9.3) or `169.254.1.2` (podman 5.3 on), so a range holding either would believe the header from every process on the VM. An entry wider than one address, or holding either, is refused before anything stops (`tasks/weft-bind.yml`), outside local mode | none: a deploy refuses before anything stops |
 | `weft_door_client_address_header` | optional | the header the edge overwrites with the client's address; every weft name is proxied by Cloudflare | `CF-Connecting-IP` |
 | `weft_caddy_tls` | optional | the `tls` block of the Caddy fragment | `dns cloudflare {$CLOUDFLARE_API_KEY}` |
