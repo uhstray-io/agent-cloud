@@ -53,7 +53,7 @@ Every task is safe to rerun after an interruption. Deploy work goes through the 
 - [x] 5.2 Live calls are off on the rack (weft D578): a workspace's `weft.toml` has no `[voice]`, its compose publishes no UDP port, and its deploy requires no `weft_voice_udp` or `weft_public_address`.
 - [ ] 5.3 A failing-health drill, a migration-failure drill followed by "Roll Back weft Host", `reboot-host.yml` on each staging VM, and the hairpin check, each recorded as a Semaphore task id.
 - [ ] 5.4 A weft-only package-read credential, read by `tasks/registry-login.yml` through `registry_login_key`, in place of the shared `secret/services/github:pat`, which until then sits in the deploy user's `auth.json` on every weft VM: a GitHub App installation token if GitHub's container registry accepts one for these packages. Before the rack.
-- [ ] 5.5 The orchestrator gets the podman socket of a separate unprivileged user, who runs only agent and egress-proxy containers, so its compromise no longer owns the deploy user's image store and containers (`design.md`, known gaps). Before the rack.
+- [ ] 5.5 The orchestrator gets the podman socket of a separate unprivileged user, who runs only agent and egress-proxy containers, so its compromise no longer owns the deploy user's image store and containers, nor the account Ansible escalates from (`design.md`, known gaps). A gate before the rack: no customer workspace is stood up while it is open.
 - [ ] 5.6 Staging's front door mails Mailpit (`weft_door_mailpit`, `compose.mailpit.yml`), because a front door from weft #541 on refuses to start without mail and no provider is chosen yet. Its UI is reached through an SSH tunnel to the door VM, and a sign-up on staging is proved from it.
 - [ ] 5.7 Validation gate: scenarios "Staging runs the commit a person launched", "Health fails within the watch window" and "Staging's front door keeps its mail" hold on staging.
 
@@ -62,7 +62,7 @@ Every task is safe to rerun after an interruption. Deploy work goes through the 
 - [ ] 6.0 Before the rack: `roll-out-weft-release.yml` imports `snapshot-vm.yml` for each host whose pin changed, before that host's deploy, meeting `PRINCIPLES.md` §5's snapshot [TARGET] for weft (`design.md`, D10). Until then the snapshot is a person's step with "Snapshot VM".
 - [ ] 6.1 The rack's first rollout: each host pinned in site-config, a Proxmox snapshot of each, then "Roll Out weft Release" (Dev until promotion).
 - [ ] 6.2 Seal custody (#108) settled; a migration-failure drill and a rollback drill on Bench.
-- [ ] 6.3 A transactional mail provider for the platform (its DNS records on Cloudflare, its credential in OpenBao), rendered into the rack's front door as a 0600 password file. Before the first customer: from weft #541 on, a front door with no mail refuses to start, and until then the rack's front door may use the mail catcher while every workspace is marked `weft_workspace_owner: operator` (Jacob, 2026-11-17, weft #332).
+- [ ] 6.3 The rack's front door sends through the platform's SMTP submission service (plan 29): a weft-door field under `secret/services/smtp`, or its own path where plan 29 requires a token to stay isolated, rendered as a 0600 password file, with the play including `tasks/assert-smtp-settings.yml` first. The provider and its DNS records are plan 29's, not this change's. Before the first customer: from weft #541 on, a front door with no mail refuses to start, and until then the rack's front door may use the mail catcher while every workspace is marked `weft_workspace_owner: operator` (Jacob, 2026-11-17, weft #332).
 - [ ] 6.4 Validation gate: scenario "A rack host moves only to its pin" holds on the rack, and scenarios "The rack's front door keeps the mail catcher only while no workspace is a customer's" and "A customer's workspace is not deployed while the rack's front door has the mail catcher" hold.
 
 ## 7. Observability [steps 34, 35, 38a, 45]
@@ -78,7 +78,6 @@ Every task is safe to rerun after an interruption. Deploy work goes through the 
 
 - [ ] 8.1 Off-VM durability: weft's hosts in the platform's Proxmox Backup Server jobs once `pbs-vm-and-restore-gate` lands.
 - [ ] 8.2 TLS from Caddy to each weft VM with the internal CA (decision D17).
-- [ ] 8.3 The voice path, by decision V, once a media route is chosen (weft D578 turned calls off on the rack until then).
 - [ ] 8.5 "Onboard weft workspace" and "Offboard weft workspace". Offboarding is weft's only destructive path (it has no Clean Deploy): it takes a final backup, keeps the company's data for the retention period (D19), and only then runs `destroy-vm.yml`, confirmed like any destructive step.
 - [ ] 8.6 A reboot procedure over `reboot-host.yml`, launched by a person per host.
 - [ ] 8.7 Validation gate: scenario "A rack host moves only to its pin" holds for a held host, and scenario "Health fails within the watch window" holds for a workspace onboarded and offboarded on a scratch host.

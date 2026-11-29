@@ -26,6 +26,31 @@
 # Under --check nothing is fetched or pulled (each step runs a container); the caller reports
 # what it would deploy and stops.
 
+# The names vars/weft.yml builds the trust anchors from: who must have signed, where the images
+# live, and the oras and Mailpit images that run as the deploy user. An inventory may set them (another
+# instance's fork of weft); a launch may not, because an extra var outranks the inventory and a
+# Semaphore launch can carry one, which would let a launch name a branch's signer or its own registry.
+- name: "Refuse weft's trust anchors chosen at launch"
+  ansible.builtin.assert:
+    that:
+      - _weft_anchor_forged | length == 0
+    fail_msg: >-
+      {{ _weft_anchor_forged | join(', ') }} passed as an extra var. Who signs weft's images and
+      where they live are set in inventory, never at launch.
+  vars:
+    _weft_anchor_forged: >-
+      {{ ['weft_github_repository', 'weft_registry', 'weft_signer_identity', 'weft_oras_image',
+          'weft_mailpit_image'] | intersect('' | extra_var_names) }}
+
+# A rack host runs only what main built: whatever the inventory says, the signer names a workflow
+# on refs/heads/main.
+- name: "Refuse a rack signer that is not a workflow on main"
+  ansible.builtin.assert:
+    that:
+      - _weft_signer is match('^https://github\\.com/[^/]+/[^/]+/\\.github/workflows/[^@]+@refs/heads/main$')
+    fail_msg: "The rack accepts images signed on main only; weft_signer_identity names {{ _weft_signer }}."
+  when: weft_environment | default('') == 'rack'
+
 # Every deploy and every rollback reaches this first, so the rule lives here once: the directory
 # that holds weft.toml must not be one a container can write, so it may be neither the directory
 # the role's containers mount nor anywhere inside it.

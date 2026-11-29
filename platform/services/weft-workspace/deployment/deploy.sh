@@ -35,9 +35,12 @@ cd "${SCRIPT_DIR}"
 # shellcheck source=/dev/null
 source "${LIB_DIR}/common.sh"
 
-# Start order; stop is the reverse. The board opens the catalog first because opening it migrates
-# it, and nothing else may race that.
+# Start order. The board opens the catalog first because opening it migrates it, and nothing else
+# may race that.
 SERVICES=(board orchestrator capture)
+# Stop order is NOT the reverse: the orchestrator ends its agent sessions first, so no session is
+# still writing when capture and then the board people are reading go away.
+STOP_ORDER=(orchestrator capture board)
 CONTAINERS=(weft-board weft-orchestrator weft-capture)
 REQUIRED=(WEFT_WORKSPACE_IMAGE WEFT_WORKSPACE_DIR WEFT_WORKSPACE_CONFIG WEFT_BOARD_BIND WEFT_BOARD_PORT WEFT_PODMAN_SOCKET)
 
@@ -57,7 +60,9 @@ read_env() {
   [ -f .env ] || error "${SCRIPT_DIR}/.env not found. Run the weft workspace deploy first."
   local key value
   for key in "${REQUIRED[@]}"; do
-    value=$(grep -E "^${key}=" .env | tail -1 | cut -d= -f2-)
+    # `|| true`: an absent key makes grep exit 1, which under pipefail and errexit would end the
+    # script here, silently, before the message below says which key is missing.
+    value=$(grep -E "^${key}=" .env | tail -1 | cut -d= -f2- || true)
     [ -n "$value" ] || error ".env has no value for ${key}"
     printf -v "$key" '%s' "$value"
   done
@@ -99,12 +104,10 @@ cmd_up() {
 }
 
 cmd_stop() {
-  local i
-  # Reverse of the start order: the orchestrator ends its agent sessions before the board that
-  # people are reading goes away.
-  for ((i = ${#SERVICES[@]} - 1; i >= 0; i--)); do
-    info "Stopping ${SERVICES[$i]}..."
-    compose stop "${SERVICES[$i]}" || warn "${SERVICES[$i]} was not running"
+  local service
+  for service in "${STOP_ORDER[@]}"; do
+    info "Stopping ${service}..."
+    compose stop "${service}" || warn "${service} was not running"
   done
 }
 

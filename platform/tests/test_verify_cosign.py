@@ -23,7 +23,7 @@ ISSUER = "https://token.actions.githubusercontent.com"
 pytestmark = [needs_ansible]
 
 
-def _verify(tmp_path: Path, **inputs):
+def _verify(tmp_path: Path, extra_vars=None, **inputs):
     log = tmp_path / "engine.log"
     env = fake_bin(tmp_path, {"podman": f'echo "$*" >> "{log}"\nexit 0\n'})
     env["ANSIBLE_NOCOLOR"] = "1"
@@ -34,7 +34,7 @@ def _verify(tmp_path: Path, **inputs):
     }]
     playbook = tmp_path / "verify.yml"
     playbook.write_text(yaml.safe_dump(play, width=10**6))
-    proc = run_playbook(playbook, tmp_path, "-e", json.dumps({"ansible_become": False}), env=env)
+    proc = run_playbook(playbook, tmp_path, "-e", json.dumps({"ansible_become": False, **(extra_vars or {})}), env=env)
     return proc, (log.read_text() if log.exists() else "")
 
 
@@ -55,3 +55,18 @@ def test_a_reference_or_signer_that_proves_nothing_is_refused_before_cosign_runs
     proc, log = _verify(tmp_path, **inputs)
     assert proc.returncode != 0, f"{why}:\n" + proc.stdout[-3000:]
     assert " verify " not in log, f"cosign ran although {why}:\n" + log
+
+
+def test_a_launch_cannot_choose_the_verifier(tmp_path):
+    # The verifier decides the verdict: an image that exits 0 for everything would pass any
+    # reference. An extra var outranks the inventory and a Semaphore launch can carry one.
+    impostor = "ghcr.io/example/always-yes@sha256:" + "b" * 64
+    proc, log = _verify(tmp_path, extra_vars={"cosign_image": impostor})
+    assert proc.returncode != 0, "a launch-time cosign_image must be refused:\n" + proc.stdout[-3000:]
+    assert impostor not in log, "the launch-chosen verifier ran:\n" + log
+
+
+def test_a_reference_that_reads_as_a_flag_is_refused_before_cosign_runs(tmp_path):
+    proc, log = _verify(tmp_path, _cosign_refs=["--insecure-ignore-tlog@sha256:" + "a" * 64])
+    assert proc.returncode != 0, "a reference starting with '-' reaches cosign as a flag:\n" + proc.stdout[-3000:]
+    assert " verify " not in log, log
