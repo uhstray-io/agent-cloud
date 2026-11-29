@@ -273,18 +273,20 @@ def test_protected_archives_add_to_the_need_and_a_protecting_job_has_no_bound():
 
 def test_a_node_local_storage_takes_only_the_retention_of_jobs_that_run_on_its_node():
     vms = [{"vmid": 100, "node": "n1"}]  # guest 100 moved to n1; old archives stay on n2's local disk
-    jobs = [{"id": "j", "type": "vzdump", "storage": "local", "vmid": "100", "prune-backups": "keep-last=1"}]
+    jobs = [{"id": "j", "type": "vzdump", "storage": "local", "vmid": "100", "node": "n1",
+             "prune-backups": "keep-last=1"}]
     listings = [{"item": node, "status": 200, "json": {"data": [
         {"storage": "local", "content": "backup", "active": 1, **_status(10 * GIB, 5 * GIB, 0)}]}}
         for node in ("n1", "n2")]
     plan = survey.plan({"nodes": NODES, "jobs": jobs, "storage_listings": listings, "storage_config": []})
     old = [_archive("local", 100, day, GIB) for day in range(3)]
     reads = {r["node"]: r for r in plan["reads"]}
+    # Job j runs on n1 alone, so n2's read never asks for its retention: no preview is requested there.
+    assert reads["n1"]["retentions"] == ["keep-last=1"] and reads["n2"]["retentions"] == []
     summary = {"plan": plan, "vms": vms, "storage_config": [], "jobs": jobs,
                "content_reads": [{"item": reads["n1"], "status": 200, "json": {"data": []}},
                                  {"item": reads["n2"], "status": 200, "json": {"data": old}}],
-               "prune_reads": [{"item": [reads[n], "keep-last=1"], "status": 200,
-                                "json": {"data": [_mark(a) for a in old[:2]]}} for n in ("n1", "n2")]}
+               "prune_reads": [{"item": [reads["n1"], "keep-last=1"], "status": 200, "json": {"data": []}}]}
     stores = {s["read_on_node"]: s for s in survey.summarize(summary)["storages"]}
     assert stores["n2"]["prunable_archives"] == 0 and stores["n2"]["by_guest"][0]["job_retention"] == []
     assert stores["n1"]["retention_need_unknown_guests"] == [100]
@@ -482,6 +484,53 @@ def test_a_node_local_storage_on_two_nodes_is_not_reported_as_one_filesystem():
                "content_reads": [{"item": r, "status": 200, "json": {"data": []}} for r in plan["reads"]],
                "prune_reads": []}
     assert [b["storages"] for b in survey.summarize(summary)["shared_backends"]] == [["local", "scratch"]]
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    (None, None),                                # absent: Proxmox takes no mount point
+    ("no", None), ("Off", None), ("0", None), (False, None),  # a false boolean, in any case: none
+    ("false", None),                                           # the word spelling of a false boolean: none
+    ("yes", "/srv/inner"), ("On", "/srv/inner"), ("1", "/srv/inner"), (True, "/srv/inner"),  # true: its own path
+    ("true", "/srv/inner"), ("TRUE", "/srv/inner"),           # the word spellings of a true boolean: its own path
+    ("/mnt/disk/", "/mnt/disk"), ("off-site", "off-site"),    # any other string: the mount point's path
+])
+def test_is_mountpoint_reads_as_pve_storage_does(value, expected):
+    cfg = {"storage": "inner", "type": "dir", "path": "/srv/inner"}
+    if value is not None:
+        cfg["is_mountpoint"] = value
+    assert survey._mount_point(cfg) == expected
+
+
+def test_only_a_dir_storage_can_be_its_own_filesystem_inside_another():
+    outer = {"storage": "outer", "type": "dir", "path": "/srv"}
+    inner = {"storage": "inner", "type": "nfs", "path": "/srv/inner", "is_mountpoint": "yes"}
+    assert survey._same_backend(outer, inner) == "one path inside the other"
+    assert survey._same_backend(inner, outer) == "one path inside the other"
+
+
+def test_a_dir_storage_that_may_be_its_own_filesystem_inside_another_is_unknown_not_shared():
+    outer = {"storage": "outer", "type": "dir", "path": "/srv"}
+    inner = {"storage": "inner", "type": "dir", "path": "/srv/inner", "is_mountpoint": "yes"}
+    assert survey._same_backend(outer, inner) is None
+    assert survey._same_backend(inner, outer) is None
+
+
+@pytest.mark.parametrize(("path", "mount"), [
+    ("/srv/a/../b", "/srv/a"),   # `..` leaves the mount: the files are in /srv/b, on the outer filesystem
+    ("/srv/a/./b", "/srv/a"),    # a `.` segment
+    ("/srv/a//b", "/srv/a"),     # an empty segment
+])
+def test_a_path_a_string_compare_cannot_place_never_proves_an_own_filesystem(path, mount):
+    outer = {"storage": "outer", "type": "dir", "path": "/srv"}
+    inner = {"storage": "inner", "type": "dir", "path": path, "is_mountpoint": mount}
+    assert survey._same_backend(outer, inner) == "one path inside the other"
+
+
+@pytest.mark.parametrize(("kind", "field"), [("cifs", "subdir"), ("nfs", "export")])
+def test_a_non_string_export_or_subdir_refuses_rather_than_being_guessed(kind, field):
+    a = {"storage": "a", "type": kind, "server": "s", "share": "x", field: 5}
+    with pytest.raises(AttributeError):
+        survey._same_backend(a, dict(a, storage="b"))
 
 
 def test_the_survey_runs_only_at_the_reviewed_commit():
