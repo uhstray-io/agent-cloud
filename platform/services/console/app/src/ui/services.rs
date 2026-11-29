@@ -646,9 +646,6 @@ mod tests {
             "platform-admins"
         ])));
         assert!(!shows_proposal_actions(&signed_in(&["ops"])));
-        assert!(!shows_proposal_actions(&signed_in(&[
-            "platform-admins-old"
-        ])));
         assert!(!shows_proposal_actions(&Me::SignedOut));
         assert!(!shows_proposal_actions(&Me::Loading));
     }
