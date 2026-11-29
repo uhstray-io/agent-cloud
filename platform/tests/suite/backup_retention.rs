@@ -177,6 +177,7 @@ fn an_absent_job_is_posted_with_its_managed_keys_and_copy_from_keys() {
     let mut src = job(J1, "101,102", json!("keep-last=3"));
     src["exclude-path"] = json!("/tmp");
     src["compress"] = json!("zstd");
+    src["mailto"] = json!("someone@example.invalid");
     src["schedule"] = json!("tue 00:00");
     let mut e1 = entry(J1, json!([101, 102]));
     e1["schedule"] = json!("tue 00:00");
@@ -189,7 +190,8 @@ fn an_absent_job_is_posted_with_its_managed_keys_and_copy_from_keys() {
                          "schedule": "mon 00:00", "enabled": "1", "remove": "1",
                          "notification-mode": "notification-system", "mode": "snapshot", "compress": "zstd"}}])
     );
-    assert_eq!(out["not_copied"], json!({J2: ["exclude-path"]}));
+    // notification-system ignores mailto, so the address stays out of the body and is named instead.
+    assert_eq!(out["not_copied"], json!({J2: ["exclude-path", "mailto"]}));
     assert_eq!(out["nodes"][J2], json!(["n2"]));
 }
 

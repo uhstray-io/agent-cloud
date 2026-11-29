@@ -95,7 +95,9 @@ JOB_OPTIONAL = {"keep_last", "node"}
 # The keys this convergence sets on every declared job; any other key of an existing job is left alone.
 MANAGED = ("schedule", "storage", "vmid", "prune-backups", "remove", "notification-mode", "enabled", "node")
 # copy_from keys a new job inherits; any other key it holds outside MANAGED is named in `not_copied`.
-COPIED = ("mode", "compress", "notes-template", "mailnotification", "mailto", "repeat-missed")
+# mailto and mailnotification are not copied: notification-system ignores them (pve-guest-common
+# PVE/VZDump/Common.pm:256-269 at 17c2695a), and copying them would only carry an address into the bodies.
+COPIED = ("mode", "compress", "notes-template", "repeat-missed")
 NEVER_COPIED = {"id", "type", "comment", "next-run"}
 ROOT_ONLY = ("tmpdir", "dumpdir", "script")
 NOTIFICATION_MODE = "notification-system"
