@@ -94,10 +94,9 @@ JOB_KEYS = {"id", "schedule", "vmids"}
 JOB_OPTIONAL = {"keep_last", "node"}
 # The keys this convergence sets on every declared job; any other key of an existing job is left alone.
 MANAGED = ("schedule", "storage", "vmid", "prune-backups", "remove", "notification-mode", "enabled", "node")
-# copy_from keys a new job inherits, managed keys excepted; the rest are named in `not_copied`.
-COPIED = ("schedule", "storage", "mode", "node", "compress", "enabled", "notes-template", "mailnotification",
-          "mailto", "notification-mode", "repeat-missed")
-NEVER_COPIED = {"id", "type", "vmid", "prune-backups", "comment", "next-run"}
+# copy_from keys a new job inherits; any other key it holds outside MANAGED is named in `not_copied`.
+COPIED = ("mode", "compress", "notes-template", "mailnotification", "mailto", "repeat-missed")
+NEVER_COPIED = {"id", "type", "comment", "next-run"}
 ROOT_ONLY = ("tmpdir", "dumpdir", "script")
 NOTIFICATION_MODE = "notification-system"
 
@@ -198,6 +197,11 @@ def _vzdump(job):
     return job.get("type", "vzdump") == "vzdump"
 
 
+def _active(job):
+    """Whether a job is an enabled vzdump job, the only kind that backs anything up tonight."""
+    return _vzdump(job) and survey._enabled(job)
+
+
 def _explicit(job):
     """Whether a job selects its guests by an explicit vmid list only."""
     return not job.get("pool") and not survey._flag(job.get("all")) and not job.get("exclude")
@@ -213,7 +217,7 @@ def _holders(by_id, vmid, guests, among):
     existing = {g: {} for g in guests}
     out = []
     for job_id, job in sorted(by_id.items()):
-        if job_id not in among or not _vzdump(job) or not survey._enabled(job):
+        if job_id not in among or not _active(job):
             continue
         if job.get("pool"):
             raise Refusal(f"Enabled pool job {job_id} may back up guest {vmid}; its members are not read here.")
@@ -222,12 +226,6 @@ def _holders(by_id, vmid, guests, among):
         if vmid in held:
             out.append(job_id)
     return out
-
-
-def _form(value, key):
-    if key == "enabled":
-        return "1" if survey._enabled({"enabled": value}) else "0"
-    return str(value)
 
 
 def _desired(decl, entry):
@@ -251,6 +249,14 @@ def _differs(job, key, value):
     if key == "enabled":
         return not survey._enabled(job)
     return job.get(key) != value
+
+
+def _changes(decl, entry, job):
+    """The PUT body that takes an existing job to its declaration; empty when the job already holds it."""
+    body = {k: v for k, v in _desired(decl, entry).items() if _differs(job, k, v)}
+    if entry["node"] is None and job.get("node"):
+        body["delete"] = "node"
+    return body
 
 
 def _storage_of(job):
@@ -307,9 +313,7 @@ def plan(data):
         if not _explicit(job):
             raise Refusal(f"Declared backup job {job_id} selects guests by all, pool or exclude; a vmid list "
                           "would replace that selection and drop the guests it held.")
-        body = {k: v for k, v in want.items() if _differs(job, k, v)}
-        if entry["node"] is None and job.get("node"):
-            body["delete"] = "node"
+        body = _changes(decl, entry, job)
         if not body:
             continue
         storages |= {decl["storage"], _storage_of(job)}
@@ -344,7 +348,7 @@ def plan(data):
         if root:
             raise Refusal(f"Backup job {source_id} sets {', '.join(root)}, which only root may set; "
                           "a new job cannot copy it.")
-        copied = {k: _form(src[k], k) for k in COPIED if k in src and k not in MANAGED}
+        copied = {k: str(src[k]) for k in COPIED if k in src}
         skipped = sorted(k for k in src if k not in COPIED and k not in NEVER_COPIED and k not in MANAGED)
         for job_id, want in posts:
             want.update(copied)
@@ -355,13 +359,13 @@ def plan(data):
     # What each guest listed today by an enabled vzdump job is held by after the plan.
     before = set()
     for job in by_id.values():
-        if _vzdump(job) and survey._enabled(job):
+        if _active(job):
             before |= survey._vmids(job.get("vmid"))
     after = set(decl["owner"])
     existing = {g: {} for g in set(guests) | before}
     for job_id in others:
         job = by_id[job_id]
-        if _vzdump(job) and survey._enabled(job) and not job.get("pool"):
+        if _active(job) and not job.get("pool"):
             after |= survey._job_guests({k: v for k, v in job.items() if k != "node"}, existing)[1]
     dropped_gone = []
     for vmid in sorted(before - after):
@@ -384,7 +388,7 @@ def plan(data):
     if operations and not check_mode and confirm != sha:
         raise Refusal(f"confirm_apply does not match these operations; their sha256 is {sha}. "
                       "Dry-run first and confirm that value.")
-    unchanged = sorted(j for j in others if _vzdump(by_id[j]) and survey._enabled(by_id[j]))
+    unchanged = sorted(j for j in others if _active(by_id[j]))
     return {"operations": operations, "sha256": sha, "report": report, "nodes": nodes,
             "dropped_gone": dropped_gone, "needed": needed, "previews": previews, "not_copied": not_copied,
             "unchanged": unchanged, "version": data.get("version"),
@@ -426,9 +430,7 @@ def verify(data):
         job = by_id.get(job_id)
         if job is None or not _vzdump(job) or not _explicit(job):
             raise Refusal(f"Declared backup job {job_id} is not a vzdump job of an explicit vmid list.")
-        wrong = [k for k, v in _desired(decl, entry).items() if _differs(job, k, v)]
-        if entry["node"] is None and job.get("node"):
-            wrong.append("node")
+        wrong = ["node" if k == "delete" else k for k in _changes(decl, entry, job)]
         if wrong:
             raise Refusal(f"Declared backup job {job_id} does not hold its declared {', '.join(wrong)}.")
         for vmid in entry["vmids"]:

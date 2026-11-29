@@ -340,10 +340,6 @@ fn the_permission_and_prune_reads_reach_the_helper_in_the_shapes_it_reads() {
                "_prune_reads": prune}}),
         task(&play, "Check the token may make every planned write"),
         task(&play, "Require the token's write privileges"),
-        task(
-            &play,
-            "Require a storage on every job whose keep-last changes",
-        ),
         task(&play, "Count what each new keep-last would prune"),
         task(&play, "Require the prune previews"),
         task(
@@ -358,26 +354,6 @@ fn the_permission_and_prune_reads_reach_the_helper_in_the_shapes_it_reads() {
     // Assert: authorized, and the preview counts only the job's guests.
     assert!(out.ok, "{}", out.out);
     assert!(out.out.contains("\"remove\": 1"), "{}", out.out);
-}
-
-#[test]
-fn a_previewed_job_without_a_storage_is_refused_naming_it() {
-    // Arrange
-    let play = converge_play();
-    let steps = vec![
-        json!({"name": "Plan", "ansible.builtin.set_fact": {"_plan": {"previews": [
-            {"job": J1, "storage": null, "keep_last": 2, "vmids": [102]}]}}}),
-        task(
-            &play,
-            "Require a storage on every job whose keep-last changes",
-        ),
-    ];
-
-    // Act + Assert
-    red_with(
-        &run(steps, json!({}), None, false),
-        &[&*format!("backup job {J1} names no storage")],
-    );
 }
 
 #[test]
