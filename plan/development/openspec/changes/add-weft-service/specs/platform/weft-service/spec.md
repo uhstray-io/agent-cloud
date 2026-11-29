@@ -100,6 +100,11 @@ A workspace's seal SHALL be generated once in OpenBao by `manage-secrets` and re
 - **WHEN** a person launches Deploy weft Staging with a signed commit main published
 - **THEN** the staging front door and then the staging workspace run that commit, and its GitHub deployment `staging` is `success`
 
+#### Scenario: A signed artifact for another commit is refused
+
+- **WHEN** the signed `weft-release` artifact a staging launch resolves names a different commit in its `release.json` than the commit the person typed
+- **THEN** the deploy refuses before anything changes on either staging host, and no GitHub `staging` deployment is written
+
 ### Requirement: Every weft hostname is proxied by Cloudflare
 
 Each weft DNS record SHALL be declared in `platform/infra/cloudflare/dns.tf` with `proxied = true`, like every platform hostname, so no weft name publishes the origin address. The client address the front door counts sign-in attempts by SHALL come from `CF-Connecting-IP`, trusted only from Cloudflare's published ranges, and Caddy SHALL overwrite any forwarding header a client sent before it reaches the front door.

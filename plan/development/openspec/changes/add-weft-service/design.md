@@ -16,7 +16,7 @@ So the waves are the hosts whose pins changed, a hold is a pin left where it is,
 
 A deploy refuses a rack pin that is not `<version>@sha256:<64 hex>`, before anything changes on the host (`tasks/weft-release.yml`, and `roll-out-weft-release.yml` for every rack host before the first is touched). It verifies the cosign signature of the `weft-release` artifact at that digest, fetches its manifest and `release.json` by digest to stdout, hashes both on the controller against the digests asked for, and refuses a `release.json` whose version is not the pinned one. Every image `release.json` names is then verified the same way and pulled by digest. The signing identity is exact: `images.yml@refs/heads/main` and GitHub's issuer, so an image built from a branch carries that branch's identity and is refused.
 
-Staging has no pin. A person launches "Deploy weft Staging" with a full commit main published, or a `<commit|version>@sha256:<digest>` pin, as its survey value. A bare commit is resolved to the digest of `weft-release:<commit>`, whose signature is then checked like any pin's.
+Staging has no pin. A person launches "Deploy weft Staging" with a full commit main published, or a `<commit|version>@sha256:<digest>` pin, as its survey value. A bare commit is resolved to the digest of `weft-release:<commit>`, whose signature is then checked like any pin's. The signature proves who signed the artifact, not which commit it describes, so the deploy also refuses a `release.json` whose `commit` is not the commit asked for (or, for a pin, whose `version` is not the pinned one), before anything changes on the host. The `staging` record names only a commit that passed that comparison.
 
 ### D2. A person launches every deploy
 
@@ -93,7 +93,7 @@ weft's slow checks run on the platform's runner service with `github_runner_life
 
 | Standard | weft | Declared in |
 |---|---|---|
-| A Clean Deploy per service: `clean-deploy-<service>.yml` on `tasks/clean-service.yml`, and its template (`plan/architecture/02-service-onboarding.md`, Phase 4) | No Clean Deploy (Jacob, 2026-11-11). Offboarding is the only destructive path (task 8.5; weft's step 44): it takes a final backup and honours retention first (D19). Until it lands there is no supported path to retire a host's data; the Rollback Plan's step 3 retires the service from a host and keeps the data | "Clean Deploy" below |
+| A Clean Deploy per service: `clean-deploy-<service>.yml` on `tasks/clean-service.yml`, and its template (`plan/architecture/02-service-onboarding.md`, Phase 4) | No Clean Deploy (Jacob, 2026-11-11). Offboarding is the only destructive path (task 8.5; weft's step 44): it takes a final backup and honours retention first (D19). Until it lands there is no supported path to retire a host's data; the Rollback Plan's step 2 retires the service from a host and keeps the data | "Clean Deploy" below |
 | Image signing with keyed cosign, verified against a public key (the platform's plan: `plan/development/03-guardrails-governance.md`, 2.2 and 3.4) | Keyless cosign: the signature's certificate names `images.yml@refs/heads/main` and GitHub's issuer, and the check is exact (`tasks/verify-cosign.yml`). There is no key to hold or rotate, and the trust is in GitHub's OIDC issuer and Sigstore's public log | D1 |
 | A compose healthcheck on every container that supports one (02, Phase 2) | The board has one. The orchestrator, capture and the front door have none until their images ship a probe they can run (task 7.5). Each deploy checks `health` through the edge and watches restart counts for 15 minutes in its place | task 7.5 |
 | A company's credentials: OpenBao is the source of truth for every credential (`PRINCIPLES.md` §3) | A company's model keys and forge token are sealed in its own catalog and never in OpenBao (weft D539); OpenBao holds weft's platform credentials and each workspace's seal | this table; §3 is not amended ("Decided", task 2.1) |
@@ -104,6 +104,8 @@ weft's slow checks run on the platform's runner service with `github_runner_life
 | VM sizes within the platform's tiers (Large: 4+ vCPU, 8+ GB, 60-100 GB, `plan/archive/architecture/SERVICE-INTEGRATION-PLAN.md`) | A workspace VM is 8 vCPU, 16 GB and 200 GB in weft's plan (`docs/operations/cicd.md` in the weft repository): it runs the agent and builder containers its orchestrator starts. To be confirmed with Joe before site-config declares the VMs | task 3.1 |
 
 **Known gaps that must close before the rack** (each a task in phase 5 or earlier, and none blocks staging):
+
+- **No lock across launches of the same host.** `serial: 1` and `any_errors_fatal` order the hosts within one launch, but two launches (a deploy and a rollback, or two templates) can target one host, and their stop, backup, start and `deploy.state` writes can interleave, so one run could mark a host healthy at state the other wrote. Until a host-scoped lock exists, one root-owned lock file in the role's state directory taken before the stop and released after the watch by all six entrypoints, the deploying templates' descriptions say to check Semaphore's running tasks first. The lock is task 5.8.
 
 - **`door.key` is rendered inside the monorepo clone** (`platform/services/weft-door/deployment/door.key`), which a re-placed clone could carry or lose. It moves outside the clone (task 3.3).
 - **The shared package-read PAT.** Until task 5.4, `tasks/registry-login.yml` logs in with the shared `secret/services/github:pat`, which then sits in the deploy user's `auth.json` on every weft VM, where the orchestrator, through its socket, can read it. Task 5.4 replaces it with a weft-only read credential, a GitHub App installation token if GitHub's container registry accepts one for these packages, before the rack.
@@ -123,7 +125,7 @@ weft has no Clean Deploy. The onboarding standard asks for `clean-deploy-<servic
 
 So the destructive path for weft is offboarding (task 8.5, weft's step 44): it takes a final backup and keeps a company's data for the retention period (D19) before anything is deleted. A redeploy from scratch is a normal deploy with `weft_force_redeploy`.
 
-Until task 8.5 lands there is no supported path to retire a host's data. The interim is the Rollback Plan's step 3, which stops the service on a host and removes its route and records, and keeps the workspace directory, its backups and the OpenBao paths.
+Until task 8.5 lands there is no supported path to retire a host's data. The interim is the Rollback Plan's step 2, which stops the service on a host and removes its route and records, and keeps the workspace directory, its backups and the OpenBao paths.
 
 ## Accepted costs
 
