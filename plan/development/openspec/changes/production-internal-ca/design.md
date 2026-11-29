@@ -623,7 +623,7 @@ open to review.
    `ansible_ssh_private_key_file` for those hosts only, then `tasks/remove-ssh-key.yml` in `always:`. The key is set per
    host, never in play or block `vars:` (the host var is `connection_ssh_key`, read by `tasks/connect-with-host-key.yml`), and the signing step delegated to the CA host
    connects with the CA host's own credentials: a real issuance through a logging ssh shows no CA connection carrying the node's key, user or
-   `IdentitiesOnly` (`platform/tests/test_connect_with_host_key.py:222-231`, AC-1042). Every play runs `become: false` there already. Any
+   `IdentitiesOnly` (`platform/tests/test_connect_with_host_key.py:226-235`, AC-1042). Every play runs `become: false` there already. Any
    other play that targets these groups connects with Semaphore's own key, which the account does
    not admit, so it fails to connect: that is the boundary dgx-spark built, declared by dgx-spark (the
    account admits only its own key) and not checked by this repository. The bundle is placed by
@@ -835,7 +835,7 @@ the gateway process presents after a restart. Decisions (h) to (j) settle them. 
 builds what they describe, task 10.11's drill records what (j) relies on, and the launch list
 recorded 2026-11-28 above runs them; that list
 completes decision (g), so no further launch decision is recorded here. AC-1042, the credentials
-the delegated signing step connects with (decision (c)), is settled by task 10.1's test, `platform/tests/test_connect_with_host_key.py:222-231`.
+the delegated signing step connects with (decision (c)), is settled by task 10.1's test, `platform/tests/test_connect_with_host_key.py:226-235`.
 No leaf is issued by this record. A sentence below that cites code describes what `dev` does now;
 one that names a task describes what that task builds, which does not exist yet.
 
