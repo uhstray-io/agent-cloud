@@ -207,6 +207,7 @@ and why.
 | 5.49 | A plan reused a Linux playbook for new host kinds from its header alone; the third return of the 2026-11-26 work on #535 | Process | 1 | Convention |
 | 5.50 | A batch checked its own registry for who held a pull request, not the live sessions (widens 6.10); a takeover was planned and approved over a session already working it | Process | 1 | Convention |
 | 5.51 | A reviewer was dispatched with a `$(cat file)` prompt, which the Agent tool does not expand; the review ran without the contract it was to check | Process | 1 | Convention |
+| 5.52 | Three executors were dispatched into one worktree at once; each commit's pre-commit stash reset the others' unstaged files | Process | 1 | Convention |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -6343,6 +6344,18 @@ Windows task 6.6's one-line "Extend the scheduled stock template" came from `346
 **Root cause.** The prompt was composed as if it were a shell command line. An agent prompt is a string handed to a model, and no shell stands between the call and the agent.
 
 **The rule.** Write an agent prompt's full text into the call. When the text lives in a file, read the file and put its text in the prompt. Before dispatching, check the prompt holds no `$(`, backtick substitution or `@file` reference meant to be expanded.
+
+**Enforced by.** Convention.
+
+### 5.52 Three executors were dispatched into one worktree at once; each commit's pre-commit stash rewrote the others' files
+
+**Occurrences: 1** — 2026-11-29
+
+**What happened.** On 2026-11-29 the owner of prune-tests unit U05 (AC-1267) dispatched three executors in parallel into its one worktree, each owning different test files and told to commit only its own paths. The repository's pre-commit configuration stashes unstaged changes while its hooks run and restores them after ("Stashing unstaged files", then "Restored changes", in the executors' commit output). Each commit therefore briefly reset the other executors' working files. One executor's first commit attempt left its four edited files reset to HEAD in the working tree while the index kept the edits; it restored them from the index and ran its checks again. Another executor's mutation run compiled the pre-edit text of its test while its edit was on disk, failed for that reason, and had to be run again. A third hit a stale `index.lock`. Nothing wrong was committed: each final commit held only its owner's files, and the full suite passed on the branch afterwards (1034 passed).
+
+**Root cause.** In the dispatch. A worktree has one index and one working tree, and a commit hook that stashes acts on all of it. Owning disjoint files does not make concurrent writers safe in one checkout.
+
+**The rule.** One writer per worktree at a time. Executors that run in parallel each get their own worktree and branch, or they run one after another in the owner's worktree. Related: 5.10 and 5.14 (a second task writing in a checkout another task uses), 5.44 (two owners on one unit).
 
 **Enforced by.** Convention.
 
