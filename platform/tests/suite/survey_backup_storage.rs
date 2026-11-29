@@ -2219,7 +2219,7 @@ fn pair_receipt_with_used(
 }
 
 #[test]
-fn a_dir_storage_that_is_its_own_mount_point_inside_another_is_not_paired_with_it() {
+fn a_dir_storage_that_is_its_own_mount_point_inside_another_is_not_paired_by_path() {
     // Arrange: `inner` sits at /srv/inner, inside `outer` at /srv, and names its own path as its mount point.
     let config = json!([
         {"storage": "outer", "type": "dir", "path": "/srv"},
@@ -2229,7 +2229,7 @@ fn a_dir_storage_that_is_its_own_mount_point_inside_another_is_not_paired_with_i
     // Act
     let out = pair_receipt("outer", "inner", config, "dir", 0);
 
-    // Assert: its files sit on a filesystem of their own, so no pair is listed.
+    // Assert: the mount point makes the relation unknown, not shared, and the bytes differ, so no pair is listed.
     assert_eq!(out["shared_backends"], json!([]), "{out}");
 }
 
@@ -2274,7 +2274,7 @@ fn a_dir_storage_whose_mount_point_is_a_sibling_of_its_path_keeps_the_pair() {
 }
 
 #[test]
-fn a_dir_storage_whose_mount_point_is_an_ancestor_inside_the_outer_path_is_not_paired_with_it() {
+fn a_dir_storage_whose_mount_point_is_an_ancestor_inside_the_outer_path_is_not_paired_by_path() {
     // Arrange: `inner` at /srv/a/b mounts /srv/a, an ancestor of its own path that lies strictly inside `outer` at /srv.
     let config = json!([
         {"storage": "outer", "type": "dir", "path": "/srv"},
@@ -2309,9 +2309,9 @@ fn a_dir_storage_whose_mount_point_is_below_its_own_path_keeps_the_pair() {
 }
 
 #[test]
-fn a_dir_storage_below_its_own_mount_point_inside_another_is_not_paired_with_it() {
+fn a_dir_storage_below_its_own_mount_point_inside_another_is_not_paired_by_path() {
     // Arrange: `inner` at /srv/disk/inner sits on the mount /srv/disk, which lies inside `outer` at /srv, so the mount
-    // holds the storage's path and is a filesystem of its own.
+    // holds the storage's path and may be a filesystem of its own.
     let config = json!([
         {"storage": "outer", "type": "dir", "path": "/srv"},
         {"storage": "inner", "type": "dir", "path": "/srv/disk/inner", "is_mountpoint": "/srv/disk"}
@@ -2320,7 +2320,7 @@ fn a_dir_storage_below_its_own_mount_point_inside_another_is_not_paired_with_it(
     // Act
     let out = pair_receipt("outer", "inner", config, "dir", 0);
 
-    // Assert: its files sit on a filesystem of their own, so no pair is listed.
+    // Assert: the mount point makes the relation unknown, not shared, and the bytes differ, so no pair is listed.
     assert_eq!(out["shared_backends"], json!([]), "{out}");
 }
 
