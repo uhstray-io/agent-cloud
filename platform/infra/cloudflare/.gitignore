@@ -10,3 +10,5 @@ backend.hcl
 *.auto.tfvars
 bootstrap-*.tf
 generated.tf
+# Mail import blocks rendered at run time by apply-cloudflare-tofu.yml (mail.tf); never committed.
+mail-imports.tf
