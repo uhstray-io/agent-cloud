@@ -202,6 +202,11 @@ fn the_linger_task_links_podmans_user_boot_unit_as_the_container_user() {
         .strip_prefix("{{")
         .and_then(|rest| rest.strip_suffix("}}/podman-restart.service"))
         .unwrap_or_else(|| panic!("dest {dest:?} is not {{{{ var }}}}/podman-restart.service"));
+    // A playbook-internal name: an extra var with a `_` name is refused at launch.
+    assert!(
+        var.starts_with('_'),
+        "dest variable {var:?} is not `_`-prefixed"
+    );
     let wants = block
         .get("vars")
         .and_then(|v| v.get(var))

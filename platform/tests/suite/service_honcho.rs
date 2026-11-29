@@ -23,6 +23,7 @@
 //! | `honcho: only the api publishes a port (db/redis/deriver stay internal)` | `only_the_api_publishes_a_port` |
 //! | `honcho: healthchecks on api + datastores, api probes /health (no curl assumption)` | `api_and_datastores_have_healthchecks_and_the_api_probes_health` |
 //! | `honcho: compose has no hardcoded credentials` | `compose_has_no_hardcoded_credentials` |
+//! | `honcho: compose has no RFC1918 IPs` | `compose_has_no_rfc1918_addresses` |
 //! | `honcho: deploy.sh is executable, bash, sources common.sh, uses compose, no secrets` | `deploy_sh_is_executable_bash_sources_common_and_holds_no_secrets` |
 //! | `honcho: deploy.sh detects the engine + tolerates a local-built image` | `deploy_sh_detects_the_engine_and_tolerates_a_local_built_image` |
 //! | `honcho: env template pulls secrets from OpenBao, JWT on /v3, no literals/IPs` | `env_template_pulls_secrets_from_openbao_with_no_literals_or_addresses` |
@@ -187,6 +188,14 @@ fn compose_has_no_hardcoded_credentials() {
     refute_line(
         COMPOSE,
         r#"(?i)(password|secret|token|api_key)\s*[:=]\s*["'0-9A-Za-z]{8}"#,
+    );
+}
+
+#[test]
+fn compose_has_no_rfc1918_addresses() {
+    refute_line(
+        COMPOSE,
+        r"192\.168\.|10\.[0-9]+\.|172\.(1[6-9]|2[0-9]|3[01])\.",
     );
 }
 

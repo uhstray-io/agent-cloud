@@ -21,6 +21,7 @@
 //! | `erpnext: compose defines the slim-tier services with explicit container_name` | `compose_defines_the_slim_tier_services_with_explicit_container_names` |
 //! | `erpnext: slim tier excludes prod-only MinIO / split workers` | `slim_tier_excludes_the_prod_only_minio_and_split_workers` |
 //! | `erpnext: compose has no hardcoded credentials` | `compose_has_no_hardcoded_credentials` |
+//! | `erpnext: compose has no RFC1918 IPs` | `compose_has_no_rfc1918_addresses` |
 //! | `erpnext: deploy.sh is executable, bash, sources common.sh, uses compose, no secrets` | `deploy_sh_is_executable_bash_sources_common_and_holds_no_secrets` |
 //! | `erpnext: deploy.sh never hardcodes a container engine` | `deploy_sh_never_hardcodes_a_container_engine` |
 //! | `erpnext: post-deploy.sh is executable, bash, idempotent site bootstrap, reads .env only` | `post_deploy_sh_is_an_executable_idempotent_bootstrap_with_no_secret_handling` |
@@ -175,6 +176,14 @@ fn slim_tier_excludes_the_prod_only_minio_and_split_workers() {
 #[test]
 fn compose_has_no_hardcoded_credentials() {
     refute_line(COMPOSE, r"PASSWORD: [A-Za-z0-9]{8,}");
+}
+
+#[test]
+fn compose_has_no_rfc1918_addresses() {
+    refute_line(
+        COMPOSE,
+        r"192\.168\.|10\.[0-9]+\.|172\.(1[6-9]|2[0-9]|3[01])\.",
+    );
 }
 
 #[test]
