@@ -217,6 +217,24 @@ PY
   [ -z "$seal_on" ] || { echo "$seal_on"; false; }
 }
 
+@test "weft: the front door is scheduled to back itself up, into a directory the deploy makes for it" {
+  # weft #556: WEFT_FRONT_DOOR_BACKUPS set nowhere means no schedule, and `front-door health`
+  # reports not_scheduled while the only copies are the ones taken before a deploy.
+  assert_grep -qF 'WEFT_FRONT_DOOR_BACKUPS: ${WEFT_DOOR_DIR}/backups' "$DOOR_DIR/compose.yml"
+  assert_grep -qF 'WEFT_FRONT_DOOR_BACKUP_EVERY_HOURS: ${WEFT_DOOR_BACKUP_EVERY_HOURS}' "$DOOR_DIR/compose.yml"
+  assert_grep -qF 'WEFT_FRONT_DOOR_BACKUP_KEEP: ${WEFT_DOOR_BACKUP_KEEP}' "$DOOR_DIR/compose.yml"
+  # The workspace's policy: every 24 hours, the newest 7.
+  assert_grep -qF 'WEFT_DOOR_BACKUP_EVERY_HOURS={{ weft_door_backup_every_hours | default(24) }}' "$DOOR_DIR/templates/door.env.j2"
+  assert_grep -qF 'WEFT_DOOR_BACKUP_KEEP={{ weft_door_backup_keep | default(7) }}' "$DOOR_DIR/templates/door.env.j2"
+  # The deploy user is the container's uid 10001 (keep-id), so it owns the directory; 0700 because a
+  # set holds every company's password hashes.
+  local task
+  task=$(sed -n '/Make the scheduled backups. directory/,/become: true/p' "$PB/weft-door.yml")
+  assert_grep -qF 'path: "{{ _weft_door_dir }}/backups"' <<<"$task"
+  assert_grep -qF 'owner: "{{ ansible_user }}"' <<<"$task"
+  assert_grep -qF 'mode: "0700"' <<<"$task"
+}
+
 @test "weft: the front door's key is a 0600 file, never an environment variable" {
   # An environment variable is inherited by every child, shown by podman inspect and readable in
   # /proc/<pid>/environ; this key signs for every company's workspace.

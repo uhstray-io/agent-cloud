@@ -371,6 +371,32 @@ def test_the_front_door_is_told_which_header_names_the_client_and_which_proxy_to
     assert compose["WEFT_FRONT_DOOR_TRUSTED_PROXIES"].startswith("${WEFT_DOOR_TRUSTED_PROXIES:?"), compose
 
 
+def test_the_front_door_takes_its_own_scheduled_backups_on_the_workspace_s_policy(tmp_path):
+    # weft #556: with WEFT_FRONT_DOOR_BACKUPS set nowhere the door takes no copy and `front-door
+    # health` says not_scheduled, so the rack held only the copies taken before a deploy. The
+    # workspace's policy is every 24 hours, the newest 7 kept.
+    proc, env_file = _door_env(tmp_path, PROXIES)
+    assert proc.returncode == 0, proc.stdout[-4000:]
+    env = _env_lines(env_file)
+    assert env["WEFT_DOOR_BACKUP_EVERY_HOURS"] == "24", env_file.read_text()
+    assert env["WEFT_DOOR_BACKUP_KEEP"] == "7", env_file.read_text()
+    door = yaml.safe_load((DOOR_DIR / "compose.yml").read_text())["services"]["door"]
+    scheduled = door["environment"]
+    assert scheduled["WEFT_FRONT_DOOR_BACKUPS"] == "${WEFT_DOOR_DIR}/backups", (
+        "the schedule's directory must be under the door's own mounted directory: " + str(scheduled))
+    assert scheduled["WEFT_FRONT_DOOR_BACKUP_EVERY_HOURS"] == "${WEFT_DOOR_BACKUP_EVERY_HOURS}", scheduled
+    assert scheduled["WEFT_FRONT_DOOR_BACKUP_KEEP"] == "${WEFT_DOOR_BACKUP_KEEP}", scheduled
+    assert "${WEFT_DOOR_DIR}:${WEFT_DOOR_DIR}" in door["volumes"], (
+        "the backups directory is writable only if the door directory is mounted at the same path")
+
+
+def test_a_site_may_change_the_front_door_s_backup_interval_and_count(tmp_path):
+    proc, env_file = _door_env(tmp_path, {**PROXIES, "weft_door_backup_every_hours": 6, "weft_door_backup_keep": 14})
+    assert proc.returncode == 0, proc.stdout[-4000:]
+    env = _env_lines(env_file)
+    assert (env["WEFT_DOOR_BACKUP_EVERY_HOURS"], env["WEFT_DOOR_BACKUP_KEEP"]) == ("6", "14"), env_file.read_text()
+
+
 @pytest.mark.parametrize("extra", [{}, {"weft_door_trusted_proxies": []}, {"weft_door_trusted_proxies": [" "]},
                                    {"weft_door_trusted_proxies": "192.0.2.5/32"}],
                          ids=["unset", "empty", "blank", "a-string-not-a-list"])
