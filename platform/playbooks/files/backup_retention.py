@@ -337,6 +337,9 @@ def plan(data):
         if not _vzdump(job):
             raise Refusal(f"Backup job {job_id} to disable is not a vzdump job.")
         if survey._enabled(job):
+            if job.get("pool"):
+                raise Refusal(f"Backup job {job_id} to disable selects pool {job['pool']}; its members are not "
+                              "read here, so the guests it would stop backing up are unknown.")
             disables.append((job_id, {"enabled": "0"}))
             storages.add(_storage_of(job))
 
@@ -359,17 +362,21 @@ def plan(data):
             if skipped:
                 not_copied[job_id] = skipped
 
-    # What each guest listed today by an enabled vzdump job is held by after the plan.
-    before = set()
-    for job in by_id.values():
-        if _active(job):
-            before |= survey._vmids(job.get("vmid"))
-    after = set(decl["owner"])
-    existing = {g: {} for g in set(guests) | before}
-    for job_id in others:
-        job = by_id[job_id]
-        if _active(job) and not job.get("pool"):
-            after |= survey._job_guests({k: v for k, v in job.items() if k != "node"}, existing)[1]
+    # The guests each enabled vzdump job backs up, chosen as vzdump chooses them (vmid list, all or exclude,
+    # and a node drops guests living elsewhere), before and after the plan. Pool jobs are left out of both:
+    # a declared or disabled one is refused above, and an undeclared one is left as it is.
+    existing = {v: {"node": n} for v, n in guests.items()}
+
+    def held(job_ids):
+        out = set()
+        for job_id in job_ids:
+            job = by_id[job_id]
+            if _active(job) and not job.get("pool"):
+                out |= survey._job_guests(job, existing)[1]
+        return out
+
+    before = held(by_id)
+    after = set(decl["owner"]) | held(others)
     # Every stranded guest is named at once, so one dry run shows the whole gap in the declaration.
     leaving = sorted(before - after)
     stranded = [v for v in leaving if v in guests and v not in decl["not_backed_up"]]

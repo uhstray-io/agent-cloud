@@ -466,6 +466,54 @@ fn a_disable_job_is_checked_and_put_only_while_enabled() {
 }
 
 #[test]
+fn disabling_a_job_that_selects_by_all_or_pool_counts_the_guests_it_holds() {
+    let mut d = decl1();
+    d["disable"] = json!([J4]);
+    let mut all = job(J4, "", json!("keep-last=3"));
+    all["all"] = json!(1);
+    let jobs = json!([job(J1, "101,102", json!("keep-last=3")), all.clone()]);
+    // Guest 205 is held only by the all job, so disabling it would leave 205 with no backup.
+    assert!(
+        refusal("plan", &payload(d.clone(), jobs))
+            .contains("Guest 205 would end in no enabled backup job")
+    );
+    // An exclude takes the guest out of what the all job holds today, so nothing is stranded.
+    all["exclude"] = json!("205");
+    let jobs = json!([job(J1, "101,102", json!("keep-last=3")), all]);
+    assert_eq!(
+        ok("plan", &payload(d.clone(), jobs))["operations"],
+        json!([{"method": "PUT", "path": format!("cluster/backup/{J4}"), "body": {"enabled": "0"}}])
+    );
+    // A pool job's members are not read, so the guests it holds are unknown and it is refused.
+    let mut pool = job(J4, "", json!("keep-last=3"));
+    pool["pool"] = json!("p1");
+    let jobs = json!([job(J1, "101,102", json!("keep-last=3")), pool]);
+    assert!(
+        refusal("plan", &payload(d, jobs))
+            .contains(&format!("Backup job {J4} to disable selects pool p1"))
+    );
+}
+
+#[test]
+fn an_undeclared_pinned_job_does_not_hold_a_guest_on_another_node() {
+    let d = decl(json!([entry(J1, json!([101]))]));
+    // Guest 102 lives on n1; vzdump skips it in a job pinned to n2, so dropping it from J1 strands it.
+    let mut pinned = job(J3, "102", json!("keep-last=3"));
+    pinned["node"] = json!("n2");
+    let jobs = json!([job(J1, "101,102", json!("keep-last=3")), pinned.clone()]);
+    assert!(
+        refusal("plan", &payload(d.clone(), jobs))
+            .contains("Guest 102 would end in no enabled backup job")
+    );
+    pinned["node"] = json!("n1");
+    let jobs = json!([job(J1, "101,102", json!("keep-last=3")), pinned]);
+    assert_eq!(
+        ok("plan", &payload(d, jobs))["operations"],
+        json!([{"method": "PUT", "path": format!("cluster/backup/{J1}"), "body": {"vmid": "101"}}])
+    );
+}
+
+#[test]
 fn a_missing_declared_job_with_a_copy_from_is_posted() {
     let d = decl(json!([
         entry(J1, json!([101, 102])),
