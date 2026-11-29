@@ -3,7 +3,8 @@
 # for_each keyed by subdomain; content is the parameterized origin IP.
 #
 # Ownership boundary (see plan/development/13-cloudflare-iac.md + README): only
-# platform Caddy-origin records live here. Email/vendor records and the
+# platform Caddy-origin records live here. The zone's mail records (MX, TXT,
+# CNAME) are declared in mail.tf from inventory. Other vendor records and the
 # Caddy-managed _acme-challenge TXT records are intentionally NOT managed.
 
 locals {
