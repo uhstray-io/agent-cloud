@@ -193,6 +193,10 @@ fn an_absent_job_is_posted_with_its_managed_keys_and_copy_from_keys() {
     // notification-system ignores mailto, so the address stays out of the body and is named instead.
     assert_eq!(out["not_copied"], json!({J2: ["exclude-path", "mailto"]}));
     assert_eq!(out["nodes"][J2], json!(["n2"]));
+    assert_eq!(
+        out["placement"],
+        json!({"101": "n1", "102": "n1", "205": "n2"})
+    );
 }
 
 #[test]
@@ -340,11 +344,23 @@ fn a_visible_guest_dropped_from_every_job_is_refused_unless_not_backed_up() {
         refusal("plan", &payload(decl1(), jobs.clone()))
             .contains("Guest 205 would end in no enabled backup job")
     );
+    // Every stranded guest is named in the one refusal.
+    let mut d = decl(json!([entry(J1, json!([101]))]));
+    d["not_backed_up"] = json!([]);
+    assert!(
+        refusal("plan", &payload(d, jobs.clone()))
+            .contains("Guests 102, 205 would end in no enabled backup job")
+    );
     let mut d = decl1();
     d["not_backed_up"] = json!([205]);
     let out = ok("plan", &payload(d, jobs));
     assert_eq!(out["operations"][0]["body"], json!({"vmid": "101,102"}));
     assert_eq!(out["dropped_gone"], json!([]));
+    // 205 is in no declared job but a live job lists it, so its node is still reported.
+    assert_eq!(
+        out["placement"],
+        json!({"101": "n1", "102": "n1", "205": "n2"})
+    );
 }
 
 #[test]

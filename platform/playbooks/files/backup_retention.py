@@ -25,7 +25,8 @@ listed in `unchanged`.
              gains a guest and is declared first; an interrupted run is then red at the verify until rerun. One PUT per job carrying only
              the keys that change; form values all strings. Also their `sha256`, a `report` per touched job (keep
              and vmids before and after), `nodes` (per declared job, the nodes its guests live on now, so the
-             operator can stagger the schedules), `dropped_gone` (guests no enabled job will list after the plan
+             operator can stagger the schedules), `placement` (the node of every guest a live enabled job lists or the
+             declaration names, null when the token cannot see it), `dropped_gone` (guests no enabled job will list after the plan
              that the token cannot see), `needed` privileges, `previews` for the prune dry-runs, `not_copied`
              (copy_from keys a new job does not inherit), `unchanged`, the `version` echoed, and `apply`: true
              only for a real run (not check mode) whose operations are non-empty and whose confirm_apply equals
@@ -369,14 +370,15 @@ def plan(data):
         job = by_id[job_id]
         if _active(job) and not job.get("pool"):
             after |= survey._job_guests({k: v for k, v in job.items() if k != "node"}, existing)[1]
-    dropped_gone = []
-    for vmid in sorted(before - after):
-        if vmid in guests:
-            if vmid not in decl["not_backed_up"]:
-                raise Refusal(f"Guest {vmid} would end in no enabled backup job; declare it in a job or in "
-                              "not_backed_up.")
-        else:
-            dropped_gone.append(vmid)
+    # Every stranded guest is named at once, so one dry run shows the whole gap in the declaration.
+    stranded = [v for v in sorted(before - after) if v in guests and v not in decl["not_backed_up"]]
+    if stranded:
+        raise Refusal(f"Guest{'s' if len(stranded) > 1 else ''} {', '.join(map(str, stranded))} would end in no "
+                      "enabled backup job; declare each in a job or in not_backed_up.")
+    dropped_gone = [v for v in sorted(before - after) if v not in guests]
+    # The node of every guest a live enabled job lists or the declaration names (None: not visible to the token),
+    # so the operator can group guests by node for staggered schedules.
+    placement = {str(v): guests.get(v) for v in sorted(before | set(decl["owner"]))}
 
     operations = [{"method": "POST", "path": "cluster/backup", "body": b} for _, b in posts]
     operations += [{"method": "PUT", "path": f"cluster/backup/{j}", "body": b} for j, b in adds + removes + disables]
@@ -391,7 +393,7 @@ def plan(data):
         raise Refusal(f"confirm_apply does not match these operations; their sha256 is {sha}. "
                       "Dry-run first and confirm that value.")
     unchanged = sorted(j for j in others if _active(by_id[j]))
-    return {"operations": operations, "sha256": sha, "report": report, "nodes": nodes,
+    return {"operations": operations, "sha256": sha, "report": report, "nodes": nodes, "placement": placement,
             "dropped_gone": dropped_gone, "needed": needed, "previews": previews, "not_copied": not_copied,
             "unchanged": unchanged, "version": data.get("version"),
             "apply": bool(operations) and not check_mode and confirm == sha}

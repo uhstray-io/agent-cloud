@@ -224,6 +224,7 @@
           version: "{{ _plan.version.version | default(_plan.version) }}"
           jobs: "{{ _plan.report }}"
           nodes: "{{ _plan.nodes }}"
+          placement: "{{ _plan.placement }}"
           dropped_gone: "{{ _plan.dropped_gone }}"
           operations: "{{ _plan.operations | map(attribute='method') | zip(_plan.operations | map(attribute='path'))
             | map('join', ' ') | list }}"
