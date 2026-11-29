@@ -473,7 +473,8 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       `bind_var` and `port_var` (`renew-internal-certs.yml:829`, `:831`);
       (b) while a node's switch is off, a TLS check run on the leaf's own host against the declared
       bind and port of (a), dialled through the own-host mapping of a wildcard bind
-      (`renew-internal-certs.yml:829-830`): any TLS answer, a ServerHello or an alert, fails and
+      (`renew-internal-certs.yml:829-830`), making one connection and presenting no client leaf:
+      any TLS answer, a ServerHello or an alert, fails and
       names the switch; a refused connection, a close before any byte, or a first answer that is
       not TLS passes; no answer within the time limit, or an unreachable connect (host or network
       unreachable), fails and names the address. It runs in place of the listener proof, which on

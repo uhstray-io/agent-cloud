@@ -540,8 +540,8 @@ open to review.
 2. **(b) The renewal proof per leaf.** Decision 8 proves each leaf in use after its host's reload.
    The renewal header (`renew-internal-certs.yml:71-73`) adds that a gateway leaf whose use cannot
    be proven is left alone, unrenewed; these classes take a different rule. Here a leaf whose
-   listener or caller does not use it yet is still renewed with its host, and, for the two server leaves, checked only on its
-   files (`issue-internal-leaf.yml -e leaf_action=inspect`), which shows the files are valid, not
+   listener or caller does not use it yet is still renewed with its host, and, for the two server leaves, checked on its
+   files and by decision (h)'s switch-off check (`issue-internal-leaf.yml -e leaf_action=inspect`), which shows the files are valid, not
    that anything loaded them. Which leaves are in use is not read from the nodes: it is chosen by
    switches the operator declares in site-config, described below. Once a switch says a leaf is in
    use, the proof named in that leaf's bullet below applies, and each bullet says what it reads
@@ -562,7 +562,7 @@ open to review.
      `<deploy>/certs/<leaf>`. Their switch (`vllm_tls`, `image_server_tls`) is an inventory value
      the operator declares in site-config, off by default, meaning "the listener serves TLS now";
      dgx-spark controls the listener, and nothing reads the node to set or check the switch. While
-     the switch is off, the leaf is renewed with its host and checked on its files only: the run
+     the switch is off, the leaf is renewed with its host and checked on its files (and by decision (h)'s switch-off check): the run
      does not see what the listener serves, so a listener that serves TLS while its switch is still
      off is never compared with `current` (decision (h) of 2026-11-28 adds a check that fails on any TLS answer then). Once the switch is on, the served serial is
      read and compared. And, with `vllm_tls_require_client` on, the `vllm-server` proof presents
@@ -886,9 +886,10 @@ while their switch is off, `vllm-server` and `image-server` get the switch-off c
      checks.
    - When it runs: gated like the listener proofs (`:733`), which run outside check mode when the
      run re-issued the host's leaves or runs the verify path. A run re-issues a host's leaves, and
-     records that it did, when any leaf in its renewal list is due and the run is not in check mode
-     (`:667-669`, `:689-699`, `:709-713`), due meaning less than the threshold times its lifetime
-     left (`:379`). So the check does not run in launch 6, a check-mode run, and between a node
+     records that it did, when any leaf in its renewal list is due and the run is neither in check
+     mode nor on the verify path (`:667-669`, `:689-699`, `:709-713`; neither task carries a tag, so
+     `--tags verify` skips both), due meaning a leaf with no current certificate, or one that does
+     not parse, or less than the threshold times its lifetime left (`:372`, `:379`, `:389`). So the check does not run in launch 6, a check-mode run, and between a node
      leaf's first issuance (launches 2 and 4) and launch 7, which runs the verify path (task 10.10),
      the switch-off state is not checked unless the daily run (`platform/semaphore/templates.yml:930-931`)
      re-issues that node host's leaves.
@@ -904,7 +905,7 @@ while their switch is off, `vllm-server` and `image-server` get the switch-off c
    check on the head node.
 
 2. **(i) Where agent-cloud reads `vllm_tls_require_client`.** From its own copy: an inventory value
-   on the head node's host in site-config, off by default, which the operator sets to match
+   on the head node's host in site-config, which the operator sets to match
    dgx-spark's switch of that name. Task 10.4 declares it off. What `dev` has: the no-certificate
    prover (`renew-internal-certs.yml:573-619`) takes a URL and a CA bundle path only (`:586`,
    `:591`), dials the URL's own host name and verifies the server under that same name (`:595`,
