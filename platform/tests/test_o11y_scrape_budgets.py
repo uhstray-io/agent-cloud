@@ -1644,3 +1644,113 @@ def test_post_apply_source_diagnostic_prints_only_the_fixed_category():
     assert "no_log" not in report
     assert "_o11y_source_postapply_raw" not in json.dumps(report)
     assert "_o11y_source_postapply_diagnostic" in report["ansible.builtin.debug"]["msg"]
+
+
+def test_proxmox_listener_overlay_follows_the_tls_overlay_in_every_site_under_its_own_switch():
+    # Every list that names the running compose files names the Proxmox overlay under the same
+    # switch as the existing TLS overlay, so the verifier's identity matches the running alloy.
+    term = (
+        "(['compose.otlp-tls.yml'] if (o11y_otlp_tls_enabled | default(false) | bool) else [])"
+        " + (['compose.otlp-http-tls.yml'] if (o11y_otlp_http_tls_enabled | default(false) | bool) else [])"
+    )
+    sites = []
+
+    def collect(node, path):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "COMPOSE_OVERLAYS" and isinstance(value, str) and "compose.otlp-tls.yml" in value:
+                    sites.append((path, value))
+                collect(value, path)
+        elif isinstance(node, list):
+            for item in node:
+                collect(item, path)
+
+    playbooks = ROOT / "platform/playbooks"
+    for source in sorted([*playbooks.glob("*.yml"), *(playbooks / "tasks").glob("*.yml")]):
+        collect(yaml.safe_load(source.read_text(encoding="utf-8")), source.relative_to(ROOT).as_posix())
+    assert len(sites) == 6, [path for path, _ in sites]
+
+    env = _environment()
+    base = {
+        "local_mode": False, "o11y_otlp_tls_enabled": False, "o11y_inference_probe_enabled": False,
+        "o11y_expected_metrics_targets_reviewed": False,
+        "_o11y_availability": {"enabled": False, "targets": []},
+        "_expected_source_availability": {"enabled": False, "targets": []},
+    }
+    for path, overlays in sites:
+        assert term in overlays, path
+        on = env.from_string(overlays).render(**base, o11y_otlp_http_tls_enabled=True).split()
+        off = env.from_string(overlays).render(**base, o11y_otlp_http_tls_enabled=False).split()
+        assert "compose.otlp-http-tls.yml" in on, path
+        assert "compose.otlp-http-tls.yml" not in off, path
+
+    allowlist = (ROOT / "platform/playbooks/files/summarize-o11y-scrape-baseline.py").read_text(encoding="utf-8")
+    start = allowlist.index("allowed_overlays = {")
+    assert '"compose.otlp-http-tls.yml"' in allowlist[start:allowlist.index("}", start)]
+
+
+_SUMMARIZE_SPEC = importlib.util.spec_from_file_location(
+    "summarize_o11y_scrape_baseline", ROOT / "platform/playbooks/files/summarize-o11y-scrape-baseline.py",
+)
+assert _SUMMARIZE_SPEC and _SUMMARIZE_SPEC.loader
+SUMMARIZE = importlib.util.module_from_spec(_SUMMARIZE_SPEC)
+_SUMMARIZE_SPEC.loader.exec_module(SUMMARIZE)
+
+
+def _effective_outcome(monkeypatch, tmp_path, ports, overlays):
+    """Run the verifier's effective-compose check over a stubbed `compose config` and return
+    the project name on success, or the refusal category."""
+    deployment = tmp_path / f"call-{len(list(tmp_path.iterdir()))}"
+    (deployment / "config").mkdir(parents=True)
+    for name in overlays:
+        (deployment / name).write_text("", encoding="utf-8")
+    config = {
+        "name": "o11y",
+        "services": {"alloy": {
+            "image": "docker.io/grafana/alloy:v1.5.1",
+            "command": ["run", "--server.http.listen-addr=0.0.0.0:12345", "/etc/alloy/config.alloy"],
+            "volumes": [{"type": "bind", "source": str(deployment / "config" / "config.alloy"),
+                         "target": "/etc/alloy/config.alloy", "read_only": True}],
+            "ports": ports,
+        }},
+    }
+    monkeypatch.setenv("O11Y_AVAILABILITY_ENABLED", "false")
+    monkeypatch.delenv("LOCAL_MODE", raising=False)
+    monkeypatch.setattr(SUMMARIZE, "_availability_command",
+                        lambda argv, **kwargs: yaml.safe_dump(config).encode("utf-8"))
+    try:
+        return SUMMARIZE._verify_availability_effective_compose(str(deployment), ["podman-compose"], overlays)
+    except SUMMARIZE.Refusal as refusal:
+        return refusal.category
+
+
+PUBLISHED_RECEIVERS = ["127.0.0.1:4317:4317", "127.0.0.1:4318:4318"]
+PROXMOX_OVERLAY = ["compose.otlp-http-tls.yml"]
+
+
+def test_verifier_admits_the_proxmox_port_only_with_its_overlay(monkeypatch, tmp_path):
+    assert _effective_outcome(monkeypatch, tmp_path, PUBLISHED_RECEIVERS, []) == "o11y"
+    assert _effective_outcome(
+        monkeypatch, tmp_path, PUBLISHED_RECEIVERS + ["127.0.0.1:4319:4319"], PROXMOX_OVERLAY,
+    ) == "o11y"
+    # The lowest unprivileged port is admitted: the near miss for the privileged 1023 refusal below.
+    assert _effective_outcome(
+        monkeypatch, tmp_path, PUBLISHED_RECEIVERS + ["127.0.0.1:1024:1024"], PROXMOX_OVERLAY,
+    ) == "o11y"
+    assert _effective_outcome(
+        monkeypatch, tmp_path, PUBLISHED_RECEIVERS + ["127.0.0.1:4319:4319"], [],
+    ) == "namespace_candidate_ports"
+
+
+@pytest.mark.parametrize("extra", [
+    ["127.0.0.1:4319:4319", "127.0.0.1:4320:4320"],   # two extra ports
+    ["127.0.0.1:12345:12345"],                         # the status listener, even under the overlay
+    ["127.0.0.1:4319:4320"],                           # published port differs from the target
+    ["127.0.0.1:1023:1023"],                           # privileged port
+    ["127.0.0.1:4319:4319/udp"],                       # not tcp
+    ["8.8.8.8:4319:4319"],                             # public bind, host-address rule unchanged
+])
+def test_verifier_refuses_every_extra_alloy_port_outside_the_proxmox_admission(monkeypatch, tmp_path, extra):
+    assert _effective_outcome(
+        monkeypatch, tmp_path, PUBLISHED_RECEIVERS + extra, PROXMOX_OVERLAY,
+    ) == "namespace_candidate_ports"
