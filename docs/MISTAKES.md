@@ -119,6 +119,7 @@ and why.
 | 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
 | 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts | False-green coverage claim | 1 | Test (per-part cases for #1245's patterns); class Convention |
+| 2.44 | A prune rewrite replaced an exact count of two calls with "each call names the file", which passes when one branch drops its call; its mutation proof removed only the file name (widens 2.40) | False-green test | 1 | Test for this instance (`service_postiz.rs` counts one call per `step_start` branch); class Convention |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -3690,6 +3691,28 @@ was run and the check that decides first is named.
 
 **Enforced by.** For #1245's patterns and expressions, the per-part cases in `platform/tests/test_service_o11y.bats`
 (`o11y: Proxmox listener assert pins each part of the server name and site suffix patterns`, `... of the storage ID pattern`, `... of the threshold patterns`, `... of the port pattern`, and the exact expression asserts in `o11y: Proxmox storage alerts render inventory thresholds and storages, and are deleted when off`) and the per-part sweep table posted on the pull request. For the class, Convention.
+
+### 2.44 A prune rewrite kept the property its proof mutated and dropped the one the original caught (widens 2.40)
+
+**Occurrences: 1** — 2026-11-29
+
+**What happened.** PR #1261 (AC-1267) rewrote `deploy_sh_hashes_the_config_file_into_the_recreate_decision` in
+`platform/tests/suite/service_postiz.rs`. The original counted exactly two `compose_up_if_changed` lines naming
+`config/postiz.env`, one per branch of `step_start` in `platform/services/postiz/deployment/deploy.sh`. The rewrite
+asserted at least one call, each naming the file. Its mutation proof removed the file name from a call and went red.
+The review round on `ffa9cf74e` replaced the production branch's call with `$COMPOSE_CMD up --detach`: the rewrite
+stayed green and the original went red, a regression against the base.
+
+**Root cause.** The rewrite removed an exact number to stop pinning layout, and with it the property the number
+carried: that every branch recreates through the helper. The proof mutated what the new assert still checked,
+not what the original caught, so it could not show the loss.
+
+**The rule.** Before a rewrite replaces a test, list the mutants the original kills and run each against the
+rewrite. A rewrite that lets one pass keeps that property in another form or is not made. Here: one call per
+branch of the function, each naming the file.
+
+**Enforced by.** For this test, the branch count in `service_postiz.rs`, red for the production call replaced by a
+plain `up`, by `true`, and with its file name removed. For the class, Convention.
 
 ## 3. Acting on live state
 

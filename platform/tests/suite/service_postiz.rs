@@ -33,7 +33,6 @@
 //!   indent, where the BATS awk ended only at a four-space one (the Report task is the file's last);
 //! - stricter: checks the port adds beside the kept BATS lines, each saying why in its own
 //!   comment;
-//! - the DNS-instruction refute matches any postiz host, not one instance's;
 //! - `[ -x ]` is checked as any execute bit, not the owner bit alone;
 //! - the two identical `tasks/place-monorepo.yml` assertions of the deploy-playbook test are one.
 //!
@@ -927,13 +926,23 @@ fn deploy_sh_waits_on_the_app_container() {
 
 #[test]
 fn deploy_sh_hashes_the_config_file_into_the_recreate_decision() {
-    // Every compose_up_if_changed call that runs must name the file, so each recreate decision hashes it.
-    let call = Regex::new(r"\bcompose_up_if_changed\b").expect("a valid pattern");
+    // Every branch of step_start must recreate through compose_up_if_changed naming the file: a
+    // branch that runs a plain `up` leaves the app on stale config. One call per branch.
     let body = non_comment_lines(DEPLOY_SH);
-    let calls: Vec<&str> = body.lines().filter(|line| call.is_match(line)).collect();
-    assert!(
-        !calls.is_empty(),
-        "{DEPLOY_SH}: no compose_up_if_changed call runs"
+    let start = body
+        .find("step_start() {")
+        .unwrap_or_else(|| panic!("{DEPLOY_SH}: no step_start function"));
+    let func = &body[start..];
+    let func = &func[..func.find("\n}").expect("step_start closes")];
+    let branch = Regex::new(r"^\s*(else|elif)\b").expect("a valid pattern");
+    let call = Regex::new(r"\bcompose_up_if_changed\b").expect("a valid pattern");
+    let branches = 1 + func.lines().filter(|line| branch.is_match(line)).count();
+    let calls: Vec<&str> = func.lines().filter(|line| call.is_match(line)).collect();
+    assert_eq!(
+        calls.len(),
+        branches,
+        "{DEPLOY_SH}: step_start has {branches} branches but {} compose_up_if_changed calls",
+        calls.len()
     );
     for line in calls {
         assert!(
