@@ -515,6 +515,24 @@ def test_a_dir_storage_proven_its_own_filesystem_inside_another_is_separate_not_
     assert survey._same_backend(inner, outer) is False
 
 
+@pytest.mark.parametrize(("path", "mount"), [
+    ("/srv/a/../b", "/srv/a"),   # `..` leaves the mount: the files are in /srv/b, on the outer filesystem
+    ("/srv/a/./b", "/srv/a"),    # a `.` segment
+    ("/srv/a//b", "/srv/a"),     # an empty segment
+])
+def test_a_path_a_string_compare_cannot_place_never_proves_an_own_filesystem(path, mount):
+    outer = {"storage": "outer", "type": "dir", "path": "/srv"}
+    inner = {"storage": "inner", "type": "dir", "path": path, "is_mountpoint": mount}
+    assert survey._same_backend(outer, inner) == "one path inside the other"
+
+
+@pytest.mark.parametrize(("kind", "field"), [("cifs", "subdir"), ("nfs", "export")])
+def test_a_non_string_export_or_subdir_refuses_rather_than_being_guessed(kind, field):
+    a = {"storage": "a", "type": kind, "server": "s", "share": "x", field: 5}
+    with pytest.raises(AttributeError):
+        survey._same_backend(a, dict(a, storage="b"))
+
+
 def test_the_survey_runs_only_at_the_reviewed_commit():
     plays = yaml.safe_load((ROOT / "platform/playbooks/survey-proxmox-backup-storage.yml").read_text())
     gate = plays[1]

@@ -267,8 +267,17 @@ def _backend(cfg):
 
 
 def _norm_path(text):
-    """A path with its trailing slashes dropped, so "/one" and "/one/" are one directory; None is the empty path."""
+    """A path with its trailing slashes dropped, so "/one" and "/one/" are one directory; None is the empty path.
+
+    A value that is not a string refuses the survey at the step reading it, as any malformed storage config does.
+    """
     return ("" if text is None else text).rstrip("/")
+
+
+def _plain_path(path):
+    """Whether `path` is absolute with no empty, `.` or `..` segment: the only form a string compare can place."""
+    return isinstance(path, str) and path.startswith("/") and all(
+        part not in ("", ".", "..") for part in path.split("/")[1:])
 
 
 def _path_of(cfg):
@@ -306,7 +315,8 @@ def _own_filesystem(inner, outer_path):
 
     pve-storage does not tie a dir storage's data to its mount point, so only a mount point on the storage's own path
     chain (its path or an ancestor of it) proves one. That mount point must also lie strictly inside the outer path: a
-    mount at or above the outer path, or beside the inner path, proves nothing. Only a dir storage can be one.
+    mount at or above the outer path, or beside the inner path, proves nothing. Only a dir storage can be one. The
+    compare is of strings, so a path that is not plain (`_plain_path`) proves nothing either.
     """
     if inner.get("type") != "dir":
         return False
@@ -314,6 +324,8 @@ def _own_filesystem(inner, outer_path):
     if mount is None:
         return False
     own_path = _path_of(inner)
+    if not all(_plain_path(p) for p in (mount, own_path, outer_path)):
+        return False
     return (own_path == mount or own_path.startswith(mount + "/")) and mount.startswith(outer_path + "/")
 
 
