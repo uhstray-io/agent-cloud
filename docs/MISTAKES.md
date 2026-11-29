@@ -115,7 +115,7 @@ and why.
 | 2.37 | A credential probe passed on the operator's own git login: the App token mint had failed, the stored password was empty, and a global helper answered; the probe tag was pushed under the operator's identity | Wrong-reason pass | 1 | Test (`platform/tests/test_release_version_playbook.py`) for the playbook; workstation probes Convention |
 | 2.38 | A mutation check swapped one character for another and restored the file within the same second; Python kept loading the mutant's cached bytecode, and the next test run tested the mutant (widens 2.28) | Wrong-reason result | 1 | Convention (a fresh `PYTHONPYCACHEPREFIX` per mutation run) |
 | 2.39 | A "no user is signed in after a refused callback" test asked with the pre-sign-in cookie, which could never show a user; a callback that stored the user and then refused stayed green | False-green test | 2 | Test (`callback_with_a_wrong_nonce_is_refused` and `callback_with_a_token_signed_by_another_key_is_refused` probe with the cookie the refusal sets; leak mutant red) |
-| 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) | False-green test | 1 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) |
+| 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) | False-green test | 2 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) |
 | 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
 | 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts | False-green coverage claim | 1 | Test (per-part cases for #1245's patterns); class Convention |
@@ -3543,6 +3543,8 @@ nobody asked whether the code under test hands back the same one.
 
 ### 2.40 A port PR returned five times: checks copied from originals that could not fail, and comparisons weaker than the originals
 
+**Occurrences: 2** — 2026-11-18, 2026-11-29
+
 **What happened.** PR #1186 (AC-949) ported the git-hook and commit-gate tests from BATS and
 Python to Rust. It was returned five times. Returns 1 and 2 were correction dispatches from the
 PR's owner session to its executor, not posted on the PR. Return 1 was on `0381e46f`,
@@ -3619,6 +3621,23 @@ other 7 were strengthened; no check re-runs it. The
 return-3 fix, `bats_is_already_running_while_pytest_runs`, holds the fake bats until the fake
 pytest releases it (`FAKE_BATS_RELEASE`, `7fa584cc`). In that sweep a copy of the hook made
 sequential turned it red.
+
+**Occurrence 2 — 2026-11-29.** PR #1265 (AC-1266, batch prune-tests unit U04) pruned the Rust
+suite tests of one scout shard and rewrote five tests that pinned the exact text of a config line.
+Its one review round (`pr-reviewer`, head `48e5a98b1`) found two rewrites weaker than the tests
+they replaced, both regressions against `dev`. The commit-lane hook test of
+`platform/tests/suite/lanes.rs` had compared the whole entry for equality; the rewrite matched
+it line by line with `text::any_line`, so an entry of `true`, a newline, then the lane passed.
+The ledger-citations `files` test of `platform/tests/suite/ledger_citation_hook.rs` had compared
+the pattern for equality; the rewrite tested it on a table of invented paths, so a pattern
+narrowed to lower-case ratchet names passed while it skipped the tracked
+`platform/tests/ledger_citation_ratchet.d/git-hooks-commit-gates.txt`. Before the round, the owner
+had run the old tests' mutations against the rewrites, as the batch coordinator asked, but only
+single-line edits of today's text and invented names: no mutant added a line or narrowed the
+pattern to a subset of the real files. Both tests are restored to their `dev` bodies in that PR
+and kept. Why the rule did not fire: it is worded for a port, and a prune rewrite also replaces a
+test. A rewrite must fail on every mutation the test it replaces fails on; one that cannot is
+dropped and the original kept (batch prune-tests, index decision 10, 2026-11-29).
 
 ### 2.41 A stop-point test passed when the play died one task before the stop (widens 2.28)
 

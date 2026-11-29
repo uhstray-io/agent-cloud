@@ -13,17 +13,17 @@
 //! | BATS @test | Rust fn |
 //! | --- | --- |
 //! | ledger citations hook: entry runs the citation test | `the_hook_entry_runs_the_citation_test` |
-//! | ledger citations hook: files regex covers the ledger and its citation ratchet | `the_files_pattern_is_exactly_the_ledger_and_its_citation_ratchets` |
+//! | ledger citations hook: files regex covers the ledger and its citation ratchet | `the_files_pattern_is_exactly_the_ledger_and_its_citation_ratchets` (pins the exact pattern; kept: no table of example paths refuses every narrowing it refuses) |
 //! | ledger citations hook: passes no filenames and prints its output when it passes | `the_hook_passes_no_filenames_and_prints_its_output_when_it_passes` |
 //! | ledger citations hook: a missing pytest skips with a message, a real failure still fails | `without_pytest_the_entry_skips_with_a_message_and_otherwise_execs_pytest` (pins text; cli-tier rewrite is AC-1269) |
 
 use agent_cloud_tests::repo;
 use agent_cloud_tests::text;
 use agent_cloud_tests::yaml::{self, Node};
-use regex::Regex;
 
 const HOOK_ID: &str = "ledger-citations";
 const CITATION_TEST: &str = "platform/tests/test_ledger_test_citations.py";
+const LEDGER_FILES: &str = r"^(docs/MISTAKES\.md|platform/tests/ledger_citation_ratchet\.txt|platform/tests/ledger_citation_ratchet\.d/[^/]+\.txt)$";
 
 /// The `ledger-citations` hook, found by its id across every repo block.
 fn ledger_hook() -> Node {
@@ -73,41 +73,14 @@ fn the_hook_entry_runs_the_citation_test() {
 
 #[test]
 fn the_files_pattern_is_exactly_the_ledger_and_its_citation_ratchets() {
-    // Arrange: the pattern as the YAML loader decodes it, compiled as pre-commit's re.search does
+    // Arrange
     let hook = ledger_hook();
-    let pattern = hook
-        .get("files")
-        .and_then(Node::as_str)
-        .expect("the ledger-citations hook has a files pattern");
-    let files = Regex::new(pattern).expect("the files pattern compiles");
-    // (repo-relative path, whether the hook must run on it)
-    let cases = [
-        ("docs/MISTAKES.md", true),
-        ("platform/tests/ledger_citation_ratchet.txt", true),
-        ("platform/tests/ledger_citation_ratchet.d/core.txt", true),
-        ("docs/LESSONS.md", false),
-        ("docs/MISTAKES.md.bak", false),
-        ("xdocs/MISTAKES.md", false),
-        ("platform/tests/ledger_citation_ratchet.d/a/b.txt", false),
-        ("platform/tests/ledger_citation_ratchet.d/core.md", false),
-        // each escaped dot of the pattern: an unescaped one would also match these
-        ("docs/MISTAKESxmd", false),
-        ("platform/tests/ledger_citation_ratchetxtxt", false),
-        ("platform/tests/ledger_citation_ratchetxd/core.txt", false),
-        ("platform/tests/ledger_citation_ratchet.d/corextxt", false),
-    ];
 
     // Act
-    let wrong: Vec<&(&str, bool)> = cases
-        .iter()
-        .filter(|(path, must_match)| files.is_match(path) != *must_match)
-        .collect();
+    let files = hook.get("files").and_then(Node::as_str);
 
     // Assert
-    assert!(
-        wrong.is_empty(),
-        "the files pattern {pattern:?} gets these (path, must match) cases wrong: {wrong:?}"
-    );
+    assert_eq!(files, Some(LEDGER_FILES));
 }
 
 #[test]
