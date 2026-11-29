@@ -1,0 +1,105 @@
+---
+# connect-with-host-key.yml — connect a certificates-only host with its own SSH key.
+#
+# A host that only receives internal leaf certificates may be reachable with a key of its
+# own instead of Semaphore's key. Its inventory names that key, and this task reads it from
+# OpenBao, writes it to a runner-local file (tasks/materialise-ssh-key.yml) and points the
+# host's connection at it (openspec production-internal-ca design decision (c), AC-1042).
+#
+# Input (inventory host var, never an extra var: this task refuses one):
+#   connection_ssh_key   the key's name under secret/services/ssh/ (e.g. vllm-tls), read as
+#                        secret/data/services/ssh/<name>:private_key. A host without it is
+#                        left alone and connects with Semaphore's own key, as before.
+#
+# CALLER CONTRACT. Include this file as the FIRST task of a block that holds every task
+# connecting to the host, and tasks/remove-ssh-key.yml from that block's `always:` with
+# `ssh_key_result_var: _chk_ssh`, so the key file goes on failure too. Tag both includes
+# `always` (with `apply: {tags: [always]}`): a `--tags verify` run connects as well.
+#
+# SET PER HOST. The key file and `-o IdentitiesOnly=yes` are set by set_fact on this host,
+# never in play, block or task `vars:`. A `vars:` expression is templated for whichever host
+# a task is delegated to, so it would hand this host's key to the tasks delegated to the CA
+# or the runner, which must keep their own host's credentials.
+#
+# CHECK MODE. The read and the runner-local write run under --check too: a dry run connects
+# to the host, so it needs the key as much as the real run does.
+#
+# AFTER THE WIPE. The two connection facts stay set on the host when `always:` removes the key
+# file (a fact cannot be unset), so a later play of the same run that targets this host would
+# try the deleted file and fail to connect. Callers run the include in the last play that
+# reaches such a host: in renewal and issuance that is the consumer play, and a
+# certificates-only host is in its own group, which no later play of either playbook targets.
+
+- name: "Refuse connection_ssh_key set as an extra var"
+  ansible.builtin.assert:
+    that: "'connection_ssh_key' not in ('' | extra_var_names)"
+    fail_msg: >-
+      Refusing to run: connection_ssh_key set as an extra var. It names the key a host is
+      reached with, so it comes from the inventory alone. Set it on the host there.
+    quiet: true
+
+- name: "Connect with the host's own key"
+  when: connection_ssh_key is defined
+  block:
+    - name: "Require a plain key name"
+      ansible.builtin.assert:
+        that:
+          - connection_ssh_key is string
+          - connection_ssh_key is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+        fail_msg: >-
+          connection_ssh_key must be a plain key name under secret/services/ssh/ (letters,
+          digits, '.', '_' and '-', starting with a letter or digit).
+        quiet: true
+
+    - name: "Resolve the secret-store address"
+      ansible.builtin.set_fact:
+        _chk_bao_url: "{{ openbao_addr | default(lookup('env', 'OPENBAO_ADDR'), true) | default('', true) }}"
+
+    - name: "Refuse a cleartext secret-store endpoint"
+      ansible.builtin.include_tasks: assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ _chk_bao_url }}"
+
+    # Credential task. Runs under --check as well (see the header).
+    - name: "Read the host's connection key from the secret store"
+      ansible.builtin.set_fact:
+        _chk_key_material: >-
+          {{ lookup('community.hashi_vault.hashi_vault',
+               'secret/data/services/ssh/' ~ connection_ssh_key ~ ':private_key',
+               url=_chk_bao_url,
+               auth_method='approle',
+               role_id=(bao_role_id | default(lookup('env', 'BAO_ROLE_ID'), true)),
+               secret_id=(bao_secret_id | default(lookup('env', 'BAO_SECRET_ID'), true)),
+               errors='ignore') | default('', true) }}
+      no_log: true
+
+    - name: "Record whether the key was found (length only)"
+      ansible.builtin.set_fact:
+        _chk_key_len: "{{ _chk_key_material | default('') | length }}"
+
+    - name: "Require the host's connection key"
+      ansible.builtin.assert:
+        that: (_chk_key_len | int) > 0
+        fail_msg: >-
+          No private_key at secret/data/services/ssh/<connection_ssh_key> for this host, or
+          the store could not be read (the read ignores errors, so an unreachable store or a
+          failed OpenBao login lands here too). Store the key there, or remove
+          connection_ssh_key from the host's inventory.
+        quiet: true
+
+    - name: "Write the key to a runner-local file"
+      ansible.builtin.include_tasks: materialise-ssh-key.yml
+      vars:
+        ssh_key_content: "{{ _chk_key_material }}"
+        ssh_key_result_var: _chk_ssh
+
+    # Credential task: the material is no longer needed once it is on disk.
+    - name: "Drop the key material from the host's facts"
+      ansible.builtin.set_fact:
+        _chk_key_material: ''
+      no_log: true
+
+    - name: "Point this host's connection at its own key"
+      ansible.builtin.set_fact:
+        ansible_ssh_private_key_file: "{{ _chk_ssh.key }}"
+        ansible_ssh_extra_args: "-o IdentitiesOnly=yes"

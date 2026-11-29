@@ -17,6 +17,7 @@ import harness_sandbox
 import playbook_yaml
 import pytest
 import yaml
+from ssh_harness import _fake_store
 
 ROOT = Path(__file__).resolve().parents[2]
 PLAYBOOK = ROOT / "platform/playbooks/o11y-fault-drill.yml"
@@ -38,47 +39,9 @@ esac
 """
 
 
-# A stand-in for community.hashi_vault.hashi_vault, found first on ANSIBLE_COLLECTIONS_PATH
-# (the real lookup needs hvac, which the test environment does not install). It answers from
-# a JSON file of secret paths, returns '' for a missing path or field as `errors='ignore'`
-# does, and logs every read so a test can prove which secrets a mode reads.
-FAKE_LOOKUP = """
-import json
-import os
-
-from ansible.plugins.lookup import LookupBase
-
-DOCUMENTATION = "name: hashi_vault\\nshort_description: test stand-in\\n"
-
-
-class LookupModule(LookupBase):
-    def run(self, terms, variables=None, **kwargs):
-        store = json.load(open(os.environ["FAKE_BAO_STORE"]))
-        out = []
-        for term in terms:
-            path, _, field = term.partition(":")
-            with open(os.environ["FAKE_BAO_LOG"], "a") as log:
-                log.write(path + "\\n")
-            out.append(store.get(path, {}).get(field, "") if field else store.get(path, {}))
-        return out
-"""
 KEY_PATH = "secret/data/services/ssh/o11y-fault-drill"
 KEY_MATERIAL = "SYNTHETIC-PRIVATE-KEY-MATERIAL"
 BAO = "https://bao.invalid"
-
-
-def _fake_store(tmp_path, store):
-    coll = tmp_path / "collections/ansible_collections/community/hashi_vault"
-    (coll / "plugins/lookup").mkdir(parents=True)
-    (coll / "meta").mkdir()
-    (coll / "galaxy.yml").write_text("namespace: community\nname: hashi_vault\nversion: 0.0.0\n")
-    (coll / "meta/runtime.yml").write_text('requires_ansible: ">=2.14"\n')
-    (coll / "plugins/lookup/hashi_vault.py").write_text(FAKE_LOOKUP)
-    (tmp_path / "store.json").write_text(json.dumps(store))
-    return {"ANSIBLE_COLLECTIONS_PATH": str(tmp_path / "collections"),
-            "FAKE_BAO_STORE": str(tmp_path / "store.json"), "FAKE_BAO_LOG": str(tmp_path / "bao.log"),
-            "FAKE_SSH_LOG": str(tmp_path / "ssh.log"),
-            "BAO_ROLE_ID": "synthetic-role", "BAO_SECRET_ID": "synthetic-role-secret"}
 
 
 @pytest.fixture(scope="module")
