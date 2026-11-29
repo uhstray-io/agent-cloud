@@ -174,6 +174,6 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 
 ### L-029 · 2026-11-29 · playbooks
 
-- **ACCEPTED:** the pull request that adds the full backup-job declaration to `Converge Proxmox Backup Retention (Dev)` (AC-857).
+- **ACCEPTED:** #1254 (AC-857).
 - **DERIVED:** A Proxmox backup job pinned to a node backs up only the listed guests that live on that node, and skips the others without an error or a failed task (pve-manager `PVE/VZDump.pm:1606` at `e5ac6d6f`; `PVE/Jobs.pm:322` runs a pinned job on its node alone). An unpinned job runs on every node, and each node backs up its own listed guests (`PVE/API2/VZDump.pm:103-107`). So a playbook that pins a job checks that every declared guest lives on that node now, and a guest that migrates later drops out of its backups until the declaration changes. The per-job "no success in 26 hours" signal does not see it, because the job itself still succeeds.
 - **APPLIES TO:** playbooks and helpers under `platform/playbooks/` that declare or change Proxmox backup jobs, and alerts that judge backup coverage from job results.
