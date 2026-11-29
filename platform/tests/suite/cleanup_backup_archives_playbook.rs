@@ -594,8 +594,7 @@ fn block_vars(more: Value) -> Value {
     let (input, list) = confirmed(vec![backup(900)], json!([]));
     let mut vars = json!({
         "_cleanup": helper(), "_list": list, "_pve_host": CLOSED, "_pve_token_id": "t",
-        "_pve_secret": "s", "_plan": input["plan"], "_content_reads": {"results": input["content_reads"]},
-        "_replan": input["plan"], "_content_second_reads": {"results": input["content_reads"]}
+        "_pve_secret": "s", "_replan": input["plan"], "_content_second_reads": {"results": input["content_reads"]}
     });
     vars.as_object_mut()
         .unwrap()

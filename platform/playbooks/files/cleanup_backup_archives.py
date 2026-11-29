@@ -35,7 +35,8 @@ whose type Proxmox does not share by itself (a `dir` one) keeps its node: its `s
 operator's word in storage.cfg.
 `storage_sha256` covers each listed storage's plan reads (storage, node, type, shared) and its storage.cfg
 entry without `digest`; the playbook compares it between the confirmed list and the one rebuilt before
-deleting, and never prints it.
+deleting. The report task does not print it. It guards the seconds between the two reads of one run: the
+operator's confirm_delete binds the archives (volid, size, ctime, node), not the storage configuration.
 A refusal exits 1 with {"refusal": "..."} so the play can print why without the input.
 """
 

@@ -736,20 +736,11 @@ fn the_storage_sha256_follows_the_listed_storages_configuration() {
 
     // Nothing listed gives the digest of an empty list.
     let empty = storage_sha(&base(vec![]));
-    let empty_rows = hex_sha256(b"[]");
-    assert_eq!(empty, json!(empty_rows));
-}
-
-fn hex_sha256(bytes: &[u8]) -> String {
-    let home = TempDir::new().expect("a temporary home");
-    let out = scrubbed("python3", home.path())
-        .args(["-I", "-c", "import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest(), end='')"])
-        .write_stdin(bytes.to_vec())
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    String::from_utf8(out.stdout).expect("utf-8")
+    // sha256 of the compact JSON `[]` (`printf '[]' | shasum -a 256`).
+    assert_eq!(
+        empty,
+        json!("4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945")
+    );
 }
 
 #[test]
