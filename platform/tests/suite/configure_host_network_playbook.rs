@@ -1,8 +1,6 @@
 //! The playbook tier of `platform/playbooks/configure-host-network.yml`: the guards of Phase 1 and
 //! the port the Phase 2 probe is aimed at, run through ansible-playbook.
 //!
-//! - The identity guard passes only when the host's own name (a fake `hostname` on PATH) matches
-//!   the inventory name, or `net_expect_hostname` when it is set.
 //! - The revert window is refused below 60 seconds.
 //! - A partial or malformed declaration (address with no prefix, gateway missing or malformed) is
 //!   refused.
@@ -59,8 +57,8 @@ struct Run {
 }
 
 /// Runs `plays` against an inventory of one host `h1` on a local connection, with `host_vars`
-/// added to its vars. `hostname` on PATH is a fake that prints `hostname`.
-fn run(plays: Value, host_vars: Value, hostname: &str) -> Run {
+/// added to its vars.
+fn run(plays: Value, host_vars: Value) -> Run {
     let tmp = TempDir::new().unwrap();
     let mut vars = json!({"ansible_connection": "local"});
     vars.as_object_mut()
@@ -72,16 +70,11 @@ fn run(plays: Value, host_vars: Value, hostname: &str) -> Run {
         &json!({"all": {"hosts": {"h1": vars}}}),
     );
     let play = playbook::write(tmp.path(), "play.json", &plays);
-    let path_var = process::fake_bin(
-        tmp.path(),
-        &[("hostname", "printf '%s\\n' \"$FAKE_HOSTNAME\"\n")],
-    );
     let mut cmd = process::ansible_playbook(
         tmp.path(),
         &inv.display().to_string(),
         &play.display().to_string(),
     );
-    cmd.env("PATH", path_var).env("FAKE_HOSTNAME", hostname);
     let output = process::run(&mut cmd);
     Run {
         ok: output.status.success(),
@@ -95,55 +88,10 @@ fn one_play(tasks: Vec<Value>, vars: Value) -> Value {
 }
 
 #[test]
-fn refuses_to_reconfigure_a_host_that_is_not_the_intended_one() {
-    // Arrange: the play's own ask and guard, in that order.
-    let tasks = vec![
-        task("Ask the host what it calls itself"),
-        task("Refuse to continue if this is not the intended host"),
-    ];
-    let base = json!({"ansible_host": "192.0.2.10"});
-    let mut expect = base.clone();
-    expect["net_expect_hostname"] = json!("real-name");
-
-    // Act
-    let same = run(one_play(tasks.clone(), json!({})), base.clone(), "h1");
-    let other = run(one_play(tasks.clone(), json!({})), base, "intruder");
-    let declared = run(
-        one_play(tasks.clone(), json!({})),
-        expect.clone(),
-        "real-name",
-    );
-    let inventory_name = run(one_play(tasks, json!({})), expect, "h1");
-
-    // Assert: only a name that differs from the expected one is refused, with the guard's message.
-    assert!(same.ok, "{}", same.out);
-    assert!(!other.ok, "{}", other.out);
-    assert!(
-        other.out.contains("Refusing"),
-        "the guard's own message is missing: {}",
-        other.out
-    );
-    assert!(declared.ok, "{}", declared.out);
-    // A declared name replaces the inventory name: a host answering `h1` is then refused.
-    assert!(!inventory_name.ok, "{}", inventory_name.out);
-    assert!(
-        inventory_name.out.contains("Refusing"),
-        "the guard's own message is missing: {}",
-        inventory_name.out
-    );
-}
-
-#[test]
 fn the_revert_window_is_long_enough_to_confirm_within() {
     // Arrange: the floor, with Phase 1's own vars, so the window comes from `net_revert_seconds`.
     let window = task("Require a revert window long enough to confirm within");
-    let attempt = |host_vars: Value| {
-        run(
-            one_play(vec![window.clone()], phase_1_vars()),
-            host_vars,
-            "h1",
-        )
-    };
+    let attempt = |host_vars: Value| run(one_play(vec![window.clone()], phase_1_vars()), host_vars);
 
     // Act
     let short = attempt(json!({"net_revert_seconds": 59}));
@@ -184,8 +132,8 @@ fn the_confirmation_probe_honours_a_non_default_ssh_port() {
     on_2222["ansible_port"] = json!(2222);
 
     // Act
-    let default = run(plays("22"), address, "h1");
-    let custom = run(plays("2222"), on_2222, "h1");
+    let default = run(plays("22"), address);
+    let custom = run(plays("2222"), on_2222);
 
     // Assert: both runs reach the probe play and render the expected port.
     // A play that matches no host is skipped and still exits 0, so each run must show the added host.
@@ -217,11 +165,7 @@ fn a_partial_declaration_is_refused() {
 
     for (vars, expected) in cases {
         // Act
-        let result = run(
-            one_play(vec![declaration.clone()], json!({})),
-            vars.clone(),
-            "h1",
-        );
+        let result = run(one_play(vec![declaration.clone()], json!({})), vars.clone());
 
         // Assert: the refusal carries the task's own message.
         assert_eq!(result.ok, expected, "{vars}: {}", result.out);

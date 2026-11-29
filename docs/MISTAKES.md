@@ -115,11 +115,11 @@ and why.
 | 2.37 | A credential probe passed on the operator's own git login: the App token mint had failed, the stored password was empty, and a global helper answered; the probe tag was pushed under the operator's identity | Wrong-reason pass | 1 | Test (`platform/tests/test_release_version_playbook.py`) for the playbook; workstation probes Convention |
 | 2.38 | A mutation check swapped one character for another and restored the file within the same second; Python kept loading the mutant's cached bytecode, and the next test run tested the mutant (widens 2.28) | Wrong-reason result | 1 | Convention (a fresh `PYTHONPYCACHEPREFIX` per mutation run) |
 | 2.39 | A "no user is signed in after a refused callback" test asked with the pre-sign-in cookie, which could never show a user; a callback that stored the user and then refused stayed green | False-green test | 2 | Test (`callback_with_a_wrong_nonce_is_refused` and `callback_with_a_token_signed_by_another_key_is_refused` probe with the cookie the refusal sets; leak mutant red) |
-| 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) | False-green test | 1 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) |
+| 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) (widened by 2.44) | False-green test | 1 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) |
 | 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
 | 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts | False-green coverage claim | 1 | Test (per-part cases for #1245's patterns); class Convention |
-| 2.44 | A text pin rewritten as a behaviour check was mutation-proven only by deleting the rule it read; narrowing mutants the exact-line pin refused (a root-anchored or one-directory `.gitignore` rule, a widened host guard) passed (widens 2.40) | False-green test (regression) | 1 | This instance: the nested samples and the fourth host case, mutation-proven; class Convention |
+| 2.44 | A text pin rewritten as a behaviour check was mutation-proven only by deleting the rule it read; narrowing mutants the exact-line pin refused (a root-anchored or one-directory `.gitignore` rule, a widened host guard) passed (widens 2.40) — **x2** (2026-11-29: the round-1 correction's inputs closed only the named mutants; the same narrowing and widening, aimed elsewhere, passed again) | False-green test (regression) | 2 | This instance: the three rewrites that could not keep every case were dropped and their `dev` bodies restored (batch decision 10), and #9's nested samples were mutation-proven; class Convention |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -3693,7 +3693,7 @@ was run and the check that decides first is named.
 
 ### 2.44 A text pin rewritten as a behaviour check was mutation-proven only by deleting the rule it read (widens 2.40)
 
-**Occurrences: 1** — 2026-11-29
+**Occurrences: 2** — 2026-11-29, 2026-11-29
 
 **What happened.** PR #1264 (AC-1265, batch prune-tests) rewrote three tests that pinned text in place. Two
 `.gitignore` checks in `platform/tests/suite/credential_leaks.rs` had matched exact lines (`__pycache__/`,
@@ -3722,11 +3722,23 @@ for, run each edit as a mutant, and see the new test go red. An edit that cannot
 only after its mutant has run. A rewrite that cannot keep every case the old test refused is dropped, and the old
 test stays.
 
-**Enforced by.** This instance: the nested samples outside `platform/` in `gitignore_covers_each_secret_shape` and
-`no_python_bytecode_is_tracked`, and the fourth case of
-`configure_host_network_playbook::refuses_to_reconfigure_a_host_that_is_not_the_intended_one`. Each reviewer mutant
-and the literal-name and `*.pem` variants were run, and each went red (mutation table on the pull request). For the
-class, Convention.
+**Enforced by.** This instance: `gitignore_covers_each_secret_shape` keeps its rewrite, with nested samples
+outside `platform/`, and both review rounds' mutants turn it red. The other three rewrites were dropped under batch
+decision 10, and their `dev` bodies are restored under the same names: `no_python_bytecode_is_tracked`,
+`configure_host_network::refuses_to_reconfigure_a_host_that_is_not_the_intended_one` and
+`cloudflare_mail_static::the_record_map_is_refused_as_an_extra_var`. Every mutant of both rounds turns one of the four
+red (the round 2 correction table on the pull request). For the class, Convention.
+
+**Occurrence 2 — 2026-11-29.** The round-1 correction (`9f78492aa`) added inputs for the three mutants that round
+named, and called the instance mutation-proven. Round 2 aimed the same edits elsewhere, and each passed the new
+tests while failing the base ones: `__pycache__/` narrowed to `scripts/`, the only directory with a sample that
+`__pycache__/` alone decides; the host guard turned into a prefix or substring match, which the refused name
+`intruder` cannot tell apart; and the record-map refusal widened with `or tofu_action == 'apply'` or
+`or ansible_check_mode`, which a test that runs only a real `plan` never reaches. The rule above did not fire
+because the correction listed the round's mutants, not the edits the old pin refused. A pin of one exact line
+refuses every edit to it, a set that no list of inputs covers. Where the old test pins a guard's exact text, a
+behaviour rewrite needs a stated bound on which edits it must refuse. Without one, the rewrite is dropped and the
+pin kept, which is what batch decision 10 then did.
 
 ## 3. Acting on live state
 
