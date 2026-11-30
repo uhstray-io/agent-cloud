@@ -7,8 +7,10 @@
 //!   then `require-reviewed-checkout.yml` with the files the run executes.
 //! - The delete block runs only for a confirmed real run: the helper's `delete` flag is true and
 //!   the run is not in check mode.
-//! - Before the first DELETE the jobs and guests are read again and the list rebuilt; a changed list
-//!   (a covering job, a guest back, a new pool job) is refused.
+//! - Before the first DELETE the play reads the jobs, guests, nodes, storage configuration, storage status
+//!   and content and its own privileges again and rebuilds the list; a changed list (a covering job, a
+//!   guest back, a new pool job, a node no longer online), a changed storage configuration or a privilege
+//!   gone is refused.
 //! - After the first DELETE no task ends the block: a refused DELETE, a delete task not seen stopped or
 //!   not ended OK, a failed re-read and a verifier that gives no result all reach the one final check,
 //!   which counts them beside the read-back's result.
@@ -17,7 +19,7 @@
 //! runs it through ansible-playbook on localhost. The helper's logic is covered by the cli tier
 //! (`suite/cleanup_backup_archives.rs`).
 
-use agent_cloud_tests::{playbook, process, repo, text};
+use agent_cloud_tests::{forgeries, playbook, process, repo, text};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -59,8 +61,8 @@ struct Run {
 }
 
 /// Runs `tasks` as one localhost play. `host_vars` are inventory vars of localhost; `extra` is
-/// passed with `-e @file`; `check` adds `--check`.
-fn run(tasks: Vec<Value>, host_vars: Value, extra: Option<Value>, check: bool) -> Run {
+/// passed to `-e` as it is; `check` adds `--check`.
+fn run(tasks: Vec<Value>, host_vars: Value, extra: Option<String>, check: bool) -> Run {
     let tmp = TempDir::new().unwrap();
     run_in(tmp.path(), tasks, host_vars, extra, check)
 }
@@ -71,7 +73,7 @@ fn run_in(
     tmp: &std::path::Path,
     tasks: Vec<Value>,
     host_vars: Value,
-    extra: Option<Value>,
+    extra: Option<String>,
     check: bool,
 ) -> Run {
     let mut vars = json!({"ansible_connection": "local"});
@@ -88,8 +90,7 @@ fn run_in(
     let mut cmd =
         process::ansible_playbook(tmp, &inv.display().to_string(), &path.display().to_string());
     if let Some(extra) = extra {
-        let file = playbook::write(tmp, "extra.json", &extra);
-        cmd.arg("-e").arg(format!("@{}", file.display()));
+        cmd.arg("-e").arg(extra);
     }
     if check {
         cmd.arg("--check");
@@ -125,20 +126,33 @@ fn the_cleanup_declarations_are_read_from_inventory_and_refused_as_extra_vars() 
         both[*name] = value.clone();
     }
 
-    // Act and assert: one run with both from inventory passes; each one sent as an extra var is refused
-    // with the task's message.
+    // Act and assert: one run with both from inventory passes; each declaration sent as an extra var, in
+    // every templated spelling of a forgery, is refused with the task's message. The check reads names
+    // only, so the templated spellings are there for a later rewrite that reads the value: a plain forgery
+    // would not show it (docs/MISTAKES.md 1.15).
     let from_inventory = run(vec![refusal.clone()], both, None, false);
     assert!(from_inventory.ok, "{}", from_inventory.out);
     for (name, value) in values {
-        let mut declared = json!({});
-        declared[name] = value;
-        let as_extra_var = run(vec![refusal.clone()], json!({}), Some(declared), false);
-        assert!(!as_extra_var.ok, "{name}: {}", as_extra_var.out);
-        assert!(
-            as_extra_var.out.contains("declared in inventory only"),
-            "{name}: {}",
-            as_extra_var.out
-        );
+        for forgery in forgeries::templated_forgeries(name, value, json!([])) {
+            let dir = TempDir::new().unwrap();
+            let spelling = forgery.spelling.id();
+            let as_extra_var = run(
+                vec![refusal.clone()],
+                json!({}),
+                Some(forgery.extra_vars(dir.path())),
+                false,
+            );
+            assert!(
+                !as_extra_var.ok,
+                "{name} ({spelling}): {}",
+                as_extra_var.out
+            );
+            assert!(
+                as_extra_var.out.contains("declared in inventory only"),
+                "{name} ({spelling}): {}",
+                as_extra_var.out
+            );
+        }
     }
 }
 
