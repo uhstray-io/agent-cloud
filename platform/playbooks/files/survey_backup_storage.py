@@ -459,7 +459,7 @@ def _cephfs(config, ceph_reads, capacity_reads):
         if r.get("status") == 200:
             data = (r.get("json") or {}).get("data")
             if not isinstance(data, list):
-                raise Refusal(f"Proxmox returned no {CEPH_WHAT.get(item, item)} list; nothing was summarized.")
+                raise Refusal(f"Proxmox returned no {CEPH_WHAT.get(item, item)} list.")
             listed[item] = data
     filesystems, pools = listed.get("fs", []), listed.get("pool", [])
     rows = []
@@ -597,7 +597,7 @@ def _ceph_capacity(config, reads):
         tree = (osd_read.get("json") or {}).get("data")
         root = tree.get("root") if isinstance(tree, dict) else None
         if not isinstance(root, dict):
-            raise Refusal("Proxmox returned no Ceph OSD tree; nothing was summarized.")
+            raise Refusal("Proxmox returned no Ceph OSD tree.")
         flags = _flags(tree.get("flags"))
         leaves = _osd_leaves(root, None, [])
         osds = sorted((_osd_row(leaf, host) for leaf, host in leaves), key=lambda row: row["osd"])
@@ -628,7 +628,7 @@ def _ceph_capacity(config, reads):
     if status_read.get("status") == 200:
         data = (status_read.get("json") or {}).get("data")
         if not isinstance(data, dict):
-            raise Refusal("Proxmox returned no Ceph status; nothing was summarized.")
+            raise Refusal("Proxmox returned no Ceph status.")
         health = _health(data.get("health"))
     return {"status": "unavailable" if reason else "read", "reason": reason, "osds": osds, "hosts": hosts,
             "fullest_osd": fullest_osd, "health": health, "flags": flags}
@@ -654,7 +654,7 @@ def _disks(disk_reads):
             raise Refusal(f"Proxmox answered {read.get('status')} listing the disks of node {node}.")
         raw = (read.get("json") or {}).get("data")
         if not isinstance(raw, list):
-            raise Refusal(f"Proxmox returned no disk list for node {node}; nothing was summarized.")
+            raise Refusal(f"Proxmox returned no disk list for node {node}.")
         # Each disk's in-use flag is computed once here; the unused totals derive from the same flag.
         flagged = sorted(((d, bool(d.get("used"))) for d in raw), key=lambda pair: str(pair[0].get("devpath")))
         unused = [d for d, in_use in flagged if not in_use]
@@ -692,7 +692,7 @@ def _vzdump_defaults(reads):
         else:
             body = (read.get("json") or {}).get("data")
             if not isinstance(body, dict):
-                raise Refusal(f"Proxmox returned no vzdump defaults for node {node}; nothing was summarized.")
+                raise Refusal(f"Proxmox returned no vzdump defaults for node {node}.")
             # A release that leaves `remove` out reads as unknown, not off
             # (pve-manager PVE/VZDump.pm:312-340 at e5ac6d6f).
             rows.append({"node": node, "status": "read", "reason": None, "remove": _remove(body.get("remove"))})

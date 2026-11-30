@@ -7,8 +7,9 @@
 //!   then `require-reviewed-checkout.yml` with the files the run executes.
 //! - The delete block runs only for a confirmed real run: the helper's `delete` flag is true and
 //!   the run is not in check mode.
-//! - Before the first DELETE the jobs and guests are read again and the list rebuilt; a changed list
-//!   (a covering job, a guest back, a new pool job) is refused.
+//! - Before the first DELETE the play reads the jobs, guests, nodes, storage configuration, storage status
+//!   and content and its own privileges again and rebuilds the list; a changed list (a covering job, a
+//!   guest back, a new pool job, a node no longer online) or a privilege gone is refused.
 //! - After the first DELETE no task ends the block: a refused DELETE, a delete task not seen stopped or
 //!   not ended OK, a failed re-read and a verifier that gives no result all reach the one final check,
 //!   which counts them beside the read-back's result.
@@ -17,7 +18,7 @@
 //! runs it through ansible-playbook on localhost. The helper's logic is covered by the cli tier
 //! (`suite/cleanup_backup_archives.rs`).
 
-use agent_cloud_tests::{playbook, process, repo, text};
+use agent_cloud_tests::{forgeries, playbook, process, repo, text};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -125,20 +126,30 @@ fn the_cleanup_declarations_are_read_from_inventory_and_refused_as_extra_vars() 
         both[*name] = value.clone();
     }
 
-    // Act and assert: one run with both from inventory passes; each one sent as an extra var is refused
-    // with the task's message.
+    // Act and assert: one run with both from inventory passes; each declaration sent as an extra var, in
+    // every templated spelling of a forgery, is refused with the task's message. A plain value is not
+    // enough: a templated extra var renders one value where the check reads it and another where the
+    // work reads it (docs/MISTAKES.md 1.15).
     let from_inventory = run(vec![refusal.clone()], both, None, false);
     assert!(from_inventory.ok, "{}", from_inventory.out);
     for (name, value) in values {
-        let mut declared = json!({});
-        declared[name] = value;
-        let as_extra_var = run(vec![refusal.clone()], json!({}), Some(declared), false);
-        assert!(!as_extra_var.ok, "{name}: {}", as_extra_var.out);
-        assert!(
-            as_extra_var.out.contains("declared in inventory only"),
-            "{name}: {}",
-            as_extra_var.out
-        );
+        for forgery in forgeries::templated_forgeries(name, value.clone(), json!([])) {
+            let dir = TempDir::new().unwrap();
+            let text = forgery.extra_vars(dir.path());
+            let extra: Value = serde_json::from_str(&text).expect("a forgery is JSON text");
+            let spelling = forgery.spelling.id();
+            let as_extra_var = run(vec![refusal.clone()], json!({}), Some(extra), false);
+            assert!(
+                !as_extra_var.ok,
+                "{name} ({spelling}): {}",
+                as_extra_var.out
+            );
+            assert!(
+                as_extra_var.out.contains("declared in inventory only"),
+                "{name} ({spelling}): {}",
+                as_extra_var.out
+            );
+        }
     }
 }
 
