@@ -126,16 +126,16 @@ fn the_cleanup_declarations_are_read_from_inventory_and_refused_as_extra_vars() 
     }
 
     // Act and assert: one run with both from inventory passes; each declaration sent as an extra var, in
-    // every templated spelling of a forgery, is refused with the task's message. The check reads names, so
-    // the spellings would show a later rewrite that reads the value (docs/MISTAKES.md 1.15).
+    // every templated spelling of a forgery, is refused with the task's message. The check reads names
+    // only, so the templated spellings are there for a later rewrite that reads the value: a plain forgery
+    // would not show it (docs/MISTAKES.md 1.15).
     let from_inventory = run(vec![refusal.clone()], both, None, false);
     assert!(from_inventory.ok, "{}", from_inventory.out);
     for (name, value) in values {
         for forgery in forgeries::templated_forgeries(name, value, json!([])) {
             let dir = TempDir::new().unwrap();
             let spelling = forgery.spelling.id();
-            let as_extra_var = run_in(
-                dir.path(),
+            let as_extra_var = run(
                 vec![refusal.clone()],
                 json!({}),
                 Some(forgery.extra_vars(dir.path())),
