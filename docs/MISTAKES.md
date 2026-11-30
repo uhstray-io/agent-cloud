@@ -55,7 +55,7 @@ and why.
 | 1.23 | Named an incident's cause (a config the pinned image would reject) without reading the failing task's own stderr, which printed the real one: the rollback recreated the gateway without the TLS compose overlay | Unverified claim | 1 | Convention |
 | 1.24 | **x2** — Projected 90-day Prometheus disk from a net 24 h block delta that retention was already offsetting; 2.4 GB stated where the at-rest size gives about 6 GB (x2: told the operator a backup retention fits a CephFS storage's total, which is used space plus what Ceph can still place) | Unverified claim | 2 | Convention |
 | 1.25 | Put three line references from a scout's report into an approved plan; the scout had read a checkout 1,703 commits behind `dev`, and all three were wrong there (widened by 1.28) | Unverified claim | 1 | Convention |
-| 1.26 | Briefed an executor that Proxmox returns certificate `filename` as a full path, from one source line; the line above strips the directory | Unverified claim | 1 | Convention |
+| 1.26 | Briefed an executor that Proxmox returns certificate `filename` as a full path, from one source line; the line above strips the directory — **x2** (2026-11-29: briefed `fleecing` as a property string from its input format; the job list returns an object, and the retention real run was refused) | Unverified claim | 2 | Convention; test (instance: object-form fixture) |
 | 1.27 | Attributed a regression to the wrong PR and date from recent merges, without reading the file's history | Unverified claim | 1 | Convention |
 | 1.28 | Relayed a reviewer's claim that a mid-body `[[ ]]` fails a Bats test; its own probe only covered the loop's last pass, where it does (widens 1.25) — **x2** (2026-11-11: wrote a reviewer's "count at the pinned base" into plan 23 and AC-699 without checking `base.sha`; it does not track `dev`) — **x3** (2026-11-12: relayed a reviewer's "26 live templates point at deleted playbooks" into a PR comment, read from `templates.yml` only; the live catalog held none) — **x4** (2026-11-12: relayed three website-repo "conflicts" from a scout that read a stale branch into a reply and a Plane item; on `main` two were resolved and the third already tracked) — **x5** (2026-11-13: relayed a worker's unchecked guess that adding a Plane work item to a milestone moves it out of its old one; a second worker's read-back showed the add changes nothing while the item is in another milestone) — **x6** (2026-11-16: a credential-scan claim from a review subagent into plan 28) — **x7** (2026-11-16: seven Postiz tasks called hands-on from a scout's label) — **x8** (2026-11-16: a deploy refusal claimed from an AGENTS.md row, not the playbook) — **x9** (2026-11-17: the permission layer's rule stated from one report) — **x10** (2026-11-21: relayed an owner's new token stop that the spend in the same question had already passed) | Unverified claim | 10 | Convention; guard proposed (count ≥ 3) |
 | 1.29 | Briefed an executor that a bootstrap task would fix a stale mount, from the task's name; it compares destinations, not sources (widens 1.26; widened by 1.36) — **x2** (2026-11-03: a `target_service` rule from a naming convention, without reading the catalog's other consumers) — **x3** (2026-11-04: called an OpenSpec task source-only from its first line) — **x4** (2026-11-05: credited a Semaphore task with a repair from its name and start time; the ledger's 3.18 records the real repair) — **x5** (2026-11-07: described a merge-guard fix as a one-constant change from a test assertion, without reading the guard's state machine) — **x6** (2026-11-04, recorded late: briefed a playbook as reading an OpenBao token from another playbook's name; it uses the Django shell) — **x7** (2026-11-08: briefed a launch probe with a workflow step named `probe`, which OPA's registry does not have) — **x8** (2026-11-09: briefed the console's proposal contract with `target_service` as `<service>_svc` from a naming convention; hyphenated services need `-` → `_`, and OPA's group pattern refuses the result) — **x9** (2026-11-10: told a PR that two overlay tests fail if an overlay is deleted, from what they assert; both start with a helper that skips) — **x10** (2026-11-10: described a shell helper's inputs in an issue without reading it) — **x11** (2026-11-10: `target_service=opa_svc` for Provision/Resize VM, which want the bare name; same field as x2) — **x12** (2026-11-11: told a PR the OIDC promotion verify fails a malformed redirect; it only checks the live list contains the inventory value) — **x13** (2026-11-12: required a stored URL's format without reading the path's other readers) — **x14** (2026-11-12: a handoff said a full-catalog template publish creates the 54 missing templates and its `--check` lists the changes; it would create 73 and an active schedule, and `--check` lists no changes) — **x15** (2026-11-16: a module member from the item's topic) — **x16** (2026-11-16: a new ledger entry briefed without searching for the rule's existing owner) — **x17** (2026-11-16: AC-738 briefed as remaining though Done) — **x18** (2026-11-20: a rule for the override guard's include, without reading the guard's usage contract; three review returns on #1212) — **x19** (2026-11-19, recorded late: a grep match count read as callers) — **x20** (2026-11-21: cited a decision for a release from its first lines; it governed the cut that shipped as v0.16.1) — **x21** (2026-11-26: listed a rule's places from a search for its step text and missed `AGENTS.md:39`) — **x22** (2026-11-29: offered a decision option saying a no-jobs declaration makes a dry run refuse, from the refusal's code, unrun; it refuses nothing) | Unverified claim | 22 | Convention; guard proposed (count ≥ 3) |
@@ -97,7 +97,7 @@ and why.
 | 2.19 | The app healthcheck probed the path nginx serves from the FRONTEND — green across a backend that never bound | False green | 1 | Test (probe path pinned) |
 | 2.20 | Idempotency proven on the wrong steady state: the route retire tool refused the adopted-into-managed case, and a `changed_when` parse hid its message | False-green test | 1 | Test (adopted-state case + rc-guarded parse) |
 | 2.21 | A new deploy playbook shipped without the zero-hosts pre-flight; the orchestrator recorded success with nothing deployed — **x2** | Wrong-reason pass | 2 | Test (`test_deploy_playbooks_preflight.bats` + ratchet) |
-| 2.22 | The controller fixture returned `secrets: []` where live Semaphore omits an empty secret list — **x4** (2026-11-08: positions fixtures wrote only Alloy's one-cursor file; a fresh journal source writes `positions: {}`, and the first production cohort apply rolled back; 2026-11-10: the availability candidate fixture used Docker Compose's long volume form, `podman-compose config` keeps the short form, and the first real enabled o11y deploy refused; 2026-11-10: the post-apply Alloy binding was tested on a hand-written config, and the rendered enabled config's `module = ...` attribute refused every enabled deploy) | False-green fixture | 4 | Shared filter test + playbook fixture + real `podman-compose` output fixture + rendered Alloy config in the binding test; class guard proposed (CI runs pinned `podman-compose config`) |
+| 2.22 | The controller fixture returned `secrets: []` where live Semaphore omits an empty secret list — **x5** (2026-11-29: the retention test gave a copied `fleecing` as a string, the job list returns an object, and the first production POST was refused; 2026-11-08: positions fixtures wrote only Alloy's one-cursor file; a fresh journal source writes `positions: {}`, and the first production cohort apply rolled back; 2026-11-10: the availability candidate fixture used Docker Compose's long volume form, `podman-compose config` keeps the short form, and the first real enabled o11y deploy refused; 2026-11-10: the post-apply Alloy binding was tested on a hand-written config, and the rendered enabled config's `module = ...` attribute refused every enabled deploy) | False-green fixture | 5 | Shared filter test + playbook fixture + real `podman-compose` output fixture + rendered Alloy config in the binding test; class guard proposed (CI runs pinned `podman-compose config`) |
 | 2.23 | Tightened the check under test and left its fixtures alone; three negative cases passed whatever the filters did — **x2** (2026-11-28: merged per-field SMTP guard cases into multi-invalid hosts, #1246) | Vacuous test | 2 | Convention (each instance: mutation-checked) |
 | 2.24 | A local run proved a playbook the production controller or host could not run — **x3** (widened by 2.31) | Wrong-reason pass | 3 | Image references: `test_compose_image_qualified.py`; class: proposal in 2.31 |
 | 2.25 | The zero-hosts pre-flight rule named deploy playbooks only; 60 other group-targeting playbooks lack it (widens 2.21) | Wrong-reason pass | 1 | Test (`mount-caddy-certs.yml`); fleet-wide allow-list proposed |
@@ -207,6 +207,7 @@ and why.
 | 5.49 | A plan reused a Linux playbook for new host kinds from its header alone; the third return of the 2026-11-26 work on #535 | Process | 1 | Convention |
 | 5.50 | A batch checked its own registry for who held a pull request, not the live sessions (widens 6.10); a takeover was planned and approved over a session already working it | Process | 1 | Convention |
 | 5.51 | A reviewer was dispatched with a `$(cat file)` prompt, which the Agent tool does not expand; the review ran without the contract it was to check | Process | 1 | Convention |
+| 5.52 | Left a reviewer's unverified items out of the review round comment; the operator approved the merge and a production run without seeing the one that came true | Process | 1 | Convention |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -1437,7 +1438,7 @@ The rule is widened in 1.28.
 
 ### 1.26 Briefed an executor with an API field shape read from one line of the source
 
-**Occurrences: 1** — 2026-10-29
+**Occurrences: 2** — 2026-10-29, 2026-11-29
 
 **What happened.** For the `Read Proxmox Root CA` playbook I told a dev-worker that Proxmox's
 `certificates/info` returns `filename` as a full path (`/etc/pve/pve-root-ca.pem`), and to
@@ -1458,6 +1459,17 @@ contents; the transformations above it are.
 a brief that contradicted the code.
 
 The rule is widened in 1.29.
+
+**Occurrence 2 — 2026-11-29.** The brief for AC-1297 (#1266) said that a backup job's `fleecing` value is a property
+string, from the format definition in pve-guest-common (`src/PVE/VZDump/Common.pm`). That is the form POST and PUT
+take. The job list returns an object, because `JobBase.decode_value` parses the property-string keys
+(`src/PVE/VZDump/JobBase.pm:40-46` at `4a8f6cbf`, the last commit before the 9.0.3 release; the installed package
+version was not read). The helper copied the value with `str()`, so a local run of it plans the Python text
+`{'enabled': 0}`. The retention real run (Semaphore task 23040) was refused at its first POST with HTTP 400 and
+wrote nothing; the reply is hidden by `no_log`, so the link is inferred. The dry run on that head (task 23002) could not see it: check mode
+sends no write. Why the rule did not fire: the source read defined the value's input form, and the code that
+produces the value the helper reads, the list path, was not read. The fix is AC-1304; the test's source job now holds
+the object form.
 
 ### 1.27 Attributed a regression to a PR without reading the history
 
@@ -2955,7 +2967,7 @@ Widened in 2.25.
 
 ### 2.22 Fixture hid Semaphore's empty secret projection
 
-**Occurrences: 4** — (first undated), 2026-11-08, 2026-11-10, 2026-11-10
+**Occurrences: 5** — (first undated), 2026-11-08, 2026-11-10, 2026-11-10, 2026-11-29
 
 **What happened.** Local Semaphore task 1709 ran the reviewed seed-environment
 provisioner from `dev`, then refused its newly created isolated environment as
@@ -3030,6 +3042,12 @@ pre-placement source read, not at the binding (recorded as 1.32 occurrence 2). T
 was found offline by rendering the template.
 
 **Widened 2026-11-28 by 2.42.** A stand-in interpreter in an end-to-end check is a fixture too, and it must run the program the playbook runs, not only match a response shape.
+
+**Occurrence 5 — 2026-11-29.** `an_absent_job_is_posted_with_its_managed_keys_and_copy_from_keys` gave the source job
+`fleecing` as the string `enabled=1,storage=local`, the form a POST takes. The job list returns an object
+(1.26 occurrence 2), so the test passed while the production POST was refused. Why the rule did not fire: the fixture
+was written from the same input format as the code, and no list response was read. The fixture is now the object,
+red on the previous helper and under a mutation that puts `str()` back.
 
 ### 2.23 Tightened the check under test, left the fixtures, and three negative cases went vacuous
 
@@ -6343,6 +6361,26 @@ Windows task 6.6's one-line "Extend the scheduled stock template" came from `346
 **Root cause.** The prompt was composed as if it were a shell command line. An agent prompt is a string handed to a model, and no shell stands between the call and the agent.
 
 **The rule.** Write an agent prompt's full text into the call. When the text lives in a file, read the file and put its text in the prompt. Before dispatching, check the prompt holds no `$(`, backtick substitution or `@file` reference meant to be expanded.
+
+**Enforced by.** Convention.
+
+### 5.52 A reviewer's unverified item was left out of the review round comment
+
+**Occurrences: 1** — 2026-11-29
+
+**What happened.** The `pr-reviewer` report on #1266 (2026-11-29) approved with no findings and, marked unverified, named
+two items: that `str()` would post Python text if Proxmox returned `fleecing` as an object, and that Semaphore task
+22879's `not_copied` line could not be checked. The round comment the owner session posted (7262706265) listed the checked-clean points
+and neither item, and the owner did not follow up the first. The operator approved the merge and then the retention real run
+without seeing it; the run was refused at its first POST (1.26 occurrence 2). A correction is posted on #1266
+(7266603806).
+
+**Root cause.** An unverified item with no finding number was treated as background. It was the reviewer's
+one named way for the change to fail in production, and the owner was the only reader who saw it.
+
+**The rule.** A round comment carries every item of the reviewer's report, the unverified ones included and marked so.
+Before the merge request, the owner checks each unverified item that names a way the change fails, or says in the
+request that it is unchecked.
 
 **Enforced by.** Convention.
 
