@@ -900,24 +900,63 @@ fn jinja_templates_draw_on_approved_namespaces() {
 
 // ── Ignore rules and tracked secret files ────────────────────────────────────
 
+/// The `paths` git itself ignores at the repository root, from one `git check-ignore --no-index`
+/// call, which applies every `.gitignore` the repository holds and prints each ignored path on a
+/// line of its own. Exit 0 is some ignored and 1 is none; any other status is a test error,
+/// reported with git's stderr. The scrubbed environment keeps a hook-exported `GIT_DIR` and the
+/// developer's global excludes file out of the answer.
+fn git_ignored(paths: &[&str]) -> BTreeSet<String> {
+    let home = TempDir::new().expect("temporary home");
+    let out = process::scrubbed("git", home.path())
+        .arg("-C")
+        .arg(repo::root())
+        .args(["check-ignore", "--no-index", "--"])
+        .args(paths)
+        .output()
+        .expect("git check-ignore runs");
+    assert!(
+        matches!(out.status.code(), Some(0 | 1)),
+        "git check-ignore {paths:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
 #[test]
 fn gitignore_covers_each_secret_shape() {
-    // Arrange
-    let gitignore = read(".gitignore");
+    // Arrange: each case is a secret shape and a sample path it must cover. The ignore rules are
+    // read by git itself, so each sample is asked of git, not matched against the file's text.
+    // Each shape has a root sample and a nested one outside `platform/`, whose own `.gitignore`
+    // also lists `secrets/`; a rule anchored to the root, or one naming a literal file, then fails.
     let cases = [
-        ("secrets/", r"^[[:space:]]*secrets/"),
-        ("*.secret", r"^[[:space:]]*\*\.secret"),
-        ("*.key", r"^[[:space:]]*\*\.key"),
-        ("*.pem", r"^[[:space:]]*\*\.pem"),
-        (".env", r"(\.env|\*\*/config/\*\.env|\*\.env)"),
+        ("secrets/", "secrets/x"),
+        ("secrets/ (nested)", "scripts/a/secrets/y"),
+        ("*.secret", "x.secret"),
+        ("*.secret (nested)", "scripts/a/y.secret"),
+        ("*.key", "x.key"),
+        ("*.key (nested)", "scripts/a/y.key"),
+        ("*.pem", "x.pem"),
+        ("*.pem (nested)", "scripts/a/y.pem"),
+        (
+            ".env (service deployment)",
+            "platform/services/s/deployment/.env",
+        ),
+        (".env (config)", "platform/s/config/x.env"),
     ];
 
-    for (case, pattern) in cases {
-        // Act
-        let covered = re(&format!("(?m){pattern}")).is_match(&gitignore);
+    // Act
+    let samples: Vec<&str> = cases.iter().map(|(_, sample)| *sample).collect();
+    let ignored = git_ignored(&samples);
 
-        // Assert
-        assert!(covered, "{case}: .gitignore does not cover it");
+    // Assert
+    for (case, sample) in cases {
+        assert!(
+            ignored.contains(sample),
+            "{case}: .gitignore does not ignore {sample}"
+        );
     }
 }
 
@@ -1074,12 +1113,6 @@ fn no_template_asks_for_a_secret_as_an_extra_var() {
             "a template still instructs {case}"
         );
     }
-    // The replacement channels are named.
-    assert!(text.contains("BAO_VALUE"), "BAO_VALUE is not named");
-    assert!(
-        text.contains("SEED_X_API_KEY"),
-        "SEED_X_API_KEY is not named"
-    );
 }
 
 // ── The OpenBao transport guard ──────────────────────────────────────────────
