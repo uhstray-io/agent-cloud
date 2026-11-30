@@ -55,10 +55,10 @@ and why.
 | 1.23 | Named an incident's cause (a config the pinned image would reject) without reading the failing task's own stderr, which printed the real one: the rollback recreated the gateway without the TLS compose overlay | Unverified claim | 1 | Convention |
 | 1.24 | **x2** — Projected 90-day Prometheus disk from a net 24 h block delta that retention was already offsetting; 2.4 GB stated where the at-rest size gives about 6 GB (x2: told the operator a backup retention fits a CephFS storage's total, which is used space plus what Ceph can still place) | Unverified claim | 2 | Convention |
 | 1.25 | Put three line references from a scout's report into an approved plan; the scout had read a checkout 1,703 commits behind `dev`, and all three were wrong there (widened by 1.28) | Unverified claim | 1 | Convention |
-| 1.26 | Briefed an executor that Proxmox returns certificate `filename` as a full path, from one source line; the line above strips the directory — **x3** (2026-11-30: told the operator nothing would throttle concurrent archive deletes, from the API method alone; the worker it starts takes a storage lock; 2026-11-29: briefed `fleecing` as a property string from its input format; the job list returns an object, and the retention real run was refused) | Unverified claim | 3 | Convention; test (instance: object-form fixture); guard proposed (count 3, AC-1330) |
+| 1.26 | Briefed an executor that Proxmox returns certificate `filename` as a full path, from one source line; the line above strips the directory — **x2** (2026-11-29: briefed `fleecing` as a property string from its input format; the job list returns an object, and the retention real run was refused) | Unverified claim | 2 | Convention; test (instance: object-form fixture) |
 | 1.27 | Attributed a regression to the wrong PR and date from recent merges, without reading the file's history | Unverified claim | 1 | Convention |
 | 1.28 | Relayed a reviewer's claim that a mid-body `[[ ]]` fails a Bats test; its own probe only covered the loop's last pass, where it does (widens 1.25) — **x2** (2026-11-11: wrote a reviewer's "count at the pinned base" into plan 23 and AC-699 without checking `base.sha`; it does not track `dev`) — **x3** (2026-11-12: relayed a reviewer's "26 live templates point at deleted playbooks" into a PR comment, read from `templates.yml` only; the live catalog held none) — **x4** (2026-11-12: relayed three website-repo "conflicts" from a scout that read a stale branch into a reply and a Plane item; on `main` two were resolved and the third already tracked) — **x5** (2026-11-13: relayed a worker's unchecked guess that adding a Plane work item to a milestone moves it out of its old one; a second worker's read-back showed the add changes nothing while the item is in another milestone) — **x6** (2026-11-16: a credential-scan claim from a review subagent into plan 28) — **x7** (2026-11-16: seven Postiz tasks called hands-on from a scout's label) — **x8** (2026-11-16: a deploy refusal claimed from an AGENTS.md row, not the playbook) — **x9** (2026-11-17: the permission layer's rule stated from one report) — **x10** (2026-11-21: relayed an owner's new token stop that the spend in the same question had already passed) | Unverified claim | 10 | Convention; guard proposed (count ≥ 3) |
-| 1.29 | Briefed an executor that a bootstrap task would fix a stale mount, from the task's name; it compares destinations, not sources (widens 1.26; widened by 1.36) — **x2** (2026-11-03: a `target_service` rule from a naming convention, without reading the catalog's other consumers) — **x3** (2026-11-04: called an OpenSpec task source-only from its first line) — **x4** (2026-11-05: credited a Semaphore task with a repair from its name and start time; the ledger's 3.18 records the real repair) — **x5** (2026-11-07: described a merge-guard fix as a one-constant change from a test assertion, without reading the guard's state machine) — **x6** (2026-11-04, recorded late: briefed a playbook as reading an OpenBao token from another playbook's name; it uses the Django shell) — **x7** (2026-11-08: briefed a launch probe with a workflow step named `probe`, which OPA's registry does not have) — **x8** (2026-11-09: briefed the console's proposal contract with `target_service` as `<service>_svc` from a naming convention; hyphenated services need `-` → `_`, and OPA's group pattern refuses the result) — **x9** (2026-11-10: told a PR that two overlay tests fail if an overlay is deleted, from what they assert; both start with a helper that skips) — **x10** (2026-11-10: described a shell helper's inputs in an issue without reading it) — **x11** (2026-11-10: `target_service=opa_svc` for Provision/Resize VM, which want the bare name; same field as x2) — **x12** (2026-11-11: told a PR the OIDC promotion verify fails a malformed redirect; it only checks the live list contains the inventory value) — **x13** (2026-11-12: required a stored URL's format without reading the path's other readers) — **x14** (2026-11-12: a handoff said a full-catalog template publish creates the 54 missing templates and its `--check` lists the changes; it would create 73 and an active schedule, and `--check` lists no changes) — **x15** (2026-11-16: a module member from the item's topic) — **x16** (2026-11-16: a new ledger entry briefed without searching for the rule's existing owner) — **x17** (2026-11-16: AC-738 briefed as remaining though Done) — **x18** (2026-11-20: a rule for the override guard's include, without reading the guard's usage contract; three review returns on #1212) — **x19** (2026-11-19, recorded late: a grep match count read as callers) — **x20** (2026-11-21: cited a decision for a release from its first lines; it governed the cut that shipped as v0.16.1) — **x21** (2026-11-26: listed a rule's places from a search for its step text and missed `AGENTS.md:39`) — **x22** (2026-11-29: offered a decision option saying a no-jobs declaration makes a dry run refuse, from the refusal's code, unrun; it refuses nothing) | Unverified claim | 22 | Convention; guard proposed (count ≥ 3) |
+| 1.29 | Briefed an executor that a bootstrap task would fix a stale mount, from the task's name; it compares destinations, not sources (widens 1.26; widened by 1.36) — **x2** (2026-11-03: a `target_service` rule from a naming convention, without reading the catalog's other consumers) — **x3** (2026-11-04: called an OpenSpec task source-only from its first line) — **x4** (2026-11-05: credited a Semaphore task with a repair from its name and start time; the ledger's 3.18 records the real repair) — **x5** (2026-11-07: described a merge-guard fix as a one-constant change from a test assertion, without reading the guard's state machine) — **x6** (2026-11-04, recorded late: briefed a playbook as reading an OpenBao token from another playbook's name; it uses the Django shell) — **x7** (2026-11-08: briefed a launch probe with a workflow step named `probe`, which OPA's registry does not have) — **x8** (2026-11-09: briefed the console's proposal contract with `target_service` as `<service>_svc` from a naming convention; hyphenated services need `-` → `_`, and OPA's group pattern refuses the result) — **x9** (2026-11-10: told a PR that two overlay tests fail if an overlay is deleted, from what they assert; both start with a helper that skips) — **x10** (2026-11-10: described a shell helper's inputs in an issue without reading it) — **x11** (2026-11-10: `target_service=opa_svc` for Provision/Resize VM, which want the bare name; same field as x2) — **x12** (2026-11-11: told a PR the OIDC promotion verify fails a malformed redirect; it only checks the live list contains the inventory value) — **x13** (2026-11-12: required a stored URL's format without reading the path's other readers) — **x14** (2026-11-12: a handoff said a full-catalog template publish creates the 54 missing templates and its `--check` lists the changes; it would create 73 and an active schedule, and `--check` lists no changes) — **x15** (2026-11-16: a module member from the item's topic) — **x16** (2026-11-16: a new ledger entry briefed without searching for the rule's existing owner) — **x17** (2026-11-16: AC-738 briefed as remaining though Done) — **x18** (2026-11-20: a rule for the override guard's include, without reading the guard's usage contract; three review returns on #1212) — **x19** (2026-11-19, recorded late: a grep match count read as callers) — **x20** (2026-11-21: cited a decision for a release from its first lines; it governed the cut that shipped as v0.16.1) — **x21** (2026-11-26: listed a rule's places from a search for its step text and missed `AGENTS.md:39`) — **x22** (2026-11-29: offered a decision option saying a no-jobs declaration makes a dry run refuse, from the refusal's code, unrun; it refuses nothing) — **x23** (2026-11-30: told the coordinator nothing would throttle concurrent archive deletes, from one API method; the worker it starts takes a storage lock) | Unverified claim | 23 | Convention; guard proposed (count ≥ 3, AC-1330) |
 | 1.30 | Explained a Linux-only failure with an unchecked macOS fact: called macOS `/dev/stdin` a device node; it is a symlink to `/dev/fd/0` (widens 1.29) | Unverified claim | 1 | Convention |
 | 1.31 | Called five site-config branches unmerged from commits-ahead counts; each had been squash-merged | Unverified claim | 1 | Convention |
 | 1.32 | Diagnosed a survey refusal from raise sites its path never reaches, missing the exception handler, after the fix had already merged (widens 1.18) — **x2** (2026-11-10: called a survey a read-only reproduction of a deploy refusal because the category word matched; it failed at a different step) | Unverified claim | 2 | Convention; one helper test-guarded (`test_o11y_availability_namespace_survey.py`) |
@@ -70,7 +70,7 @@ and why.
 | 1.38 | Recorded that the console accepts only RS256 ID tokens because that is openidconnect's default and the console never overrides it; the library overrides it on the console's behalf from the discovery document | Unverified claim | 1 | Convention (review caught it; the corrected note cites the library lines) |
 | 1.39 | Told the operator a paid plan would unlock a vendor role, from the code's flag name, without the vendor's plan matrix; Plane's Admin role is Business-only | Unverified claim | 1 | Convention |
 | 1.40 | Posted an earlier round's reply text in three review threads after a refused command left old files in place | Unverified claim | 5 | Convention; guard proposed (count 3, AC-1084) |
-| 1.41 | Reported a state carried across a context compaction without reading it again (a mutation result in #1190's description) — **x2** (2026-11-30: called a production check-mode run plan-named, from a note made before a compaction; the plan names only launch L7) | Unverified claim | 2 | Convention |
+| 1.41 | Reported a state carried across a context compaction without reading it again (a mutation result in #1190's description) — **x2** (2026-11-30: called a production check-mode run plan-named, and named a guest no cleanup pair declares, from a draft older than a compaction; the plan reserved the run for the operator) | Unverified claim | 2 | Convention |
 | 1.42 | Read a send's message id as delivery | Unverified claim | 2 | Convention |
 | 1.43 | Wrote a time into the batch record without reading the clock (widened by 1.46) | Unverified claim | 3 | Convention; guard proposed (count 3, AC-1085) |
 | 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15) | Unverified claim | 5 | Convention; proof-sentence table proposed (AC-1088) |
@@ -1440,7 +1440,7 @@ The rule is widened in 1.28.
 
 ### 1.26 Briefed an executor with an API field shape read from one line of the source
 
-**Occurrences: 3** — 2026-10-29, 2026-11-29, 2026-11-30
+**Occurrences: 2** — 2026-10-29, 2026-11-29
 
 **What happened.** For the `Read Proxmox Root CA` playbook I told a dev-worker that Proxmox's
 `certificates/info` returns `filename` as a full path (`/etc/pve/pve-root-ca.pem`), and to
@@ -1472,17 +1472,6 @@ wrote nothing; the reply is hidden by `no_log`, so the link is inferred. The dry
 sends no write. Why the rule did not fire: the source read defined the value's input form, and the code that
 produces the value the helper reads, the list path, was not read. The fix is AC-1304; the test's source job now holds
 the object form.
-
-**Occurrence 3 — 2026-11-30.** For AC-980 (drop `delay=30` from the backup cleanup's archive DELETE) I told the
-coordinator that without `delay` every delete runs at once and that the wait is the only throttle, from the delete method
-in pve-storage (`src/PVE/API2/Storage/Content.pm`). The operator chose the change on that text. I had not read what the
-method's worker calls. `vdisk_free` (`src/PVE/Storage.pm`) runs the whole delete under the storage's cluster lock, and for
-a shared storage that lock is asked for with no timeout value, which `cfs_lock` in pve-cluster (`src/PVE/Cluster.pm`)
-reads as 10 seconds to obtain it (both at the repositories' `master` of 2026-11-30; the installed version was not read).
-So deletes on one shared storage run one after another, and one that waits longer than 10 seconds for the lock fails. I
-found it before the change was dispatched and sent the correction; nothing was built or run. Why the rule did not fire:
-it says to read the whole function, and the method was read whole; the effect is in functions it calls. At count 3 the
-proposal is AC-1330: a fact about an upstream API names every function read, from the request to the effect.
 
 ### 1.27 Attributed a regression to a PR without reading the history
 
@@ -1610,7 +1599,7 @@ check this rule asks for. The v0.16.0 handoffs now state the quirk and the remov
 
 ### 1.29 Briefed an executor about a task's behaviour from its name (widens 1.26)
 
-**Occurrences: 22** — 2026-11-02, 2026-11-03, 2026-11-04, 2026-11-05, 2026-11-07, 2026-11-04 (recorded late), 2026-11-08, 2026-11-09, 2026-11-10, 2026-11-10, 2026-11-10, 2026-11-11, 2026-11-12, 2026-11-12, 2026-11-16, 2026-11-16, 2026-11-16, 2026-11-20, 2026-11-19 (recorded late), 2026-11-21, 2026-11-26, 2026-11-29
+**Occurrences: 23** — 2026-11-02, 2026-11-03, 2026-11-04, 2026-11-05, 2026-11-07, 2026-11-04 (recorded late), 2026-11-08, 2026-11-09, 2026-11-10, 2026-11-10, 2026-11-10, 2026-11-11, 2026-11-12, 2026-11-12, 2026-11-16, 2026-11-16, 2026-11-16, 2026-11-20, 2026-11-19 (recorded late), 2026-11-21, 2026-11-26, 2026-11-29, 2026-11-30
 
 **What happened.** `make local-bootstrap` failed because the existing `local-semaphore`
 container's checkout bind source had been deleted, so the encryption-key carry step in
@@ -1629,7 +1618,7 @@ body. A name describes intent; the body is the behaviour. This widens 1.26 from 
 any behavioural claim about code.
 
 **Enforced by.** Convention. The brief's DEVIATION RULE caught it again: the worker stopped on a
-brief that contradicted the code. Related: 1.26, 1.28.
+brief that contradicted the code. Related: 1.26, 1.28. Guard proposed: AC-1330.
 
 **Occurrence 2 — 2026-11-03.** Briefing PR 829's OPA rule bounding the agent-launched
 `target_service`, I wrote "inventory groups follow `<name>_svc`" and decided the value must match
@@ -1796,6 +1785,17 @@ The rule is widened in 1.36.
 **Occurrence 21 — 2026-11-26.** Brief 08 (#1226, AC-1034) named the old pass-loop wording at lines 126 and 138 of `plan/development/dev-merge-guard.md` and in steps 4 and 5 of the Branch Workflow in `AGENTS.md`. On #1226's base the old wording was also in the Feature-to-Dev merge paragraph at `AGENTS.md:39`, and #1226 changed it there (`git show 22a08b86^1:AGENTS.md`, line 39; `git diff 22a08b86^1 22a08b86 -- AGENTS.md`). The owner found it (owner's report). Why the rule did not fire: the brief listed the places a search for the rule's step text found, not every place that states the rule.
 
 **Occurrence 22 — 2026-11-29.** Owner 01 (batch v0.18.0) told the coordinator, in message msg_dc5362f1248b, that a backup retention declaration with `jobs: []` makes the converge playbook's dry run refuse and name every guest an enabled job backs up. It had read the stranded-guest refusal in `platform/playbooks/files/backup_retention.py`, but not traced that undeclared jobs are left alone and still count as holding their guests. The coordinator asked Joseph on that premise, and he chose that option (batch decision 54). Running the merged helper on a hand-written payload showed no refusal and no operations: the plan prints `placement` and `unchanged` instead, which still serves the plan, and the coordinator told Joseph. Why the rule did not fire: the statement was not in an executor brief, which is where this rule is applied, but in an option offered for a decision. The rule covers it: run the code on an input before stating what it does with that input.
+
+**Occurrence 23 — 2026-11-30.** For AC-980 (drop `delay=30` from the backup cleanup's archive DELETE) I told the
+coordinator that without `delay` every delete runs at once and that the wait is the only throttle, from the delete method
+in pve-storage (`src/PVE/API2/Storage/Content.pm`). The operator chose the change on that text. I had not read what the
+method's worker calls: `vdisk_free` (`src/PVE/Storage.pm`) runs the archive's delete under the storage's cluster lock, and
+a shared storage's lock is asked for with no timeout value, which `cfs_lock` in pve-cluster (`src/PVE/Cluster.pm`) reads
+as 10 seconds to obtain it (both at the repositories' `master` of 2026-11-30; the installed version was not read). So
+deletes on one shared storage run one after another, and one that waits longer than 10 seconds for the lock fails. I found
+it before the change was dispatched and sent the correction; nothing was built or run, and the operator closed AC-980 with
+no change. Why the rule did not fire: the method's own body was read, and the behaviour stated is in functions it calls.
+The proposal is AC-1330: a fact about an upstream API names every function read, from the request to the effect.
 
 ### 1.30 Explained a Linux-only failure with an unchecked macOS fact (widens 1.29)
 
@@ -2089,10 +2089,13 @@ by measurement); this is the reverse, a capability assumed without the documenta
 **Enforced by.** Convention. The session's compaction instructions say to re-read the files the summary names; nothing checks a reported state against a fresh read.
 
 **Occurrence 2 — 2026-11-30.** My request for a check-mode run of Clean Up Proxmox Backup Archives (Dev) called the run
-plan-named. The sentence was in a draft from before a compaction, and I sent it without opening the plan or the brief;
-the coordinator read both, found that they name only launch L7, and asked the operator, who approved the run. Why the
-rule did not fire: after the compaction I read the earlier task and the `dev` head the draft named,
-and took its sentence about the plan as settled.
+plan-named and named one guest as the declared cleanup pair (a guest and a storage whose archives may be deleted). Both
+sentences were in a draft written before a compaction, and I sent it without opening the plan, the brief or the
+inventory. The approved plan names launches L0 to L7 and lists a run of this template under "Not named, so always
+yours"; the inventory declares three pairs, none for that guest. The coordinator read the brief and the plan decision in
+the batch index, saw that the run is not named, and asked the operator, who approved one run. The coordinator's reply to
+me repeated the wrong pair; the question put to the operator did not name it. Why the rule did not fire: after the
+compaction I read the earlier task's output and the `dev` head the draft named, and took its other sentences as settled.
 
 ### 1.42 Read a send's message id as delivery
 

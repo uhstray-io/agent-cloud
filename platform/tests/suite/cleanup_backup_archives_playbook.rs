@@ -9,7 +9,8 @@
 //!   the run is not in check mode.
 //! - Before the first DELETE the play reads the jobs, guests, nodes, storage configuration, storage status
 //!   and content and its own privileges again and rebuilds the list; a changed list (a covering job, a
-//!   guest back, a new pool job, a node no longer online) or a privilege gone is refused.
+//!   guest back, a new pool job, a node no longer online), a changed storage configuration or a privilege
+//!   gone is refused.
 //! - After the first DELETE no task ends the block: a refused DELETE, a delete task not seen stopped or
 //!   not ended OK, a failed re-read and a verifier that gives no result all reach the one final check,
 //!   which counts them beside the read-back's result.
