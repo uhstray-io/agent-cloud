@@ -179,7 +179,8 @@ fn an_absent_job_is_posted_with_its_managed_keys_and_copy_from_keys() {
     src["compress"] = json!("zstd");
     src["mailto"] = json!("someone@example.invalid");
     src["schedule"] = json!("tue 00:00");
-    src["fleecing"] = json!("enabled=1,storage=local");
+    // The job list returns fleecing as an object; POST takes it as a property string.
+    src["fleecing"] = json!({"enabled": 1, "storage": "local"});
     let mut e1 = entry(J1, json!([101, 102]));
     e1["schedule"] = json!("tue 00:00");
     let d = decl(json!([e1, entry(J2, json!([205]))]));
