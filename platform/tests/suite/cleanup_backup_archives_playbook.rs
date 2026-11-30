@@ -60,8 +60,8 @@ struct Run {
 }
 
 /// Runs `tasks` as one localhost play. `host_vars` are inventory vars of localhost; `extra` is
-/// passed with `-e @file`; `check` adds `--check`.
-fn run(tasks: Vec<Value>, host_vars: Value, extra: Option<Value>, check: bool) -> Run {
+/// passed to `-e` as it is; `check` adds `--check`.
+fn run(tasks: Vec<Value>, host_vars: Value, extra: Option<String>, check: bool) -> Run {
     let tmp = TempDir::new().unwrap();
     run_in(tmp.path(), tasks, host_vars, extra, check)
 }
@@ -72,7 +72,7 @@ fn run_in(
     tmp: &std::path::Path,
     tasks: Vec<Value>,
     host_vars: Value,
-    extra: Option<Value>,
+    extra: Option<String>,
     check: bool,
 ) -> Run {
     let mut vars = json!({"ansible_connection": "local"});
@@ -89,8 +89,7 @@ fn run_in(
     let mut cmd =
         process::ansible_playbook(tmp, &inv.display().to_string(), &path.display().to_string());
     if let Some(extra) = extra {
-        let file = playbook::write(tmp, "extra.json", &extra);
-        cmd.arg("-e").arg(format!("@{}", file.display()));
+        cmd.arg("-e").arg(extra);
     }
     if check {
         cmd.arg("--check");
@@ -127,18 +126,21 @@ fn the_cleanup_declarations_are_read_from_inventory_and_refused_as_extra_vars() 
     }
 
     // Act and assert: one run with both from inventory passes; each declaration sent as an extra var, in
-    // every templated spelling of a forgery, is refused with the task's message. A plain value is not
-    // enough: a templated extra var renders one value where the check reads it and another where the
-    // work reads it (docs/MISTAKES.md 1.15).
+    // every templated spelling of a forgery, is refused with the task's message. The check reads names, so
+    // the spellings would show a later rewrite that reads the value (docs/MISTAKES.md 1.15).
     let from_inventory = run(vec![refusal.clone()], both, None, false);
     assert!(from_inventory.ok, "{}", from_inventory.out);
     for (name, value) in values {
-        for forgery in forgeries::templated_forgeries(name, value.clone(), json!([])) {
+        for forgery in forgeries::templated_forgeries(name, value, json!([])) {
             let dir = TempDir::new().unwrap();
-            let text = forgery.extra_vars(dir.path());
-            let extra: Value = serde_json::from_str(&text).expect("a forgery is JSON text");
             let spelling = forgery.spelling.id();
-            let as_extra_var = run(vec![refusal.clone()], json!({}), Some(extra), false);
+            let as_extra_var = run_in(
+                dir.path(),
+                vec![refusal.clone()],
+                json!({}),
+                Some(forgery.extra_vars(dir.path())),
+                false,
+            );
             assert!(
                 !as_extra_var.ok,
                 "{name} ({spelling}): {}",
