@@ -218,6 +218,12 @@ Superseded by L-033
 
 ### L-036 · 2026-11-30 · playbooks
 
+- **ACCEPTED:** the pull request titled with AC-1337 (unit U13b of batch v0.18.0).
+- **DERIVED:** Ansible skips a block's `rescue:` and `always:` for a host that goes UNREACHABLE (ansible-core 2.20.8 drops the host from the play), so a cleanup in `always:` does not run for a host that never answered, and a later cleanup play does not run when every host of the play is unreachable. A block that writes something the run must remove (a runner-local key file, a temporary credential) reaches the host before anything else, with a task that sets `ignore_unreachable: true` and registers its result, followed by a `fail` when the result `is unreachable`: the host stays in the play, the failure is an ordinary one, and `always:` runs (`platform/playbooks/tasks/connect-with-host-key.yml`, `platform/tests/test_connect_with_host_key.py`). Use `ansible.builtin.ping` for that first reach, because it runs in check mode and `raw` and `wait_for_connection` are skipped there. This covers a host lost at its first connection only: a host lost at a later task in the block still skips `always:`.
+- **APPLIES TO:** playbooks and tasks under `platform/playbooks/` that materialise a key or credential on the runner and remove it in `always:` (`tasks/materialise-ssh-key.yml` callers, `tasks/connect-with-host-key.yml` callers).
+
+### L-037 · 2026-11-30 · playbooks
+
 - **ACCEPTED:** the pull request titled with AC-1149 (batch v0.18.0, unit U16c).
 - **DERIVED:** Proxmox runs a connection test inside every create and update of a metric server, and the write is refused when that test fails: `POST` and `PUT` `/cluster/metrics/server/{id}` both call `test_connection` before saving (pve-manager `PVE/API2/Cluster/MetricServer.pm`, `master`, :178 and :252), and the OpenTelemetry plugin's test posts an empty metrics payload to the declared URL with the certificate checked by host name (`PVE/Status/OpenTelemetry.pm`, :665-670). So a declared metric server can be written only after its receiver answers from the cluster: the receiver's listener is deployed, the node trusts the receiver's CA and resolves its name, and the receiver's firewall admits the node. A plan that converges a metric server orders its real run after those steps, and a dry run cannot show that the write will succeed.
 - **APPLIES TO:** `platform/playbooks/converge-proxmox-metric-server.yml` and any later converge of a Proxmox metric server, and the order of production runs that bring up the o11y Proxmox listener.

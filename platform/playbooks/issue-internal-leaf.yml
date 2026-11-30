@@ -145,11 +145,13 @@
     # includes are tagged `always` because a `--tags verify` run connects as well.
     - name: "Issue, remove or inspect the leaf on its host"
       block:
+        # Only the leaf's host connects (AC-1337); the group's other hosts have no work here.
         - name: "Connect with the host's own key when its inventory names one"
           tags: [always]
           ansible.builtin.include_tasks:
             file: tasks/connect-with-host-key.yml
             apply: {tags: [always]}
+          when: inventory_hostname == _leaf_decl.host
 
         # The directory must resolve to itself: a symlink at the leaf OR at any ancestor would
         # send issuance and removal into another tree (reviews of #369). The removal below also
