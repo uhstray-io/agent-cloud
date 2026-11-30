@@ -14,8 +14,9 @@
 # CALLER CONTRACT. Include this file as the FIRST task of a block that holds every task
 # connecting to the host, and tasks/remove-ssh-key.yml from that block's `always:` with
 # `ssh_key_result_var: _chk_ssh`, so the key file goes on failure too. Tag both includes
-# `always` (with `apply: {tags: [always]}`): a `--tags verify` run connects as well. The task
-# connects once, so an unreachable host fails inside the block and the `always:` runs.
+# `always` (with `apply: {tags: [always]}`): a `--tags verify` run connects as well. This file
+# reaches the host once, so a host unreachable at that first connection fails inside the block
+# and the `always:` runs; a host lost at a later task still skips it.
 #
 # SET PER HOST. The key file and `-o IdentitiesOnly=yes` are set by set_fact on this host,
 # never in play, block or task `vars:`. A `vars:` expression is templated for whichever host
@@ -105,10 +106,8 @@
         ansible_ssh_private_key_file: "{{ _chk_ssh.key }}"
         ansible_ssh_extra_args: "-o IdentitiesOnly=yes"
 
-    # AC-1337. Ansible skips a block's rescue: and always: for a host that goes UNREACHABLE, so
-    # an unreachable host would keep its key file. This ping is the connection, and
-    # ignore_unreachable keeps the block running on the host; the fail below is an ordinary
-    # failure, which the caller's always: sees.
+    # AC-1337. Ansible skips rescue: and always: for an UNREACHABLE host; ignore_unreachable keeps
+    # the block running so the fail below reaches the caller's always:.
     # ponytail: a host lost later in the block still skips always:; the upgrade is
     # ignore_unreachable on the whole caller block with a check after each connecting task.
     - name: "Reach the host with its own key"
@@ -120,6 +119,5 @@
       ansible.builtin.fail:
         msg: >-
           {{ inventory_hostname }}: not reachable with its connection key ({{ connection_ssh_key }}):
-          the host is down or refused the key. The task above shows the connection error. The
-          caller's always: wipes the key file.
-      when: _chk_reach.unreachable | default(false) | bool
+          the host is down or refused the key. See the connection error above.
+      when: _chk_reach is unreachable

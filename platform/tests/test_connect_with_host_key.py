@@ -170,9 +170,9 @@ def _issue(tmp: Path, scratch: Path, *args, ca_key: bool = True, engine: Path | 
     """The real issue-internal-leaf.yml with node and CA both on the fake ssh. With `ca_key` the CA's
     key is the command line's --private-key and the CA host names ca-acct (fact 7, case i); without,
     the CA host has neither (case ii). `node_exec` replaces the node's ssh executable."""
-    node_over = {"ansible_ssh_executable": str(node_exec)} if node_exec else {}
     node = ssh_host(tmp, NODE, ansible_user="node-acct",
-                    **({"connection_ssh_key": key_name} if key_name else {}), **node_over)
+                    **({"connection_ssh_key": key_name} if key_name else {}),
+                    **({"ansible_ssh_executable": str(node_exec)} if node_exec else {}))
     ca_user = {"ansible_user": "ca-acct"} if ca_key else {}
     ca = ssh_host(tmp, CA, container_engine=str(engine or _stub(tmp)), **ca_user)
     inv = {"all": {"vars": {**SITE, "internal_leaves": [_leaf(tmp)]},
@@ -239,7 +239,9 @@ def unreachable_ssh(tmp: Path, address: str) -> Path:
     return ssh
 
 
-def _assert_unreachable_node_is_wiped(tmp_path: Path, scratch: Path, r: subprocess.CompletedProcess) -> None:
+@pytest.mark.parametrize("args", [(), ("--check",)], ids=["run", "dry-run"])
+def test_an_unreachable_node_fails_its_block_and_wipes_the_key(tmp_path, scratch, args):
+    r = _issue(tmp_path, scratch, *args, node_exec=unreachable_ssh(tmp_path, NODE))
     out = r.stdout + r.stderr
     assert r.returncode != 0, out
     assert "not reachable with its connection key (node-key)" in " ".join(out.split()), out
@@ -249,16 +251,6 @@ def _assert_unreachable_node_is_wiped(tmp_path: Path, scratch: Path, r: subproce
     key = _assert_node_connects_with_its_key(tmp_path, scratch)
     assert not (tmp_path / "leaf").exists()
     _assert_wiped(scratch, key, out)
-
-
-def test_an_unreachable_node_fails_its_block_and_wipes_the_key(tmp_path, scratch):
-    r = _issue(tmp_path, scratch, node_exec=unreachable_ssh(tmp_path, NODE))
-    _assert_unreachable_node_is_wiped(tmp_path, scratch, r)
-
-
-def test_an_unreachable_node_fails_a_dry_run_too_and_wipes_the_key(tmp_path, scratch):
-    r = _issue(tmp_path, scratch, "--check", node_exec=unreachable_ssh(tmp_path, NODE))
-    _assert_unreachable_node_is_wiped(tmp_path, scratch, r)
 
 
 @pytest.mark.parametrize("ca_key", [True, False], ids=["ca-key-on-command-line", "ca-without-key-or-user"])
