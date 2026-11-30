@@ -1,0 +1,95 @@
+---
+# leaf-inspector.yml — the read-only check of one issued leaf's files, loaded with vars_files by
+# issue-internal-leaf.yml and renew-internal-certs.yml.
+#
+# Read-only. The root arrives on stdin; the key is read only by `openssl pkey -pubout`,
+# whose output is the public half. Prints one JSON object.
+_leaf_inspector: |
+  import json, os, re, stat, subprocess, sys, threading
+  d = sys.argv[1]
+  root = sys.stdin.read()
+  NOFOLLOW_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+  # Every file is read ONCE through descriptors opened without following links: from /
+  # down to the leaf directory, then the serial directory `current` names (one hex name
+  # beside it), then cert.pem and key.pem. openssl only ever sees those bytes, so nothing
+  # swapped in afterwards can change what is inspected (reviews of #370).
+  def walk(path):
+      fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+      for part in [p for p in path.split("/") if p]:
+          nxt = os.open(part, NOFOLLOW_DIR, dir_fd=fd)
+          os.close(fd)
+          fd = nxt
+      return fd
+  def read(at, name):
+      # Nonblocking, so a named pipe is refused below and not waited for.
+      f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=at)
+      try:
+          if not stat.S_ISREG(os.fstat(f).st_mode):
+              raise OSError(name + " is not a regular file")
+          return os.read(f, 1 << 20), stat.S_IMODE(os.fstat(f).st_mode)
+      finally:
+          os.close(f)
+  out = {"current": False}
+  try:
+      leaf = walk(d)
+      target = os.readlink("current", dir_fd=leaf)
+      if re.fullmatch("[0-9A-F]+", target):
+          serial = os.open(target, NOFOLLOW_DIR, dir_fd=leaf)
+          cert, _ = read(serial, "cert.pem")
+          key, key_mode = read(serial, "key.pem")
+          out["current"] = True
+  except OSError as e:
+      out["missing"] = str(e)
+  if out["current"]:
+      # Nothing is written on the host, not even under --check (review of #370): each
+      # input reaches openssl through a pipe named /dev/fd/N, or stdin for the key.
+      def feed(w, data):
+          try:
+              with os.fdopen(w, "wb") as f:
+                  f.write(data)
+          except BrokenPipeError:
+              pass  # openssl stopped reading; its exit status says why
+      def ossl(*args, data=None, **files):
+          reads, writers, argv = [], [], []
+          for a in args:
+              if isinstance(a, str) and a.startswith("@"):
+                  r, w = os.pipe()
+                  reads.append(r)
+                  writers.append(threading.Thread(target=feed, args=(w, files[a[1:]])))
+                  a = "/dev/fd/%d" % r
+              argv.append(a)
+          proc = subprocess.Popen(["openssl", *argv], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, pass_fds=reads)
+          for r in reads:
+              os.close(r)
+          # Each input is written by its own thread once openssl exists, so one larger than
+          # the pipe's buffer cannot block before its reader starts (review of #370).
+          for t in writers:
+              t.start()
+          out_b, _ = proc.communicate(data)
+          for t in writers:
+              t.join()
+          return subprocess.CompletedProcess(proc.args, proc.returncode, out_b, b"")
+      rootb = root.encode()
+      def x509(*args):
+          return ossl("x509", "-in", "@cert", "-noout", *args, cert=cert).stdout.decode().strip()
+      out["serial"] = x509("-serial").split("=", 1)[-1]
+      out["not_after"] = x509("-enddate").split("=", 1)[-1]
+      text = x509("-text").splitlines()
+      def after(label):
+          for i, line in enumerate(text):
+              if line.strip().startswith(label):
+                  return text[i + 1].strip()
+          return ""
+      out["san"] = after("X509v3 Subject Alternative Name")
+      out["eku"] = after("X509v3 Extended Key Usage")
+      out["key_mode"] = oct(key_mode)
+      # The key reaches openssl on stdin only; its output is the public half.
+      pub_key = ossl("pkey", "-pubout", data=key).stdout
+      out["key_matches"] = bool(pub_key) and pub_key == ossl("x509", "-in", "@cert", "-pubkey", "-noout",
+                                                             cert=cert).stdout
+      for purpose in ("sslclient", "sslserver"):
+          r = ossl("verify", "-CAfile", "@root", "-untrusted", "@chain", "-purpose", purpose, "@cert",
+                   root=rootb, chain=cert, cert=cert)
+          out["verifies_" + purpose] = r.returncode == 0
+  print(json.dumps(out))

@@ -71,9 +71,9 @@ def _copy_playbook(tmp: Path, password_fails: bool = False) -> Path:
     shutil.copy(PLAYBOOK, dest / PLAYBOOK.name)
     # The run's first play, imported by name next to the playbook.
     shutil.copy(PLAYBOOK.parent / playbook_yaml.OVERRIDE_GUARD, dest / playbook_yaml.OVERRIDE_GUARD)
-    # The self-reloading listener table both plays load (vars_files: vars/renew-listener-servers.yml).
-    (dest / "vars").mkdir()
-    shutil.copy(PLAYBOOK.parent / "vars/renew-listener-servers.yml", dest / "vars/renew-listener-servers.yml")
+    # What the plays load with vars_files: the self-reloading listener table, the leaf inspector and
+    # the node probe.
+    shutil.copytree(PLAYBOOK.parent / "vars", dest / "vars")
     issue = dest / "tasks/issue-internal-leaf.yml"
     tasks = yaml.safe_load(issue.read_text())
     swapped = 0
@@ -953,14 +953,16 @@ def test_the_template_runs_daily_from_dev_right_after_issue_internal_leaf():
 
 
 def test_the_proof_scripts_never_print_a_key():
-    play = playbook_yaml.plays(PLAYBOOK)[1]
+    play_vars = {**playbook_yaml.plays(PLAYBOOK)[1]["vars"],
+                 **yaml.safe_load((PLAYBOOK.parent / "vars/renew-node-probe.yml").read_text())}
     for name in ("_renew_reader", "_renew_server_prover", "_renew_o11y_tls_prover", "_renew_route_prover",
-                 "_renew_nocert_prover"):
-        script = play["vars"][name]
+                 "_renew_nocert_prover", "_renew_tls_probe"):
+        script = play_vars[name]
         assert "key.pem" not in script and "PRIVATE" not in script, name
     # No task in the renewal itself is hidden: secrets live only inside the issuance task.
-    for task in playbook_yaml.tasks(playbook_yaml.load(PLAYBOOK)):
-        assert "no_log" not in task, task.get("name")
+    for path in (PLAYBOOK, *(PLAYBOOK.parent / "tasks").glob("prove-*.yml")):
+        for task in playbook_yaml.tasks(playbook_yaml.load(path)):
+            assert "no_log" not in task, task.get("name")
 
 
 def test_o11y_tls_proof_requires_valid_client_http2_and_refuses_missing_and_foreign_clients(tmp_path):
@@ -1977,7 +1979,9 @@ _LISTENER_DEFAULTS = {
 def test_each_listener_row_defaults_to_its_services_published_port():
     table = yaml.safe_load((playbook_yaml.REPO / "platform/playbooks/vars/renew-listener-servers.yml").read_text())
     rows = {row["class"]: row for row in table["_renew_listener_servers"]}
-    assert sorted(rows) == sorted(_LISTENER_DEFAULTS)
+    assert sorted(c for c, row in rows.items() if "default_port" in row) == sorted(_LISTENER_DEFAULTS)
+    # The node rows publish no default: admission refuses a host that leaves the bind or the port undeclared.
+    assert sorted(c for c, row in rows.items() if "default_port" not in row) == ["image-server", "vllm-server"]
     for cls, (path, marker, end) in _LISTENER_DEFAULTS.items():
         text = (playbook_yaml.REPO / path).read_text()
         start = text.index(marker) + len(marker)

@@ -60,7 +60,7 @@ The first PR adds a fourth forgery form to `platform/tests/forgeries.py`: honest
 
 ## Known risk — `add_host` changes `groups['all']` during a run
 
-`configure-host-network.yml:311` adds `<host>-newaddr`, which does not end in `-local`; on a local-dev run every read after it would see a non-local inventory. `renew-internal-certs.yml:314`, `distribute-ssh-keys.yml:83` and `provision-vm.yml:1093` add declared or inventory names. The PR that migrates each of these four reads its `add_host` order first and either keeps the reads before it or names the added host so the identity holds.
+`configure-host-network.yml:311` adds `<host>-newaddr`, which does not end in `-local`; on a local-dev run every read after it would see a non-local inventory. `renew-internal-certs.yml:428`, `distribute-ssh-keys.yml:83` and `provision-vm.yml:1093` add declared or inventory names. The PR that migrates each of these four reads its `add_host` order first and either keeps the reads before it or names the added host so the identity holds.
 
 ## Sequence (one PR each, highest risk first, per AC-726)
 
