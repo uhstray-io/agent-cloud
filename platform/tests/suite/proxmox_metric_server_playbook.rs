@@ -728,6 +728,22 @@ fn a_port_is_accepted_at_its_bounds_and_refused_outside_them_before_any_request(
 }
 
 #[test]
+fn a_port_given_as_digits_is_written_in_its_canonical_form() {
+    // Arrange: the port with a leading zero, which names the same port as 4319.
+    let declaration = decl(json!(ID), json!(SERVER), json!("04319"));
+    let sha = dry_sha(&api_absent(), declaration.clone());
+
+    // Act
+    let (server, out) = converge(&api_absent(), declaration, &sha, false);
+
+    // Assert: the POST carries port=4319, not the digits as written.
+    assert!(out.ok, "{}", out.out);
+    let body = &write_fields(&server)[0];
+    assert!(body.iter().any(|f| f == "port=4319"), "{body:?}");
+    assert!(!body.iter().any(|f| f == "port=04319"), "{body:?}");
+}
+
+#[test]
 fn the_play_imports_the_extra_var_guard_then_the_reviewed_checkout_pinning_its_files() {
     // Arrange: the playbook's top-level entries.
     let items = playbook::loads(&text::read(PLAYBOOK));
