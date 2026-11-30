@@ -22,8 +22,9 @@
 #                 listener whose port var does not follow its prefix (the o11y OTLP/HTTP listener reads
 #                 o11y_otlp_http_tls_port)
 #   admit_off     optional: true admits the leaf while tls_var is off, so a leaf nothing uses yet is
-#                 renewed with its host. Such a leaf is proven only while tls_var is on, and one with
-#                 no current certificate is skipped (and refused while tls_var is on)
+#                 renewed with its host. While tls_var is off, the leaf's files and its declared address
+#                 are checked instead of the served serial; one with no current certificate is
+#                 skipped (and refused while tls_var is on)
 #   certs_dir_var optional: the host var naming the host's certificates directory, in place of
 #                 <deploy>/certs; the leaf's dir is <certs_dir_var>/<leaf>. Undeclared or blank, the
 #                 leaf is refused

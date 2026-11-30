@@ -1,0 +1,154 @@
+---
+# prove-gateway-upstream.yml — the proof of the client leaf the gateway presents to its upstream,
+# included once by renew-internal-certs.yml on the gateway host while the upstream demands one.
+#
+#   ready        the gateway's readiness listener answers on its compose network
+#   started      the container `agentgateway` started after the leaf was swapped
+#   presented    the address the gateway dials (agw_upstream_base_url) answers a request that presents
+#                the leaf, its server verified by the upstream host's name against the bundle
+#   demanded     the same request without the leaf is refused; otherwise the answer above proves nothing
+#
+# The leaf the gateway process itself presents is not read.
+#
+# Read from the including play: _provable, _renew_listener_servers, _renew_nocert_prover, _engine,
+# _retries, _delay. Nothing is written; the include is skipped under --check.
+- name: "Prove the gateway's upstream client leaf"
+  vars:
+    _up_leaf: "{{ _provable | selectattr('class', 'equalto', 'gateway-upstream') | first }}"
+    _up_row: "{{ _renew_listener_servers | selectattr('require_client_var', 'defined') | first }}"
+    _up_head: "{{ groups[_up_row.group] | first }}"
+    _up_monorepo: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
+    _up_deploy: "{{ _up_monorepo }}/{{ monorepo_deploy_path | default('', true) }}"
+    _up_url: "{{ agw_upstream_base_url | default('', true) }}"
+    _up_host: "{{ _up_url | urlsplit('hostname') }}"
+    _up_port: "{{ _up_url | urlsplit('port') | default(443, true) }}"
+    _up_name: >-
+      {{ hostvars[_up_head][_up_row.prefix ~ '_tls_server_name']
+         | default(_up_row.name_prefix ~ '.' ~ (hostvars[_up_head].dns_site | default('')) ~ '.' ~ (hostvars[_up_head].dns_zone | default(''))) }}
+    _up_ca: "{{ _up_leaf.dir | dirname }}/step-ca-bundle.crt"
+    # argv DIR; on stdin the container's start time as JSON (RFC 3339, an offset or Z). The swap time
+    # is that of the link DIR/current, which issuance creates anew. Prints STARTED_AFTER_SWAP (exit 0),
+    # or STARTED_BEFORE_SWAP or ERROR <exception type> (exit 1). A fraction is cut to microseconds,
+    # which can only make the start earlier.
+    _up_start_check: |
+      import json, os, re, stat, sys
+      from datetime import datetime, timedelta, timezone
+      try:
+          link = os.lstat(sys.argv[1] + "/current")
+          if not stat.S_ISLNK(link.st_mode):
+              raise ValueError("not a link")
+          base, fraction, zone = re.fullmatch(r"([0-9T:-]{19})(?:\.([0-9]+))?(Z|[+-][0-9:]{5})",
+                                              json.load(sys.stdin)).groups()
+          start = datetime.fromisoformat(base + "." + (fraction or "")[:6].ljust(6, "0") + zone.replace("Z", "+00:00"))
+          started = (start - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(microseconds=1) * 1000
+          line = "STARTED_AFTER_SWAP" if started > link.st_mtime_ns else "STARTED_BEFORE_SWAP"
+      except Exception as e:
+          line = "ERROR " + type(e).__name__
+      print(line)
+      sys.exit(0 if line == "STARTED_AFTER_SWAP" else 1)
+  block:
+    - name: "Refuse a gateway upstream that is not an https URL"
+      ansible.builtin.assert:
+        that:
+          - _up_url | urlsplit('scheme') == 'https'
+          - (_up_host | default('', true) | length) > 0
+        fail_msg: >-
+          agw_upstream_base_url on {{ inventory_hostname }} must be an https:// URL while
+          {{ _up_row.require_client_var }} is on on {{ _up_head }}; {{ _up_leaf.name }} is proven at the address it names.
+        quiet: true
+
+    - name: "Find the gateway's address on its compose network"
+      ansible.builtin.command:
+        argv: ["{{ _up_deploy }}/gateway-addr.sh"]
+      environment:
+        CONTAINER_ENGINE: "{{ _engine }}"
+      register: _up_addr
+      changed_when: false
+      check_mode: false
+      retries: "{{ _retries }}"
+      delay: "{{ _delay }}"
+      until: _up_addr.rc == 0
+
+    - name: "Prove the gateway is ready after its restart"
+      ansible.builtin.command:
+        argv:
+          - "{{ _engine }}"
+          - exec
+          - agentgateway-db
+          - wget
+          - -q
+          - -O
+          - "-"
+          - -T
+          - "5"
+          - "http://{{ _up_addr.stdout | trim }}:19001/healthz/ready"
+      register: _up_ready
+      changed_when: false
+      check_mode: false
+      retries: "{{ _retries }}"
+      delay: "{{ _delay }}"
+      until: _up_ready.rc == 0
+
+    - name: "Read when the gateway container started"
+      ansible.builtin.command:
+        argv: ["{{ _engine }}", inspect, "--format", "{{ '{{json .State.StartedAt}}' }}", agentgateway]
+      register: _up_inspected
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: "Compare the gateway's start with the swap of its upstream leaf"
+      ansible.builtin.command:
+        argv: [python3, -c, "{{ _up_start_check }}", "{{ _up_leaf.dir }}"]
+        stdin: "{{ _up_inspected.stdout | default('') }}"
+      register: _up_started
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: "Refuse a gateway that did not start after the swap of its upstream leaf"
+      ansible.builtin.assert:
+        that: _up_line == 'STARTED_AFTER_SWAP'
+        fail_msg: >-
+          {{ _up_leaf.name }}: the start of the gateway container gave {{ _up_line }};
+          the container agentgateway must be restarted to present this leaf.
+        quiet: true
+      vars:
+        _up_line: "{{ _up_started.stdout | default('') | trim }}"
+
+    - name: "Prove the upstream answers a request that presents the leaf"
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - "{{ _renew_nocert_prover }}"
+          - "{{ _up_host }}"
+          - "{{ _up_port }}"
+          - "{{ _up_name }}"
+          - "{{ _up_ca }}"
+          - "{{ _up_leaf.dir }}/current/cert.pem"
+          - "{{ _up_leaf.dir }}/current/key.pem"
+      register: _up_served
+      changed_when: false
+      check_mode: false
+      retries: "{{ _retries }}"
+      delay: "{{ _delay }}"
+      until: _up_served.rc == 0 and (_up_served.stdout | trim) is match('^SERVED [0-9]+ serial=')
+
+    - name: "Ask the upstream for a request without the leaf"
+      ansible.builtin.command:
+        argv: [python3, -c, "{{ _renew_nocert_prover }}", "{{ _up_host }}", "{{ _up_port }}", "{{ _up_name }}", "{{ _up_ca }}"]
+      register: _up_nocert
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: "Refuse an upstream that does not refuse a request without the leaf"
+      ansible.builtin.assert:
+        that: _up_line.startswith('REFUSED ')
+        fail_msg: >-
+          {{ _up_leaf.name }}: {{ _up_host }}:{{ _up_port }} gave {{ _up_line }} to a client without a certificate;
+          only a refusal proves the leaf.
+        quiet: true
+      vars:
+        _up_line: "{{ _up_nocert.stdout | default('') | trim }}"

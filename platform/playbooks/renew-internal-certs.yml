@@ -72,7 +72,10 @@
 #                        off, its files are checked and its address must serve no TLS. A row's
 #                        require_client_var adds a no-certificate probe and, while on, the served
 #                        serial is read presenting the host's own client_leaf, which is that leaf's
-#                        proof (tasks/prove-node-server-leaf.yml). agw-upstream has no proof yet.
+#                        proof (tasks/prove-node-server-leaf.yml). agw-upstream in use: the gateway is ready and
+#                        started after the swap, and agw_upstream_base_url (https://) answers a request that
+#                        presents the leaf and refuses one without it. The leaf the gateway process itself
+#                        presents is not read (tasks/prove-gateway-upstream.yml).
 # The declaration is read on the one step_ca_svc host (where deploy-step-ca.yml reads it), and
 # an empty one is REFUSED: a run that renews nothing must not pass.
 # A leaf the declaration gives no proof path is REFUSED before anything is issued: a server
@@ -658,8 +661,9 @@
     # argv `URL CA` (the probe URL), or `ADDR PORT NAME CA` (the address dialled, the server verified
     # as NAME), or that followed by `CERT KEY`. The server is always verified against the bundle. The
     # first two forms present NO client certificate; the third presents the pair, loaded by the TLS
-    # library before any connection. A served request prints the peer certificate's serial. Only the alert a listener demanding a client certificate sends is a
-    # refusal, and the probe reads before it writes so that it sees the alert: a request written
+    # library before any connection. A served request prints the peer certificate's serial. Only the
+    # alert a listener demanding a client certificate sends is a refusal, and the probe reads before
+    # it writes so that it sees the alert: a request written
     # after the listener has refused and closed meets a reset (Linux) or a broken pipe (macOS),
     # which says nothing about why (docs/LESSONS.md L-018). The two alerts were captured from a
     # Python ssl server with CERT_REQUIRED on macOS and Linux; rustls sends the same
@@ -967,9 +971,9 @@
         # The self-reloading listeners (vars/renew-listener-servers.yml) take no client certificate,
         # so none is presented. One whose switch demands a client certificate (`require`) is proven
         # in tasks/prove-node-server-leaf.yml: a TLS 1.3 client handshake ends before the server
-        # judges the client certificate, so this proof would say nothing there. Each re-reads `current` itself (OPA: --tls-cert-refresh-period; the
-        # gate: per connection): reload is none, and the retries cover that lag. The task name keeps
-        # its OPA opening: the OPA proof's test pins it.
+        # judges the client certificate, so this proof would say nothing there. Each re-reads `current`
+        # itself (OPA: --tls-cert-refresh-period; the gate: per connection): reload is none, and the
+        # retries cover that lag. The task name keeps its OPA opening: the OPA proof's test pins it.
         - name: "Prove OPA serves the new server leaf, and each other self-reloading listener its own"
           tags: [verify]
           ansible.builtin.command:
@@ -1014,6 +1018,16 @@
             loop_var: _node_leaf
             label: "{{ _node_leaf.name }}"
           when: _renew_prove | bool and not ansible_check_mode
+
+        - name: "Prove the gateway's upstream client leaf while its upstream demands one"
+          tags: [verify]
+          ansible.builtin.include_tasks:
+            file: tasks/prove-gateway-upstream.yml
+            apply:
+              tags: [verify]
+          when:
+            - _renew_prove | bool and not ansible_check_mode
+            - _provable | selectattr('class', 'equalto', 'gateway-upstream') | selectattr('in_use') | list | length > 0
 
         - name: "Probe path: the base URL and the presented leaf"
           tags: [verify]
@@ -1148,7 +1162,7 @@
                 {%- elif l.name not in provable -%}{%- set proof = 'not in use: gateway listener TLS off, left alone' -%}
                 {%- elif not (_renew_prove | bool) -%}{%- set proof = 'check mode' if (_renew_due | bool) else 'left alone' -%}
                 {%- elif l.class in _node_classes and l.class in _listener_classes and not l.in_use -%}
-                  {%- set proof = how ~ 'files checked; the declared address serves no TLS: '
+                  {%- set proof = 'files checked; the declared address serves no TLS: '
                                   ~ (_renew_listener_servers | selectattr('class', 'equalto', l.class) | first).tls_var ~ ' is off' -%}
                 {%- elif l.class in _node_classes and not l.in_use -%}
                   {%- set switch = (_renew_listener_servers | selectattr('client_leaf', 'defined') | selectattr('client_leaf', 'equalto', l.name)
@@ -1166,6 +1180,10 @@
                 {%- elif l.class == 'node-client' -%}
                   {%- set listener = _renew_listener_servers | selectattr('client_leaf', 'defined') | selectattr('client_leaf', 'equalto', l.name) | first -%}
                   {%- set proof = how ~ 'presented to the ' ~ listener.label ~ ' listener and accepted; the same connection without it is refused' -%}
+                {%- elif l.class == 'gateway-upstream' -%}
+                  {%- set proof = how ~ 'gateway ready, started after the swap; presented to ' ~ (agw_upstream_base_url | urlsplit('hostname'))
+                                  ~ ':' ~ (agw_upstream_base_url | urlsplit('port') | default(443, true))
+                                  ~ ' and answered, refused without it; the leaf the process presents is not read' -%}
                 {%- elif l.class == 'o11y-server' -%}{%- set proof = how ~ 'receiver TLS 1.3/h2 complete SETTINGS; server serial matched; journal client accepted; missing and foreign-CA clients refused' -%}
                 {%- elif l.class == 'o11y-journal-client' -%}{%- set proof = how ~ 'journal client accepted by receiver TLS 1.3/h2 complete SETTINGS; server serial matched; missing and foreign-CA clients refused' -%}
                 {%- elif l.class == 'probe-client' -%}{%- set proof = how ~ 'probe path answered 401, refused without a client certificate' -%}

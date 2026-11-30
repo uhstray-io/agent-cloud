@@ -2,14 +2,17 @@
 vLLM host's lifecycle client leaf and the gateway's upstream client leaf. Admitted and renewed with
 their host while their switch is off, skipped while they hold no certificate, refused when in use
 without one. A switched-off server leaf's files and address are checked; one that demands a client
-certificate is proven with its host's own client leaf. Runs the playbook for real, in
+certificate is proven with its host's own client leaf, and the gateway's upstream leaf by the gateway's
+restart and at the address it dials. Runs the playbook for real, in
 test_renew_internal_certs.py's World, and the two proof scripts on their own.
 """
 
+import datetime
 import errno
 import json
 import os
 import re
+import shutil
 import socket
 import socketserver
 import ssl
@@ -598,7 +601,7 @@ def test_off_plain_http_passes(world, mode):
     with serve(_PlainHTTP) as url:
         rc, out = world.run(host_over=_hosts(world, {"vllm_port": urlsplit(url).port}), **mode)
     assert rc == 0, out
-    assert _proofs(out)["vllm-server"]["proof"] == ("verified in use: " if mode else "") + OFF_PROOF
+    assert _proofs(out)["vllm-server"]["proof"] == OFF_PROOF
 
 
 def test_off_a_tls_listener_fails_the_run_naming_the_switch(world):
@@ -718,7 +721,7 @@ def test_require_off_a_listener_that_demands_a_certificate_fails(world):
 
 @pytest.mark.parametrize("bind", ["127.0.0.1", "::"])
 def test_require_on_the_lifecycle_leaf_proves_the_listener(world, bind):
-    world.place(vllm_server=DUE, agw_upstream=DUE)
+    world.place(vllm_server=DUE)
     with _listener(world, demand=True) as listener:
         rc, out = world.run(host_over=_required(world, listener, vllm_bind=bind))
     assert rc == 0, out
@@ -729,7 +732,6 @@ def test_require_on_the_lifecycle_leaf_proves_the_listener(world, bind):
     assert proofs["vllm-lifecycle"]["renewed"] is True
     assert proofs["vllm-lifecycle"]["proof"] == (
         "presented to the vLLM listener and accepted; the same connection without it is refused")
-    assert proofs["agw-upstream"]["renewed"] is True and proofs["agw-upstream"]["proof"] == ""
     # The shared proof says nothing about a listener that demands a certificate: it skips this leaf.
     shared = out.split(f"TASK [{SHARED}]", 1)[1].split("TASK [", 1)[0]
     assert "vllm-server" not in shared
@@ -738,7 +740,8 @@ def test_require_on_the_lifecycle_leaf_proves_the_listener(world, bind):
 def test_require_on_a_verify_run_says_so(world):
     world.place()
     with _listener(world, demand=True) as listener:
-        rc, out = world.run(host_over=_required(world, listener), tags="verify")
+        rc, out = world.run(host_over=_required(world, listener), tags="verify",
+                            leaves=[v for k, v in world.leaves.items() if k != "agw-upstream"])
     assert rc == 0, out
     for name in ("vllm-server", "vllm-lifecycle"):
         assert _proofs(out)[name]["proof"].startswith("verified in use: ")
@@ -775,3 +778,258 @@ def test_require_on_a_listener_that_rejects_the_lifecycle_leaf_fails(world):
     [error] = _run_errors(out)
     assert error.startswith(f"head: '{OWN_CLIENT}' failed"), error
     assert "ERROR after handshake: SSLError TLSV1_ALERT_UNKNOWN_CA" in out
+
+
+# ── The gateway's upstream client leaf ─────────────────────────────────────────
+
+ADDR = "192.0.2.7"
+READY = "Prove the gateway is ready after its restart"
+STARTED = "Refuse a gateway that did not start after the swap of its upstream leaf"
+PRESENTED = "Prove the upstream answers a request that presents the leaf"
+UNPRESENTED = "Refuse an upstream that does not refuse a request without the leaf"
+DEPLOY = "platform/services/agentgateway/deployment"
+
+# The gateway host's engine: the two containers the proof asks about, and a restart that moves the
+# start time. Anything else is handed to the world's engine, which also records the restart.
+GW_ENGINE = """#!{python}
+import datetime, json, os, sys
+args = sys.argv[1:]
+with open({log!r}, "a") as log:
+    log.write(json.dumps(args) + "\\n")
+if args[:1] == ["inspect"] and "agentgateway-db" in args:
+    print("agw_net ")
+elif args == ["inspect", "agentgateway", "--format",
+              '{{{{(index .NetworkSettings.Networks "agw_net").IPAddress}}}}']:
+    print({addr!r})
+elif args == ["inspect", "--format", "{{{{json .State.StartedAt}}}}", "agentgateway"]:
+    sys.stdout.write(open({started!r}).read())
+elif args == ["exec", "agentgateway-db", "wget", "-q", "-O", "-", "-T", "5",
+              "http://{addr}:19001/healthz/ready"]:
+    sys.exit(0 if {ready!r} else 1)
+else:
+    if args == ["restart", "agentgateway"]:
+        with open({started!r}, "w") as f:
+            f.write(json.dumps(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f789Z")))
+    os.execv({engine!r}, [{engine!r}] + args)
+"""
+
+
+def _moment(**ago) -> str:
+    """A start time as podman prints one: nanoseconds and an offset."""
+    zone = datetime.timezone(-datetime.timedelta(hours=7))
+    at = datetime.datetime.now(zone) - datetime.timedelta(**ago)
+    return json.dumps(at.strftime("%Y-%m-%dT%H:%M:%S.%f123-07:00"))
+
+
+class Upstream:
+    """The gateway host with its engine and its deployment directory. Every other leaf of the head
+    host is left undeclared, so the head host proves nothing of its own."""
+
+    def __init__(self, world, started, ready=True):
+        self.world = world
+        self.log = world.tmp / "gw-engine.log"
+        started_file = world.tmp / "gw-started"
+        started_file.write_text(started)
+        self.engine = world.tmp / "gw-engine"
+        self.engine.write_text(GW_ENGINE.format(python=sys.executable, log=str(self.log), addr=ADDR, ready=ready,
+                                                started=str(started_file), engine=str(world.engine)))
+        self.engine.chmod(0o755)
+        deploy = world.tmp / "gw-monorepo" / DEPLOY
+        deploy.mkdir(parents=True)
+        shutil.copy(PLAYBOOK.parents[2] / DEPLOY / "gateway-addr.sh", deploy)
+        world.leaves["agw-upstream"]["reload"] = "restart"
+        world.leaves["agw-server"]["reload"] = "none"
+
+    def run(self, listener, on=True, head=None, url=None, **kw):
+        port = listener.server_port
+        gw = {"container_engine": str(self.engine), "local_monorepo_dir": str(self.world.tmp / "gw-monorepo"),
+              "monorepo_deploy_path": DEPLOY, "agw_upstream_base_url": url or f"https://127.0.0.1:{port}"}
+        hosts = _hosts(self.world, {"vllm_tls": on, "vllm_tls_require_client": on, **(head or {})}, gw=gw)
+        leaves = [v for k, v in self.world.leaves.items() if not k.startswith(("vllm-", "image-"))]
+        return self.world.run(host_over=hosts, leaves=leaves, **kw)
+
+    def calls(self) -> list:
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def inspected(self) -> list:
+        return [c for c in self.calls() if c[:1] == ["inspect"]]
+
+
+def _upstream_proof(listener) -> str:
+    return (f"gateway ready, started after the swap; presented to 127.0.0.1:{listener.server_port} and answered, "
+            "refused without it; the leaf the process presents is not read")
+
+
+ONCE = {"extra": {"renew_proof_retries": 1}}
+
+
+def test_the_renewed_upstream_leaf_is_proven_after_one_restart(world):
+    world.place(agw_upstream=DUE)
+    up = Upstream(world, _moment(days=30))
+    with _listener(world, demand=True) as listener:
+        rc, out = up.run(listener)
+    assert rc == 0, out
+    assert world.reloads() == [RESTART]
+    done = _proofs(out)["agw-upstream"]
+    assert done["renewed"] is True and done["proof"] == _upstream_proof(listener)
+    # The proof follows the restart, with the leaf and then without it.
+    assert len(world.node_handshakes) == 2
+    calls = up.calls()
+    assert calls.index(RESTART) < min(i for i, c in enumerate(calls) if c[:1] == ["inspect"])
+
+
+def test_verify_proves_the_upstream_leaf_in_place_and_restarts_nothing(world):
+    world.place()
+    up = Upstream(world, _moment())
+    with _listener(world, demand=True) as listener:
+        rc, out = up.run(listener, tags="verify")
+    assert rc == 0, out
+    assert world.reloads() == [] and world.signed() == []
+    assert RESTART not in up.calls()
+    assert _proofs(out)["agw-upstream"]["proof"] == "verified in use: " + _upstream_proof(listener)
+
+
+@pytest.mark.parametrize("started,line", [(_moment(hours=1), "STARTED_BEFORE_SWAP"), ("", "ERROR JSONDecodeError")],
+                         ids=["before-swap", "unreadable"])
+def test_a_gateway_not_started_after_the_swap_fails_a_verify_run(world, started, line):
+    world.place()
+    up = Upstream(world, started)
+    with _listener(world, demand=True) as listener:
+        rc, out = up.run(listener, tags="verify", **ONCE)
+    assert rc != 0
+    [error] = _run_errors(out)
+    assert error == (f"gw: '{STARTED}' failed: agw-upstream: the start of the gateway container gave {line}; "
+                     "the container agentgateway must be restarted to present this leaf.")
+    assert RESTART not in up.calls()
+    assert world.node_handshakes == []
+
+
+def test_a_gateway_that_is_not_ready_fails(world):
+    world.place()
+    up = Upstream(world, _moment(), ready=False)
+    with _listener(world, demand=True) as listener:
+        rc, out = up.run(listener, tags="verify", **ONCE)
+    assert rc != 0
+    [error] = _run_errors(out)
+    assert error.startswith(f"gw: '{READY}' failed"), error
+    assert world.node_handshakes == []
+
+
+def test_an_upstream_that_demands_no_certificate_fails(world):
+    world.place()
+    up = Upstream(world, _moment())
+    with _listener(world) as listener:
+        rc, out = up.run(listener, tags="verify", **ONCE)
+    assert rc != 0
+    [error] = _run_errors(out)
+    assert re.fullmatch(rf"gw: '{UNPRESENTED}' failed: agw-upstream: 127\.0\.0\.1:{listener.server_port} gave "
+                        r"SERVED 401 serial=[0-9A-F]+ to a client without a certificate; only a refusal proves the "
+                        r"leaf\.", error), error
+    assert len(world.node_handshakes) == 2, "the request with the leaf did not pass first"
+
+
+def test_an_upstream_that_trusts_another_ca_fails(world):
+    (world.tmp / "foreign").mkdir()
+    world.place()
+    up = Upstream(world, _moment())
+    with _listener(world, demand=True, trust=_ca(world.tmp / "foreign")) as listener:
+        rc, out = up.run(listener, tags="verify", **ONCE)
+    assert rc != 0
+    [error] = _run_errors(out)
+    assert error.startswith(f"gw: '{PRESENTED}' failed"), error
+    assert "ERROR after handshake: SSLError TLSV1_ALERT_UNKNOWN_CA" in out
+
+
+def test_an_upstream_of_another_name_fails(world):
+    world.place()
+    up = Upstream(world, _moment())
+    with _listener(world, demand=True) as listener:
+        rc, out = up.run(listener, head={"vllm_tls_server_name": f"other.{ZONE}"}, tags="verify", **ONCE)
+    assert rc != 0
+    [error] = _run_errors(out)
+    assert error.startswith(f"gw: '{PRESENTED}' failed"), error
+    assert "ERROR server not verified: SSLCertVerificationError" in out
+
+
+@pytest.mark.parametrize("url", [..., "http://127.0.0.1:8000"], ids=["unset", "http"])
+def test_an_upstream_url_that_is_not_https_is_refused_by_name(world, url):
+    world.place()
+    up = Upstream(world, _moment())
+    with _listener(world, demand=True) as listener:
+        rc, out = up.run(listener, url=url, tags="verify", **ONCE)
+    assert rc != 0
+    [error] = _run_errors(out)
+    assert error == ("gw: 'Refuse a gateway upstream that is not an https URL' failed: agw_upstream_base_url on gw "
+                     "must be an https:// URL while vllm_tls_require_client is on on head; "
+                     "agw-upstream is proven at the address it names.")
+    assert up.inspected() == [] and world.node_handshakes == []
+
+
+@pytest.mark.parametrize("mode", [{}, VERIFY], ids=["renewed", "verify"])
+def test_with_the_switch_off_the_upstream_leaf_is_not_proven(world, mode):
+    world.place(agw_upstream=DUE)
+    up = Upstream(world, "")
+    with _listener(world, demand=True) as listener:
+        rc, out = up.run(listener, on=False, url=..., **mode)
+    assert rc == 0, out
+    assert up.inspected() == [] and world.node_handshakes == []
+    assert _proofs(out)["agw-upstream"]["proof"] == "not checked: vllm_tls_require_client is off"
+
+
+@pytest.mark.parametrize("mode", [{}, {"check": True}], ids=["nothing-due", "check"])
+def test_the_upstream_leaf_is_not_proven_when_nothing_is_proven(world, mode):
+    world.place(**({"agw_upstream": DUE} if mode else {}))
+    up = Upstream(world, "")
+    with _listener(world, demand=True) as listener:
+        rc, out = up.run(listener, **mode)
+    assert rc == 0, out
+    assert up.calls() == [] and world.node_handshakes == []
+    assert _proofs(out)["agw-upstream"]["proof"] == ("check mode" if mode else "left alone")
+
+
+def _upstream_tasks():
+    return playbook_yaml.load(PLAYBOOK.parent / "tasks/prove-gateway-upstream.yml")
+
+
+SWAP = 1_700_000_000 * 10**9 + 500_000_000  # 2023-11-14T22:13:20.5Z
+
+
+@pytest.mark.parametrize("started,line", [
+    ('"2023-11-14T22:13:20.500001Z"', "STARTED_AFTER_SWAP"),
+    ('"2023-11-14T22:13:21Z"', "STARTED_AFTER_SWAP"),
+    ('"2023-11-14T15:13:20.6-07:00"', "STARTED_AFTER_SWAP"),
+    ('"2023-11-14T22:13:20.5Z"', "STARTED_BEFORE_SWAP"),
+    ('"2023-11-14T22:13:20.500000999Z"', "STARTED_BEFORE_SWAP"),
+    ('"2023-11-14T23:13:20.6+01:30"', "STARTED_BEFORE_SWAP"),
+    ('"0001-01-01T00:00:00Z"', "STARTED_BEFORE_SWAP"),
+    ('"2023-11-14T22:13:21"', "ERROR AttributeError"),
+    ('"2023-13-14T22:13:21Z"', "ERROR ValueError"),
+    ("[]", "ERROR TypeError"),
+    ("not json", "ERROR JSONDecodeError"),
+], ids=["just-after", "no-fraction", "offset", "equal", "cut-to-equal", "offset-before", "never-started", "no-zone",
+        "no-month", "not-a-string", "not-json"])
+def test_the_start_is_compared_with_the_swap_of_the_link(tmp_path, started, line):
+    (tmp_path / "serial").mkdir()
+    (tmp_path / "current").symlink_to("serial")
+    os.utime(tmp_path / "current", ns=(SWAP, SWAP), follow_symlinks=False)
+    assert _start(tmp_path, started) == line
+
+
+def test_a_current_that_is_not_a_link_is_an_error(tmp_path):
+    (tmp_path / "current").mkdir()
+    assert _start(tmp_path, '"2099-01-01T00:00:00Z"') == "ERROR ValueError"
+    assert _start(tmp_path / "absent", '"2099-01-01T00:00:00Z"') == "ERROR FileNotFoundError"
+
+
+def _start(directory, started) -> str:
+    script = _upstream_tasks()[0]["vars"]["_up_start_check"]
+    r = subprocess.run([sys.executable, "-c", script, str(directory)], input=started,
+                       check=False, capture_output=True, text=True, timeout=30)
+    assert r.stderr == ""
+    assert r.returncode == (0 if r.stdout == "STARTED_AFTER_SWAP\n" else 1), r.stdout
+    return r.stdout.strip()
+
+
+def test_the_upstream_proof_hides_nothing_it_prints():
+    for task in playbook_yaml.tasks(_upstream_tasks()):
+        assert "no_log" not in task, task.get("name")
