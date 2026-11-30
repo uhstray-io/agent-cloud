@@ -240,7 +240,7 @@
     - name: Refuse an entry with the declared id that is not an opentelemetry server
       ansible.builtin.assert:
         that:
-          - not (_present | bool) or (_stored.type | default('none') | string) == 'opentelemetry'
+          - (_stored.type | default('none') | string) == 'opentelemetry'
         fail_msg: >-
           The metric server {{ _metric.id }} exists with type {{ _stored.type | default('none') | string }}; Proxmox cannot
           change a type. Remove or rename that entry by hand, then run again.
@@ -256,7 +256,6 @@
           otel-path: /v1/metrics
           otel-verify-ssl: "1"
           disable: "0"
-      no_log: true
 
     - name: Compute the plan and the keys outside the managed settings
       ansible.builtin.set_fact:
@@ -295,7 +294,6 @@
     - name: Keep the plan's sha256
       ansible.builtin.set_fact:
         _plan_sha: "{{ _plan | to_json(sort_keys=True) | hash('sha256') }}"
-      no_log: true
 
     - name: Report the plan, the managed settings it sends and the keys it leaves alone
       ansible.builtin.debug:
@@ -340,84 +338,81 @@
         fail_msg: "Refused before any write: the Proxmox token lacks Sys.Modify on /."
       when: (_plan.action != 'none') and (_confirm | length > 0)
 
-    # The write runs only for a real run that matches the plan's sha256, when the plan changes something, and not in
-    # check mode. The task is no_log: it sends the token header and the form body.
-    - name: Write the metric server change
-      ansible.builtin.uri:
-        url: "{{ _pve_host }}/api2/json/cluster/metrics/server/{{ _metric.id | urlencode }}"
-        method: "{{ 'POST' if _plan.action == 'create' else 'PUT' }}"
-        body_format: form-urlencoded
-        body: "{{ _plan.set }}"
-        headers:
-          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
-      register: _write
-      failed_when: false
-      no_log: true
-      when: (_plan.action != 'none') and (_confirm | length > 0) and (_confirm == _plan_sha) and (not ansible_check_mode)
-
-    # The status and Proxmox's own message and errors text are the only parts of the write's reply this play prints.
-    - name: Keep the write's status and Proxmox's message
+    # The write runs only for a real run that matches the plan's sha256 (a non-empty confirm_apply that differs is
+    # refused above), when the plan changes something, and not in check mode.
+    - name: Keep whether this run writes
       ansible.builtin.set_fact:
-        _write_status: "{{ _write.status | default(-1) }}"
-        _write_report: >-
-          HTTP {{ _write.status | default(-1) }}:
-          {{ (_write.json | default({})).message | default('no message') | string }}
-          {{ ((_write.json | default({})).errors | to_json) if (_write.json | default({})).errors is defined else '' }}
-      no_log: true
-      when: (_plan.action != 'none') and (_confirm | length > 0) and (_confirm == _plan_sha) and (not ansible_check_mode)
+        _write_now: "{{ (_plan.action != 'none') and (_confirm | length > 0) and (_confirm == _plan_sha) and (not ansible_check_mode) }}"
 
-    - name: Report the write
-      ansible.builtin.debug:
-        msg: "Write to metric server {{ _plan.id }}: {{ _write_report }}"
-      when: (_plan.action != 'none') and (_confirm | length > 0) and (_confirm == _plan_sha) and (not ansible_check_mode)
+    - name: Write the change and read it back
+      when: _write_now | bool
+      block:
+        # The task is no_log: it sends the token header and the form body.
+        - name: Write the metric server change
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/cluster/metrics/server/{{ _metric.id | urlencode }}"
+            method: "{{ 'POST' if _plan.action == 'create' else 'PUT' }}"
+            body_format: form-urlencoded
+            body: "{{ _plan.set }}"
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _write
+          failed_when: false
+          no_log: true
 
-    - name: Require Proxmox to accept the write
-      ansible.builtin.assert:
-        that: _write_status | int == 200
-        fail_msg: >-
-          Proxmox refused the write to metric server {{ _plan.id }}: {{ _write_report }}.
-          Proxmox's connection test (an empty OTLP post to the server) or a setting it rejects is the usual cause;
-          see the header of this playbook.
-      when: (_plan.action != 'none') and (_confirm | length > 0) and (_confirm == _plan_sha) and (not ansible_check_mode)
+        # The status and Proxmox's own message and errors text are the only parts of the write's reply this play prints.
+        - name: Keep the write's status and Proxmox's message
+          ansible.builtin.set_fact:
+            _write_status: "{{ _write.status | default(-1) }}"
+            _write_report: >-
+              HTTP {{ _write.status | default(-1) }}:
+              {{ (_write.json | default({})).message | default('no message') | string }}
+              {{ ((_write.json | default({})).errors | to_json) if (_write.json | default({})).errors is defined else '' }}
+          no_log: true
 
-    - name: Read the metric server back
-      ansible.builtin.uri:
-        url: "{{ _pve_host }}/api2/json/cluster/metrics/server/{{ _metric.id | urlencode }}"
-        method: GET
-        headers:
-          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
-      register: _readback
-      failed_when: false
-      no_log: true
-      check_mode: false
-      when: (_plan.action != 'none') and (_confirm | length > 0) and (_confirm == _plan_sha) and (not ansible_check_mode)
+        - name: Require Proxmox to accept the write
+          ansible.builtin.assert:
+            that: _write_status | int == 200
+            fail_msg: >-
+              Proxmox refused the write to metric server {{ _plan.id }}: {{ _write_report }}.
+              Proxmox's connection test (an empty OTLP post to the server) or a setting it rejects is the usual cause;
+              see the header of this playbook.
+            success_msg: "Write to metric server {{ _plan.id }}: {{ _write_report }}"
 
-    # The managed settings that do not equal the declaration after the write, by name only.
-    - name: Name each managed setting that does not match the declaration after the write
-      ansible.builtin.set_fact:
-        _readback_problems: >-
-          {%- set ns = namespace(out=[]) -%}
-          {%- if (_readback.status | default(-1)) != 200 -%}
-          {%- set ns.out = ['read-back HTTP ' ~ (_readback.status | default(-1) | string)] -%}
-          {%- else -%}
-          {%- for k in _managed_keys -%}
-          {%- if not ((k in (_readback.json.data | default({}, true))) and ((_readback.json.data[k] | string) == (_desired[k] | string))) -%}
-          {%- set ns.out = ns.out + [k] -%}
-          {%- endif -%}
-          {%- endfor -%}
-          {%- endif -%}
-          {{ ns.out | join(', ') }}
-      no_log: true
-      when: (_plan.action != 'none') and (_confirm | length > 0) and (_confirm == _plan_sha) and (not ansible_check_mode)
+        - name: Read the metric server back
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/cluster/metrics/server/{{ _metric.id | urlencode }}"
+            method: GET
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _readback
+          failed_when: false
+          no_log: true
 
-    - name: Require the read-back to match the declaration
-      ansible.builtin.assert:
-        that: _readback_problems | length == 0
-        fail_msg: "The read-back of metric server {{ _plan.id }} does not match the declaration. Settings that differ or are absent (names only): {{ _readback_problems }}."
-      when: (_plan.action != 'none') and (_confirm | length > 0) and (_confirm == _plan_sha) and (not ansible_check_mode)
+        # The managed settings that do not equal the declaration after the write, by name only.
+        - name: Name each managed setting that does not match the declaration after the write
+          ansible.builtin.set_fact:
+            _readback_problems: >-
+              {%- set ns = namespace(out=[]) -%}
+              {%- if (_readback.status | default(-1)) != 200 -%}
+              {%- set ns.out = ['read-back HTTP ' ~ (_readback.status | default(-1) | string)] -%}
+              {%- else -%}
+              {%- for k in _managed_keys -%}
+              {%- if not ((k in (_readback.json.data | default({}, true))) and ((_readback.json.data[k] | string) == (_desired[k] | string))) -%}
+              {%- set ns.out = ns.out + [k] -%}
+              {%- endif -%}
+              {%- endfor -%}
+              {%- endif -%}
+              {{ ns.out | join(', ') }}
+          no_log: true
+
+        - name: Require the read-back to match the declaration
+          ansible.builtin.assert:
+            that: _readback_problems | length == 0
+            fail_msg: "The read-back of metric server {{ _plan.id }} does not match the declaration. Settings that differ or are absent (names only): {{ _readback_problems }}."
 
     - name: Report the convergence
       ansible.builtin.debug:
         msg: >-
           Metric server {{ _plan.id }}: plan {{ _plan.action }};
-          {{ 'written and read back' if ((_plan.action != 'none') and (_confirm | length > 0) and (_confirm == _plan_sha) and (not ansible_check_mode)) else 'nothing written' }}.
+          {{ 'written and read back' if (_write_now | bool) else 'nothing written' }}.
