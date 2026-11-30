@@ -141,7 +141,7 @@ def test_the_missing_key_message_names_no_value():
 # ── Behavioural: the real playbooks over a logging fake ssh (AC-1042) ──────────────────────────
 
 ISSUE = PLAYBOOKS / "issue-internal-leaf.yml"
-NODE, CA = "node.invalid", "ca.invalid"
+NODE, CA, PEER = "node.invalid", "ca.invalid", "peer.invalid"
 KEY_PATH = "secret/data/services/ssh/node-key"
 KEY_MATERIAL = "SYNTHETIC-CONNECTION-KEY-MATERIAL"
 SITE = {"dns_site": "dc1", "dns_zone": "example.internal", "openbao_addr": "https://bao.example.test"}
@@ -166,19 +166,20 @@ def _leaf(tmp: Path) -> dict:
 
 def _issue(tmp: Path, scratch: Path, *args, ca_key: bool = True, engine: Path | None = None,
            extra: dict | None = None, key_name: str = "node-key",
-           node_exec: Path | None = None, peer: dict | None = None) -> subprocess.CompletedProcess:
+           node_exec: Path | None = None, peer_exec: Path | None = None) -> subprocess.CompletedProcess:
     """The real issue-internal-leaf.yml with node and CA both on the fake ssh. With `ca_key` the CA's
     key is the command line's --private-key and the CA host names ca-acct (fact 7, case i); without,
-    the CA host has neither (case ii). `node_exec` replaces the node's ssh executable; `peer` adds a
-    second host to the node's group, one the leaf does not name."""
+    the CA host has neither (case ii). `node_exec` replaces the node's ssh executable; `peer_exec` adds
+    a second host with the same key to the node's group, one the leaf does not name, on that ssh."""
     node = ssh_host(tmp, NODE, ansible_user="node-acct",
                     **({"connection_ssh_key": key_name} if key_name else {}),
                     **({"ansible_ssh_executable": str(node_exec)} if node_exec else {}))
     ca_user = {"ansible_user": "ca-acct"} if ca_key else {}
     ca = ssh_host(tmp, CA, container_engine=str(engine or _stub(tmp)), **ca_user)
-    group = {"node": node, **({"peer": peer} if peer else {})}
+    peer = {"peer": ssh_host(tmp, PEER, connection_ssh_key=key_name,
+                             ansible_ssh_executable=str(peer_exec))} if peer_exec else {}
     inv = {"all": {"vars": {**SITE, "internal_leaves": [_leaf(tmp)]},
-                   "children": {"gw_svc": {"hosts": group}, "step_ca_svc": {"hosts": {"ca": ca}}}}}
+                   "children": {"gw_svc": {"hosts": {"node": node, **peer}}, "step_ca_svc": {"hosts": {"ca": ca}}}}}
     (tmp / "inv.yml").write_text(yaml.safe_dump(inv))
     args = ["-e", "target_service=gw_svc", "-e", json.dumps({"leaf_name": "probe", **(extra or {})}), *args]
     if ca_key:
@@ -256,14 +257,12 @@ def test_an_unreachable_node_fails_its_block_and_wipes_the_key(tmp_path, scratch
 
 
 def test_an_unreachable_host_the_leaf_does_not_name_is_left_alone(tmp_path, scratch):
-    peer = ssh_host(tmp_path, "peer.invalid", connection_ssh_key="node-key",
-                    ansible_ssh_executable=str(unreachable_ssh(tmp_path, "peer.invalid")))
-    r = _issue(tmp_path, scratch, peer=peer)
+    r = _issue(tmp_path, scratch, peer_exec=unreachable_ssh(tmp_path, PEER))
     out = r.stdout + r.stderr
     assert r.returncode == 0, out
     # Only the leaf's host read its key and connected; the peer was never reached.
     assert (tmp_path / "bao.log").read_text().splitlines().count(KEY_PATH) == 1
-    assert not ssh_lines(tmp_path / "ssh.log", "peer.invalid")
+    assert not ssh_lines(tmp_path / "ssh.log", PEER)
     _assert_wiped(scratch, _assert_node_connects_with_its_key(tmp_path, scratch), out)
 
 

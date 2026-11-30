@@ -145,8 +145,7 @@
     # includes are tagged `always` because a `--tags verify` run connects as well.
     - name: "Issue, remove or inspect the leaf on its host"
       block:
-        # Only the leaf's host connects: the include reaches its host (AC-1337), so another host of
-        # the group, which has no work here, must not have to answer.
+        # Only the leaf's host connects (AC-1337); the group's other hosts have no work here.
         - name: "Connect with the host's own key when its inventory names one"
           tags: [always]
           ansible.builtin.include_tasks:
