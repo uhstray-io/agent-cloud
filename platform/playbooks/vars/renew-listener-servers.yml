@@ -31,8 +31,9 @@
 #   client_leaf   optional: the fixed name of the client leaf the row's host holds beside its server
 #                 leaf, under the same certs_dir_var
 #   require_client_var  optional: the host var that is on when the listener demands a client certificate.
-#                 Refused on a host whose tls_var is off. At most one row names it: the gateway's
-#                 upstream client leaf (_renew_upstream_leaf) is presented to that row's one host
+#                 Refused on a host whose tls_var is off
+#   gateway_client_leaf  optional, beside require_client_var: the fixed name of the client leaf the
+#                 gateway's host holds and presents to the row's one host
 #
 # A row WITHOUT default_port has no published default, so a host that leaves the bind or the port variable
 # the proof reads (bind_var and port_var, or <prefix>_bind and <prefix>_port) undeclared, null or blank is
@@ -93,6 +94,7 @@ _renew_listener_servers:
     certs_dir_var: leaf_certs_dir
     client_leaf: vllm-lifecycle
     require_client_var: vllm_tls_require_client
+    gateway_client_leaf: agw-upstream
   - class: image-server
     group: image_primary_svc
     prefix: image
@@ -102,6 +104,3 @@ _renew_listener_servers:
     tls_var: image_server_tls
     admit_off: true
     certs_dir_var: leaf_certs_dir
-
-# The client leaf the gateway presents to the host of the row that has require_client_var.
-_renew_upstream_leaf: agw-upstream

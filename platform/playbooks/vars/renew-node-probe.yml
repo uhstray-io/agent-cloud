@@ -22,7 +22,7 @@ _renew_tls_probe: |
           hello.do_handshake()
       except ssl.SSLWantReadError:
           pass  # the ClientHello is in `out`
-      got, closed = b"", False
+      got = b""
       # One address and one attempt: create_connection would try each address a name resolves to,
       # and would take the limit's TimeoutError for one address's failure.
       family, kind, proto, _, where = socket.getaddrinfo(addr, port, type=socket.SOCK_STREAM)[0]
@@ -36,10 +36,11 @@ _renew_tls_probe: |
               sock.sendall(out.read())
           except (ConnectionResetError, BrokenPipeError):
               pass  # what the listener sent before it closed, if anything, is still read
-          while len(got) < 2 and not closed:
+          while len(got) < 2:
               part = sock.recv(2 - len(got))
+              if not part:
+                  break
               got += part
-              closed = not part
       except (ConnectionResetError, BrokenPipeError):
           pass
       except OSError:

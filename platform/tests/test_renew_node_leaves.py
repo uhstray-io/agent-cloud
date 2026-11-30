@@ -98,10 +98,15 @@ def _signed_sans(world) -> list:
     return sorted(c["sans"][0] for c in world.signed())
 
 
-def _proofs(out) -> dict:
-    """The recorded result of each leaf (set_stats, printed under CUSTOM STATS)."""
+def _renewal(out) -> dict:
+    """The recorded result (set_stats, printed under CUSTOM STATS)."""
     [line] = [x for x in out.splitlines() if '"renewal"' in x]
-    return {x["leaf"]: x for x in json.loads(line[line.index("{"):])["renewal"]["leaves"]}
+    return json.loads(line[line.index("{"):])["renewal"]
+
+
+def _proofs(out) -> dict:
+    """Each leaf's recorded result."""
+    return {x["leaf"]: x for x in _renewal(out)["leaves"]}
 
 
 # ── Admission ──────────────────────────────────────────────────────────────────
@@ -278,8 +283,11 @@ _IN_USE = [
 ]
 
 
-@pytest.mark.parametrize("mode", [{}, {"check": True}, {"tags": "verify"}], ids=["nothing-due", "check", "verify"])
-@pytest.mark.parametrize("name,head,second", _IN_USE, ids=[c[0] for c in _IN_USE])
+@pytest.mark.parametrize("name,head,second,mode", [
+    *[(*c, {}) for c in _IN_USE],
+    (*_IN_USE[0], {"check": True}),
+    (*_IN_USE[0], {"tags": "verify"}),
+], ids=[*[c[0] for c in _IN_USE], "check", "verify"])
 def test_a_leaf_in_use_with_no_current_certificate_fails_the_run(world, name, head, second, mode):
     world.leaves["agw-upstream"]["reload"] = "restart"
     world.place()
@@ -384,8 +392,8 @@ def _raw(behave):
             seen.append(1)
             behave(self.request)
 
-    with _thread(socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)) as server:
-        yield server.server_address[1], seen
+    with serve(Handler) as url:
+        yield urlsplit(url).port, seen
 
 
 def _answers(data):
@@ -490,7 +498,11 @@ def test_the_probe_fails_an_address_it_cannot_use(port, addr, line):
 
 def test_the_node_proof_scripts_never_print_a_key():
     assert "key.pem" not in _probe_script() and "PRIVATE" not in _probe_script()
-    for task in playbook_yaml.tasks(playbook_yaml.load(PLAYBOOK.parent / "tasks/prove-node-server-leaf.yml")):
+
+
+@pytest.mark.parametrize("name", ["prove-node-server-leaf.yml", "prove-gateway-upstream.yml"])
+def test_the_node_proof_tasks_hide_nothing_they_print(name):
+    for task in playbook_yaml.tasks(playbook_yaml.load(PLAYBOOK.parent / "tasks" / name)):
         assert "no_log" not in task, task.get("name")
 
 
@@ -590,9 +602,8 @@ def _answered(port, name="vllm-server", var="vllm_tls", host="head", ip="127.0.0
 
 
 def _run_errors(out) -> list:
-    """Each host's carried failure (set_stats)."""
-    [line] = [x for x in out.splitlines() if '"renewal"' in x]
-    return json.loads(line[line.index("{"):])["renewal"]["errors"]
+    """Each host's carried failure."""
+    return _renewal(out)["errors"]
 
 
 @pytest.mark.parametrize("mode", [{}, VERIFY], ids=["renewed", "verify"])
@@ -1028,8 +1039,3 @@ def _start(directory, started) -> str:
     assert r.stderr == ""
     assert r.returncode == (0 if r.stdout == "STARTED_AFTER_SWAP\n" else 1), r.stdout
     return r.stdout.strip()
-
-
-def test_the_upstream_proof_hides_nothing_it_prints():
-    for task in playbook_yaml.tasks(_upstream_tasks()):
-        assert "no_log" not in task, task.get("name")

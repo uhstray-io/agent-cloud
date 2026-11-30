@@ -153,12 +153,21 @@
       {%- set errs = [] -%}{%- set plan = [] -%}
       {%- for l in _leaves -%}
         {%- set n = l.name | default('') -%}{%- set h = l.host | default('') -%}{%- set r = l.reload | default('') -%}
-        {%- set cls = namespace(v='', in_use=true, require=false) -%}
+        {#- switch: the variable a node leaf's use follows, '' for every other class; switch_host: where it is
+            declared; row: the listener row whose server name the proof verifies. -#}
+        {%- set cls = namespace(v='', in_use=true, require=false, switch='', switch_host=h, row=none) -%}
         {#- The first self-reloading listener row whose group runs this host (vars/renew-listener-servers.yml). -#}
         {%- set lsn = namespace(srv=none) -%}
         {%- for srv in _renew_listener_servers -%}
           {%- if lsn.srv is none and h in groups.get(srv.group, []) -%}{%- set lsn.srv = srv -%}{%- endif -%}
         {%- endfor -%}
+        {#- The part of a listener row's shape every row shares: the host's own leaf, reload none, its SAN. -#}
+        {%- set own_leaf = lsn.srv is not none
+                           and n == (hostvars[h][lsn.srv.prefix ~ '_server_leaf'] | default(lsn.srv.default_leaf))
+                           and r == 'none'
+                           and ((hostvars[h][lsn.srv.prefix ~ '_tls_server_name']
+                                 | default(lsn.srv.name_prefix ~ '.' ~ (hostvars[h].dns_site | default('')) ~ '.' ~ (hostvars[h].dns_zone | default(''))))
+                                in (l.sans | default([]))) -%}
         {%- if (_leaves | selectattr('name', 'defined') | selectattr('name', 'equalto', n) | list | length) != 1 or n | length == 0 -%}
           {%- set _ = errs.append((n or '(unnamed)') ~ ': a leaf must be named, and declared once') -%}
         {%- elif h not in groups['all'] -%}
@@ -201,32 +210,30 @@
         {#- A name reserved for a node's client leaf or the gateway's upstream leaf: admitted only in its
             own shape, whatever its profile, so it never falls through to another class. -#}
         {%- elif n in (_renew_listener_servers | selectattr('client_leaf', 'defined') | map(attribute='client_leaf') | list) -%}
-          {%- set own = namespace(row=none) -%}
-          {%- for srv in _renew_listener_servers | selectattr('client_leaf', 'defined') | selectattr('client_leaf', 'equalto', n) -%}
-            {%- if own.row is none or (h not in groups.get(own.row.group, []) and h in groups.get(srv.group, [])) -%}{%- set own.row = srv -%}{%- endif -%}
-          {%- endfor -%}
-          {%- set own_certs = hostvars[h][own.row.certs_dir_var] | default('', true) | string -%}
-          {%- set own_server = hostvars[h][own.row.prefix ~ '_server_leaf'] | default(own.row.default_leaf) -%}
+          {%- set own = _renew_listener_servers | selectattr('client_leaf', 'defined') | selectattr('client_leaf', 'equalto', n) | first -%}
+          {%- set own_certs = hostvars[h][own.certs_dir_var] | default('', true) | string -%}
+          {%- set own_server = hostvars[h][own.prefix ~ '_server_leaf'] | default(own.default_leaf) -%}
           {%- set unmet = [] -%}
-          {%- if h not in groups.get(own.row.group, []) -%}{%- set _ = unmet.append('a host in ' ~ own.row.group) -%}{%- endif -%}
+          {%- if h not in groups.get(own.group, []) -%}{%- set _ = unmet.append('a host in ' ~ own.group) -%}{%- endif -%}
           {%- if l.profile | default('') != 'client' -%}{%- set _ = unmet.append('profile client') -%}{%- endif -%}
           {%- if r != 'none' -%}{%- set _ = unmet.append('reload none') -%}{%- endif -%}
           {%- if own_certs | trim | length == 0 or l.dir | default('') != own_certs ~ '/' ~ n -%}
-            {%- set _ = unmet.append('dir ' ~ own.row.certs_dir_var ~ '/' ~ n) -%}
+            {%- set _ = unmet.append('dir ' ~ own.certs_dir_var ~ '/' ~ n) -%}
           {%- endif -%}
           {%- if (_leaves | selectattr('name', 'defined') | selectattr('name', 'equalto', own_server)
                   | selectattr('host', 'defined') | selectattr('host', 'equalto', h)
                   | selectattr('profile', 'defined') | selectattr('profile', 'equalto', 'server') | list | length) != 1 -%}
-            {%- set _ = unmet.append(own_server ~ ' (' ~ own.row.prefix ~ '_server_leaf) declared as a server leaf on the same host') -%}
+            {%- set _ = unmet.append(own_server ~ ' (' ~ own.prefix ~ '_server_leaf) declared as a server leaf on the same host') -%}
           {%- endif -%}
           {%- if unmet | length == 0 -%}
             {%- set cls.v = 'node-client' -%}
-            {%- set cls.in_use = hostvars[h][own.row.require_client_var] | default(false, true) | bool -%}
+            {%- set cls.switch = own.require_client_var -%}
+            {%- set cls.in_use = hostvars[h][cls.switch] | default(false, true) | bool -%}
           {%- else -%}
-            {%- set _ = errs.append(n ~ ': the ' ~ own.row.label ~ ' client leaf is admitted only beside its server leaf; it needs ' ~ unmet | join(', ')) -%}
+            {%- set _ = errs.append(n ~ ': the ' ~ own.label ~ ' client leaf is admitted only beside its server leaf; it needs ' ~ unmet | join(', ')) -%}
           {%- endif -%}
-        {%- elif n == _renew_upstream_leaf -%}
-          {%- set up = _renew_listener_servers | selectattr('require_client_var', 'defined') | first -%}
+        {%- elif n in (_renew_listener_servers | selectattr('gateway_client_leaf', 'defined') | map(attribute='gateway_client_leaf') | list) -%}
+          {%- set up = _renew_listener_servers | selectattr('gateway_client_leaf', 'defined') | selectattr('gateway_client_leaf', 'equalto', n) | first -%}
           {%- set heads = groups.get(up.group, []) -%}
           {%- set demanded = heads | length == 1 and (hostvars[heads[0]][up.require_client_var] | default(false, true) | bool) -%}
           {%- set unmet = [] -%}
@@ -237,6 +244,9 @@
           {%- if r == 'none' and demanded -%}{%- set _ = unmet.append('reload restart while ' ~ up.require_client_var ~ ' is on on ' ~ heads[0]) -%}{%- endif -%}
           {%- if unmet | length == 0 -%}
             {%- set cls.v = 'gateway-upstream' -%}
+            {%- set cls.switch = up.require_client_var -%}
+            {%- set cls.switch_host = heads[0] -%}
+            {%- set cls.row = up -%}
             {%- set cls.in_use = demanded -%}
           {%- else -%}
             {%- set _ = errs.append(n ~ ': the gateway upstream client leaf is admitted only in its own shape; it needs ' ~ unmet | join(', ')) -%}
@@ -245,18 +255,16 @@
           {%- set bind_var = lsn.srv.bind_var | default(lsn.srv.prefix ~ '_bind') -%}
           {%- set port_var = lsn.srv.port_var | default(lsn.srv.prefix ~ '_port') -%}
           {%- set row_certs = hostvars[h][lsn.srv.certs_dir_var] | default('', true) | string -%}
-          {%- if n == (hostvars[h][lsn.srv.prefix ~ '_server_leaf'] | default(lsn.srv.default_leaf))
-                 and r == 'none'
-                 and ((hostvars[h][lsn.srv.prefix ~ '_tls_server_name']
-                       | default(lsn.srv.name_prefix ~ '.' ~ (hostvars[h].dns_site | default('')) ~ '.' ~ (hostvars[h].dns_zone | default(''))))
-                      in (l.sans | default([])))
+          {%- if own_leaf
                  and row_certs | trim | length > 0
                  and l.dir | default('') == row_certs ~ '/' ~ n
                  and (lsn.srv.default_port is defined
                       or ((hostvars[h][bind_var] | default('', true) | string | trim | length) > 0
                           and (hostvars[h][port_var] | default('', true) | string | trim | length) > 0)) -%}
             {%- set cls.v = lsn.srv.class -%}
-            {%- set cls.in_use = hostvars[h][lsn.srv.tls_var] | default(false, true) | bool -%}
+            {%- set cls.row = lsn.srv -%}
+            {%- set cls.switch = lsn.srv.tls_var -%}
+            {%- set cls.in_use = hostvars[h][cls.switch] | default(false, true) | bool -%}
             {%- set cls.require = lsn.srv.require_client_var is defined
                                   and (hostvars[h][lsn.srv.require_client_var | default('')] | default(false, true) | bool) -%}
           {%- else -%}
@@ -268,13 +276,10 @@
           {%- set srv_dir = hostvars[h].local_monorepo_dir | default('/home/' ~ (hostvars[h].ansible_user | default('deploy')) ~ '/agent-cloud')
                             ~ '/' ~ (hostvars[h].monorepo_deploy_path | default('', true)) ~ '/certs/' ~ n -%}
           {%- if (not lsn.srv.tls_var or (hostvars[h][lsn.srv.tls_var] | default(false) | bool))
-                 and n == (hostvars[h][lsn.srv.prefix ~ '_server_leaf'] | default(lsn.srv.default_leaf))
-                 and r == 'none'
-                 and ((hostvars[h][lsn.srv.prefix ~ '_tls_server_name']
-                       | default(lsn.srv.name_prefix ~ '.' ~ (hostvars[h].dns_site | default('')) ~ '.' ~ (hostvars[h].dns_zone | default(''))))
-                      in (l.sans | default([])))
+                 and own_leaf
                  and l.dir == srv_dir -%}
             {%- set cls.v = lsn.srv.class -%}
+            {%- set cls.row = lsn.srv -%}
           {%- else -%}
             {%- set _ = errs.append(n ~ ': the ' ~ lsn.srv.label ~ ' server leaf is admitted only as the ' ~ lsn.srv.group ~ ' host\'s own '
                                     ~ '(' ~ ((lsn.srv.tls_var ~ ' on, ') if lsn.srv.tls_var else '')
@@ -326,7 +331,19 @@
           {%- set _ = errs.append(n ~ ': no proof path for profile ' ~ (l.profile | default('')) ~ ' with reload \'' ~ r ~ '\'') -%}
         {%- endif -%}
         {%- if cls.v -%}
-          {%- set _ = plan.append({'name': n, 'host': h, 'dir': l.dir | default(''), 'profile': l.profile, 'reload': r, 'class': cls.v, 'in_use': cls.in_use, 'require': cls.require}) -%}
+          {%- set entry = {'name': n, 'host': h, 'dir': l.dir | default(''), 'profile': l.profile, 'reload': r, 'class': cls.v,
+                           'in_use': cls.in_use, 'require': cls.require, 'switch': cls.switch, 'switch_host': cls.switch_host} -%}
+          {%- if cls.row -%}
+            {#- Where the proof finds the row's listener on its host (a wildcard bind on loopback) and the name it verifies. -#}
+            {%- set row, at = cls.row, hostvars[cls.switch_host] -%}
+            {%- set bind = at[row.bind_var | default(row.prefix ~ '_bind')] | default('127.0.0.1') -%}
+            {%- set _ = entry.update({
+                  'ip': '127.0.0.1' if (bind in ['0.0.0.0', '::', '']) else bind,
+                  'port': at[row.port_var | default(row.prefix ~ '_port')] | default(row.default_port | default('')),
+                  'server_name': at[row.prefix ~ '_tls_server_name']
+                                 | default(row.name_prefix ~ '.' ~ (at.dns_site | default('')) ~ '.' ~ (at.dns_zone | default('')))}) -%}
+          {%- endif -%}
+          {%- set _ = plan.append(entry) -%}
         {%- endif -%}
       {%- endfor -%}
       {%- for h in plan | map(attribute='host') | unique -%}
@@ -428,25 +445,22 @@
     _gw_tls: "{{ (hostvars[_gw].agw_listener_tls | default(false) | bool) if (_gw | length > 0) else false }}"
     # The classes of the self-reloading listeners' leaves (vars/renew-listener-servers.yml).
     _listener_classes: "{{ _renew_listener_servers | map(attribute='class') | list }}"
-    # The node leaves: renewed with their host whatever their switch and the gateway's listener
-    # TLS say, but only once they hold a certificate (_renew_absent, set after the read).
-    _node_classes: >-
-      {{ (_renew_listener_servers | selectattr('admit_off', 'defined') | selectattr('admit_off') | map(attribute='class') | list)
-         + ['node-client', 'gateway-upstream'] }}
     # The leaves whose use this run can prove: Caddy's always; the gateway's only with its
     # listener TLS on (otherwise nothing presents or verifies them). The self-reloading
-    # listeners' leaves are proven always, as before the table.
+    # listeners' leaves are proven always, as before the table. The node leaves (`switch`) are
+    # renewed with their host whatever their switch and the gateway's listener TLS say, but only
+    # once they hold a certificate (_renew_absent, set after the read).
     _provable: >-
       {{ (_mine | selectattr('class', 'equalto', 'caddy-client') | list)
          + (_mine | selectattr('class', 'equalto', 'o11y-server') | list)
          + (_mine | selectattr('class', 'equalto', 'o11y-journal-client') | list)
-         + (_mine | selectattr('class', 'in', _listener_classes) | rejectattr('class', 'in', _node_classes) | list)
-         + (_mine | selectattr('class', 'in', _node_classes) | rejectattr('name', 'in', _renew_absent) | list)
+         + (_mine | rejectattr('switch') | selectattr('class', 'in', _listener_classes) | list)
+         + (_mine | selectattr('switch') | rejectattr('name', 'in', _renew_absent) | list)
          + ((_mine | rejectattr('class', 'equalto', 'caddy-client')
              | rejectattr('class', 'equalto', 'o11y-server')
              | rejectattr('class', 'equalto', 'o11y-journal-client')
              | rejectattr('class', 'in', _listener_classes)
-             | rejectattr('class', 'in', _node_classes) | list) if (_gw_tls | bool) else []) }}
+             | rejectattr('switch') | list) if (_gw_tls | bool) else []) }}
     _reloads: "{{ _provable | map(attribute='reload') | reject('equalto', 'none') | unique | list }}"
     # `--tags verify`: prove the leaves in place, issue nothing.
     _verify_only: "{{ 'verify' in ansible_run_tags and 'all' not in ansible_run_tags }}"
@@ -756,7 +770,7 @@
             _renew_absent: >-
               {%- set read = _renew_before_raw.stdout | from_json -%}
               {%- set out = [] -%}
-              {%- for l in _mine if l.class in _node_classes and not read[l.dir].current -%}{%- set _ = out.append(l.name) -%}{%- endfor -%}
+              {%- for l in _mine if l.switch and not read[l.dir].current -%}{%- set _ = out.append(l.name) -%}{%- endfor -%}
               {{ out }}
 
         # Public material only: the intermediate is read from the CA container (as
@@ -879,7 +893,7 @@
             _renew_prove: "{{ not ansible_check_mode and ((_renew_issued | default(false) | bool) or _verify_only) }}"
 
         # ── Reload: each action once per host ────────────────────────────────
-        - name: "Restart the gateway on its new server leaf"
+        - name: "Restart the gateway on its new leaves"
           ansible.builtin.command:
             argv: ["{{ _engine }}", restart, agentgateway]
           changed_when: true
@@ -981,20 +995,12 @@
               - python3
               - -c
               - "{{ _renew_server_prover }}"
-              - "{{ _listener_ip }}"
-              - "{{ _listener_port }}"
-              - "{{ _listener_name }}"
+              - "{{ item.ip }}"
+              - "{{ item.port }}"
+              - "{{ item.server_name }}"
               - "{{ item.dir | dirname }}/step-ca-bundle.crt"
               - ""
               - ""
-          vars:
-            _listener: "{{ _renew_listener_servers | selectattr('class', 'equalto', item.class) | first }}"
-            _listener_bind: "{{ hostvars[inventory_hostname][_listener.bind_var | default(_listener.prefix ~ '_bind')] | default('127.0.0.1') }}"
-            _listener_ip: "{{ '127.0.0.1' if (_listener_bind in ['0.0.0.0', '::', '']) else _listener_bind }}"
-            _listener_port: "{{ hostvars[inventory_hostname][_listener.port_var | default(_listener.prefix ~ '_port')] | default(_listener.default_port | default('')) }}"
-            _listener_name: >-
-              {{ hostvars[inventory_hostname][_listener.prefix ~ '_tls_server_name']
-                 | default(_listener.name_prefix ~ '.' ~ (dns_site | default('')) ~ '.' ~ (dns_zone | default(''))) }}
           loop: "{{ _provable | selectattr('class', 'in', _listener_classes) | selectattr('in_use') | rejectattr('require') | list }}"
           loop_control:
             label: "{{ item.name }}"
@@ -1013,7 +1019,7 @@
             file: tasks/prove-node-server-leaf.yml
             apply:
               tags: [verify]
-          loop: "{{ _provable | selectattr('class', 'in', _listener_classes) | selectattr('class', 'in', _node_classes) | list }}"
+          loop: "{{ _provable | selectattr('class', 'in', _listener_classes) | selectattr('switch') | list }}"
           loop_control:
             loop_var: _node_leaf
             label: "{{ _node_leaf.name }}"
@@ -1161,14 +1167,10 @@
                 {%- if l.name in _renew_absent -%}{%- set proof = 'skipped: no current certificate, first issued by Issue Internal Leaf (Dev)' -%}
                 {%- elif l.name not in provable -%}{%- set proof = 'not in use: gateway listener TLS off, left alone' -%}
                 {%- elif not (_renew_prove | bool) -%}{%- set proof = 'check mode' if (_renew_due | bool) else 'left alone' -%}
-                {%- elif l.class in _node_classes and l.class in _listener_classes and not l.in_use -%}
-                  {%- set proof = 'files checked; the declared address serves no TLS: '
-                                  ~ (_renew_listener_servers | selectattr('class', 'equalto', l.class) | first).tls_var ~ ' is off' -%}
-                {%- elif l.class in _node_classes and not l.in_use -%}
-                  {%- set switch = (_renew_listener_servers | selectattr('client_leaf', 'defined') | selectattr('client_leaf', 'equalto', l.name)
-                                    | first).require_client_var if l.class == 'node-client'
-                                   else (_renew_listener_servers | selectattr('require_client_var', 'defined') | first).require_client_var -%}
-                  {%- set proof = 'not checked: ' ~ switch ~ ' is off' -%}
+                {%- elif l.switch and l.class in _listener_classes and not l.in_use -%}
+                  {%- set proof = 'files checked; the declared address serves no TLS: ' ~ l.switch ~ ' is off' -%}
+                {%- elif l.switch and not l.in_use -%}
+                  {%- set proof = 'not checked: ' ~ l.switch ~ ' is off' -%}
                 {%- elif l.class == 'caddy-client' -%}{%- set proof = how ~ 'caddy serial in current, ' ~ (renew_caddy_proof_host | default(inference_route_address, true)) ~ ' answered ' ~ (renew_caddy_proof_status | default(401)) -%}
                 {%- elif l.class == 'gateway-server' -%}{%- set proof = how ~ 'served on every listener' -%}
                 {%- elif l.class in _listener_classes -%}

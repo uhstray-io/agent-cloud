@@ -10,21 +10,16 @@
 #
 # The leaf the gateway process itself presents is not read.
 #
-# Read from the including play: _provable, _renew_listener_servers, _renew_nocert_prover, _engine,
-# _retries, _delay. Nothing is written; the include is skipped under --check.
+# Read from the including play: _provable, _renew_nocert_prover, _engine, _retries, _delay. Nothing is
+# written; the include is skipped under --check.
 - name: "Prove the gateway's upstream client leaf"
   vars:
     _up_leaf: "{{ _provable | selectattr('class', 'equalto', 'gateway-upstream') | first }}"
-    _up_row: "{{ _renew_listener_servers | selectattr('require_client_var', 'defined') | first }}"
-    _up_head: "{{ groups[_up_row.group] | first }}"
     _up_monorepo: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
     _up_deploy: "{{ _up_monorepo }}/{{ monorepo_deploy_path | default('', true) }}"
     _up_url: "{{ agw_upstream_base_url | default('', true) }}"
     _up_host: "{{ _up_url | urlsplit('hostname') }}"
     _up_port: "{{ _up_url | urlsplit('port') | default(443, true) }}"
-    _up_name: >-
-      {{ hostvars[_up_head][_up_row.prefix ~ '_tls_server_name']
-         | default(_up_row.name_prefix ~ '.' ~ (hostvars[_up_head].dns_site | default('')) ~ '.' ~ (hostvars[_up_head].dns_zone | default(''))) }}
     _up_ca: "{{ _up_leaf.dir | dirname }}/step-ca-bundle.crt"
     # argv DIR; on stdin the container's start time as JSON (RFC 3339, an offset or Z). The swap time
     # is that of the link DIR/current, which issuance creates anew. Prints STARTED_AFTER_SWAP (exit 0),
@@ -54,7 +49,7 @@
           - (_up_host | default('', true) | length) > 0
         fail_msg: >-
           agw_upstream_base_url on {{ inventory_hostname }} must be an https:// URL while
-          {{ _up_row.require_client_var }} is on on {{ _up_head }}; {{ _up_leaf.name }} is proven at the address it names.
+          {{ _up_leaf.switch }} is on on {{ _up_leaf.switch_host }}; {{ _up_leaf.name }} is proven at the address it names.
         quiet: true
 
     - name: "Find the gateway's address on its compose network"
@@ -124,7 +119,7 @@
           - "{{ _renew_nocert_prover }}"
           - "{{ _up_host }}"
           - "{{ _up_port }}"
-          - "{{ _up_name }}"
+          - "{{ _up_leaf.server_name }}"
           - "{{ _up_ca }}"
           - "{{ _up_leaf.dir }}/current/cert.pem"
           - "{{ _up_leaf.dir }}/current/key.pem"
@@ -137,7 +132,7 @@
 
     - name: "Ask the upstream for a request without the leaf"
       ansible.builtin.command:
-        argv: [python3, -c, "{{ _renew_nocert_prover }}", "{{ _up_host }}", "{{ _up_port }}", "{{ _up_name }}", "{{ _up_ca }}"]
+        argv: [python3, -c, "{{ _renew_nocert_prover }}", "{{ _up_host }}", "{{ _up_port }}", "{{ _up_leaf.server_name }}", "{{ _up_ca }}"]
       register: _up_nocert
       changed_when: false
       failed_when: false
