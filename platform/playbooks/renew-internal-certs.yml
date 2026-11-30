@@ -63,6 +63,13 @@
 #                        host, renew_caddy_proof_host to the UI route (admin.inference.<zone>)
 #                        and renew_caddy_proof_status to 302, the gateway's OIDC redirect to
 #                        the IdP, which only a request that crossed the mutual-TLS hop gets.
+#   node leaves          the rows with `admit_off` (server leaves), their `client_leaf` (node-client) and
+#                        the gateway's `agw-upstream` (gateway-upstream). Admitted and renewed with
+#                        their host while their switch is off, whatever agw_listener_tls says. One with
+#                        no current certificate is skipped: never issued here, never a trigger
+#                        (Issue Internal Leaf (Dev) issues it first), and refused while its switch is
+#                        on. A server leaf in use is proven as a self-reloading listener's; the client
+#                        leaves have no proof yet.
 # The declaration is read on the one step_ca_svc host (where deploy-step-ca.yml reads it), and
 # an empty one is REFUSED: a run that renews nothing must not pass.
 # A leaf the declaration gives no proof path is REFUSED before anything is issued: a server
@@ -140,7 +147,7 @@
       {%- set errs = [] -%}{%- set plan = [] -%}
       {%- for l in _leaves -%}
         {%- set n = l.name | default('') -%}{%- set h = l.host | default('') -%}{%- set r = l.reload | default('') -%}
-        {%- set cls = namespace(v='') -%}
+        {%- set cls = namespace(v='', in_use=true) -%}
         {#- The first self-reloading listener row whose group runs this host (vars/renew-listener-servers.yml). -#}
         {%- set lsn = namespace(srv=none) -%}
         {%- for srv in _renew_listener_servers -%}
@@ -184,6 +191,70 @@
             {%- set cls.v = 'o11y-server' -%}
           {%- else -%}
             {%- set _ = errs.append(n ~ ': the o11y OTLP server leaf is admitted only as the fixed enabled receiver leaf with its declared journal client proof') -%}
+          {%- endif -%}
+        {#- A name reserved for a node's client leaf or the gateway's upstream leaf: admitted only in its
+            own shape, whatever its profile, so it never falls through to another class. -#}
+        {%- elif n in (_renew_listener_servers | selectattr('client_leaf', 'defined') | map(attribute='client_leaf') | list) -%}
+          {%- set own = namespace(row=none) -%}
+          {%- for srv in _renew_listener_servers | selectattr('client_leaf', 'defined') | selectattr('client_leaf', 'equalto', n) -%}
+            {%- if own.row is none or (h not in groups.get(own.row.group, []) and h in groups.get(srv.group, [])) -%}{%- set own.row = srv -%}{%- endif -%}
+          {%- endfor -%}
+          {%- set own_certs = hostvars[h][own.row.certs_dir_var] | default('', true) | string -%}
+          {%- set own_server = hostvars[h][own.row.prefix ~ '_server_leaf'] | default(own.row.default_leaf) -%}
+          {%- set unmet = [] -%}
+          {%- if h not in groups.get(own.row.group, []) -%}{%- set _ = unmet.append('a host in ' ~ own.row.group) -%}{%- endif -%}
+          {%- if l.profile | default('') != 'client' -%}{%- set _ = unmet.append('profile client') -%}{%- endif -%}
+          {%- if r != 'none' -%}{%- set _ = unmet.append('reload none') -%}{%- endif -%}
+          {%- if own_certs | trim | length == 0 or l.dir | default('') != own_certs ~ '/' ~ n -%}
+            {%- set _ = unmet.append('dir ' ~ own.row.certs_dir_var ~ '/' ~ n) -%}
+          {%- endif -%}
+          {%- if (_leaves | selectattr('name', 'defined') | selectattr('name', 'equalto', own_server)
+                  | selectattr('host', 'defined') | selectattr('host', 'equalto', h)
+                  | selectattr('profile', 'defined') | selectattr('profile', 'equalto', 'server') | list | length) != 1 -%}
+            {%- set _ = unmet.append(own_server ~ ' (' ~ own.row.prefix ~ '_server_leaf) declared as a server leaf on the same host') -%}
+          {%- endif -%}
+          {%- if unmet | length == 0 -%}
+            {%- set cls.v = 'node-client' -%}
+            {%- set cls.in_use = hostvars[h][own.row.require_client_var] | default(false, true) | bool -%}
+          {%- else -%}
+            {%- set _ = errs.append(n ~ ': the ' ~ own.row.label ~ ' client leaf is admitted only beside its server leaf; it needs ' ~ unmet | join(', ')) -%}
+          {%- endif -%}
+        {%- elif n == _renew_upstream_leaf -%}
+          {%- set up = _renew_listener_servers | selectattr('require_client_var', 'defined') | first -%}
+          {%- set heads = groups.get(up.group, []) -%}
+          {%- set demanded = heads | length == 1 and (hostvars[heads[0]][up.require_client_var] | default(false, true) | bool) -%}
+          {%- set unmet = [] -%}
+          {%- if _gw | length == 0 or h != _gw -%}{%- set _ = unmet.append('the one agentgateway_svc host') -%}{%- endif -%}
+          {%- if l.profile | default('') != 'client' -%}{%- set _ = unmet.append('profile client') -%}{%- endif -%}
+          {%- if r not in ['none', 'restart'] -%}{%- set _ = unmet.append('reload none or restart') -%}{%- endif -%}
+          {%- if heads | length != 1 -%}{%- set _ = unmet.append('exactly one ' ~ up.group ~ ' host (there are ' ~ heads | length ~ ')') -%}{%- endif -%}
+          {%- if r == 'none' and demanded -%}{%- set _ = unmet.append('reload restart while ' ~ up.require_client_var ~ ' is on on ' ~ heads[0]) -%}{%- endif -%}
+          {%- if unmet | length == 0 -%}
+            {%- set cls.v = 'gateway-upstream' -%}
+            {%- set cls.in_use = demanded -%}
+          {%- else -%}
+            {%- set _ = errs.append(n ~ ': the gateway upstream client leaf is admitted only in its own shape; it needs ' ~ unmet | join(', ')) -%}
+          {%- endif -%}
+        {%- elif l.profile | default('') == 'server' and lsn.srv is not none and (lsn.srv.admit_off | default(false)) -%}
+          {%- set bind_var = lsn.srv.bind_var | default(lsn.srv.prefix ~ '_bind') -%}
+          {%- set port_var = lsn.srv.port_var | default(lsn.srv.prefix ~ '_port') -%}
+          {%- set row_certs = hostvars[h][lsn.srv.certs_dir_var] | default('', true) | string -%}
+          {%- if n == (hostvars[h][lsn.srv.prefix ~ '_server_leaf'] | default(lsn.srv.default_leaf))
+                 and r == 'none'
+                 and ((hostvars[h][lsn.srv.prefix ~ '_tls_server_name']
+                       | default(lsn.srv.name_prefix ~ '.' ~ (hostvars[h].dns_site | default('')) ~ '.' ~ (hostvars[h].dns_zone | default(''))))
+                      in (l.sans | default([])))
+                 and row_certs | trim | length > 0
+                 and l.dir | default('') == row_certs ~ '/' ~ n
+                 and (lsn.srv.default_port is defined
+                      or ((hostvars[h][bind_var] | default('', true) | string | trim | length) > 0
+                          and (hostvars[h][port_var] | default('', true) | string | trim | length) > 0)) -%}
+            {%- set cls.v = lsn.srv.class -%}
+            {%- set cls.in_use = hostvars[h][lsn.srv.tls_var] | default(false, true) | bool -%}
+          {%- else -%}
+            {%- set _ = errs.append(n ~ ': the ' ~ lsn.srv.label ~ ' server leaf is admitted only as the ' ~ lsn.srv.group ~ ' host\'s own '
+                                    ~ '(' ~ lsn.srv.prefix ~ '_server_leaf, reload none, dir ' ~ lsn.srv.certs_dir_var ~ '/<leaf>, '
+                                    ~ 'SAN ' ~ lsn.srv.prefix ~ '_tls_server_name, ' ~ bind_var ~ ' and ' ~ port_var ~ ' declared)') -%}
           {%- endif -%}
         {%- elif l.profile | default('') == 'server' and lsn.srv is not none -%}
           {%- set srv_dir = hostvars[h].local_monorepo_dir | default('/home/' ~ (hostvars[h].ansible_user | default('deploy')) ~ '/agent-cloud')
@@ -247,13 +318,21 @@
           {%- set _ = errs.append(n ~ ': no proof path for profile ' ~ (l.profile | default('')) ~ ' with reload \'' ~ r ~ '\'') -%}
         {%- endif -%}
         {%- if cls.v -%}
-          {%- set _ = plan.append({'name': n, 'host': h, 'dir': l.dir | default(''), 'profile': l.profile, 'reload': r, 'class': cls.v}) -%}
+          {%- set _ = plan.append({'name': n, 'host': h, 'dir': l.dir | default(''), 'profile': l.profile, 'reload': r, 'class': cls.v, 'in_use': cls.in_use}) -%}
         {%- endif -%}
       {%- endfor -%}
       {%- for h in plan | map(attribute='host') | unique -%}
         {%- if (plan | selectattr('host', 'equalto', h) | selectattr('class', 'equalto', 'probe-client') | list | length) > 1 -%}
           {%- set _ = errs.append(h ~ ': more than one per-call client leaf; each is proven by the one probe from its host') -%}
         {%- endif -%}
+      {%- endfor -%}
+      {%- for srv in _renew_listener_servers if srv.require_client_var is defined -%}
+        {%- for h in groups.get(srv.group, []) -%}
+          {%- if (hostvars[h][srv.require_client_var] | default(false, true) | bool)
+                 and not (hostvars[h][srv.tls_var] | default(false, true) | bool) -%}
+            {%- set _ = errs.append(h ~ ': ' ~ srv.require_client_var ~ ' is on while ' ~ srv.tls_var ~ ' is off; a listener without TLS cannot demand a client certificate') -%}
+          {%- endif -%}
+        {%- endfor -%}
       {%- endfor -%}
       {{ {'errors': errs, 'plan': plan} | to_json }}
   tasks:
@@ -339,6 +418,11 @@
     _gw_tls: "{{ (hostvars[_gw].agw_listener_tls | default(false) | bool) if (_gw | length > 0) else false }}"
     # The classes of the self-reloading listeners' leaves (vars/renew-listener-servers.yml).
     _listener_classes: "{{ _renew_listener_servers | map(attribute='class') | list }}"
+    # The node leaves: renewed with their host whatever their switch and the gateway's listener
+    # TLS say, but only once they hold a certificate (_renew_absent, set after the read).
+    _node_classes: >-
+      {{ (_renew_listener_servers | selectattr('admit_off', 'defined') | selectattr('admit_off') | map(attribute='class') | list)
+         + ['node-client', 'gateway-upstream'] }}
     # The leaves whose use this run can prove: Caddy's always; the gateway's only with its
     # listener TLS on (otherwise nothing presents or verifies them). The self-reloading
     # listeners' leaves are proven always, as before the table.
@@ -346,11 +430,13 @@
       {{ (_mine | selectattr('class', 'equalto', 'caddy-client') | list)
          + (_mine | selectattr('class', 'equalto', 'o11y-server') | list)
          + (_mine | selectattr('class', 'equalto', 'o11y-journal-client') | list)
-         + (_mine | selectattr('class', 'in', _listener_classes) | list)
+         + (_mine | selectattr('class', 'in', _listener_classes) | rejectattr('class', 'in', _node_classes) | list)
+         + (_mine | selectattr('class', 'in', _node_classes) | rejectattr('name', 'in', _renew_absent) | list)
          + ((_mine | rejectattr('class', 'equalto', 'caddy-client')
              | rejectattr('class', 'equalto', 'o11y-server')
              | rejectattr('class', 'equalto', 'o11y-journal-client')
-             | rejectattr('class', 'in', _listener_classes) | list) if (_gw_tls | bool) else []) }}
+             | rejectattr('class', 'in', _listener_classes)
+             | rejectattr('class', 'in', _node_classes) | list) if (_gw_tls | bool) else []) }}
     _reloads: "{{ _provable | map(attribute='reload') | reject('equalto', 'none') | unique | list }}"
     # `--tags verify`: prove the leaves in place, issue nothing.
     _verify_only: "{{ 'verify' in ansible_run_tags and 'all' not in ansible_run_tags }}"
@@ -637,6 +723,17 @@
           changed_when: false
           check_mode: false
 
+        # A node leaf with no certificate is first issued by Issue Internal Leaf (Dev): here it is
+        # neither issued nor a trigger nor a reload.
+        - name: "Name the node leaves with no current certificate"
+          tags: [verify]
+          ansible.builtin.set_fact:
+            _renew_absent: >-
+              {%- set read = _renew_before_raw.stdout | from_json -%}
+              {%- set out = [] -%}
+              {%- for l in _mine if l.class in _node_classes and not read[l.dir].current -%}{%- set _ = out.append(l.name) -%}{%- endfor -%}
+              {{ out }}
+
         # Public material only: the intermediate is read from the CA container (as
         # tasks/distribute-ca-root.yml reads it) and dated by openssl on a consumer, where
         # issuance already requires openssl. Per host, not run_once: a run_once failure inside
@@ -680,13 +777,15 @@
           ansible.builtin.debug:
             msg: >-
               {% set b = _renew_before[item.dir] %}{{ item.name }} ({{ item.class }}):
+              {% if item.name in _renew_absent %}no current certificate ({{ b.missing }}): skipped, first issued by Issue Internal Leaf (Dev)
+              {%- else -%}
               {{ ('serial ' ~ b.serial ~ ', ' ~ (b.remaining // 86400) ~ ' of ' ~ (b.lifetime // 86400) ~ ' days left')
                  if b.current else ('no current certificate (' ~ b.missing ~ ')') }};
               {% if item.name not in (_provable | map(attribute='name')) %}not in use: gateway listener TLS off, left alone
               {%- else %}{{ 'inside its window' if b.due else 'outside its window' }} -
               {{ ('host renews' ~ (' (check mode: nothing is issued)' if ansible_check_mode else '')
                   ~ (' (verify: nothing is issued)' if _verify_only else ''))
-                 if (_renew_due | bool) else 'left alone' }}{% endif %}
+                 if (_renew_due | bool) else 'left alone' }}{% endif %}{% endif %}
           loop: "{{ _mine }}"
           loop_control:
             label: "{{ item.name }}"
@@ -769,6 +868,21 @@
           when: (_renew_issued | default(false) | bool) and not ansible_check_mode and 'caddy reload --force' in _reloads
 
         # ── Proof ────────────────────────────────────────────────────────────
+        # After the reloads, so the host's other leaves are still renewed, and on every run: a leaf
+        # in use with no certificate fails closed even when nothing is due. One message, not a
+        # loop: the rescue carries a looped task's message without its items.
+        - name: "Refuse a leaf in use with no current certificate"
+          tags: [verify]
+          ansible.builtin.assert:
+            that: _missing | length == 0
+            fail_msg: >-
+              In use with no current certificate:
+              {% for l in _missing %}{{ l.name }} ({{ l.dir }}){{ '' if loop.last else ', ' }}{% endfor %}.
+              Issue it with Issue Internal Leaf (Dev).
+            quiet: true
+          vars:
+            _missing: "{{ _mine | selectattr('in_use') | selectattr('name', 'in', _renew_absent) | list }}"
+
         - name: "Prove receiver HTTP/2, the issued server leaf, and client-auth enforcement"
           tags: [verify]
           ansible.builtin.command:
@@ -850,11 +964,11 @@
             _listener: "{{ _renew_listener_servers | selectattr('class', 'equalto', item.class) | first }}"
             _listener_bind: "{{ hostvars[inventory_hostname][_listener.bind_var | default(_listener.prefix ~ '_bind')] | default('127.0.0.1') }}"
             _listener_ip: "{{ '127.0.0.1' if (_listener_bind in ['0.0.0.0', '::', '']) else _listener_bind }}"
-            _listener_port: "{{ hostvars[inventory_hostname][_listener.port_var | default(_listener.prefix ~ '_port')] | default(_listener.default_port) }}"
+            _listener_port: "{{ hostvars[inventory_hostname][_listener.port_var | default(_listener.prefix ~ '_port')] | default(_listener.default_port | default('')) }}"
             _listener_name: >-
               {{ hostvars[inventory_hostname][_listener.prefix ~ '_tls_server_name']
                  | default(_listener.name_prefix ~ '.' ~ (dns_site | default('')) ~ '.' ~ (dns_zone | default(''))) }}
-          loop: "{{ _provable | selectattr('class', 'in', _listener_classes) | list }}"
+          loop: "{{ _provable | selectattr('class', 'in', _listener_classes) | selectattr('in_use') | list }}"
           loop_control:
             label: "{{ item.name }}"
           register: _renew_listener_served
@@ -995,8 +1109,15 @@
                 {%- set renewed = issued and l.name in provable -%}
                 {%- set c = (_renew_after if renewed else _renew_before)[l.dir] -%}
                 {%- set how = ('verified in use: ' if _verify_only else '') -%}
-                {%- if l.name not in provable -%}{%- set proof = 'not in use: gateway listener TLS off, left alone' -%}
+                {%- if l.name in _renew_absent -%}{%- set proof = 'skipped: no current certificate, first issued by Issue Internal Leaf (Dev)' -%}
+                {%- elif l.name not in provable -%}{%- set proof = 'not in use: gateway listener TLS off, left alone' -%}
                 {%- elif not (_renew_prove | bool) -%}{%- set proof = 'check mode' if (_renew_due | bool) else 'left alone' -%}
+                {%- elif l.class in _node_classes and not l.in_use -%}
+                  {%- set switch = (_renew_listener_servers | selectattr('client_leaf', 'defined') | selectattr('client_leaf', 'equalto', l.name)
+                                    | first).require_client_var if l.class == 'node-client'
+                                   else (_renew_listener_servers | selectattr('require_client_var', 'defined') | first).require_client_var if l.class == 'gateway-upstream'
+                                   else (_renew_listener_servers | selectattr('class', 'equalto', l.class) | first).tls_var -%}
+                  {%- set proof = 'not checked: ' ~ switch ~ ' is off' -%}
                 {%- elif l.class == 'caddy-client' -%}{%- set proof = how ~ 'caddy serial in current, ' ~ (renew_caddy_proof_host | default(inference_route_address, true)) ~ ' answered ' ~ (renew_caddy_proof_status | default(401)) -%}
                 {%- elif l.class == 'gateway-server' -%}{%- set proof = how ~ 'served on every listener' -%}
                 {%- elif l.class in _listener_classes -%}

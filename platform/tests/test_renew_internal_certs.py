@@ -1977,7 +1977,9 @@ _LISTENER_DEFAULTS = {
 def test_each_listener_row_defaults_to_its_services_published_port():
     table = yaml.safe_load((playbook_yaml.REPO / "platform/playbooks/vars/renew-listener-servers.yml").read_text())
     rows = {row["class"]: row for row in table["_renew_listener_servers"]}
-    assert sorted(rows) == sorted(_LISTENER_DEFAULTS)
+    assert sorted(c for c, row in rows.items() if "default_port" in row) == sorted(_LISTENER_DEFAULTS)
+    # The node rows publish no default: admission refuses a host that leaves the bind or the port undeclared.
+    assert sorted(c for c, row in rows.items() if "default_port" not in row) == ["image-server", "vllm-server"]
     for cls, (path, marker, end) in _LISTENER_DEFAULTS.items():
         text = (playbook_yaml.REPO / path).read_text()
         start = text.index(marker) + len(marker)
