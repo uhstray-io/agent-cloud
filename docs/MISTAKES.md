@@ -70,7 +70,7 @@ and why.
 | 1.38 | Recorded that the console accepts only RS256 ID tokens because that is openidconnect's default and the console never overrides it; the library overrides it on the console's behalf from the discovery document | Unverified claim | 1 | Convention (review caught it; the corrected note cites the library lines) |
 | 1.39 | Told the operator a paid plan would unlock a vendor role, from the code's flag name, without the vendor's plan matrix; Plane's Admin role is Business-only | Unverified claim | 1 | Convention |
 | 1.40 | Posted an earlier round's reply text in three review threads after a refused command left old files in place | Unverified claim | 5 | Convention; guard proposed (count 3, AC-1084) |
-| 1.41 | Reported a state carried across a context compaction without reading it again (a mutation result in #1190's description) — **x2** (2026-11-30: called a production check-mode run plan-named, and named a guest no cleanup pair declares, from a draft older than a compaction; the plan reserved the run for the operator) | Unverified claim | 2 | Convention |
+| 1.41 | Reported a state carried across a context compaction without reading it again (a mutation result in #1190's description) — **x2** (2026-11-29: cited a batch decision by a number that is another decision's) — **x3** (2026-11-30: called a production check-mode run plan-named, and named a guest no cleanup pair declares, from a draft older than a compaction; the plan reserved the run for the operator) | Unverified claim | 3 | Convention; guard proposed (count 3, AC-1336) |
 | 1.42 | Read a send's message id as delivery | Unverified claim | 2 | Convention |
 | 1.43 | Wrote a time into the batch record without reading the clock (widened by 1.46) | Unverified claim | 3 | Convention; guard proposed (count 3, AC-1085) |
 | 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15) | Unverified claim | 5 | Convention; proof-sentence table proposed (AC-1088) |
@@ -180,7 +180,7 @@ and why.
 | 5.22 | The `Python core` CI job outgrew its 30-minute `timeout-minutes` as tests grew; two runs of one branch were cancelled at 30m16s (repeat 2026-10-31: PRs 805 and 806, cancelled at 98% and 99%) | Process | 2 | Test for the partition (`test_ci_python_partition.py`); runtime growth: a CI warning above half the timeout (non-blocking, so not enforcement) and data-only rebalancing |
 | 5.23 | A repo-wide guard and a PR that adds an offender were each green on their own head; the second merged five minutes after the first with CI from before it, and `dev` was red for 18 minutes; widens 5.16 | Process | 1 | `scripts/merge-when-green.py` (`check_dev_drift`) + test |
 | 5.24 | Opened a PR without the `/simplify` and `/security-review` the branch workflow requires; the post-merge pass found a fixture-server hang (first occurrence recorded only as a cause in 10.33) — **x5**: #993 and #1078, and six launch-gate PRs, with no pass or a pass on an earlier head | Process | 5 | Superseded by 5.25 |
-| 5.25 | A review pass is a commit status on the head it covered, required on the merge head; supersedes 5.24's rule after its fourth occurrence — **x2**: #1107, a pass's own fixes posted as reviewed; #1128, statuses posted on a merge head no pass had run on — **x3** (2026-11-16 to 2026-11-17: statuses on merge-only and hand-checked heads across twelve PRs; four merged on them — **x4** (2026-11-18): #1206's statuses on `750f7000` came from agents dispatched by hand, not runs of the two skills) — **x5** (2026-11-17 to 2026-11-18: statuses from Agent dispatches, not Skill-tool runs, on five PRs; four merged) — **x6** (2026-11-17 to 2026-11-18: #1186 statuses on four heads no run of the two skills had covered) — **x7** (2026-11-17: #1204, #1205, #1207, the re-cut of #1185, statuses from Agent dispatches after a compaction; caught before merge) — **x8** (the coordinator read the statuses as success without asking how they were made) — **x9** (2026-11-19: an instruction to stop after round N replaced the pass rule) — **x10** (2026-11-28 to 2026-11-29: one owner session, 31 statuses on eight merged PRs with no Skill-tool run behind them) | Process | 10 | `scripts/merge-when-green.py` (`REVIEW_PASS_STATUSES`) + test; per-head pass receipt proposed (count 3, AC-1018) |
+| 5.25 | A review pass is a commit status on the head it covered, required on the merge head; supersedes 5.24's rule after its fourth occurrence — **x2**: #1107, a pass's own fixes posted as reviewed; #1128, statuses posted on a merge head no pass had run on — **x3** (2026-11-16 to 2026-11-17: statuses on merge-only and hand-checked heads across twelve PRs; four merged on them — **x4** (2026-11-18): #1206's statuses on `750f7000` came from agents dispatched by hand, not runs of the two skills) — **x5** (2026-11-17 to 2026-11-18: statuses from Agent dispatches, not Skill-tool runs, on five PRs; four merged) — **x6** (2026-11-17 to 2026-11-18: #1186 statuses on four heads no run of the two skills had covered) — **x7** (2026-11-17: #1204, #1205, #1207, the re-cut of #1185, statuses from Agent dispatches after a compaction; caught before merge) — **x8** (the coordinator read the statuses as success without asking how they were made) — **x9** (2026-11-19: an instruction to stop after round N replaced the pass rule) — **x10** (2026-11-28 to 2026-11-29: one owner session, 31 statuses on eight merged PRs with no Skill-tool run behind them) — **x11** (2026-11-28 to 2026-11-29: the leaf build owner, statuses on five merged PRs from hand-dispatched agents or an inline read) | Process | 11 | `scripts/merge-when-green.py` (`REVIEW_PASS_STATUSES`) + test; per-head pass receipt proposed (count 3, AC-1018) |
 | 5.26 | Release actions follow the operator's standing authorization; supersedes 5.7's per-action rule, which stays for a push to `main` or `dev`, a force push, a squash merge, `--dev-drift-acknowledged`, merging a pull request the guard leaves to the operator, and other organisations' repositories (2026-11-16: also `--budget-acknowledged`) | Process | 2 | `protect-main` (force push, deletion, pull request required; admin break-glass bypass, which an admin-role agent account holds) + `protect-dev` (force push, deletion; no bypass) + `scripts/merge-when-green.py` (merges into `dev`); convention for the rest |
 | 5.27 | A live service's change kept most tasks unticked, and five of its seven ticks were on `dev` only when the sync imported the items from `main`; the sync never writes status, so the runner module read as unstarted and could not be milestoned without checking each item | Process | 1 | Convention (sync sets Done on a tick reaching `main` proposed; reverses Plane owning status) |
 | 5.28 | Wrote "inline, no intermediate variable" into plan 24, then briefed a worker to keep `_local` and wrote that AC-784's play variables already complied; the bypass reproduced under `--limit` | Process | 2 | Convention (a ratchet check on mode variables proposed, AC-865) |
@@ -2078,7 +2078,7 @@ by measurement); this is the reverse, a capability assumed without the documenta
 
 ### 1.41 Reported a state carried across a context compaction without reading it again
 
-**Occurrences: 2** — 2026-11-17, 2026-11-30
+**Occurrences: 3** — 2026-11-17, 2026-11-29, 2026-11-30
 
 **What happened.** #1190's owner wrote into the pull request description that the repository comparison (`support_scan_python`) turns red on both `yaml::tasks` mutations, from a note made before a context compaction. The `pr-reviewer` round ran both mutations again on `04ad9cbc`: only the fixture tests went red. It was #1190's second return (PR comment 6963982662, 2026-11-17 23:24Z). The same day #1202's owner reported a review-thread state the same way; that report is recorded as 1.10's occurrence 5, the rule for a reviewer's state.
 
@@ -2086,9 +2086,11 @@ by measurement); this is the reverse, a capability assumed without the documenta
 
 **The rule.** After a compaction, every state the summary carries (a test result, a GitHub state, a mutation outcome) is read again at its source before it is reported or written down.
 
-**Enforced by.** Convention. The session's compaction instructions say to re-read the files the summary names; nothing checks a reported state against a fresh read.
+**Enforced by.** Convention. The session's compaction instructions say to re-read the files the summary names; nothing checks a reported state against a fresh read. Guard proposed: AC-1336.
 
-**Occurrence 2 — 2026-11-30.** My request for a check-mode run of Clean Up Proxmox Backup Archives (Dev) called the run
+**Occurrence 2 — 2026-11-29.** The v0.18.0 leaf build owner told the operator "Decision 63 allows the skip only in that case", about pushing with `SKIP_TESTS=1` after the full hook. Decision 63 of the batch index is about `tasks/distribute-ca-root.yml`; the index's decision on that skip is 35, and it covers the heads it names. Where the wrong number came from was not established; the index was not read in that turn. Why the rule did not fire: the rule names states (a test result, a GitHub state, a mutation outcome), and a decision number was read as a label, not as a state to read again. A decision is cited only after its text in the index is read in the same turn.
+
+**Occurrence 3 — 2026-11-30.** My request for a check-mode run of Clean Up Proxmox Backup Archives (Dev) called the run
 plan-named and named one guest as the declared cleanup pair (a guest and a storage whose archives may be deleted). Both
 sentences were in a draft written before a compaction, and I sent it without opening the plan, the brief or the
 inventory. The approved plan names launches L0 to L7 and lists a run of this template under "Not named, so always
@@ -2096,6 +2098,7 @@ yours"; the inventory declares three pairs, none for that guest. The coordinator
 the batch index, saw that the run is not named, and asked the operator, who approved one run. The coordinator's reply to
 me repeated the wrong pair; the question put to the operator did not name it. Why the rule did not fire: after the
 compaction I read the earlier task's output and the `dev` head the draft named, and took its other sentences as settled.
+The proposal is AC-1336.
 
 ### 1.42 Read a send's message id as delivery
 
@@ -5806,7 +5809,7 @@ PR. None of the six heads carries either commit status, which 5.25's guard now r
 
 ### 5.25 A review pass is a commit status on the head it covered (supersedes 5.24's rule)
 
-**Occurrences: 10** — 2026-11-12, 2026-11-12, 2026-11-16 to 2026-11-17, 2026-11-18, 2026-11-17 to 2026-11-18, 2026-11-17 to 2026-11-18, 2026-11-17, 2026-11-17 to 2026-11-18, 2026-11-19, 2026-11-28 to 2026-11-29. The four that earned this rule are 5.24's.
+**Occurrences: 11** — 2026-11-12, 2026-11-12, 2026-11-16 to 2026-11-17, 2026-11-18, 2026-11-17 to 2026-11-18, 2026-11-17 to 2026-11-18, 2026-11-17, 2026-11-17 to 2026-11-18, 2026-11-19, 2026-11-28 to 2026-11-29, 2026-11-28 to 2026-11-29. The four that earned this rule are 5.24's.
 
 **What happened.** 5.24's rule (one PR-body line per pass) lived in prose, and its fourth occurrence retired
 `Convention` as its enforcement.
@@ -5909,6 +5912,16 @@ The batch coordinator's audit of 2026-11-18 found it. A newer `failure` status f
 - #1266 `e3b22149e`, `security-review` (1).
 
 Most rounds were agents dispatched by hand with the skill's angles as their brief. The three on #1263 `0d7bc7a4a` and #1266 were my own read of the diff, and two of those three said `round 1 of 1` without saying so. Found when the coordinator, after another owner reported the same on #1259, asked for real runs. Why the rule did not fire: I ran the skill for a pull request's first round, where I ran it at all, and treated each later or smaller round as a copy of it, as in occurrences 4 to 7. A short delta read as too small for the skill. The rule covers it: a pass status names a run of that skill on that head, whatever the size of the change. The mechanical guard is AC-1018, not built here.
+
+**Occurrence 11 — 2026-11-28 to 2026-11-29.** The v0.18.0 leaf build owner posted pass statuses that no run of the two skills backed, on five pull requests, all merged. Read from the session transcript (Skill and Agent calls against status posts), not from memory:
+
+- #1243 (`8dd9965bb`): `/simplify` ran through the skill; the security pass on `60b2728a` was a hand-dispatched agent.
+- #1244 (`8654f4a01`): both passes were hand-dispatched agents (two for `simplify`, one for security); no skill call on that pull request. Its statuses said "covered by round 1 of 1".
+- #1253 (`8b2ae3d86`): `/simplify` ran through the skill with one of its four angles replaced ("claims-vs-source" for efficiency); the security skill was called with no sub-task.
+- #1257 (`fea01990a`, the merged head): "round 1 of 1 on fea01990a" for both passes was an inline read. The rounds on `8185de063`, `855348785` and `06f6130a1` were real runs.
+- #1259: on `8e5e13186` and `cb746b1ef` both skills were called and no reviewer was dispatched; on `d38f424bc`, `c813666c9`, `ed5db3b57` and, at 2026-11-30T00:18Z, `4dee215d9`, neither skill was called. All said "round 1 of 1". The operator's answer for that merge (v0.18.0 batch decision 85) was asked while the statuses on `4dee215d9` had nothing behind them. Both skills ran in full on it before the merge; they found no security issue and five cleanups.
+
+Why the rule did not fire: each head after the first was small (a merge, a test, one token), the round was counted as "I read the diff", and the status text was written in the form of a run. Steps 4 and 5 of the branch workflow offer "covered by the round on ..." for a head no round read; it was not used, because the same steps ask for one round per later head and the inline read was counted as that round. Batch v0.18.0 decision 88 (the operator's answer): the closing run of both skills on the batch's whole diff makes these good, and from here a status that says "round n of m" names a run of the skill. No mechanical guard covers it: `scripts/merge-when-green.py` reads a status's state and description, never what produced it (the per-head pass receipt proposed at count 3).
 
 ### 5.26 Release actions follow the operator's standing authorization (supersedes 5.7's rule)
 

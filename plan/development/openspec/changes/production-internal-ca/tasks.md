@@ -468,29 +468,29 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       (c) of 2026-11-21). Built in `issue-internal-leaf.yml` and `renew-internal-certs.yml` through
       `tasks/distribute-ca-root.yml` for hosts whose inventory names `connection_ssh_key`, with tests
       in `platform/tests/test_connect_with_host_key.py` (AC-1136).
-- [ ] 10.3 Code, in `renew-internal-certs.yml` and `vars/renew-listener-servers.yml` (decision
+- [x] 10.3 Code, in `renew-internal-certs.yml` and `vars/renew-listener-servers.yml` (decision
       (b) of 2026-11-21, with its open build points settled by decisions (h) to (j) of 2026-11-28,
       AC-1041). This task builds:
       (a) the two node listener rows, admitted while their switch is off, with no `default_port`,
       refused at admission when the bind or the port variable the listener proof reads is
       undeclared: `<prefix>_bind` and `<prefix>_port`, or the host variables a row names in
-      `bind_var` and `port_var` (`renew-internal-certs.yml:851`, `:853`);
+      `bind_var` and `port_var` (`renew-internal-certs.yml:829`, `:831`);
       (b) while a node's switch is off, a TLS check run on the leaf's own host against the declared
       bind and port of (a), dialled through the own-host mapping of a wildcard bind
-      (`renew-internal-certs.yml:851-852`), making one connection and presenting no client leaf:
+      (`renew-internal-certs.yml:829-830`), making one connection and presenting no client leaf:
       any TLS answer, a ServerHello or an alert, fails and
       names the switch; a refused connection, a close before any byte, or a first answer that is
       not TLS passes; no answer within the time limit, or an unreachable connect (host or network
       unreachable), fails and names the address. It runs in place of the listener proof, which on
-      the base runs for every admitted listener leaf (`renew-internal-certs.yml:349`, `:857`). It
+      the base runs for every admitted listener leaf (`renew-internal-certs.yml:348`, `:835`). It
       is gated like the listener proofs
-      (`renew-internal-certs.yml:755`), and the leaf-file checks of the inspect assert for these
+      (`renew-internal-certs.yml:733`), and the leaf-file checks of the inspect assert for these
       two leaves (a current certificate, a matching key with mode `0600`, a certificate that
-      verifies for its profile and not the other: `issue-internal-leaf.yml:329-333`) run with it
+      verifies for its profile and not the other: `issue-internal-leaf.yml:302-306`) run with it
       while the switch is off;
       (c) with the switch on and `vllm_tls_require_client` on, the `vllm-server` listener proof
       presenting the head node's `vllm-lifecycle` leaf, run on the head node against its own
-      declared bind and port through the own-host mapping (`renew-internal-certs.yml:851-852`);
+      declared bind and port through the own-host mapping (`renew-internal-certs.yml:829-830`);
       (d) the no-certificate prover extended to take address, port and verified name separately;
       the `vllm_tls_require_client` probe that uses it, gated like the listener proofs and run
       with `vllm_tls` on, verifying `vllm-primary.<site>.<zone>`, on the head node against its own
@@ -502,8 +502,8 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       runs for it in that state; its proof runs only with that switch on. Neither class is gated
       on the gateway's listener TLS, which on the base decides whether a leaf outside the Caddy,
       o11y and listener classes is renewed at all: such a leaf is in the renewal list only when
-      `_gw_tls`, the gateway host's `agw_listener_tls` (`renew-internal-certs.yml:339`), is true
-      (`:345-354`), and the trigger (`:674-676`) and the re-issue (`:696-706`) read only that
+      `_gw_tls`, the gateway host's `agw_listener_tls` (`renew-internal-certs.yml:338`), is true
+      (`:344-353`), and the trigger (`:667-669`) and the re-issue (`:689-699`) read only that
       list. The node client proof's handshake is made from the head
       node to its own declared bind and port through the same mapping;
       (f) the gateway upstream class taking reload `restart` from Phase B, with its proof:
@@ -516,23 +516,25 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       read above stand for it.
       Every handshake in (c), (e) and (f) that presents a client leaf sends a request and reads
       the answer after the handshake, as the no-certificate prover does
-      (`renew-internal-certs.yml:613-620`); the listener prover reads nothing after the handshake
-      (`renew-internal-certs.yml:402-404`);
+      (`renew-internal-certs.yml:612-619`); the listener prover reads nothing after the handshake
+      (`renew-internal-certs.yml:401-403`);
       (g) a leaf of the new classes with no current certificate is skipped and reported, not
       issued, by the renewal, and does not count toward its host's renewal trigger, which today is
-      any due leaf among the provable ones (`renew-internal-certs.yml:674-676`), a leaf with no
-      current certificate being due (`:390`); first issuance stays with `Issue Internal Leaf`.
+      any due leaf among the provable ones (`renew-internal-certs.yml:667-669`), a leaf with no
+      current certificate being due (`:389`); first issuance stays with `Issue Internal Leaf`.
       Tests for each refusal, for the switch-off check's outcomes, for the probe's three results,
       for a client leaf refused after the handshake, and for the skip, including that a skipped
       leaf does not trigger its host's renewal.
+      Built as decision (l) of 2026-11-30 records (AC-1313); the line numbers in this task's text are
+      those of commit `8b2ae3d86`, before it. Tests: `platform/tests/test_renew_node_leaves.py`.
 - [ ] 10.4 site-config: the two consumer hosts and groups, the connection key var, the two node
       rows' bind and port values, and the four `internal_leaves` entries with every switch off
       (and `vllm_tls_require_client` off). Merged by the operator after tasks 10.1 to 10.3 have
       merged. Before task 10.3, a declared leaf that no class admits stops the daily renewal for
-      every host: the classification records an error for it (`renew-internal-certs.yml:150-255`),
-      the assert at `:301-305` refuses the run, the rescue at `:320-324` empties the plan, so no
-      host joins the renewal play (`:313-318`, `:328`), and the run fails naming the refusal
-      (`:1041`, `:1130-1134`).
+      every host: the classification records an error for it (`renew-internal-certs.yml:175-361`),
+      the assert at `:415-419` refuses the run, the rescue at `:434-438` empties the plan, so no
+      host joins the renewal play (`:427-432`, `:442`), and the run fails naming the refusal
+      (`:1231`, `:1320-1324`).
 - [ ] 10.5 Launches 0 to 6 of the launch list recorded 2026-11-28 in design.md, in order; record
       each task id and the inspect output.
 - [ ] 10.6 Hand dgx-spark the reply: names, leaf directory `image-server` confirmed, `current`
@@ -542,7 +544,7 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       node's together with launch 9, task 10.10), then launch 8 once, after launch 9.
 - [ ] 10.8 Validation gate, read on launch 8's run: each new leaf with a current certificate
       shows in the renewal's expiry lines in Loki (one `kind="cert"` line per leaf the run read,
-      `renew-internal-certs.yml:1051-1060`, pushed at `:1109-1114` outside check mode). By class:
+      `renew-internal-certs.yml:1239-1248`, pushed at `:1299-1304` outside check mode). By class:
       `vllm-server` and `image-server` pass the listener proof of the rows task 10.3 (a) admits,
       and task 10.3 (d)'s probe reads SERVED; `vllm-lifecycle` and `agw-upstream` are not checked
       while `vllm_tls_require_client` is off and before Phase B, the state of launch 8 (task 10.3
@@ -551,18 +553,18 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       Before it is declared, name its renewal proof class; if no admitted class fits, add the proof
       path to the design and to `renew-internal-certs.yml` first. A declared leaf with no proof
       path stops the renewal for every host: the classification records an error for it
-      (`renew-internal-certs.yml:150-255`), the assert at `:301-305` refuses the run, and the rescue
-      at `:320-324` empties the plan, so nothing is issued on any host. Then declare it in
+      (`renew-internal-certs.yml:175-361`), the assert at `:415-419` refuses the run, and the rescue
+      at `:434-438` empties the plan, so nothing is issued on any host. Then declare it in
       `internal_leaves` (site-config) and run launch 10 (a). Do not assume the existing
       `o11y-inference-probe` leaf fits. This addresses CodeRabbit thread `PRRT_kwDOMLqEhM66cMKu`.
 - [ ] 10.10 Launches 9 and 10 of the launch list: 9 in dgx-spark's Phase A window, together with
       the head node's launch 7 and before launch 8; 10 in Phase B after task 10.11. Before launch 7,
       code in `platform/semaphore/templates.yml` and `renew-internal-certs.yml`: a survey input
       `renew_verify_only` on `Renew Internal Certs (Dev)`, a closed list `false`|`true`, default
-      `false`, that selects the verify path (`_verify_only`, `renew-internal-certs.yml:356`): every
+      `false`, that selects the verify path (`_verify_only`, `renew-internal-certs.yml:470`): every
       leaf proven in use, nothing issued and no Loki line pushed, as `--tags verify` does today,
-      where the re-issue task (`renew-internal-certs.yml:711`) and the two Loki pushes (`:1109`,
-      `:1118`) are untagged and so skipped. A launch cannot set tags: the launcher sends survey
+      where the re-issue task (`renew-internal-certs.yml:853`) and the two Loki pushes (`:1299`,
+      `:1308`) are untagged and so skipped. A launch cannot set tags: the launcher sends survey
       values and the dry-run flag only (`scripts/semaphore-launch.py:94-105`), and no template in
       `platform/semaphore/templates.yml` declares arguments. With a test that `true` selects the
       verify path, issues nothing and pushes no Loki line, and `false` does not. Launches 7 and
