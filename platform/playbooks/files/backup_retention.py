@@ -196,6 +196,13 @@ def _keep(job):
     return None if value == survey.DEFAULT_RETENTION else value
 
 
+def _form(value):
+    """A copied value as the text a POST takes: the job list returns a property string (fleecing) as an object."""
+    if isinstance(value, dict):
+        return ",".join(f"{k}={value[k]}" for k in sorted(value))
+    return str(value)
+
+
 def _vzdump(job):
     return job.get("type", "vzdump") == "vzdump"
 
@@ -354,7 +361,7 @@ def plan(data):
         if root:
             raise Refusal(f"Backup job {source_id} sets {', '.join(root)}, which only root may set; "
                           "a new job cannot copy it.")
-        copied = {k: str(src[k]) for k in COPIED if k in src}
+        copied = {k: _form(src[k]) for k in COPIED if k in src}
         skipped = sorted(k for k in src if k not in COPIED and k not in NEVER_COPIED and k not in MANAGED)
         for job_id, want in posts:
             want.update(copied)
