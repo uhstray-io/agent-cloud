@@ -165,11 +165,14 @@ def _leaf(tmp: Path) -> dict:
 
 
 def _issue(tmp: Path, scratch: Path, *args, ca_key: bool = True, engine: Path | None = None,
-           extra: dict | None = None, key_name: str = "node-key") -> subprocess.CompletedProcess:
+           extra: dict | None = None, key_name: str = "node-key",
+           node_exec: Path | None = None) -> subprocess.CompletedProcess:
     """The real issue-internal-leaf.yml with node and CA both on the fake ssh. With `ca_key` the CA's
     key is the command line's --private-key and the CA host names ca-acct (fact 7, case i); without,
-    the CA host has neither (case ii)."""
-    node = ssh_host(tmp, NODE, ansible_user="node-acct", **({"connection_ssh_key": key_name} if key_name else {}))
+    the CA host has neither (case ii). `node_exec` replaces the node's ssh executable."""
+    node_over = {"ansible_ssh_executable": str(node_exec)} if node_exec else {}
+    node = ssh_host(tmp, NODE, ansible_user="node-acct",
+                    **({"connection_ssh_key": key_name} if key_name else {}), **node_over)
     ca_user = {"ansible_user": "ca-acct"} if ca_key else {}
     ca = ssh_host(tmp, CA, container_engine=str(engine or _stub(tmp)), **ca_user)
     inv = {"all": {"vars": {**SITE, "internal_leaves": [_leaf(tmp)]},
@@ -221,6 +224,41 @@ def _assert_wiped(scratch: Path, key: str, out: str) -> None:
     assert not Path(key).exists() and not Path(key).parent.exists()
     assert list(scratch.glob(".sshkey_*")) == []
     assert KEY_MATERIAL not in out
+
+
+def unreachable_ssh(tmp: Path, address: str) -> Path:
+    """An ssh that logs its arguments as fake_ssh does, then refuses the connection the way real ssh
+    does: a message on stderr and exit status 255, which Ansible reports as UNREACHABLE (AC-1337)."""
+    ssh = tmp / "unreachable-ssh"
+    ssh.write_text(
+        "#!/bin/sh\n"
+        'printf \'%s\\n\' "$*" >> "$FAKE_SSH_LOG"\n'
+        f"echo 'ssh: connect to host {address} port 22: Connection refused' >&2\n"
+        "exit 255\n")
+    ssh.chmod(0o755)
+    return ssh
+
+
+def _assert_unreachable_node_is_wiped(tmp_path: Path, scratch: Path, r: subprocess.CompletedProcess) -> None:
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, out
+    assert "not reachable with its connection key (node-key)" in " ".join(out.split()), out
+    # The key was materialised before the connection was refused: the store was read once, and
+    # the refused connection attempt carried the key.
+    assert (tmp_path / "bao.log").read_text().splitlines().count(KEY_PATH) == 1
+    key = _assert_node_connects_with_its_key(tmp_path, scratch)
+    assert not (tmp_path / "leaf").exists()
+    _assert_wiped(scratch, key, out)
+
+
+def test_an_unreachable_node_fails_its_block_and_wipes_the_key(tmp_path, scratch):
+    r = _issue(tmp_path, scratch, node_exec=unreachable_ssh(tmp_path, NODE))
+    _assert_unreachable_node_is_wiped(tmp_path, scratch, r)
+
+
+def test_an_unreachable_node_fails_a_dry_run_too_and_wipes_the_key(tmp_path, scratch):
+    r = _issue(tmp_path, scratch, "--check", node_exec=unreachable_ssh(tmp_path, NODE))
+    _assert_unreachable_node_is_wiped(tmp_path, scratch, r)
 
 
 @pytest.mark.parametrize("ca_key", [True, False], ids=["ca-key-on-command-line", "ca-without-key-or-user"])
@@ -354,6 +392,21 @@ def _renewal_hosts(tmp_path: Path, scratch: Path, monkeypatch) -> tuple:
     caddy = ssh_host(tmp_path, "caddy.invalid", ansible_user="node-acct", connection_ssh_key="node-key")
     gw = ssh_host(tmp_path, "gw.invalid", ansible_user="gw-acct")
     return world, {"caddy_svc": {"caddy": caddy}, "agentgateway_svc": {"gw": gw}}
+
+
+def test_an_unreachable_caddy_fails_its_block_and_wipes_its_key_while_the_gateway_still_connects(
+        tmp_path, scratch, monkeypatch):
+    world, hosts = _renewal_hosts(tmp_path, scratch, monkeypatch)
+    hosts["caddy_svc"]["caddy"]["ansible_ssh_executable"] = str(unreachable_ssh(tmp_path, "caddy.invalid"))
+    rc, out = world.run(host_over=hosts)
+    assert rc != 0, out
+    # The fail task names the host and the key; the renewal's rescue records it for the last play.
+    assert "caddy: not reachable with its connection key (node-key)" in " ".join(out.split()), out
+    key = _key_of(ssh_lines(tmp_path / "ssh.log", "caddy.invalid"))
+    assert "/.sshkey_" in key
+    _assert_wiped(scratch, key, out)
+    # The gateway host has no key and is in its own block: the caddy failure does not stop its connection.
+    assert ssh_lines(tmp_path / "ssh.log", "gw.invalid"), "the run never connected to the gateway host"
 
 
 def _bundle(world, leaf: str) -> Path:
