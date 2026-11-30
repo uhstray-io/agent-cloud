@@ -230,7 +230,7 @@ def test_inspect_proves_a_client_leaf_and_runs_under_check(tmp_path):
 
 @pytest.mark.parametrize("case", ["server-leaf", "both-usages", "open-key", "other-key", "ca-leftovers",
                                   "no-current", "current-escapes", "files-missing", "serial-dir-link",
-                                  "cert-file-link", "key-fifo"])
+                                  "cert-file-link"])
 def test_inspect_refuses_a_leaf_that_is_not_its_declaration(tmp_path, case):
     if case == "server-leaf":
         _placed(tmp_path, "serverAuth")
@@ -254,11 +254,6 @@ def test_inspect_refuses_a_leaf_that_is_not_its_declaration(tmp_path, case):
         outside = tmp_path / "outside"
         (tmp_path / "leaf" / "0A1B").rename(outside)
         (tmp_path / "leaf" / "0A1B").symlink_to(outside)
-    elif case == "key-fifo":
-        _placed(tmp_path, "clientAuth")
-        key = tmp_path / "leaf" / "0A1B" / "key.pem"
-        key.unlink()
-        os.mkfifo(key, 0o600)
     elif case == "cert-file-link":
         _placed(tmp_path, "clientAuth")
         cert = tmp_path / "leaf" / "0A1B" / "cert.pem"
@@ -357,6 +352,17 @@ def test_the_inspector_writes_nothing_on_the_host(tmp_path):
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout)["verifies_sslclient"] is True
     assert sorted(str(p) for p in tmp_path.rglob("*")) == before and not list(scratch.iterdir())
+
+
+def test_the_inspector_refuses_a_named_pipe_without_waiting_for_a_writer(tmp_path):
+    _placed(tmp_path, "clientAuth")
+    key = tmp_path / "leaf" / "0A1B" / "key.pem"
+    key.unlink()
+    os.mkfifo(key, 0o600)
+    inspector = playbook_yaml.load(PLAYBOOK.parent / "vars/leaf-inspector.yml")["_leaf_inspector"]
+    r = subprocess.run(["python3", "-c", inspector, str(tmp_path / "leaf")], input="", capture_output=True,
+                       text=True, timeout=10)
+    assert '"current": false' in r.stdout and "key.pem is not a regular file" in r.stdout, r.stdout + r.stderr
 
 
 def test_tags_verify_runs_the_inspection_and_changes_nothing(tmp_path):

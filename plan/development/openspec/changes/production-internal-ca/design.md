@@ -732,7 +732,7 @@ Launch 10 must run last. The numbers name the launches; after launch 6 they are 
      (`:257-275`) run only for their own `leaf_action`.
    - Read: the inspect output, printed by the task "Report the leaf"
      (`platform/playbooks/issue-internal-leaf.yml:227-233`), which reports serial, expiry, SANs
-     and extended key usage (`platform/playbooks/vars/leaf-inspector.yml:75-84`); the assert that refuses a leaf unless
+     and extended key usage (`platform/playbooks/vars/leaf-inspector.yml:76-85`); the assert that refuses a leaf unless
      the key matches, is mode 0600 and the certificate verifies against its profile's root is at
      `platform/playbooks/issue-internal-leaf.yml:237-251`.
    - Pass: the inspect run succeeds and shows the leaf's declared SANs.

@@ -2,7 +2,7 @@
 # renew-node-probe.yml — the switch-off check of a node server leaf's address, loaded with vars_files
 # by renew-internal-certs.yml and run by tasks/prove-node-server-leaf.yml.
 #
-# argv ADDR PORT NAME. Sends one ClientHello, with no client certificate, on one TCP connection and
+# argv ADDR PORT NAME, ADDR an IP address. Sends one ClientHello, with no client certificate, on one TCP connection and
 # reads the first two bytes of the answer. LIMIT seconds bound the whole run. Prints one line:
 #   CLEAR refused | closed | not TLS    exit 0: nothing at the address serves TLS
 #   TLS alert | handshake               exit 1: a TLS record came back
@@ -43,11 +43,6 @@ _renew_tls_probe: |
               got += part
       except (ConnectionResetError, BrokenPipeError):
           pass
-      except TimeoutError:
-          raise  # a part of an answer says nothing either way
-      except OSError:
-          if not got:
-              raise
       finally:
           sock.close()
       if not got:

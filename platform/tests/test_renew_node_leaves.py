@@ -474,18 +474,14 @@ def test_the_probe_fails_a_tls_listener_and_presents_no_certificate(tmp_path):
     assert len(seen) == 1 and not any(peers) and len(peers) == 1
 
 
-def test_the_probe_fails_a_silent_listener():
+# A part of an answer says nothing either way, whatever its first byte.
+@pytest.mark.parametrize("first", [b"", b"\x16", b"\x03"], ids=["nothing", "one-tls-byte", "one-other-byte"])
+def test_the_probe_fails_a_silent_listener(first):
     cut = _probe_script().replace("LIMIT = 10", "LIMIT = 1")
     assert cut != _probe_script()
-    with _raw(lambda sock: threading.Event().wait(5)) as (port, seen):
+    with _raw(lambda sock: (sock.sendall(first), threading.Event().wait(5))) as (port, seen):
         assert _probe(port, cut) == "ERROR no answer\n"
     assert len(seen) == 1
-
-
-def test_the_probe_fails_one_tls_byte_followed_by_silence():
-    cut = _probe_script().replace("LIMIT = 10", "LIMIT = 1")
-    with _raw(lambda sock: (sock.sendall(b"\x16"), threading.Event().wait(5))) as (port, _seen):
-        assert _probe(port, cut) == "ERROR no answer\n"
 
 
 def test_the_probe_dials_one_address_once():
