@@ -342,8 +342,7 @@ def test_the_inspector_writes_nothing_on_the_host(tmp_path):
     import json
     import os
     _placed(tmp_path, "clientAuth")
-    inspector = next(p for p in playbook_yaml.plays(PLAYBOOK) if p.get("hosts") != "localhost")["vars"][
-        "_leaf_inspector"]
+    inspector = playbook_yaml.load(PLAYBOOK.parent / "vars/leaf-inspector.yml")["_leaf_inspector"]
     scratch = tmp_path / "tmpdir"
     scratch.mkdir()
     before = sorted(str(p) for p in tmp_path.rglob("*"))

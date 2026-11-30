@@ -68,8 +68,11 @@
 #                        their host while their switch is off, whatever agw_listener_tls says. One with
 #                        no current certificate is skipped: never issued here, never a trigger
 #                        (Issue Internal Leaf (Dev) issues it first), and refused while its switch is
-#                        on. A server leaf in use is proven as a self-reloading listener's; the client
-#                        leaves have no proof yet.
+#                        on. A server leaf in use is proven as a self-reloading listener's; switched
+#                        off, its files are checked and its address must serve no TLS. A row's
+#                        require_client_var adds a no-certificate probe and, while on, the served
+#                        serial is read presenting the host's own client_leaf, which is that leaf's
+#                        proof (tasks/prove-node-server-leaf.yml). agw-upstream has no proof yet.
 # The declaration is read on the one step_ca_svc host (where deploy-step-ca.yml reads it), and
 # an empty one is REFUSED: a run that renews nothing must not pass.
 # A leaf the declaration gives no proof path is REFUSED before anything is issued: a server
@@ -147,7 +150,7 @@
       {%- set errs = [] -%}{%- set plan = [] -%}
       {%- for l in _leaves -%}
         {%- set n = l.name | default('') -%}{%- set h = l.host | default('') -%}{%- set r = l.reload | default('') -%}
-        {%- set cls = namespace(v='', in_use=true) -%}
+        {%- set cls = namespace(v='', in_use=true, require=false) -%}
         {#- The first self-reloading listener row whose group runs this host (vars/renew-listener-servers.yml). -#}
         {%- set lsn = namespace(srv=none) -%}
         {%- for srv in _renew_listener_servers -%}
@@ -251,6 +254,8 @@
                           and (hostvars[h][port_var] | default('', true) | string | trim | length) > 0)) -%}
             {%- set cls.v = lsn.srv.class -%}
             {%- set cls.in_use = hostvars[h][lsn.srv.tls_var] | default(false, true) | bool -%}
+            {%- set cls.require = lsn.srv.require_client_var is defined
+                                  and (hostvars[h][lsn.srv.require_client_var | default('')] | default(false, true) | bool) -%}
           {%- else -%}
             {%- set _ = errs.append(n ~ ': the ' ~ lsn.srv.label ~ ' server leaf is admitted only as the ' ~ lsn.srv.group ~ ' host\'s own '
                                     ~ '(' ~ lsn.srv.prefix ~ '_server_leaf, reload none, dir ' ~ lsn.srv.certs_dir_var ~ '/<leaf>, '
@@ -318,7 +323,7 @@
           {%- set _ = errs.append(n ~ ': no proof path for profile ' ~ (l.profile | default('')) ~ ' with reload \'' ~ r ~ '\'') -%}
         {%- endif -%}
         {%- if cls.v -%}
-          {%- set _ = plan.append({'name': n, 'host': h, 'dir': l.dir | default(''), 'profile': l.profile, 'reload': r, 'class': cls.v, 'in_use': cls.in_use}) -%}
+          {%- set _ = plan.append({'name': n, 'host': h, 'dir': l.dir | default(''), 'profile': l.profile, 'reload': r, 'class': cls.v, 'in_use': cls.in_use, 'require': cls.require}) -%}
         {%- endif -%}
       {%- endfor -%}
       {%- for h in plan | map(attribute='host') | unique -%}
@@ -409,6 +414,8 @@
   become: false
   vars_files:
     - vars/renew-listener-servers.yml
+    - vars/leaf-inspector.yml
+    - vars/renew-node-probe.yml
   vars:
     _mine: "{{ hostvars['localhost']._renew_check.plan | selectattr('host', 'equalto', inventory_hostname) | list }}"
     _threshold: "{{ hostvars['localhost']._renew_threshold }}"
@@ -648,15 +655,17 @@
       except (OSError, ssl.SSLError, http.client.HTTPException) as e:
           print("ERROR " + type(e).__name__ + ": " + str(e))
           sys.exit(1)
-    # The probe URL again, presenting NO client certificate while still verifying the server
-    # against the bundle. Only the alert a listener demanding a client certificate sends is a
+    # argv `URL CA` (the probe URL), or `ADDR PORT NAME CA` (the address dialled, the server verified
+    # as NAME), or that followed by `CERT KEY`. The server is always verified against the bundle. The
+    # first two forms present NO client certificate; the third presents the pair, loaded by the TLS
+    # library before any connection. A served request prints the peer certificate's serial. Only the alert a listener demanding a client certificate sends is a
     # refusal, and the probe reads before it writes so that it sees the alert: a request written
     # after the listener has refused and closed meets a reset (Linux) or a broken pipe (macOS),
     # which says nothing about why (docs/LESSONS.md L-018). The two alerts were captured from a
     # Python ssl server with CERT_REQUIRED on macOS and Linux; rustls sends the same
     # certificate_required alert. The set differs from _renew_o11y_tls_prover's auth_alerts, which
-    # pins TLS 1.3 and also counts the alerts for a certificate the listener rejects; here none is
-    # presented, and a TLS 1.2 listener refuses inside the handshake with handshake_failure.
+    # pins TLS 1.3 and also counts the alerts for a certificate the listener rejects, which here
+    # are an ERROR; a TLS 1.2 listener refuses inside the handshake with handshake_failure.
     _renew_nocert_prover: |
       import http.client, socket, ssl, sys, urllib.parse
       CERT_REQUIRED_ALERTS = {"TLSV13_ALERT_CERTIFICATE_REQUIRED", "SSLV3_ALERT_HANDSHAKE_FAILURE"}
@@ -670,23 +679,35 @@
               print("REFUSED " + reason)
               sys.exit(0)
           error(" ".join(filter(None, [where + ":", type(e).__name__, reason])))
-      u = urllib.parse.urlsplit(sys.argv[1])
-      if u.scheme != "https":
-          error("not an https URL")
-      port = u.port or 443
+      args = sys.argv[1:]
+      if len(args) == 2:
+          u = urllib.parse.urlsplit(args[0])
+          if u.scheme != "https":
+              error("not an https URL")
+          addr, port, name, ca, pair = u.hostname, u.port or 443, u.hostname, args[1], []
+      elif len(args) in (4, 6):
+          addr, port, name, ca, pair = args[0], args[1], args[2], args[3], args[4:]
+      else:
+          error("arguments")
       try:
-          ctx = ssl.create_default_context(cafile=sys.argv[2])
+          ctx = ssl.create_default_context(cafile=ca)
       except OSError as e:
           error("no CA bundle: " + type(e).__name__)
+      if pair:
+          try:
+              ctx.load_cert_chain(*pair)
+          except (OSError, ValueError) as e:
+              error("no client leaf: " + type(e).__name__)
       try:
-          raw = socket.create_connection((u.hostname, port), timeout=10)
-      except OSError as e:
+          raw = socket.create_connection((addr, port), timeout=10)
+      except (OSError, OverflowError) as e:
           error("no connection: " + type(e).__name__)
       try:
-          tls = ctx.wrap_socket(raw, server_hostname=u.hostname)
+          tls = ctx.wrap_socket(raw, server_hostname=name)
+          serial = tls.getpeercert()["serialNumber"]
       except ssl.SSLCertVerificationError as e:
           error("server not verified: " + type(e).__name__)
-      except OSError as e:
+      except (OSError, ValueError) as e:
           fail(e, "handshake")
       tls.settimeout(READ_FIRST_SECONDS)
       try:
@@ -698,10 +719,10 @@
           fail(e, "after handshake")
       try:
           tls.settimeout(10)
-          conn = http.client.HTTPConnection(u.hostname, port)
+          conn = http.client.HTTPConnection(name, port)
           conn.sock = tls
           conn.request("GET", "/v1/models")
-          print("SERVED %d" % conn.getresponse().status)
+          print("SERVED %d serial=%s" % (conn.getresponse().status, serial))
       except (OSError, http.client.HTTPException) as e:
           fail(e, "after request")
   tasks:
@@ -944,7 +965,9 @@
             - _provable | selectattr('class', 'equalto', 'gateway-server') | list | length > 0
 
         # The self-reloading listeners (vars/renew-listener-servers.yml) take no client certificate,
-        # so none is presented. Each re-reads `current` itself (OPA: --tls-cert-refresh-period; the
+        # so none is presented. One whose switch demands a client certificate (`require`) is proven
+        # in tasks/prove-node-server-leaf.yml: a TLS 1.3 client handshake ends before the server
+        # judges the client certificate, so this proof would say nothing there. Each re-reads `current` itself (OPA: --tls-cert-refresh-period; the
         # gate: per connection): reload is none, and the retries cover that lag. The task name keeps
         # its OPA opening: the OPA proof's test pins it.
         - name: "Prove OPA serves the new server leaf, and each other self-reloading listener its own"
@@ -968,7 +991,7 @@
             _listener_name: >-
               {{ hostvars[inventory_hostname][_listener.prefix ~ '_tls_server_name']
                  | default(_listener.name_prefix ~ '.' ~ (dns_site | default('')) ~ '.' ~ (dns_zone | default(''))) }}
-          loop: "{{ _provable | selectattr('class', 'in', _listener_classes) | selectattr('in_use') | list }}"
+          loop: "{{ _provable | selectattr('class', 'in', _listener_classes) | selectattr('in_use') | rejectattr('require') | list }}"
           loop_control:
             label: "{{ item.name }}"
           register: _renew_listener_served
@@ -978,6 +1001,18 @@
           until: >-
             _renew_listener_served.rc == 0
             and (_renew_listener_served.stdout | trim | int(-1, 16)) == (_renew_expect[item.dir].serial | default('') | int(-2, 16))
+          when: _renew_prove | bool and not ansible_check_mode
+
+        - name: "Prove each node server leaf, whatever its switches say"
+          tags: [verify]
+          ansible.builtin.include_tasks:
+            file: tasks/prove-node-server-leaf.yml
+            apply:
+              tags: [verify]
+          loop: "{{ _provable | selectattr('class', 'in', _listener_classes) | selectattr('class', 'in', _node_classes) | list }}"
+          loop_control:
+            loop_var: _node_leaf
+            label: "{{ _node_leaf.name }}"
           when: _renew_prove | bool and not ansible_check_mode
 
         - name: "Probe path: the base URL and the presented leaf"
@@ -1112,17 +1147,25 @@
                 {%- if l.name in _renew_absent -%}{%- set proof = 'skipped: no current certificate, first issued by Issue Internal Leaf (Dev)' -%}
                 {%- elif l.name not in provable -%}{%- set proof = 'not in use: gateway listener TLS off, left alone' -%}
                 {%- elif not (_renew_prove | bool) -%}{%- set proof = 'check mode' if (_renew_due | bool) else 'left alone' -%}
+                {%- elif l.class in _node_classes and l.class in _listener_classes and not l.in_use -%}
+                  {%- set proof = how ~ 'files checked; the declared address serves no TLS: '
+                                  ~ (_renew_listener_servers | selectattr('class', 'equalto', l.class) | first).tls_var ~ ' is off' -%}
                 {%- elif l.class in _node_classes and not l.in_use -%}
                   {%- set switch = (_renew_listener_servers | selectattr('client_leaf', 'defined') | selectattr('client_leaf', 'equalto', l.name)
                                     | first).require_client_var if l.class == 'node-client'
-                                   else (_renew_listener_servers | selectattr('require_client_var', 'defined') | first).require_client_var if l.class == 'gateway-upstream'
-                                   else (_renew_listener_servers | selectattr('class', 'equalto', l.class) | first).tls_var -%}
+                                   else (_renew_listener_servers | selectattr('require_client_var', 'defined') | first).require_client_var -%}
                   {%- set proof = 'not checked: ' ~ switch ~ ' is off' -%}
                 {%- elif l.class == 'caddy-client' -%}{%- set proof = how ~ 'caddy serial in current, ' ~ (renew_caddy_proof_host | default(inference_route_address, true)) ~ ' answered ' ~ (renew_caddy_proof_status | default(401)) -%}
                 {%- elif l.class == 'gateway-server' -%}{%- set proof = how ~ 'served on every listener' -%}
                 {%- elif l.class in _listener_classes -%}
                   {%- set listener = _renew_listener_servers | selectattr('class', 'equalto', l.class) | first -%}
-                  {%- set proof = how ~ listener.label ~ ' listener served the expected serial, verified by name against the bundle' -%}
+                  {%- set proof = how ~ listener.label ~ ' listener served the expected serial'
+                                  ~ ((' to ' ~ listener.client_leaf) if l.require else '') ~ ', verified by name against the bundle'
+                                  ~ ('; a client without a certificate is refused' if l.require
+                                     else '; a client without a certificate is served' if listener.require_client_var is defined else '') -%}
+                {%- elif l.class == 'node-client' -%}
+                  {%- set listener = _renew_listener_servers | selectattr('client_leaf', 'defined') | selectattr('client_leaf', 'equalto', l.name) | first -%}
+                  {%- set proof = how ~ 'presented to the ' ~ listener.label ~ ' listener and accepted; the same connection without it is refused' -%}
                 {%- elif l.class == 'o11y-server' -%}{%- set proof = how ~ 'receiver TLS 1.3/h2 complete SETTINGS; server serial matched; journal client accepted; missing and foreign-CA clients refused' -%}
                 {%- elif l.class == 'o11y-journal-client' -%}{%- set proof = how ~ 'journal client accepted by receiver TLS 1.3/h2 complete SETTINGS; server serial matched; missing and foreign-CA clients refused' -%}
                 {%- elif l.class == 'probe-client' -%}{%- set proof = how ~ 'probe path answered 401, refused without a client certificate' -%}

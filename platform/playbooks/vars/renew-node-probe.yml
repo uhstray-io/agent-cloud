@@ -1,0 +1,68 @@
+---
+# renew-node-probe.yml — the switch-off check of a node server leaf's address, loaded with vars_files
+# by renew-internal-certs.yml and run by tasks/prove-node-server-leaf.yml.
+#
+# argv ADDR PORT NAME. Sends one ClientHello, with no client certificate, on one TCP connection and
+# reads the first two bytes of the answer. LIMIT seconds bound the whole run. Prints one line:
+#   CLEAR refused | closed | not TLS    exit 0: nothing at the address serves TLS
+#   TLS alert | handshake               exit 1: a TLS record came back
+#   ERROR no answer | unreachable | <exception type>   exit 1: the address said nothing either way
+_renew_tls_probe: |
+  import errno, signal, socket, ssl, sys
+  LIMIT = 10
+  def expired(*_):
+      raise TimeoutError()
+  def probe(addr, port, name):
+      port = int(port)
+      if not 0 < port < 65536:
+          raise ValueError("port")
+      out = ssl.MemoryBIO()
+      hello = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).wrap_bio(ssl.MemoryBIO(), out, server_hostname=name)
+      try:
+          hello.do_handshake()
+      except ssl.SSLWantReadError:
+          pass  # the ClientHello is in `out`
+      got, closed = b"", False
+      # One address and one attempt: create_connection would try each address a name resolves to,
+      # and would take the limit's TimeoutError for one address's failure.
+      family, kind, proto, _, where = socket.getaddrinfo(addr, port, type=socket.SOCK_STREAM)[0]
+      sock = socket.socket(family, kind, proto)
+      try:
+          try:
+              sock.connect(where)
+          except ConnectionRefusedError:
+              return "CLEAR refused"
+          try:
+              sock.sendall(out.read())
+          except (ConnectionResetError, BrokenPipeError):
+              pass  # what the listener sent before it closed, if anything, is still read
+          while len(got) < 2 and not closed:
+              part = sock.recv(2 - len(got))
+              got += part
+              closed = not part
+      except (ConnectionResetError, BrokenPipeError):
+          pass
+      except OSError:
+          if not got:
+              raise
+      finally:
+          sock.close()
+      if not got:
+          return "CLEAR closed"
+      if got[0] not in (0x15, 0x16) or got[1:] not in (b"", b"\x03"):
+          return "CLEAR not TLS"
+      return "TLS alert" if got[0] == 0x15 else "TLS handshake"
+  signal.signal(signal.SIGALRM, expired)
+  signal.setitimer(signal.ITIMER_REAL, LIMIT)
+  try:
+      line = probe(*sys.argv[1:])
+  except Exception as e:
+      if isinstance(e, TimeoutError):
+          line = "ERROR no answer"
+      elif getattr(e, "errno", None) in (errno.EHOSTUNREACH, errno.ENETUNREACH):
+          line = "ERROR unreachable"
+      else:
+          line = "ERROR " + type(e).__name__
+  signal.setitimer(signal.ITIMER_REAL, 0)
+  print(line)
+  sys.exit(0 if line.startswith("CLEAR ") else 1)

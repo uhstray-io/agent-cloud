@@ -71,9 +71,9 @@ def _copy_playbook(tmp: Path, password_fails: bool = False) -> Path:
     shutil.copy(PLAYBOOK, dest / PLAYBOOK.name)
     # The run's first play, imported by name next to the playbook.
     shutil.copy(PLAYBOOK.parent / playbook_yaml.OVERRIDE_GUARD, dest / playbook_yaml.OVERRIDE_GUARD)
-    # The self-reloading listener table both plays load (vars_files: vars/renew-listener-servers.yml).
-    (dest / "vars").mkdir()
-    shutil.copy(PLAYBOOK.parent / "vars/renew-listener-servers.yml", dest / "vars/renew-listener-servers.yml")
+    # What the plays load with vars_files: the self-reloading listener table, the leaf inspector and
+    # the node probe.
+    shutil.copytree(PLAYBOOK.parent / "vars", dest / "vars")
     issue = dest / "tasks/issue-internal-leaf.yml"
     tasks = yaml.safe_load(issue.read_text())
     swapped = 0

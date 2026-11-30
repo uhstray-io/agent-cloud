@@ -1,19 +1,52 @@
 """renew-internal-certs.yml and the node leaf classes (AC-1313): the vLLM and image servers' leaves, the
 vLLM host's lifecycle client leaf and the gateway's upstream client leaf. Admitted and renewed with
 their host while their switch is off, skipped while they hold no certificate, refused when in use
-without one. Runs the playbook for real, in test_renew_internal_certs.py's World.
+without one. A switched-off server leaf's files and address are checked; one that demands a client
+certificate is proven with its host's own client leaf. Runs the playbook for real, in
+test_renew_internal_certs.py's World, and the two proof scripts on their own.
 """
 
+import errno
 import json
 import os
+import re
+import socket
+import socketserver
+import ssl
+import struct
+import subprocess
+import sys
+import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
+import playbook_yaml
 import pytest
-from fake_http import refused_port
-from test_renew_internal_certs import DUE, ZONE, World, _current_serial, _gateway, _refused, _thread
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from fake_http import refused_port, serve
+from test_renew_internal_certs import (
+    DUE,
+    FRESH,
+    PLAYBOOK,
+    ZONE,
+    World,
+    _ca,
+    _current_serial,
+    _gateway,
+    _nocert_script,
+    _place,
+    _PlainHTTP,
+    _refused,
+    _server_ctx,
+    _thread,
+)
 
 UPSTREAM_SAN = f"upstream.gateway.{ZONE}"
 VLLM_SAN, IMAGE_SAN, LIFECYCLE_SAN = f"vllm-primary.{ZONE}", f"image-primary.{ZONE}", f"lifecycle.vllm.{ZONE}"
+OFF_PROOF = "files checked; the declared address serves no TLS: vllm_tls is off"
 SKIPPED = "skipped, first issued by Issue Internal Leaf (Dev)"
 RESTART = ["restart", "agentgateway"]
 VLLM_SHAPE = ("vllm-server: the vLLM server leaf is admitted only as the vllm_primary_svc host's own "
@@ -156,7 +189,7 @@ def test_with_the_switches_off_a_due_server_leaf_renews_every_leaf_on_its_host(w
     assert {n for n in before if after[n] != before[n]} == {"vllm-server", "vllm-lifecycle"}
     assert _signed_sans(world) == [LIFECYCLE_SAN, VLLM_SAN]
     assert world.reloads() == []
-    assert _proofs(out)["vllm-server"]["proof"] == "not checked: vllm_tls is off"
+    assert _proofs(out)["vllm-server"]["proof"] == OFF_PROOF
     assert _proofs(out)["vllm-lifecycle"]["proof"] == "not checked: vllm_tls_require_client is off"
 
 
@@ -270,13 +303,15 @@ def test_a_leaf_in_use_with_no_certificate_does_not_stop_its_hosts_other_leaves(
 
 # ── A server leaf in use is proven on its declared address ─────────────────────
 
-def _listener(world, frozen=False):
-    """Serves the vllm-server leaf in `current` (or, `frozen`, the one it started with) and asks for
-    no client certificate. `handshakes` counts what reached it."""
+def _listener(world, frozen=False, leaf="vllm-server", demand=False, trust=None):
+    """Serves `leaf` in `current` (or, `frozen`, the one it started with). Asks for no client
+    certificate unless `demand`, admitting the lifecycle leaf's SAN; `trust` is the CA it verifies
+    one against (default the world's). `handshakes` counts what reached it."""
     scratch = world.tmp / "node-scratch"
     scratch.mkdir(exist_ok=True)
     world.node_handshakes = []
-    return _thread(_gateway(world.ca, world.leaves["vllm-server"], [], scratch, frozen, True, world.node_handshakes))
+    return _thread(_gateway(trust or world.ca, world.leaves[leaf], [LIFECYCLE_SAN], scratch, frozen, not demand,
+                            world.node_handshakes))
 
 
 @pytest.mark.parametrize("bind", ["127.0.0.1", "0.0.0.0"])
@@ -291,7 +326,8 @@ def test_a_server_leaf_in_use_is_proven_on_its_declared_bind_and_port(world, bin
     assert world.node_handshakes, "the proof never connected to the declared port"
     proofs = _proofs(out)
     assert proofs["vllm-server"]["proof"] == ("vLLM listener served the expected serial, "
-                                              "verified by name against the bundle")
+                                              "verified by name against the bundle; "
+                                              "a client without a certificate is served")
 
 
 def test_a_listener_still_serving_the_old_leaf_fails_the_run(world):
@@ -315,15 +351,427 @@ def test_the_proof_connects_to_the_declared_bind_not_the_loopback_fallback(world
     assert world.node_handshakes == []
 
 
-def test_in_use_client_leaves_are_renewed_with_no_proof_text_yet(world):
-    world.leaves["agw-upstream"]["reload"] = "restart"
-    world.place(vllm_server=DUE, agw_upstream=DUE)
+# ── The switch-off probe script ────────────────────────────────────────────────
+
+def _probe_script():
+    return playbook_yaml.load(PLAYBOOK.parent / "vars/renew-node-probe.yml")["_renew_tls_probe"]
+
+
+def _probe(port, script=None, addr="127.0.0.1", name="localhost"):
+    r = subprocess.run([sys.executable, "-c", script or _probe_script(), addr, str(port), name],
+                       check=False, capture_output=True, text=True, timeout=30)
+    assert r.stderr == ""
+    assert r.returncode == (0 if r.stdout.startswith("CLEAR ") else 1), r.stdout
+    return r.stdout
+
+
+def _reset(sock):
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    sock.close()
+
+
+@contextmanager
+def _raw(behave):
+    """A TCP listener that runs `behave(sock)` on each connection, then closes it. Yields
+    (port, connections), one entry per connection accepted."""
+    seen = []
+
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            seen.append(1)
+            behave(self.request)
+
+    with _thread(socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)) as server:
+        yield server.server_address[1], seen
+
+
+def _answers(data):
+    """Reads the ClientHello, so the close that follows is a FIN, then answers `data`."""
+    def behave(sock):
+        sock.recv(65536)
+        sock.sendall(data)
+    return behave
+
+
+def test_the_probe_passes_a_refused_port():
+    assert _probe(refused_port()) == "CLEAR refused\n"
+
+
+@pytest.mark.parametrize("behave,line", [
+    (_answers(b""), "CLEAR closed"),
+    (lambda sock: (sock.recv(65536), _reset(sock)), "CLEAR closed"),
+    (_answers(b"HTTP/1.1 400 Bad Request\r\n\r\n"), "CLEAR not TLS"),
+    (_answers(b"H"), "CLEAR not TLS"),
+    (_answers(b"\x16\x02"), "CLEAR not TLS"),
+    (_answers(b"\x15\x02"), "CLEAR not TLS"),
+    (_answers(b"\x17\x03"), "CLEAR not TLS"),
+    (_answers(b"\x15\x03\x03\x00\x02\x02\x28"), "TLS alert"),
+    (_answers(b"\x15"), "TLS alert"),
+    (_answers(b"\x16"), "TLS handshake"),
+], ids=["close", "reset", "http", "one-byte", "0x16-other", "0x15-other", "0x17", "alert", "one-0x15", "one-0x16"])
+def test_the_probe_names_what_the_address_answered(behave, line):
+    with _raw(behave) as (port, seen):
+        assert _probe(port) == line + "\n"
+    assert len(seen) == 1, "more than one connection"
+
+
+@pytest.mark.parametrize("error", ["ConnectionResetError", "BrokenPipeError"])
+def test_the_probe_passes_a_close_while_it_is_sending(error):
+    broken = f"import socket\ndef _s(*a):\n    raise {error}()\nsocket.socket.sendall = _s\n" + _probe_script()
+    with _raw(lambda sock: None) as (port, _seen):
+        assert _probe(port, broken) == "CLEAR closed\n"
+
+
+def test_the_probe_fails_a_tls_listener_and_presents_no_certificate(tmp_path):
+    ca = _ca(tmp_path)
+    leaf = {"dir": str(tmp_path / "gw"), "sans": ["localhost"], "profile": "server"}
+    _place(ca, leaf, FRESH)
+    ctx = _server_ctx(leaf)
+    ctx.verify_mode = ssl.CERT_OPTIONAL
+    ctx.load_verify_locations(cadata=ca["bundle"])
+    peers = []
+
+    def behave(sock):
+        tls = ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        try:
+            tls.do_handshake()
+        except OSError:
+            pass  # the probe leaves after two bytes
+        try:
+            peers.append(tls.getpeercert())
+        except ValueError:
+            peers.append(None)
+        tls.close()
+
+    with _raw(behave) as (port, seen):
+        assert _probe(port) == "TLS handshake\n"
+        deadline = time.monotonic() + 10
+        while not peers and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert len(seen) == 1 and not any(peers) and len(peers) == 1
+
+
+def test_the_probe_fails_a_silent_listener():
+    cut = _probe_script().replace("LIMIT = 10", "LIMIT = 1")
+    assert cut != _probe_script()
+    with _raw(lambda sock: threading.Event().wait(5)) as (port, seen):
+        assert _probe(port, cut) == "ERROR no answer\n"
+    assert len(seen) == 1
+
+
+def test_the_probe_dials_one_address_once():
+    with _raw(_answers(b"\x16\x03")) as (port, seen):
+        prefix = ("import socket\ndef _g(*a, **k):\n    return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', "
+                  f"('127.0.0.1', p)) for p in ({refused_port()}, {port})]\nsocket.getaddrinfo = _g\n")
+        assert _probe(port, prefix + _probe_script()) == "CLEAR refused\n"
+    assert seen == []
+
+
+@pytest.mark.parametrize("code", [errno.EHOSTUNREACH, errno.ENETUNREACH])
+def test_the_probe_fails_an_unreachable_address(code):
+    prefix = ("import socket\ndef _c(*a, **k):\n    raise OSError(" + str(code) + ", 'x')\n"
+              "socket.socket.connect = _c\n")
+    assert _probe(refused_port(), prefix + _probe_script()) == "ERROR unreachable\n"
+
+
+@pytest.mark.parametrize("port,addr,line", [
+    ("nope", "127.0.0.1", "ERROR ValueError"),
+    ("", "127.0.0.1", "ERROR ValueError"),
+    ("0", "127.0.0.1", "ERROR ValueError"),
+    ("65536", "127.0.0.1", "ERROR ValueError"),
+    ("1", "no-such-host.invalid", "ERROR gaierror"),
+], ids=["word", "empty", "zero", "too-large", "unresolvable"])
+def test_the_probe_fails_an_address_it_cannot_use(port, addr, line):
+    assert _probe(port, addr=addr) == line + "\n"
+
+
+def test_the_node_proof_scripts_never_print_a_key():
+    assert "key.pem" not in _probe_script() and "PRIVATE" not in _probe_script()
+    for task in playbook_yaml.tasks(playbook_yaml.load(PLAYBOOK.parent / "tasks/prove-node-server-leaf.yml")):
+        assert "no_log" not in task, task.get("name")
+
+
+# ── The prover, in its address form ────────────────────────────────────────────
+
+NODE = f"node.{ZONE}"
+
+
+@pytest.fixture
+def node(tmp_path):
+    ca = _ca(tmp_path)
+    leaf = {"dir": str(tmp_path / "gw"), "sans": [NODE], "profile": "server"}
+    _place(ca, leaf, FRESH)
+    return ca, leaf
+
+
+def _prove(port, ca, *pair, name=NODE, script=None):
+    r = subprocess.run([sys.executable, "-c", script or _nocert_script(), "127.0.0.1", str(port), name,
+                        str(ca["dir"] / "bundle.crt"), *map(str, pair)],
+                       check=False, capture_output=True, text=True, timeout=30)
+    assert "Traceback" not in r.stderr, r.stderr
+    return r.returncode, r.stdout.strip()
+
+
+def _client(ca, at: Path) -> tuple:
+    leaf = {"dir": str(at), "sans": [f"c.{ZONE}"], "profile": "client"}
+    _place(ca, leaf, FRESH)
+    return at / "current/cert.pem", at / "current/key.pem"
+
+
+def _serial_of(line) -> int:
+    return int(re.fullmatch(r"SERVED [0-9]+ serial=([0-9A-F]+)", line)[1], 16)
+
+
+def test_the_prover_verifies_a_name_other_than_the_dialled_address_and_prints_the_serial(node, tmp_path):
+    ca, leaf = node
+    with _thread(_gateway(ca, leaf, [], tmp_path, cert_optional=True)) as server:
+        rc, line = _prove(server.server_port, ca)
+        wrong = _prove(server.server_port, ca, name=f"other.{ZONE}")
+    assert rc == 0 and line.startswith("SERVED 401 ") and _serial_of(line) == _current_serial(leaf), line
+    assert wrong == (1, "ERROR server not verified: SSLCertVerificationError")
+
+
+def test_the_prover_is_refused_without_and_served_with_a_client_leaf(node, tmp_path):
+    ca, leaf = node
+    pair = _client(ca, tmp_path / "c")
+    with _thread(_gateway(ca, leaf, [f"c.{ZONE}"], tmp_path)) as server:
+        refused = _prove(server.server_port, ca)
+        rc, line = _prove(server.server_port, ca, *pair)
+    assert refused[0] == 0 and refused[1].startswith("REFUSED "), refused
+    assert rc == 0 and line.startswith("SERVED 401 ") and _serial_of(line) == _current_serial(leaf), line
+
+
+@pytest.mark.parametrize("version,alert", [(ssl.TLSVersion.TLSv1_2, "handshake"),
+                                           (ssl.TLSVersion.TLSv1_3, "after handshake")], ids=["1.2", "1.3"])
+def test_a_client_leaf_of_a_foreign_ca_is_an_error(node, tmp_path, version, alert):
+    ca, leaf = node
+    (tmp_path / "foreign").mkdir()
+    pair = _client(_ca(tmp_path / "foreign"), tmp_path / "c")
+    ctx = _server_ctx(leaf, version)
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.load_verify_locations(cadata=ca["bundle"])
+    with serve(_PlainHTTP, ssl_context=ctx) as url:
+        rc, line = _prove(urlsplit(url).port, ca, *pair)
+    assert rc == 1 and line == f"ERROR {alert}: SSLError TLSV1_ALERT_UNKNOWN_CA", line
+
+
+@pytest.mark.parametrize("method,where", [("do_handshake", "handshake"), ("recv", "after handshake"),
+                                          ("sendall", "after request")])
+def test_a_reset_is_an_error_at_every_point(node, tmp_path, method, where):
+    # Injected: macOS reports the reset of a real listener as an end of file.
+    ca, leaf = node
+    script = (f"import ssl\ndef _r(*a, **k):\n    raise ConnectionResetError()\nssl.SSLSocket.{method} = _r\n"
+              + _nocert_script())
+    with _thread(_gateway(ca, leaf, [], tmp_path, cert_optional=True)) as server:
+        assert _prove(server.server_port, ca, script=script) == (1, f"ERROR {where}: ConnectionResetError")
+
+
+def test_a_client_leaf_that_cannot_be_loaded_is_an_error_before_any_connection(node, tmp_path):
+    ca, _leaf = node
+    cert, _key = _client(ca, tmp_path / "c")
+    (tmp_path / "bad.pem").write_text("not a key")
+    with _raw(lambda sock: None) as (port, seen):
+        assert _prove(port, ca, cert, tmp_path / "absent.pem") == (1, "ERROR no client leaf: FileNotFoundError")
+        assert _prove(port, ca, cert, tmp_path / "bad.pem") == (1, "ERROR no client leaf: SSLError")
+    assert seen == []
+
+
+# ── A server leaf whose switch is off ──────────────────────────────────────────
+
+VERIFY = {"tags": "verify"}
+
+
+def _answered(port, name="vllm-server", var="vllm_tls", host="head", ip="127.0.0.1"):
+    return (f"{name}: {ip}:{port} answered TLS handshake while {var} is off on {host}; "
+            f"turn {var} on once the listener serves this leaf.")
+
+
+def _run_errors(out) -> list:
+    """Each host's carried failure (set_stats)."""
+    [line] = [x for x in out.splitlines() if '"renewal"' in x]
+    return json.loads(line[line.index("{"):])["renewal"]["errors"]
+
+
+@pytest.mark.parametrize("mode", [{}, VERIFY], ids=["renewed", "verify"])
+def test_off_plain_http_passes(world, mode):
+    world.place(vllm_server=DUE)
+    with serve(_PlainHTTP) as url:
+        rc, out = world.run(host_over=_hosts(world, {"vllm_port": urlsplit(url).port}), **mode)
+    assert rc == 0, out
+    assert _proofs(out)["vllm-server"]["proof"] == ("verified in use: " if mode else "") + OFF_PROOF
+
+
+def test_off_a_tls_listener_fails_the_run_naming_the_switch(world):
+    world.place(vllm_server=DUE)
     with _listener(world) as listener:
-        rc, out = world.run(host_over=_hosts(world, {"vllm_tls": True, "vllm_tls_require_client": True,
-                                                     "vllm_port": listener.server_port}))
+        rc, out = world.run(host_over=_hosts(world, {"vllm_port": listener.server_port}))
+    assert rc != 0
+    assert len(world.node_handshakes) == 1
+    [error] = _run_errors(out)
+    assert error == ("head: 'Refuse TLS, or no answer, at the address of a switched-off server leaf' failed: "
+                     + _answered(listener.server_port))
+    assert _signed_sans(world) == [LIFECYCLE_SAN, VLLM_SAN], "the checks run after issuance"
+
+
+def test_off_the_image_server_names_its_own_switch(world):
+    world.place(image_server=DUE)
+    with _listener(world, leaf="image-server") as listener:
+        rc, out = world.run(host_over=_hosts(world, second={"image_port": listener.server_port}))
+    assert rc != 0
+    [error] = _run_errors(out)
+    assert error.endswith("failed: " + _answered(listener.server_port, "image-server", "image_server_tls", "second"))
+
+
+def test_off_a_silent_listener_fails_the_run_naming_the_address(world):
+    world.place(vllm_server=DUE)
+    with _raw(lambda sock: threading.Event().wait(15)) as (port, _seen):
+        rc, out = world.run(host_over=_hosts(world, {"vllm_port": port}))
+    assert rc != 0
+    [error] = _run_errors(out)
+    assert error.endswith(f"failed: vllm-server: 127.0.0.1:{port} gave ERROR no answer; "
+                          "the switch-off check needs an answer, a refusal or a close.")
+
+
+def test_off_a_wildcard_bind_is_asked_on_loopback(world):
+    world.place()
+    # `::` dialled as itself would reach ::1, where nothing listens, and pass.
+    with _listener(world) as listener:
+        rc, out = world.run(tags="verify", host_over=_hosts(world, {"vllm_bind": "::",
+                                                                    "vllm_port": listener.server_port}))
+    assert rc != 0
+    [error] = _run_errors(out)
+    assert error.endswith("failed: " + _answered(listener.server_port))
+
+
+def _loose_mode(world, leaf):
+    os.chmod(Path(leaf["dir"]) / "current/key.pem", 0o644)
+
+
+def _other_key(world, leaf):
+    key = ec.generate_private_key(ec.SECP256R1())
+    (Path(leaf["dir"]) / "current/key.pem").write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+
+
+def _client_profile(world, leaf):
+    os.unlink(Path(leaf["dir"]) / "current")
+    _place(world.ca, {**leaf, "profile": "client"}, FRESH)
+
+
+@pytest.mark.parametrize("spoil,wrong", [
+    (_loose_mode, {"key_mode": "0o644"}),
+    (_other_key, {"key_matches": False}),
+    (_client_profile, {"verifies_sslclient": True, "verifies_sslserver": False}),
+], ids=["key-mode", "key-of-another", "client-profile"])
+def test_off_files_that_are_not_the_declared_leaf_fail_a_verify_run(world, spoil, wrong):
+    world.place()
+    spoil(world, world.leaves["vllm-server"])
+    rc, out = world.run(tags="verify", host_over=_hosts(world))
+    assert rc != 0
+    [error] = _run_errors(out)
+    assert error.startswith("head: 'Refuse a switched-off server leaf that is not what its declaration says' failed: "
+                            "vllm-server does not match its server declaration: ")
+    # The whole inspection, from the task's own failure (the carried one is cut): wrong only where spoiled.
+    seen = re.search(r'"msg": "vllm-server does not match its server declaration: (\{.*?\})"', out)[1]
+    good = {"current": True, "key_matches": True, "key_mode": "0o600", "verifies_sslclient": False,
+            "verifies_sslserver": True}
+    for key, value in {**good, **wrong}.items():
+        assert re.search(rf"'{key}': '?{value}'?[,}}]", seen), f"{key} in {seen}"
+
+
+@pytest.mark.parametrize("mode", [{}, {"check": True}], ids=["nothing-due", "check"])
+def test_off_nothing_is_asked_when_nothing_is_proven(world, mode):
+    world.place(**({"vllm_server": DUE} if mode else {}))
+    with _listener(world) as listener:
+        rc, out = world.run(host_over=_hosts(world, {"vllm_port": listener.server_port}), **mode)
+    assert rc == 0, out
+    assert world.node_handshakes == []
+    assert _proofs(out)["vllm-server"]["proof"] == ("check mode" if mode else "left alone")
+
+
+# ── A server leaf in use whose row can demand a client certificate ─────────────
+
+DEMAND = "Refuse a listener whose client certificate demand is not the declared one"
+OWN_CLIENT = "Prove the listener serves the new server leaf to its host's own client leaf"
+SHARED = "Prove OPA serves the new server leaf, and each other self-reloading listener its own"
+
+
+def _required(world, listener, **head):
+    world.leaves["agw-upstream"]["reload"] = "restart"
+    return _hosts(world, {"vllm_tls": True, "vllm_tls_require_client": True, "vllm_port": listener.server_port, **head})
+
+
+def _demand_error(port, line, value):
+    return (rf"head: '{DEMAND}' failed: vllm-server: 127\.0\.0\.1:{port} gave {line} to a client without a certificate "
+            rf"while vllm_tls_require_client is {value} on head\.")
+
+
+def test_require_off_a_listener_that_demands_a_certificate_fails(world):
+    world.place(vllm_server=DUE)
+    with _listener(world, demand=True) as listener:
+        rc, out = world.run(host_over=_hosts(world, {"vllm_tls": True, "vllm_port": listener.server_port}),
+                            extra={"renew_proof_retries": 1})
+    assert rc != 0
+    [error] = _run_errors(out)
+    assert re.fullmatch(_demand_error(listener.server_port, r"REFUSED \w+", "False"), error), error
+
+
+@pytest.mark.parametrize("bind", ["127.0.0.1", "::"])
+def test_require_on_the_lifecycle_leaf_proves_the_listener(world, bind):
+    world.place(vllm_server=DUE, agw_upstream=DUE)
+    with _listener(world, demand=True) as listener:
+        rc, out = world.run(host_over=_required(world, listener, vllm_bind=bind))
     assert rc == 0, out
     proofs = _proofs(out)
-    assert proofs["vllm-lifecycle"] | {"serial": "", "not_after": 0, "remaining_seconds": 0} == {
-        "leaf": "vllm-lifecycle", "host": "head", "profile": "client", "serial": "", "not_after": 0,
-        "remaining_seconds": 0, "renewed": True, "proof": ""}
+    assert proofs["vllm-server"]["proof"] == (
+        "vLLM listener served the expected serial to vllm-lifecycle, verified by name against the bundle; "
+        "a client without a certificate is refused")
+    assert proofs["vllm-lifecycle"]["renewed"] is True
+    assert proofs["vllm-lifecycle"]["proof"] == (
+        "presented to the vLLM listener and accepted; the same connection without it is refused")
     assert proofs["agw-upstream"]["renewed"] is True and proofs["agw-upstream"]["proof"] == ""
+    # The shared proof says nothing about a listener that demands a certificate: it skips this leaf.
+    shared = out.split(f"TASK [{SHARED}]", 1)[1].split("TASK [", 1)[0]
+    assert "vllm-server" not in shared
+
+
+def test_require_on_a_verify_run_says_so(world):
+    world.place()
+    with _listener(world, demand=True) as listener:
+        rc, out = world.run(host_over=_required(world, listener), tags="verify")
+    assert rc == 0, out
+    for name in ("vllm-server", "vllm-lifecycle"):
+        assert _proofs(out)[name]["proof"].startswith("verified in use: ")
+    assert world.signed() == []
+
+
+def test_require_on_a_listener_that_serves_everyone_fails(world):
+    world.place(vllm_server=DUE)
+    with _listener(world) as listener:
+        rc, out = world.run(host_over=_required(world, listener), extra={"renew_proof_retries": 1})
+    assert rc != 0
+    [error] = _run_errors(out)
+    assert re.fullmatch(_demand_error(listener.server_port, r"SERVED 401 serial=[0-9A-F]+", "True"), error), error
+
+
+def test_require_on_a_listener_still_serving_the_old_leaf_fails(world):
+    world.place(vllm_server=DUE)
+    old = _current_serial(world.leaves["vllm-server"])
+    with _listener(world, frozen=True, demand=True) as listener:
+        rc, out = world.run(host_over=_required(world, listener), extra={"renew_proof_retries": 1})
+    assert rc != 0
+    [error] = _run_errors(out)
+    assert error.startswith(f"head: '{OWN_CLIENT}' failed"), error
+    served = re.search(r"SERVED 401 serial=([0-9A-F]+)", out)
+    assert served and int(served[1], 16) == old, out
+
+
+def test_require_on_a_listener_that_rejects_the_lifecycle_leaf_fails(world):
+    (world.tmp / "foreign").mkdir()
+    world.place(vllm_server=DUE)
+    with _listener(world, demand=True, trust=_ca(world.tmp / "foreign")) as listener:
+        rc, out = world.run(host_over=_required(world, listener), extra={"renew_proof_retries": 1})
+    assert rc != 0
+    [error] = _run_errors(out)
+    assert error.startswith(f"head: '{OWN_CLIENT}' failed"), error
+    assert "ERROR after handshake: SSLError TLSV1_ALERT_UNKNOWN_CA" in out
