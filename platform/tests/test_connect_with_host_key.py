@@ -169,7 +169,7 @@ def _issue(tmp: Path, scratch: Path, *args, ca_key: bool = True, engine: Path | 
     """The real issue-internal-leaf.yml with node and CA both on the fake ssh. With `ca_key` the CA's
     key is the command line's --private-key and the CA host names ca-acct (fact 7, case i); without,
     the CA host has neither (case ii)."""
-    node = ssh_host(tmp, NODE, ansible_user="node-acct", connection_ssh_key=key_name)
+    node = ssh_host(tmp, NODE, ansible_user="node-acct", **({"connection_ssh_key": key_name} if key_name else {}))
     ca_user = {"ansible_user": "ca-acct"} if ca_key else {}
     ca = ssh_host(tmp, CA, container_engine=str(engine or _stub(tmp)), **ca_user)
     inv = {"all": {"vars": {**SITE, "internal_leaves": [_leaf(tmp)]},
@@ -316,3 +316,103 @@ def test_renewal_connects_only_the_declaring_host_with_its_key(tmp_path, scratch
     assert others, "the run never connected to the gateway host"
     assert all(".sshkey_" not in line and "IdentitiesOnly=yes" not in line for line in others), others
     _assert_wiped(scratch, key, out)
+
+
+# CA bundle on a certificates-only host (decision (c), AC-1136): the issuance writes the bundle
+# beside the leaf directory while the key is live; tmp is that directory (the leaf is tmp/leaf).
+def test_issuance_writes_the_ca_bundle_beside_the_leaf_on_a_key_declaring_host(tmp_path, scratch):
+    tmp_path.chmod(0o700)
+    r = _issue(tmp_path, scratch)
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    bundle = tmp_path / "step-ca-bundle.crt"
+    assert bundle.read_text().count("-----BEGIN CERTIFICATE-----") == 2
+    # decision 63: a 0700 certificates directory (issuance makes it under umask 077) keeps its mode.
+    assert tmp_path.stat().st_mode & 0o777 == 0o700
+
+
+def test_issuance_on_a_host_without_the_key_writes_no_ca_bundle(tmp_path, scratch):
+    r = _issue(tmp_path, scratch, key_name=None)
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert (tmp_path / "leaf/current/cert.pem").exists()
+    assert not (tmp_path / "step-ca-bundle.crt").exists()
+
+
+def test_a_remove_writes_no_ca_bundle(tmp_path, scratch):
+    r = _issue(tmp_path, scratch, extra={"leaf_action": "remove"})
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert not (tmp_path / "step-ca-bundle.crt").exists()
+
+
+def _renewal_hosts(tmp_path: Path, scratch: Path, monkeypatch) -> tuple:
+    world = World(tmp_path)
+    world.place(caddy=DUE)
+    for name, value in {**_fake_store(tmp_path, STORE), "TMPDIR": str(scratch)}.items():
+        monkeypatch.setenv(name, value)
+    caddy = ssh_host(tmp_path, "caddy.invalid", ansible_user="node-acct", connection_ssh_key="node-key")
+    gw = ssh_host(tmp_path, "gw.invalid", ansible_user="gw-acct")
+    return world, {"caddy_svc": {"caddy": caddy}, "agentgateway_svc": {"gw": gw}}
+
+
+def _bundle(world, leaf: str) -> Path:
+    """The bundle beside a declared leaf's directory: the playbook's own `dir | dirname` rule."""
+    return Path(world.leaves[leaf]["dir"]).parent / "step-ca-bundle.crt"
+
+
+def test_renewal_rewrites_the_ca_bundle_on_a_key_declaring_host_and_keeps_the_others(tmp_path, scratch, monkeypatch):
+    world, hosts = _renewal_hosts(tmp_path, scratch, monkeypatch)
+    caddy_bundle, gw_bundle = _bundle(world, "caddy"), _bundle(world, "agw-server")
+    caddy_bundle.write_text("stale bytes, not a certificate\n")
+    # Issuance makes this directory 0700 (umask 077); the world makes it 0755, where keeping
+    # the mode and setting 0755 look the same.
+    caddy_bundle.parent.chmod(0o700)
+    # A comment after the last PEM block: different bytes, same certificates, still verifies.
+    gw_bundle.write_text(world.ca["bundle"] + "# seeded by the test, still verifies\n")
+    seeded = gw_bundle.read_bytes()
+    rc, out = world.run(host_over=hosts)
+    assert rc == 0, out
+    assert caddy_bundle.read_text() == world.ca["bundle"]
+    assert caddy_bundle.parent.stat().st_mode & 0o777 == 0o700
+    assert gw_bundle.read_bytes() == seeded
+
+
+def test_a_failed_bundle_write_replaces_no_leaf(tmp_path, scratch, monkeypatch):
+    world, hosts = _renewal_hosts(tmp_path, scratch, monkeypatch)
+    # A directory where the bundle goes: the write fails. Its rescue skips the reload, so a leaf
+    # replaced before it would sit unused, the old one still loaded, until the next due run.
+    _bundle(world, "caddy").unlink()
+    _bundle(world, "caddy").mkdir()
+    before = world.serials()["caddy"]
+    rc, out = world.run(host_over=hosts)
+    assert rc != 0, out
+    assert world.serials()["caddy"] == before
+    assert world.signed() == []
+
+
+def test_renewal_writes_a_bundle_into_each_parent_that_differs_only_by_case(tmp_path, scratch, monkeypatch):
+    world = World(tmp_path)
+    world.leaves["agw-verifier"]["dir"] = str(tmp_path / "gw/Certs/agw-verifier")
+    world.place()
+    for name, value in {**_fake_store(tmp_path, STORE), "TMPDIR": str(scratch)}.items():
+        monkeypatch.setenv(name, value)
+    gw = ssh_host(tmp_path, "gw.invalid", ansible_user="gw-acct", connection_ssh_key="node-key")
+    rc, out = world.run(host_over={"agentgateway_svc": {"gw": gw}})
+    assert rc == 0, out
+    # The loop items, not the files: a case-insensitive filesystem makes the two one directory.
+    for parent in ("gw/certs", "gw/Certs"):
+        assert f"(item={tmp_path / parent})" in out, parent
+        assert (tmp_path / parent / "step-ca-bundle.crt").read_text() == world.ca["bundle"]
+
+
+def test_renewal_with_verify_only_writes_no_ca_bundle(tmp_path, scratch, monkeypatch):
+    world, hosts = _renewal_hosts(tmp_path, scratch, monkeypatch)
+    caddy_bundle = _bundle(world, "caddy")
+    # Different bytes that still verify, so the proofs pass and the run reaches its end: an
+    # unchanged bundle then shows the write was skipped, not that the run stopped first.
+    caddy_bundle.write_text(world.ca["bundle"] + "# seeded by the test, still verifies\n")
+    seeded = caddy_bundle.read_bytes()
+    rc, out = world.run(tags="verify", host_over=hosts)
+    assert rc == 0, out
+    assert caddy_bundle.read_bytes() == seeded

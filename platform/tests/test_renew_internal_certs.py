@@ -191,7 +191,8 @@ if args[:3] == ["exec", "-i", "step-ca"]:
     log.write(json.dumps({{"sign": profile, "pw": pw, "sans": [n.value for n in san]}}) + "\\n")
     sys.stdout.write(cert.public_bytes(serialization.Encoding.PEM).decode())
 elif args[:3] == ["exec", "step-ca", "cat"]:
-    sys.stdout.write(open(ca + "/int.crt").read())
+    # The CA-bundle read names the root too: answer root then intermediate (bundle.crt).
+    sys.stdout.write(open(ca + ("/bundle.crt" if "/home/step/certs/root_ca.crt" in args else "/int.crt")).read())
 elif args[:1] == ["restart"] or (args[:1] == ["exec"] and "reload" in args):
     log.write(json.dumps({{"reload": args}}) + "\\n")
 else:
