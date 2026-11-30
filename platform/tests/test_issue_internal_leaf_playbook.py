@@ -6,6 +6,7 @@ A real issue reads the issuer password from OpenBao, so issuing is run in check 
 (tasks/issue-internal-leaf.yml has its own real-mode tests and an end-to-end proof).
 """
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -229,7 +230,7 @@ def test_inspect_proves_a_client_leaf_and_runs_under_check(tmp_path):
 
 @pytest.mark.parametrize("case", ["server-leaf", "both-usages", "open-key", "other-key", "ca-leftovers",
                                   "no-current", "current-escapes", "files-missing", "serial-dir-link",
-                                  "cert-file-link"])
+                                  "cert-file-link", "key-fifo"])
 def test_inspect_refuses_a_leaf_that_is_not_its_declaration(tmp_path, case):
     if case == "server-leaf":
         _placed(tmp_path, "serverAuth")
@@ -253,6 +254,11 @@ def test_inspect_refuses_a_leaf_that_is_not_its_declaration(tmp_path, case):
         outside = tmp_path / "outside"
         (tmp_path / "leaf" / "0A1B").rename(outside)
         (tmp_path / "leaf" / "0A1B").symlink_to(outside)
+    elif case == "key-fifo":
+        _placed(tmp_path, "clientAuth")
+        key = tmp_path / "leaf" / "0A1B" / "key.pem"
+        key.unlink()
+        os.mkfifo(key, 0o600)
     elif case == "cert-file-link":
         _placed(tmp_path, "clientAuth")
         cert = tmp_path / "leaf" / "0A1B" / "cert.pem"
@@ -340,7 +346,6 @@ def test_the_inspector_writes_nothing_on_the_host(tmp_path):
     # Review of #370: inspect runs under --check, where nothing may be written. Run the
     # inspector itself with an empty TMPDIR and compare everything before and after.
     import json
-    import os
     _placed(tmp_path, "clientAuth")
     inspector = playbook_yaml.load(PLAYBOOK.parent / "vars/leaf-inspector.yml")["_leaf_inspector"]
     scratch = tmp_path / "tmpdir"

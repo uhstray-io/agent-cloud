@@ -29,7 +29,7 @@
 #                 <deploy>/certs; the leaf's dir is <certs_dir_var>/<leaf>. Undeclared or blank, the
 #                 leaf is refused
 #   client_leaf   optional: the fixed name of the client leaf the row's host holds beside its server
-#                 leaf, under the same certs_dir_var
+#                 leaf, under the same certs_dir_var. Must be declared while require_client_var is on
 #   require_client_var  optional: the host var that is on when the listener demands a client certificate.
 #                 Refused on a host whose tls_var is off
 #   gateway_client_leaf  optional, beside require_client_var: the fixed name of the client leaf the
@@ -37,7 +37,7 @@
 #
 # A row WITHOUT default_port has no published default, so a host that leaves the bind or the port variable
 # the proof reads (bind_var and port_var, or <prefix>_bind and <prefix>_port) undeclared, null or blank is
-# refused at admission.
+# refused at admission, and so is a bind that is not an IP address.
 #
 # A row without bind_var or port_var reads <prefix>_bind and <prefix>_port, as every row did before these keys.
 #

@@ -56,10 +56,10 @@ SHARED = "Prove OPA serves the new server leaf, and each other self-reloading li
 ONCE = {"extra": {"renew_proof_retries": 1}}
 VLLM_SHAPE = ("vllm-server: the vLLM server leaf is admitted only as the vllm_primary_svc host's own "
               "(vllm_server_leaf, reload none, dir leaf_certs_dir/<leaf>, SAN vllm_tls_server_name, "
-              "vllm_bind and vllm_port declared)")
+              "vllm_bind an IP address and vllm_port declared)")
 IMAGE_SHAPE = ("image-server: the image server server leaf is admitted only as the image_primary_svc host's own "
                "(image_server_leaf, reload none, dir leaf_certs_dir/<leaf>, SAN image_tls_server_name, "
-               "image_bind and image_port declared)")
+               "image_bind an IP address and image_port declared)")
 LIFECYCLE = "vllm-lifecycle: the vLLM client leaf is admitted only beside its server leaf; it needs "
 UPSTREAM = "agw-upstream: the gateway upstream client leaf is admitted only in its own shape; it needs "
 
@@ -128,6 +128,8 @@ def test_four_fresh_leaves_with_every_switch_off_are_admitted_and_left_alone(wor
     (None, {"vllm_bind": ...}, {}, VLLM_SHAPE),
     (None, {"vllm_bind": None}, {}, VLLM_SHAPE),
     (None, {"vllm_bind": "  "}, {}, VLLM_SHAPE),
+    (None, {"vllm_bind": "head.example"}, {}, VLLM_SHAPE),
+    (None, {"vllm_bind": "127.0.0.1 "}, {}, VLLM_SHAPE),
     (None, {"vllm_port": ...}, {}, VLLM_SHAPE),
     (None, {"vllm_port": ""}, {}, VLLM_SHAPE),
     (None, {}, {"image_bind": ...}, IMAGE_SHAPE),
@@ -143,6 +145,9 @@ def test_four_fresh_leaves_with_every_switch_off_are_admitted_and_left_alone(wor
      LIFECYCLE + "a host in vllm_primary_svc"),
     (lambda lv, tmp: lv.pop("vllm-server"), {}, {},
      LIFECYCLE + "vllm-server (vllm_server_leaf) declared as a server leaf on the same host"),
+    (lambda lv, tmp: [lv.pop(n) for n in ("vllm-lifecycle", "agw-upstream")],
+     {"vllm_tls": True, "vllm_tls_require_client": True}, {},
+     "vllm-server: vllm_tls_require_client is on on head, so vllm-lifecycle must be declared there as a client leaf"),
     (lambda lv, tmp: lv["vllm-lifecycle"].update(dir=str(tmp / "elsewhere/vllm-lifecycle")), {}, {},
      LIFECYCLE + "dir leaf_certs_dir/vllm-lifecycle"),
     (lambda lv, tmp: lv["vllm-lifecycle"].update(reload="restart"), {}, {}, LIFECYCLE + "reload none"),
@@ -159,9 +164,11 @@ def test_four_fresh_leaves_with_every_switch_off_are_admitted_and_left_alone(wor
      "head: vllm_tls_require_client is on while vllm_tls is off"),
     (lambda lv, tmp: [lv.pop(n) for n in ("vllm-server", "vllm-lifecycle", "agw-upstream")],
      {"vllm_tls_require_client": True}, {}, "head: vllm_tls_require_client is on while vllm_tls is off"),
-], ids=["bind-undeclared", "bind-null", "bind-blank", "port-undeclared", "port-blank", "image-bind-undeclared",
+], ids=["bind-undeclared", "bind-null", "bind-blank", "bind-name", "bind-space",
+        "port-undeclared", "port-blank", "image-bind-undeclared",
         "certs-dir-undeclared", "image-certs-dir-undeclared", "certs-dir-blank", "dir-elsewhere", "reload-restart",
         "san-missing", "lifecycle-on-gateway", "lifecycle-on-second", "lifecycle-without-server",
+        "lifecycle-undeclared-required",
         "lifecycle-dir-elsewhere", "lifecycle-reload-restart", "lifecycle-server-profile", "upstream-off-gateway",
         "upstream-server-profile", "upstream-caddy-reload",
         "upstream-dir-elsewhere", "upstream-reload-none-required", "require-without-tls",
@@ -475,6 +482,12 @@ def test_the_probe_fails_a_silent_listener():
     assert len(seen) == 1
 
 
+def test_the_probe_fails_one_tls_byte_followed_by_silence():
+    cut = _probe_script().replace("LIMIT = 10", "LIMIT = 1")
+    with _raw(lambda sock: (sock.sendall(b"\x16"), threading.Event().wait(5))) as (port, _seen):
+        assert _probe(port, cut) == "ERROR no answer\n"
+
+
 def test_the_probe_dials_one_address_once():
     with _raw(_answers(b"\x16\x03")) as (port, seen):
         prefix = ("import socket\ndef _g(*a, **k):\n    return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', "
@@ -495,8 +508,8 @@ def test_the_probe_fails_an_unreachable_address(code):
     ("", "127.0.0.1", "ERROR ValueError"),
     ("0", "127.0.0.1", "ERROR ValueError"),
     ("65536", "127.0.0.1", "ERROR ValueError"),
-    ("1", "no-such-host.invalid", "ERROR gaierror"),
-], ids=["word", "empty", "zero", "too-large", "unresolvable"])
+    ("1", "localhost", "ERROR gaierror"),
+], ids=["word", "empty", "zero", "too-large", "a-name"])
 def test_the_probe_fails_an_address_it_cannot_use(port, addr, line):
     assert _probe(port, addr=addr) == line + "\n"
 

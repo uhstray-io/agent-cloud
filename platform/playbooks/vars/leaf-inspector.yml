@@ -21,7 +21,8 @@ _leaf_inspector: |
           fd = nxt
       return fd
   def read(at, name):
-      f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=at)
+      # Nonblocking, so a named pipe is refused below and not waited for.
+      f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=at)
       try:
           if not stat.S_ISREG(os.fstat(f).st_mode):
               raise OSError(name + " is not a regular file")

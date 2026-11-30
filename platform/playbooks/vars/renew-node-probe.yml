@@ -23,9 +23,9 @@ _renew_tls_probe: |
       except ssl.SSLWantReadError:
           pass  # the ClientHello is in `out`
       got = b""
-      # One address and one attempt: create_connection would try each address a name resolves to,
-      # and would take the limit's TimeoutError for one address's failure.
-      family, kind, proto, _, where = socket.getaddrinfo(addr, port, type=socket.SOCK_STREAM)[0]
+      # An IP address and one attempt: a name could resolve to an address that is not asked.
+      family, kind, proto, _, where = socket.getaddrinfo(addr, port, type=socket.SOCK_STREAM,
+                                                         flags=socket.AI_NUMERICHOST)[0]
       sock = socket.socket(family, kind, proto)
       try:
           try:
@@ -43,6 +43,8 @@ _renew_tls_probe: |
               got += part
       except (ConnectionResetError, BrokenPipeError):
           pass
+      except TimeoutError:
+          raise  # a part of an answer says nothing either way
       except OSError:
           if not got:
               raise

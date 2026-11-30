@@ -261,17 +261,25 @@
                  and row_certs | trim | length > 0
                  and l.dir | default('') == row_certs ~ '/' ~ n
                  and (lsn.srv.default_port is defined
-                      or ((hostvars[h][bind_var] | default('', true) | string | trim | length) > 0
+                      or ((hostvars[h][bind_var] | default('', true) | string)
+                          is match('^([0-9]{1,3}([.][0-9]{1,3}){3}|[0-9A-Fa-f.:]*:[0-9A-Fa-f.:]*)$')
                           and (hostvars[h][port_var] | default('', true) | string | trim | length) > 0)) -%}
             {%- set cls.v = lsn.srv.class -%}
             {%- set cls.row = lsn.srv -%}
             {%- set cls.switch = lsn.srv.tls_var -%}
             {%- set cls.require = lsn.srv.require_client_var is defined
                                   and (hostvars[h][lsn.srv.require_client_var | default('')] | default(false, true) | bool) -%}
+            {%- if cls.require
+                   and (_leaves | selectattr('name', 'defined') | selectattr('name', 'equalto', lsn.srv.client_leaf | default(''))
+                        | selectattr('host', 'defined') | selectattr('host', 'equalto', h)
+                        | selectattr('profile', 'defined') | selectattr('profile', 'equalto', 'client') | list | length) != 1 -%}
+              {%- set _ = errs.append(n ~ ': ' ~ lsn.srv.require_client_var ~ ' is on on ' ~ h ~ ', so '
+                                      ~ (lsn.srv.client_leaf | default('a client_leaf')) ~ ' must be declared there as a client leaf') -%}
+            {%- endif -%}
           {%- else -%}
             {%- set _ = errs.append(n ~ ': the ' ~ lsn.srv.label ~ ' server leaf is admitted only as the ' ~ lsn.srv.group ~ ' host\'s own '
                                     ~ '(' ~ lsn.srv.prefix ~ '_server_leaf, reload none, dir ' ~ lsn.srv.certs_dir_var ~ '/<leaf>, '
-                                    ~ 'SAN ' ~ lsn.srv.prefix ~ '_tls_server_name, ' ~ bind_var ~ ' and ' ~ port_var ~ ' declared)') -%}
+                                    ~ 'SAN ' ~ lsn.srv.prefix ~ '_tls_server_name, ' ~ bind_var ~ ' an IP address and ' ~ port_var ~ ' declared)') -%}
           {%- endif -%}
         {%- elif l.profile | default('') == 'server' and lsn.srv is not none -%}
           {%- if (not lsn.srv.tls_var or (hostvars[h][lsn.srv.tls_var] | default(false) | bool))
