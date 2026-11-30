@@ -2529,6 +2529,27 @@ templates:
         type: string
         required: true
 
+  # Holds the Proxmox metric server named in site-config's proxmox_metric_server (an inventory var, refused as an extra
+  # var) to its declaration: its id, the o11y receiver's DNS name and port, and the managed OpenTelemetry settings. Dry
+  # run first: it prints the plan and its sha256 and writes nothing; the real run writes only when confirm_apply equals
+  # that sha256, after checking the token holds Sys.Modify on /. Proxmox runs a connection test on every write, so the
+  # receiver must be deployed and trusted by the nodes first.
+  - name: Converge Proxmox Metric Server (Dev)
+    playbook: platform/playbooks/converge-proxmox-metric-server.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the metric server convergence"
+        type: string
+        required: true
+      - name: confirm_apply
+        title: "Confirm apply (sha256)"
+        description: "Leave empty with Semaphore's Dry run on for the first run. For the real run (Dry run off): the sha256 the dry run printed."
+        type: string
+        required: false
+
   - name: Survey o11y Backup Readiness (Dev)
     playbook: platform/playbooks/survey-o11y-backup-readiness.yml
     repository: agent-cloud dev
