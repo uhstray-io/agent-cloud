@@ -155,12 +155,15 @@
         {%- set n = l.name | default('') -%}{%- set h = l.host | default('') -%}{%- set r = l.reload | default('') -%}
         {#- switch: the variable a node leaf's use follows, '' for every other class; switch_host: where it is
             declared; row: the listener row whose server name the proof verifies. -#}
-        {%- set cls = namespace(v='', in_use=true, require=false, switch='', switch_host=h, row=none) -%}
+        {%- set cls = namespace(v='', require=false, switch='', switch_host=h, row=none) -%}
         {#- The first self-reloading listener row whose group runs this host (vars/renew-listener-servers.yml). -#}
         {%- set lsn = namespace(srv=none) -%}
         {%- for srv in _renew_listener_servers -%}
           {%- if lsn.srv is none and h in groups.get(srv.group, []) -%}{%- set lsn.srv = srv -%}{%- endif -%}
         {%- endfor -%}
+        {#- Where the leaf's host's own deploy reads it. -#}
+        {%- set deploy_dir = hostvars[h].local_monorepo_dir | default('/home/' ~ (hostvars[h].ansible_user | default('deploy')) ~ '/agent-cloud')
+                             ~ '/' ~ (hostvars[h].monorepo_deploy_path | default('', true)) ~ '/certs/' ~ n -%}
         {#- The part of a listener row's shape every row shares: the host's own leaf, reload none, its SAN. -#}
         {%- set own_leaf = lsn.srv is not none
                            and n == (hostvars[h][lsn.srv.prefix ~ '_server_leaf'] | default(lsn.srv.default_leaf))
@@ -228,7 +231,6 @@
           {%- if unmet | length == 0 -%}
             {%- set cls.v = 'node-client' -%}
             {%- set cls.switch = own.require_client_var -%}
-            {%- set cls.in_use = hostvars[h][cls.switch] | default(false, true) | bool -%}
           {%- else -%}
             {%- set _ = errs.append(n ~ ': the ' ~ own.label ~ ' client leaf is admitted only beside its server leaf; it needs ' ~ unmet | join(', ')) -%}
           {%- endif -%}
@@ -240,6 +242,7 @@
           {%- if _gw | length == 0 or h != _gw -%}{%- set _ = unmet.append('the one agentgateway_svc host') -%}{%- endif -%}
           {%- if l.profile | default('') != 'client' -%}{%- set _ = unmet.append('profile client') -%}{%- endif -%}
           {%- if r not in ['none', 'restart'] -%}{%- set _ = unmet.append('reload none or restart') -%}{%- endif -%}
+          {%- if l.dir | default('') != deploy_dir -%}{%- set _ = unmet.append('dir <deploy>/certs/' ~ n) -%}{%- endif -%}
           {%- if heads | length != 1 -%}{%- set _ = unmet.append('exactly one ' ~ up.group ~ ' host (there are ' ~ heads | length ~ ')') -%}{%- endif -%}
           {%- if r == 'none' and demanded -%}{%- set _ = unmet.append('reload restart while ' ~ up.require_client_var ~ ' is on on ' ~ heads[0]) -%}{%- endif -%}
           {%- if unmet | length == 0 -%}
@@ -247,7 +250,6 @@
             {%- set cls.switch = up.require_client_var -%}
             {%- set cls.switch_host = heads[0] -%}
             {%- set cls.row = up -%}
-            {%- set cls.in_use = demanded -%}
           {%- else -%}
             {%- set _ = errs.append(n ~ ': the gateway upstream client leaf is admitted only in its own shape; it needs ' ~ unmet | join(', ')) -%}
           {%- endif -%}
@@ -264,7 +266,6 @@
             {%- set cls.v = lsn.srv.class -%}
             {%- set cls.row = lsn.srv -%}
             {%- set cls.switch = lsn.srv.tls_var -%}
-            {%- set cls.in_use = hostvars[h][cls.switch] | default(false, true) | bool -%}
             {%- set cls.require = lsn.srv.require_client_var is defined
                                   and (hostvars[h][lsn.srv.require_client_var | default('')] | default(false, true) | bool) -%}
           {%- else -%}
@@ -273,11 +274,9 @@
                                     ~ 'SAN ' ~ lsn.srv.prefix ~ '_tls_server_name, ' ~ bind_var ~ ' and ' ~ port_var ~ ' declared)') -%}
           {%- endif -%}
         {%- elif l.profile | default('') == 'server' and lsn.srv is not none -%}
-          {%- set srv_dir = hostvars[h].local_monorepo_dir | default('/home/' ~ (hostvars[h].ansible_user | default('deploy')) ~ '/agent-cloud')
-                            ~ '/' ~ (hostvars[h].monorepo_deploy_path | default('', true)) ~ '/certs/' ~ n -%}
           {%- if (not lsn.srv.tls_var or (hostvars[h][lsn.srv.tls_var] | default(false) | bool))
                  and own_leaf
-                 and l.dir == srv_dir -%}
+                 and l.dir == deploy_dir -%}
             {%- set cls.v = lsn.srv.class -%}
             {%- set cls.row = lsn.srv -%}
           {%- else -%}
@@ -332,12 +331,15 @@
         {%- endif -%}
         {%- if cls.v -%}
           {%- set entry = {'name': n, 'host': h, 'dir': l.dir | default(''), 'profile': l.profile, 'reload': r, 'class': cls.v,
-                           'in_use': cls.in_use, 'require': cls.require, 'switch': cls.switch, 'switch_host': cls.switch_host} -%}
+                           'in_use': (hostvars[cls.switch_host][cls.switch] | default(false, true) | bool) if cls.switch else true,
+                           'require': cls.require, 'switch': cls.switch, 'switch_host': cls.switch_host} -%}
           {%- if cls.row -%}
             {#- Where the proof finds the row's listener on its host (a wildcard bind on loopback) and the name it verifies. -#}
             {%- set row, at = cls.row, hostvars[cls.switch_host] -%}
             {%- set bind = at[row.bind_var | default(row.prefix ~ '_bind')] | default('127.0.0.1') -%}
             {%- set _ = entry.update({
+                  'client_leaf': row.client_leaf | default(''),
+                  'require_var': row.require_client_var | default(''),
                   'ip': '127.0.0.1' if (bind in ['0.0.0.0', '::', '']) else bind,
                   'port': at[row.port_var | default(row.prefix ~ '_port')] | default(row.default_port | default('')),
                   'server_name': at[row.prefix ~ '_tls_server_name']
@@ -445,22 +447,16 @@
     _gw_tls: "{{ (hostvars[_gw].agw_listener_tls | default(false) | bool) if (_gw | length > 0) else false }}"
     # The classes of the self-reloading listeners' leaves (vars/renew-listener-servers.yml).
     _listener_classes: "{{ _renew_listener_servers | map(attribute='class') | list }}"
+    _always_classes: "{{ ['caddy-client', 'o11y-server', 'o11y-journal-client'] + _listener_classes }}"
     # The leaves whose use this run can prove: Caddy's always; the gateway's only with its
     # listener TLS on (otherwise nothing presents or verifies them). The self-reloading
     # listeners' leaves are proven always, as before the table. The node leaves (`switch`) are
     # renewed with their host whatever their switch and the gateway's listener TLS say, but only
     # once they hold a certificate (_renew_absent, set after the read).
     _provable: >-
-      {{ (_mine | selectattr('class', 'equalto', 'caddy-client') | list)
-         + (_mine | selectattr('class', 'equalto', 'o11y-server') | list)
-         + (_mine | selectattr('class', 'equalto', 'o11y-journal-client') | list)
-         + (_mine | rejectattr('switch') | selectattr('class', 'in', _listener_classes) | list)
+      {{ (_mine | rejectattr('switch') | selectattr('class', 'in', _always_classes) | list)
          + (_mine | selectattr('switch') | rejectattr('name', 'in', _renew_absent) | list)
-         + ((_mine | rejectattr('class', 'equalto', 'caddy-client')
-             | rejectattr('class', 'equalto', 'o11y-server')
-             | rejectattr('class', 'equalto', 'o11y-journal-client')
-             | rejectattr('class', 'in', _listener_classes)
-             | rejectattr('switch') | list) if (_gw_tls | bool) else []) }}
+         + ((_mine | rejectattr('switch') | rejectattr('class', 'in', _always_classes) | list) if (_gw_tls | bool) else []) }}
     _reloads: "{{ _provable | map(attribute='reload') | reject('equalto', 'none') | unique | list }}"
     # `--tags verify`: prove the leaves in place, issue nothing.
     _verify_only: "{{ 'verify' in ansible_run_tags and 'all' not in ansible_run_tags }}"

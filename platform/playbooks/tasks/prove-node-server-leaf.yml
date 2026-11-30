@@ -8,12 +8,11 @@
 #                                variable is on, served when it is off
 #   require_client_var on        the listener serves the expected serial to the host's own client leaf
 #
-# Inputs: _node_leaf, one plan entry. Read from the including play: _renew_listener_servers,
-# _leaf_inspector, _renew_tls_probe, _renew_nocert_prover, _renew_expect, _ca_host, _retries, _delay.
+# Inputs: _node_leaf, one plan entry. Read from the including play: _leaf_inspector,
+# _renew_tls_probe, _renew_nocert_prover, _renew_expect, _ca_host, _retries, _delay.
 # Nothing is written; the include is skipped under --check.
 - name: "Prove a node server leaf"
   vars:
-    _node_row: "{{ _renew_listener_servers | selectattr('class', 'equalto', _node_leaf.class) | first }}"
     _node_ca: "{{ _node_leaf.dir | dirname }}/step-ca-bundle.crt"
   block:
     - name: "Check a switched-off server leaf's files and address"
@@ -75,7 +74,7 @@
             _node_line: "{{ _node_tls.stdout | default('') | trim }}"
 
     - name: "Check whether the listener demands a client certificate"
-      when: _node_leaf.in_use and _node_row.require_client_var is defined
+      when: _node_leaf.in_use and _node_leaf.require_var | length > 0
       block:
         - name: "Ask the listener for a request without a client certificate"
           ansible.builtin.command:
@@ -90,7 +89,7 @@
             that: _node_line.startswith('REFUSED ' if _node_leaf.require else 'SERVED ')
             fail_msg: >-
               {{ _node_leaf.name }}: {{ _node_leaf.ip }}:{{ _node_leaf.port }} gave {{ _node_line }} to a client without a certificate
-              while {{ _node_row.require_client_var }} is {{ _node_leaf.require }} on {{ inventory_hostname }}.
+              while {{ _node_leaf.require_var }} is {{ _node_leaf.require }} on {{ inventory_hostname }}.
             quiet: true
           vars:
             _node_line: "{{ _node_nocert.stdout | default('') | trim }}"
@@ -108,7 +107,7 @@
           - "{{ _node_client }}/current/cert.pem"
           - "{{ _node_client }}/current/key.pem"
       vars:
-        _node_client: "{{ hostvars[inventory_hostname][_node_row.certs_dir_var] | default('', true) }}/{{ _node_row.client_leaf }}"
+        _node_client: "{{ _node_leaf.dir | dirname }}/{{ _node_leaf.client_leaf }}"
       register: _node_served
       changed_when: false
       check_mode: false

@@ -953,14 +953,16 @@ def test_the_template_runs_daily_from_dev_right_after_issue_internal_leaf():
 
 
 def test_the_proof_scripts_never_print_a_key():
-    play = playbook_yaml.plays(PLAYBOOK)[1]
+    play_vars = {**playbook_yaml.plays(PLAYBOOK)[1]["vars"],
+                 **yaml.safe_load((PLAYBOOK.parent / "vars/renew-node-probe.yml").read_text())}
     for name in ("_renew_reader", "_renew_server_prover", "_renew_o11y_tls_prover", "_renew_route_prover",
-                 "_renew_nocert_prover"):
-        script = play["vars"][name]
+                 "_renew_nocert_prover", "_renew_tls_probe"):
+        script = play_vars[name]
         assert "key.pem" not in script and "PRIVATE" not in script, name
     # No task in the renewal itself is hidden: secrets live only inside the issuance task.
-    for task in playbook_yaml.tasks(playbook_yaml.load(PLAYBOOK)):
-        assert "no_log" not in task, task.get("name")
+    for path in (PLAYBOOK, *(PLAYBOOK.parent / "tasks").glob("prove-*.yml")):
+        for task in playbook_yaml.tasks(playbook_yaml.load(path)):
+            assert "no_log" not in task, task.get("name")
 
 
 def test_o11y_tls_proof_requires_valid_client_http2_and_refuses_missing_and_foreign_clients(tmp_path):

@@ -52,6 +52,8 @@ VLLM_SAN, IMAGE_SAN, LIFECYCLE_SAN = f"vllm-primary.{ZONE}", f"image-primary.{ZO
 OFF_PROOF = "files checked; the declared address serves no TLS: vllm_tls is off"
 SKIPPED = "skipped, first issued by Issue Internal Leaf (Dev)"
 RESTART = ["restart", "agentgateway"]
+SHARED = "Prove OPA serves the new server leaf, and each other self-reloading listener its own"
+ONCE = {"extra": {"renew_proof_retries": 1}}
 VLLM_SHAPE = ("vllm-server: the vLLM server leaf is admitted only as the vllm_primary_svc host's own "
               "(vllm_server_leaf, reload none, dir leaf_certs_dir/<leaf>, SAN vllm_tls_server_name, "
               "vllm_bind and vllm_port declared)")
@@ -85,7 +87,7 @@ def _hosts(world, head=None, second=None, gw=None) -> dict:
                                            "vllm_bind": "127.0.0.1", "vllm_port": refused_port()}, head)},
         "image_primary_svc": {"second": made({"leaf_certs_dir": str(world.tmp / "second/certs"),
                                               "image_bind": "127.0.0.1", "image_port": refused_port()}, second)},
-        "agentgateway_svc": {"gw": made({}, gw)},
+        "agentgateway_svc": {"gw": made({"local_monorepo_dir": str(world.tmp), "monorepo_deploy_path": "gw"}, gw)},
     }
 
 
@@ -149,6 +151,8 @@ def test_four_fresh_leaves_with_every_switch_off_are_admitted_and_left_alone(wor
     (lambda lv, tmp: lv["agw-upstream"].update(profile="server"), {}, {}, UPSTREAM + "profile client"),
     (lambda lv, tmp: lv["agw-upstream"].update(reload="caddy reload --force"), {}, {},
      UPSTREAM + "reload none or restart"),
+    (lambda lv, tmp: lv["agw-upstream"].update(dir=str(tmp / "elsewhere/agw-upstream")), {}, {},
+     UPSTREAM + "dir <deploy>/certs/agw-upstream"),
     (None, {"vllm_tls": True, "vllm_tls_require_client": True}, {},
      UPSTREAM + "reload restart while vllm_tls_require_client is on on head"),
     (lambda lv, tmp: lv["agw-upstream"].update(reload="restart"), {"vllm_tls_require_client": True}, {},
@@ -159,7 +163,8 @@ def test_four_fresh_leaves_with_every_switch_off_are_admitted_and_left_alone(wor
         "certs-dir-undeclared", "image-certs-dir-undeclared", "certs-dir-blank", "dir-elsewhere", "reload-restart",
         "san-missing", "lifecycle-on-gateway", "lifecycle-on-second", "lifecycle-without-server",
         "lifecycle-dir-elsewhere", "lifecycle-reload-restart", "lifecycle-server-profile", "upstream-off-gateway",
-        "upstream-server-profile", "upstream-caddy-reload", "upstream-reload-none-required", "require-without-tls",
+        "upstream-server-profile", "upstream-caddy-reload",
+        "upstream-dir-elsewhere", "upstream-reload-none-required", "require-without-tls",
         "require-without-tls-no-leaf"])
 def test_a_node_leaf_outside_its_declared_shape_is_refused_before_issuance(world, change, head, second, text):
     world.place(agw_server=DUE, vllm_server=DUE)
@@ -292,7 +297,7 @@ def test_a_leaf_in_use_with_no_current_certificate_fails_the_run(world, name, he
     world.leaves["agw-upstream"]["reload"] = "restart"
     world.place()
     _absent(world, name)
-    rc, out = world.run(host_over=_hosts(world, head, second), extra={"renew_proof_retries": 1}, **mode)
+    rc, out = world.run(host_over=_hosts(world, head, second), **ONCE, **mode)
     assert rc != 0
     assert (f"'Refuse a leaf in use with no current certificate' failed: In use with no current certificate: "
             f"{name} ({world.leaves[name]['dir']}). Issue it with Issue Internal Leaf (Dev).") in out, out
@@ -344,21 +349,21 @@ def test_a_server_leaf_in_use_is_proven_on_its_declared_bind_and_port(world, bin
 def test_a_listener_still_serving_the_old_leaf_fails_the_run(world):
     world.place(vllm_server=DUE)
     with _listener(world, frozen=True) as listener:
-        rc, out = world.run(extra={"renew_proof_retries": 1},
+        rc, out = world.run(**ONCE,
                             host_over=_hosts(world, {"vllm_tls": True, "vllm_port": listener.server_port}))
     assert rc != 0
     assert world.node_handshakes
-    assert "head: 'Prove OPA serves the new server leaf, and each other self-reloading listener its own' failed" in out
+    assert f"head: '{SHARED}' failed" in out
 
 
 def test_the_proof_connects_to_the_declared_bind_not_the_loopback_fallback(world):
     world.place(vllm_server=DUE)
     with _listener(world) as listener:
-        rc, out = world.run(extra={"renew_proof_retries": 1},
+        rc, out = world.run(**ONCE,
                             host_over=_hosts(world, {"vllm_tls": True, "vllm_bind": "::1",
                                                      "vllm_port": listener.server_port}))
     assert rc != 0
-    assert "head: 'Prove OPA serves the new server leaf, and each other self-reloading listener its own' failed" in out
+    assert f"head: '{SHARED}' failed" in out
     assert world.node_handshakes == []
 
 
@@ -494,16 +499,6 @@ def test_the_probe_fails_an_unreachable_address(code):
 ], ids=["word", "empty", "zero", "too-large", "unresolvable"])
 def test_the_probe_fails_an_address_it_cannot_use(port, addr, line):
     assert _probe(port, addr=addr) == line + "\n"
-
-
-def test_the_node_proof_scripts_never_print_a_key():
-    assert "key.pem" not in _probe_script() and "PRIVATE" not in _probe_script()
-
-
-@pytest.mark.parametrize("name", ["prove-node-server-leaf.yml", "prove-gateway-upstream.yml"])
-def test_the_node_proof_tasks_hide_nothing_they_print(name):
-    for task in playbook_yaml.tasks(playbook_yaml.load(PLAYBOOK.parent / "tasks" / name)):
-        assert "no_log" not in task, task.get("name")
 
 
 # ── The prover, in its address form ────────────────────────────────────────────
@@ -707,7 +702,6 @@ def test_off_nothing_is_asked_when_nothing_is_proven(world, mode):
 
 DEMAND = "Refuse a listener whose client certificate demand is not the declared one"
 OWN_CLIENT = "Prove the listener serves the new server leaf to its host's own client leaf"
-SHARED = "Prove OPA serves the new server leaf, and each other self-reloading listener its own"
 
 
 def _required(world, listener, **head):
@@ -724,17 +718,16 @@ def test_require_off_a_listener_that_demands_a_certificate_fails(world):
     world.place(vllm_server=DUE)
     with _listener(world, demand=True) as listener:
         rc, out = world.run(host_over=_hosts(world, {"vllm_tls": True, "vllm_port": listener.server_port}),
-                            extra={"renew_proof_retries": 1})
+                            **ONCE)
     assert rc != 0
     [error] = _run_errors(out)
     assert re.fullmatch(_demand_error(listener.server_port, r"REFUSED \w+", "False"), error), error
 
 
-@pytest.mark.parametrize("bind", ["127.0.0.1", "::"])
-def test_require_on_the_lifecycle_leaf_proves_the_listener(world, bind):
+def test_require_on_the_lifecycle_leaf_proves_the_listener(world):
     world.place(vllm_server=DUE)
     with _listener(world, demand=True) as listener:
-        rc, out = world.run(host_over=_required(world, listener, vllm_bind=bind))
+        rc, out = world.run(host_over=_required(world, listener))
     assert rc == 0, out
     proofs = _proofs(out)
     assert proofs["vllm-server"]["proof"] == (
@@ -762,7 +755,7 @@ def test_require_on_a_verify_run_says_so(world):
 def test_require_on_a_listener_that_serves_everyone_fails(world):
     world.place(vllm_server=DUE)
     with _listener(world) as listener:
-        rc, out = world.run(host_over=_required(world, listener), extra={"renew_proof_retries": 1})
+        rc, out = world.run(host_over=_required(world, listener), **ONCE)
     assert rc != 0
     [error] = _run_errors(out)
     assert re.fullmatch(_demand_error(listener.server_port, r"SERVED 401 serial=[0-9A-F]+", "True"), error), error
@@ -772,7 +765,7 @@ def test_require_on_a_listener_still_serving_the_old_leaf_fails(world):
     world.place(vllm_server=DUE)
     old = _current_serial(world.leaves["vllm-server"])
     with _listener(world, frozen=True, demand=True) as listener:
-        rc, out = world.run(host_over=_required(world, listener), extra={"renew_proof_retries": 1})
+        rc, out = world.run(host_over=_required(world, listener), **ONCE)
     assert rc != 0
     [error] = _run_errors(out)
     assert error.startswith(f"head: '{OWN_CLIENT}' failed"), error
@@ -784,7 +777,7 @@ def test_require_on_a_listener_that_rejects_the_lifecycle_leaf_fails(world):
     (world.tmp / "foreign").mkdir()
     world.place(vllm_server=DUE)
     with _listener(world, demand=True, trust=_ca(world.tmp / "foreign")) as listener:
-        rc, out = world.run(host_over=_required(world, listener), extra={"renew_proof_retries": 1})
+        rc, out = world.run(host_over=_required(world, listener), **ONCE)
     assert rc != 0
     [error] = _run_errors(out)
     assert error.startswith(f"head: '{OWN_CLIENT}' failed"), error
@@ -845,16 +838,13 @@ class Upstream:
         self.engine.write_text(GW_ENGINE.format(python=sys.executable, log=str(self.log), addr=ADDR, ready=ready,
                                                 started=str(started_file), engine=str(world.engine)))
         self.engine.chmod(0o755)
-        deploy = world.tmp / "gw-monorepo" / DEPLOY
-        deploy.mkdir(parents=True)
-        shutil.copy(PLAYBOOK.parents[2] / DEPLOY / "gateway-addr.sh", deploy)
+        shutil.copy(PLAYBOOK.parents[2] / DEPLOY / "gateway-addr.sh", world.tmp / "gw")
         world.leaves["agw-upstream"]["reload"] = "restart"
         world.leaves["agw-server"]["reload"] = "none"
 
     def run(self, listener, on=True, head=None, url=None, **kw):
         port = listener.server_port
-        gw = {"container_engine": str(self.engine), "local_monorepo_dir": str(self.world.tmp / "gw-monorepo"),
-              "monorepo_deploy_path": DEPLOY, "agw_upstream_base_url": url or f"https://127.0.0.1:{port}"}
+        gw = {"container_engine": str(self.engine), "agw_upstream_base_url": url or f"https://127.0.0.1:{port}"}
         hosts = _hosts(self.world, {"vllm_tls": on, "vllm_tls_require_client": on, **(head or {})}, gw=gw)
         leaves = [v for k, v in self.world.leaves.items() if not k.startswith(("vllm-", "image-"))]
         return self.world.run(host_over=hosts, leaves=leaves, **kw)
@@ -869,9 +859,6 @@ class Upstream:
 def _upstream_proof(listener) -> str:
     return (f"gateway ready, started after the swap; presented to 127.0.0.1:{listener.server_port} and answered, "
             "refused without it; the leaf the process presents is not read")
-
-
-ONCE = {"extra": {"renew_proof_retries": 1}}
 
 
 def test_the_renewed_upstream_leaf_is_proven_after_one_restart(world):

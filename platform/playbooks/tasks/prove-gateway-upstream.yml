@@ -15,8 +15,7 @@
 - name: "Prove the gateway's upstream client leaf"
   vars:
     _up_leaf: "{{ _provable | selectattr('class', 'equalto', 'gateway-upstream') | first }}"
-    _up_monorepo: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
-    _up_deploy: "{{ _up_monorepo }}/{{ monorepo_deploy_path | default('', true) }}"
+    _up_deploy: "{{ _up_leaf.dir | dirname | dirname }}"
     _up_url: "{{ agw_upstream_base_url | default('', true) }}"
     _up_host: "{{ _up_url | urlsplit('hostname') }}"
     _up_port: "{{ _up_url | urlsplit('port') | default(443, true) }}"
