@@ -3588,6 +3588,7 @@ assert created, 'enabled render carries no inference rules'
 assert sorted(entry['uid'] for entry in enabled['deleteRules']) == sorted([
     'o11y_endpoint_probe_failed', 'o11y_endpoint_probe_missing',
     'o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent',
+    'o11y_proxmox_backup_job_failed', 'o11y_proxmox_backup_results_absent',
 ]), enabled.get('deleteRules')
 
 for values in (dict(base, dgx_spark_scrape_enabled=False), dict(base), dict(local_mode=True)):
@@ -3599,7 +3600,8 @@ for values in (dict(base, dgx_spark_scrape_enabled=False), dict(base), dict(loca
     assert sorted(entry['uid'] for entry in disabled['deleteRules']) == sorted(
         created + ['o11y_endpoint_probe_failed', 'o11y_endpoint_probe_missing',
                    'o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical',
-                   'o11y_proxmox_storage_metrics_absent']), disabled['deleteRules']
+                   'o11y_proxmox_storage_metrics_absent', 'o11y_proxmox_backup_job_failed',
+                   'o11y_proxmox_backup_results_absent']), disabled['deleteRules']
     assert all(entry['orgId'] == 1 for entry in disabled['deleteRules'])
 PY
 }
@@ -3678,7 +3680,7 @@ assert all(group['interval'] == '5m' for group in default['groups'] if group['na
 rules = loki_rules(default)
 assert list(rules) == ['o11y_scheduled_job_silent', 'o11y_internal_ca_leaf_expiring',
                        'o11y_internal_ca_intermediate_expiring']
-# The Proxmox storage rules are off here, so their three tombstones are the only deleteRules left.
+# The Proxmox backup storage and backup job rules are off here, so their five tombstones are the only deleteRules left.
 assert sorted(entry['uid'] for entry in render(local_mode=False, o11y_alerts_enabled=True,
                                                o11y_expected_metrics_targets=[], dgx_spark_scrape_enabled=True,
                                                o11y_inference_probe_enabled=True,
@@ -3687,6 +3689,7 @@ assert sorted(entry['uid'] for entry in render(local_mode=False, o11y_alerts_ena
                                                     'environment': 'prod', 'cluster': 'test-cluster', 'freshness_seconds': 600}
                                                ]})['deleteRules']) == sorted([
     'o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent',
+    'o11y_proxmox_backup_job_failed', 'o11y_proxmox_backup_results_absent',
 ])
 
 silent = rules['o11y_scheduled_job_silent']
@@ -3753,7 +3756,8 @@ inference = ['inference_queue_stalled', 'inference_queue_depth_high', 'inference
              'inference_benchmark_gate_placeholder', 'inference_kv_pool_trial_stop_line']
 probe = ['inference_probe_failing', 'inference_probe_stale']
 availability = ['o11y_endpoint_probe_failed', 'o11y_endpoint_probe_missing']
-storage = ['o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent']
+storage = ['o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent',
+           'o11y_proxmox_backup_job_failed', 'o11y_proxmox_backup_results_absent']
 for scrape, deleted in ((True, probe + availability + ['o11y_scheduled_job_silent'] + storage),
                         (False, inference + probe + availability + ['o11y_scheduled_job_silent'] + storage)):
     empty = render(local_mode=False, o11y_scheduled_jobs=[], o11y_expected_metrics_targets=[],
