@@ -102,19 +102,27 @@
     path: "{{ _weft_data_dir }}/{{ 'weft.db' if _weft_role == 'workspace' else 'front-door.db' }}"
   register: _weft_data
 
+# POSIX `df -Pk`, not `--output=avail -B1`: those two are GNU only, and macOS df refuses them.
+# -P prints one line per filesystem: name, 1024-blocks, used, available, capacity (NN%), mount.
 - name: "Read the free space beside it"
   ansible.builtin.command:
-    argv: [df, --output=avail, -B1, "{{ _weft_data_dir }}"]
+    argv: [df, -Pk, "{{ _weft_data_dir }}"]
   register: _weft_df
   changed_when: false
   check_mode: false
 
+# The available column is the number before the capacity's NN%. A line that does not parse
+# gives -1, so the assert fails: an unreadable df never counts as enough room.
 - name: "Require room for the backup: twice the data"
+  vars:
+    _weft_free_bytes: >-
+      {{ (((_weft_df.stdout_lines | last | default('')) | regex_findall('([0-9]+) +[0-9]+%'))
+      + ['-1']) | first | int * 1024 }}
   ansible.builtin.assert:
     that:
-      - (_weft_df.stdout_lines | last | trim | int) > 2 * (_weft_data.stat.size | default(0) | int)
+      - (_weft_free_bytes | int) > 2 * (_weft_data.stat.size | default(0) | int)
     fail_msg: >-
-      {{ _weft_label }} has {{ _weft_df.stdout_lines | last | trim }} bytes free beside a
+      {{ _weft_label }} has {{ _weft_free_bytes }} bytes free beside a
       {{ _weft_data.stat.size | default(0) }}-byte database: not enough for the backup copy.
       Nothing was stopped.
 
