@@ -118,7 +118,8 @@ and why.
 | 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) | False-green test | 1 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) |
 | 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
-| 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts | False-green coverage claim | 1 | Test (per-part cases for #1245's patterns); class Convention |
+| 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested) | False-green coverage claim | 2 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class Convention |
+| 2.44 | Per-part pattern cases took one member of each character class and never a range's endpoints, and pinned an end anchor `$` with a trailing space but not a final newline (widens 2.43) | False-green coverage claim | 1 | Test (range-endpoint and final-newline cases for the Proxmox listener's patterns); class Convention, guard proposed AC-1342 |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -157,7 +158,7 @@ and why.
 | 4.11 | A workstation home path reached a committed ledger entry; the audit grep for it ran by hand only | Data handling | 1 | Pre-commit hook (`no-machine-paths`) |
 | 4.12 | A brief carried an instance detail (a person) into the public template (widens 4.9) | Data handling | 1 | Convention |
 | 5.1 | Security check duplicated per caller; a fix reached three copies and missed two | Duplication | 1 | Test |
-| 5.2 | Committed while a test was failing, because the check did not gate the commit (repeat 2026-09-25: a merge after a mergeability read, joined by `;`; 2026-10-30: a push under `SKIP_TESTS=1`; 2026-11-02: another, past two repo-wide guards; 2026-11-03: past the TLS guard again; 2026-11-04: a ledger edit past the citation guard; 2026-11-05: a playbook change past the check-mode contract test; 2026-11-08: a template comment past the check-mode injection guard; 2026-11-09: a template-order test the fast subset skips; 2026-11-11: a new test file past the spawn guard; 2026-11-11: a test-only push under `SKIP_TESTS=1`, past the line-window ratchet; 2026-11-17: a merge go sent in the same step as a CONFLICTING read; 2026-11-20: a registry row reported to a peer in the same step as a write that failed; 2026-11-27: a new tempfile user past the tempfile allowlist; 2026-11-28: a fixture certificate under `SKIP_TESTS=1` past the strict-chain guard; 2026-11-29: a new tempfile user under `SKIP_TESTS=1` past the tempfile allowlist again; 2026-11-29: a lesson-only push under `SKIP_TESTS=1` before its own hook run, over a red lint; 2026-11-30: a `dev` merge head pushed under `SKIP_TESTS=1` with no batch decision and no hook run of its own) | Process | 21 | Pre-push hook (bypassed whole by `SKIP_TESTS=1`; narrower skip proposed); ledger citation test at pre-commit when `docs/MISTAKES.md` is staged |
+| 5.2 | Committed while a test was failing, because the check did not gate the commit (repeat 2026-09-25: a merge after a mergeability read, joined by `;`; 2026-10-30: a push under `SKIP_TESTS=1`; 2026-11-02: another, past two repo-wide guards; 2026-11-03: past the TLS guard again; 2026-11-04: a ledger edit past the citation guard; 2026-11-05: a playbook change past the check-mode contract test; 2026-11-08: a template comment past the check-mode injection guard; 2026-11-09: a template-order test the fast subset skips; 2026-11-11: a new test file past the spawn guard; 2026-11-11: a test-only push under `SKIP_TESTS=1`, past the line-window ratchet; 2026-11-17: a merge go sent in the same step as a CONFLICTING read; 2026-11-20: a registry row reported to a peer in the same step as a write that failed; 2026-11-27: a new tempfile user past the tempfile allowlist; 2026-11-28: a fixture certificate under `SKIP_TESTS=1` past the strict-chain guard; 2026-11-29: a new tempfile user under `SKIP_TESTS=1` past the tempfile allowlist again; 2026-11-29: a lesson-only push under `SKIP_TESTS=1` before its own hook run, over a red lint; 2026-11-30: a `dev` merge head pushed under `SKIP_TESTS=1` with no batch decision and no hook run of its own; 2026-12-01: a playbook refactor past the check-mode contract test the fast lane did not run) | Process | 22 | Pre-push hook (bypassed whole by `SKIP_TESTS=1`; narrower skip proposed); ledger citation test at pre-commit when `docs/MISTAKES.md` is staged |
 | 5.3 | Merged a PR while its review was rate-limited | Process | 1 | Convention (user-stated) |
 | 5.4 | A command's own planning boundary honoured over an explicit instruction to implement (widened by 5.47) | Process | 1 | Convention + stop hook |
 | 5.5 | Repeated 5.2 — committed with a failing test; hooks do not gate the suite | Process | 1 | Pre-push hook |
@@ -3703,7 +3704,7 @@ several top-level compound statements.
 
 ### 2.43 A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two expressions by their equality
 
-**Occurrences: 1** — 2026-11-28
+**Occurrences: 2** — 2026-11-28, 2026-11-28
 
 **What happened.** PR #1245 (AC-1147) was returned twice for conditions of its checks with no test. Batch v0.18.0
 decision 38 then asked for every condition of every assert, refusal and alert rule, each with the test that pins
@@ -3731,7 +3732,47 @@ equal to another rendered expression. A part that no input can decide is marked 
 was run and the check that decides first is named.
 
 **Enforced by.** For #1245's patterns and expressions, the per-part cases in `platform/tests/test_service_o11y.bats`
-(`o11y: Proxmox listener assert pins each part of the server name and site suffix patterns`, `... of the storage ID pattern`, `... of the threshold patterns`, `... of the port pattern`, and the exact expression asserts in `o11y: Proxmox storage alerts render inventory thresholds and storages, and are deleted when off`) and the per-part sweep table posted on the pull request. For the class, Convention.
+(`o11y: Proxmox listener assert pins each part of the server name and site suffix patterns`, `... of the storage ID pattern`, `... of the threshold patterns`, `... of the port pattern`, and the exact expression asserts in `o11y: Proxmox storage alerts render inventory thresholds and storages, and are deleted when off`) and the per-part sweep table posted on the pull request. For the class, Convention. The fourth review round on `e5a9240ca` showed these cases did not pin every
+part: see occurrence 2 and 2.44.
+
+**Occurrence 2 — 2026-11-28.** After the per-part cases, #1245's fourth review round, on `e5a9240ca`, mutated the
+range endpoints of the character classes and each stayed green: the server name's leading class `[a-z0-9]` to
+`[a-y0-9]` (`platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml:41`) and the warning threshold's integer class
+`[0-9]` to `[0-8]` (`:69`). I re-ran both in a scratch copy of `e5a9240ca`, and both threshold tests passed with the
+second applied. It also found that the threshold and port patterns (`:69`, `:70`, `:83`) accepted a value with one
+final newline, because Python's `$` matches before it; the cases refused a trailing space and called the anchor
+pinned. The pull request merged at that head under batch v0.18.0 decision 40, and the work landed in AC-1149's pull
+request. Why the rule did not fire: it names "every character class" and "both bounds of every quantifier", and I
+read a class as pinned by any one of its members and a bound as a quantifier's count, so a range's two endpoints
+were never a part of their own. 2.44 widens the rule.
+
+
+### 2.44 Per-part pattern cases took one member of each character class and never a range's endpoints (widens 2.43)
+
+**Occurrences: 1** — 2026-11-28
+
+**What happened.** #1245's per-part cases for the Proxmox listener's server name, threshold and port patterns
+(`platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml:41`, `:69`, `:70`, `:83` at `e5a9240ca`) accepted one
+value per character class and refused characters far outside it. A mutant that shrank a range by one character at
+either end stayed green, and so did a final newline after a threshold or a port, which a `$` anchor lets through.
+The review round found both (2.43, occurrence 2).
+
+**Root cause.** 2.43's rule lists classes, bounds, escapes and anchors, and I applied it per class rather than per
+range: a class `[a-z0-9]` holds two ranges with four endpoints, and a test that accepts `m` and `5` says nothing about
+`a`, `z`, `0` or `9`. For the end anchor, the refusal case was a trailing space, which no `$` lets through, so the one
+input `$` does let through was never tried.
+
+**The rule.** Each range inside a character class is pinned at both endpoints: the endpoint is accepted, and the
+character one past it (the code point before the low end, the one after the high end) is refused. An end anchor is
+pinned with a final newline as well as any other trailing character, and a pattern that must refuse a final newline
+ends in `\Z`, not `$`. Each endpoint and each anchor has a mutant in the sweep: shrink the range at each end, widen
+it by one at each end, and swap `\Z` for `$`.
+
+**Enforced by.** Test for the Proxmox listener's patterns: the range-endpoint and final-newline cases in
+`platform/tests/test_service_o11y.bats` (`o11y: Proxmox listener assert pins each part of the server name and site
+suffix patterns`, `... of the threshold patterns`, `... of the port pattern`), with the 73-mutant sweep on AC-1149's
+pull request, every mutant red, not committed. The class: Convention. Guard proposed: AC-1342, a ratchet test
+that refuses a new `$`-terminated pattern.
 
 ## 3. Acting on live state
 
@@ -5148,6 +5189,8 @@ fast subset of scans that launch nothing includes it and would have stopped the 
 **Occurrence 2026-11-29 (a lesson-only head pushed under `SKIP_TESTS=1` before its own hook run, over a red lint).** PR #1259 (AC-1136): the simplify fix `cde00b8f5` left `platform/tests/ssh_harness.py:95` at 158 characters. Neither the pre-commit hook nor the pre-push hook runs ruff, so it reached the remote with the `dev` merge `31ac1dde3`, whose Static Analysis failed on ruff E501. Before reading that result I pushed `8e5e13186`, which only adds a `docs/LESSONS.md` entry, with `SKIP_TESTS=1`. Batch v0.18.0 allows that only after the full hook on that head fails solely on the known weft failures, and the hook had run on `31ac1dde3`, not on that head. Run after the push, it failed only on those (16 tests in `test_weft_deploy_runs.py`, BATS 845; the Rust lane passed 1042). Static Analysis failed again on `8e5e13186`; fixed in `cb746b1ef`. Why the rule did not fire: the head changed one Markdown file, so the parent's run felt like its own, and the parent's CI was not read before the next push. A push under `SKIP_TESTS=1` waits for the hook's run on that exact head, and for the previous head's CI to be read; `ruff check` runs on every changed Python file before a push.
 
 **Occurrence 2026-11-30 (a `dev` merge head pushed under `SKIP_TESTS=1` with no decision and no hook run of its own).** PR #1270 (AC-1337): the pre-push hook ran on `a1bb97fc7` and blocked it. It failed only on the known weft tests: 16 in `platform/tests/test_weft_deploy_runs.py` on `df --output=avail`, and BATS 845. The Rust lane passed 1046 of 1046. I then merged `dev` `11240118` and added L-036, ran the unit's own test set on the new head `192011651` (1799 passed), and pushed that head with `SKIP_TESTS=1`. Two rules were broken. Batch v0.18.0 allows that skip only by a decision naming the pull request, and decision 93 names #1268 only. And the 2026-11-29 occurrence above says a skipped push waits for the hook's run on that exact head, while the hook had run on the parent `a1bb97fc7`, not on the merge. The coordinator recorded it as decision 105, which covers later heads of #1270 only. Why the rule did not fire: the failures were the same known 17, so the earlier decisions felt like standing permission, and none was read in that turn. Entry 1.41, occurrence 2, already says a decision is cited only after its text is read in the same turn. A skipped push names the decision that covers that pull request, read in the index in the same turn, and the hook log of that exact head.
+
+**Occurrence 2026-12-01 (a playbook refactor past the check-mode contract test the fast lane did not run).** PR #1272 (AC-1149): commit `f984ddd19` moved `not ansible_check_mode` out of the write block's `when` and into a fact, `_write_now`. `platform/tests/test_check_mode_contract.py` reads the guard only from a task's or its block's own `when`, so `test_playbook_honours_check_mode[platform/playbooks/converge-proxmox-metric-server.yml]` failed on head `c336d1bfe`, and CI shard `Python (3/8)` went red (run 46786995699). The pre-push hook ran on that head in its fast lane: its log holds 16 failures, all in `platform/tests/test_weft_deploy_runs.py`, and none for the contract test, so the fast lane did not run that case, and the head was pushed under batch decision 106. Why the rule did not fire: the 2026-11-05 occurrence names this same test, and the refactor was checked only by the Rust cases of the playbook, not by the Python contract test that reads the playbook's guards. A change to a playbook's `when` or `check_mode` lines runs `test_check_mode_contract.py` for that playbook before the push, whatever the fast lane selects.
 
 ### 5.3 Merging while the review was rate-limited
 
