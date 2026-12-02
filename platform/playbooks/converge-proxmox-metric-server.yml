@@ -345,7 +345,11 @@
         _write_now: "{{ (_plan.action != 'none') and (_confirm | length > 0) and (_confirm == _plan_sha) and (not ansible_check_mode) }}"
 
     - name: Write the change and read it back
-      when: _write_now | bool
+      # `not ansible_check_mode` stays on the block itself, not only inside _write_now: the check-mode contract
+      # (platform/tests/test_check_mode_contract.py) reads the guard from the task, not from a fact.
+      when:
+        - _write_now | bool
+        - not ansible_check_mode
       block:
         # The task is no_log: it sends the token header and the form body.
         - name: Write the metric server change

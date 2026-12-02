@@ -1617,7 +1617,10 @@ order is: deploy this listener first; then trust of the internal CA on each Prox
 server name (AC-1151); then the firewall admitting the Proxmox nodes on the port; then the converge, dry run
 first and the real run with the sha256 the dry run printed. Proxmox runs a connection test on every write, so the
 converge fails until the listener answers. Until the converge runs, no storage metrics arrive, and
-`o11y_proxmox_storage_metrics_absent` fires.
+`o11y_proxmox_storage_metrics_absent` fires once a declared storage has reported nothing for 30 minutes and that
+has held for 5 minutes (`templates/alerts.yml.j2`). The rule is rendered only while `o11y_otlp_http_tls_enabled`
+is on, and it can fire only while `o11y_alerts_enabled` is true, `local_mode` is off and no
+`o11y_alert_canary_service` is declared; otherwise it is rendered paused and no warning arrives.
 
 To turn the listener off, take the leaf away before its declaration. While an `o11y-otlp-http-server` leaf stays
 declared with `o11y_otlp_http_tls_enabled` off, the daily Renew Internal Certs run refuses with "Nothing was
