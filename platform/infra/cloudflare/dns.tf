@@ -3,7 +3,8 @@
 # for_each keyed by subdomain; content is the parameterized origin IP.
 #
 # Ownership boundary (see plan/development/13-cloudflare-iac.md + README): only
-# platform Caddy-origin records live here. Email/vendor records and the
+# platform Caddy-origin records live here. The zone's mail records (MX, TXT,
+# CNAME) are declared in mail.tf from inventory. Other vendor records and the
 # Caddy-managed _acme-challenge TXT records are intentionally NOT managed.
 
 locals {
@@ -31,6 +32,15 @@ locals {
     "postiz",
     "pve", # Proxmox
     "semaphore",
+    # weft (agent-cloud add-weft-service): the front door at the apex weft.<zone> (weft D576) and
+    # each workspace at <name>.weft.<zone>, and the same pair under staging.weft. Every weft name is
+    # proxied like every platform name, which is why live calls are off on the rack (weft D578).
+    # The wildcards are two labels deep, which the zone's Universal certificate does not cover;
+    # weft_edge below is their edge certificate.
+    "weft",
+    "*.weft",
+    "staging.weft",
+    "*.staging.weft",
   ]
 }
 
@@ -43,4 +53,23 @@ resource "cloudflare_dns_record" "platform" {
   content = var.caddy_origin_ip
   proxied = true
   ttl     = 1 # 1 = automatic (required by Cloudflare when proxied)
+}
+
+# weft's edge certificate. Universal SSL covers the apex and one level (*.<zone>); a workspace
+# answers at <name>.weft.<zone> and <name>.staging.weft.<zone>, two levels down, so without this
+# pack Cloudflare would have no certificate to present for them. An advanced pack must name the zone
+# apex. Cloudflare validates it through its own TXT records on this zone, and renews it itself.
+resource "cloudflare_certificate_pack" "weft_edge" {
+  zone_id               = var.zone_id
+  type                  = "advanced"
+  certificate_authority = "lets_encrypt"
+  validation_method     = "txt"
+  validity_days         = 90
+  hosts = [
+    var.zone_name,
+    "weft.${var.zone_name}",
+    "*.weft.${var.zone_name}",
+    "staging.weft.${var.zone_name}",
+    "*.staging.weft.${var.zone_name}",
+  ]
 }

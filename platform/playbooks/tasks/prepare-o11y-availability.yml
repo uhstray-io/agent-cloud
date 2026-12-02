@@ -107,7 +107,7 @@
     LOCAL_MODE: "{{ 'true' if (local_mode | default(false) | bool) else '' }}"
     O11Y_DEPLOYMENT_DIR: "{{ _deploy_dir }}"
     O11Y_AVAILABILITY_ENABLED: "{{ 'true' if (_o11y_availability.enabled | bool) else 'false' }}"
-    COMPOSE_OVERLAYS: "{{ ((['capacity/compose.textfile.yml'] if (not (local_mode | default(false) | bool) or (o11y_inference_probe_enabled | default(false) | bool)) else []) + (['compose.otlp-tls.yml'] if (o11y_otlp_tls_enabled | default(false) | bool) else []) + (['compose.availability.yml'] if (_o11y_availability.enabled | bool) else []) + (['compose.availability-ca.yml'] if (((_o11y_availability.targets | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0)) and not (o11y_otlp_tls_enabled | default(false) | bool)) else [])) | join(' ') }}"
+    COMPOSE_OVERLAYS: "{{ ((['capacity/compose.textfile.yml'] if (not (local_mode | default(false) | bool) or (o11y_inference_probe_enabled | default(false) | bool)) else []) + (['compose.otlp-tls.yml'] if (o11y_otlp_tls_enabled | default(false) | bool) else []) + (['compose.otlp-http-tls.yml'] if (o11y_otlp_http_tls_enabled | default(false) | bool) else []) + (['compose.availability.yml'] if (_o11y_availability.enabled | bool) else []) + (['compose.availability-ca.yml'] if (((_o11y_availability.targets | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0)) and not (o11y_otlp_tls_enabled | default(false) | bool)) else [])) | join(' ') }}"
     O11Y_AVAILABILITY_SOURCE_JSON: >-
       {{ {
         'reviewed': (o11y_expected_metrics_targets_reviewed | default(false) | bool) or (_o11y_availability.enabled | bool),
@@ -193,7 +193,7 @@
     LOCAL_MODE: "{{ 'true' if (local_mode | default(false) | bool) else '' }}"
     O11Y_AVAILABILITY_ENABLED: "{{ 'true' if (_o11y_availability.enabled | bool) else 'false' }}"
     O11Y_DEPLOYMENT_DIR: "{{ _deploy_dir }}"
-    COMPOSE_OVERLAYS: "{{ ((['capacity/compose.textfile.yml'] if (not (local_mode | default(false) | bool) or (o11y_inference_probe_enabled | default(false) | bool)) else []) + (['compose.otlp-tls.yml'] if (o11y_otlp_tls_enabled | default(false) | bool) else []) + (['compose.availability.yml'] if (_o11y_availability.enabled | bool) else []) + (['compose.availability-ca.yml'] if (((_o11y_availability.targets | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0)) and not (o11y_otlp_tls_enabled | default(false) | bool)) else [])) | join(' ') }}"
+    COMPOSE_OVERLAYS: "{{ ((['capacity/compose.textfile.yml'] if (not (local_mode | default(false) | bool) or (o11y_inference_probe_enabled | default(false) | bool)) else []) + (['compose.otlp-tls.yml'] if (o11y_otlp_tls_enabled | default(false) | bool) else []) + (['compose.otlp-http-tls.yml'] if (o11y_otlp_http_tls_enabled | default(false) | bool) else []) + (['compose.availability.yml'] if (_o11y_availability.enabled | bool) else []) + (['compose.availability-ca.yml'] if (((_o11y_availability.targets | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0)) and not (o11y_otlp_tls_enabled | default(false) | bool)) else [])) | join(' ') }}"
   when: _o11y_availability.enabled | bool
 
 - name: Validate the fixed availability namespace diagnostic category

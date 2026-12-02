@@ -12,7 +12,7 @@
 use agent_cloud_tests::process::scrubbed;
 use agent_cloud_tests::repo;
 use agent_cloud_tests::text;
-use agent_cloud_tests::yaml::Node;
+use agent_cloud_tests::yaml::{self, Node};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -130,9 +130,10 @@ fn cephfs_storages_on_one_filesystem_list_each_other_and_an_external_one_names_n
     // Act
     let out = summarize(payload);
 
-    // Assert: the whole cephfs section, the pool's usage rounded as given, and no sentinel printed.
+    // Assert: the whole cephfs section, the pool's percent null because no OSD tree was read to name the Ceph
+    // release, and no sentinel printed.
     assert!(
-        out.contains(r#""cephfs": {"status": "read", "reason": null, "storages": [{"storage": "cephA", "external": false, "filesystem": "cephfs", "filesystem_source": "only filesystem", "data_pools": ["cephfs_data"], "data_pools_complete": true, "shares_filesystem_with": ["cephB"]}, {"storage": "cephB", "external": false, "filesystem": "cephfs", "filesystem_source": "only filesystem", "data_pools": ["cephfs_data"], "data_pools_complete": true, "shares_filesystem_with": ["cephA"]}, {"storage": "cephExt", "external": true, "filesystem": null, "filesystem_source": "external", "data_pools": [], "data_pools_complete": null, "shares_filesystem_with": []}], "pools": [{"pool": "cephfs_data", "ceph_used_gib": 1.0, "ceph_percent_used": 37.4, "type": "replicated", "size": 3}]}"#),
+        out.contains(r#""cephfs": {"status": "read", "reason": null, "storages": [{"storage": "cephA", "external": false, "filesystem": "cephfs", "filesystem_source": "only filesystem", "data_pools": ["cephfs_data"], "data_pools_complete": true, "shares_filesystem_with": ["cephB"]}, {"storage": "cephB", "external": false, "filesystem": "cephfs", "filesystem_source": "only filesystem", "data_pools": ["cephfs_data"], "data_pools_complete": true, "shares_filesystem_with": ["cephA"]}, {"storage": "cephExt", "external": true, "filesystem": null, "filesystem_source": "external", "data_pools": [], "data_pools_complete": null, "shares_filesystem_with": []}], "pools": [{"pool": "cephfs_data", "ceph_used_gib": 1.0, "ceph_percent_used": null, "type": "replicated", "size": 3}], "percent_scale": "unknown: the Ceph OSD tree was not read"}"#),
         "{out}"
     );
     for sentinel in ["MONHOST-SENTINEL", "PATH-SENTINEL", "SUBDIR-SENTINEL"] {
@@ -157,7 +158,7 @@ fn a_ceph_listing_the_token_may_not_read_makes_cephfs_unavailable_and_names_sys_
 
     // Assert: the section is unavailable with the privilege it needs; the storage is still listed, with no filesystem.
     assert!(
-        out.contains(r#""cephfs": {"status": "unavailable", "reason": "HTTP 403: needs Sys.Audit or Datastore.Audit on /", "storages": [{"storage": "cephA", "external": false, "filesystem": null, "filesystem_source": "unresolved", "data_pools": [], "data_pools_complete": null, "shares_filesystem_with": null}], "pools": []}"#),
+        out.contains(r#""cephfs": {"status": "unavailable", "reason": "HTTP 403: needs Sys.Audit or Datastore.Audit on /", "storages": [{"storage": "cephA", "external": false, "filesystem": null, "filesystem_source": "unresolved", "data_pools": [], "data_pools_complete": null, "shares_filesystem_with": null}], "pools": [], "percent_scale": "unknown: the Ceph OSD tree was not read"}"#),
         "{out}"
     );
 }
@@ -470,7 +471,7 @@ fn a_filesystem_listed_with_only_the_older_data_pool_field_names_that_pool_and_s
     assert_eq!(row["data_pools_complete"], json!(false), "{out}");
     assert_eq!(
         out["cephfs"]["pools"],
-        json!([{"pool": "a_data", "ceph_used_gib": 1.0, "ceph_percent_used": 50.0, "type": "replicated", "size": 3}]),
+        json!([{"pool": "a_data", "ceph_used_gib": 1.0, "ceph_percent_used": null, "type": "replicated", "size": 3}]),
         "{out}"
     );
 }
@@ -803,10 +804,7 @@ fn an_osd_tree_without_a_root_refuses_the_survey() {
     let text = refusal(&payload);
 
     // Assert
-    assert_eq!(
-        text,
-        "Proxmox returned no Ceph OSD tree; nothing was summarized."
-    );
+    assert_eq!(text, "Proxmox returned no Ceph OSD tree.");
 }
 
 #[test]
@@ -818,10 +816,7 @@ fn a_cluster_status_without_data_refuses_the_survey() {
     let text = refusal(&payload);
 
     // Assert
-    assert_eq!(
-        text,
-        "Proxmox returned no Ceph status; nothing was summarized."
-    );
+    assert_eq!(text, "Proxmox returned no Ceph status.");
 }
 
 #[test]
@@ -1015,6 +1010,21 @@ fn a_refusal_for_unexpected_data_names_the_step_that_failed_and_its_error_class(
         let expected = format!("Proxmox returned data this survey does not recognise: {tail}");
         assert_eq!(text, expected, "step {step}");
     }
+}
+
+#[test]
+fn a_refusal_after_the_ceph_release_read_names_the_cephfs_step() {
+    // Arrange: the release is read from the capacity reads and is readable, so the scale is known. The pool's
+    // percent_used is read after that, inside the cephfs step, and `a_data` (cephA's data pool) carries a string
+    // float() cannot read. The refusal names cephfs, not ceph-capacity.
+    let payload = scale_payload(json!("x"), Some(osd_read(200, ceph_tree())));
+
+    // Act
+    let text = refusal(&payload);
+
+    // Assert
+    let expected = "Proxmox returned data this survey does not recognise: cephfs: ValueError";
+    assert_eq!(text, expected, "{text}");
 }
 
 #[test]
@@ -1644,6 +1654,50 @@ fn a_guest_a_storageless_job_backs_up_with_no_archive_here_is_listed_as_unknown(
 }
 
 #[test]
+fn a_storageless_jobs_guest_on_another_node_is_not_unknown_on_this_nodes_local_storage() {
+    // Arrange: node-local storage on n1; guest 900 lives on n2 and only a storage-less job backs it up.
+    let mut payload = backups_payload(
+        json!([{"vmid": 900, "name": "elsewhere", "node": "n2"}]),
+        json!([{"id": "j", "type": "vzdump", "vmid": "900", "prune-backups": "keep-last=1"}]),
+        &[],
+        vec![],
+        Some(json!([defaults_read("n1", 200, json!({"remove": 1}))])),
+    );
+    payload["plan"]["reads"][0]["status"]["shared"] = json!(0);
+
+    // Act
+    let out = receipt(&payload);
+
+    // Assert: that job writes to n2's storage, never to n1's local one.
+    assert_eq!(
+        out["storages"][0]["retention_need_unknown_guests"],
+        json!([]),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_disabled_storageless_job_leaves_its_guest_keeping_every_archive() {
+    // Arrange: guest 900's only job names no storage and is disabled.
+    let archives = [archive(900, 0, 1, false), archive(900, 1, 1, false)];
+    let payload = backups_payload(
+        json!([{"vmid": 900, "name": "loner", "node": "n1"}]),
+        json!([{"id": "j", "type": "vzdump", "vmid": "900", "enabled": 0, "prune-backups": "keep-last=1"}]),
+        &archives,
+        vec![],
+        Some(json!([defaults_read("n1", 200, json!({"remove": 1}))])),
+    );
+
+    // Act
+    let out = receipt(&payload);
+
+    // Assert: a disabled job prunes nothing and writes nothing, so both archives stay and the need is known.
+    let guest = guest_row(&out, 900);
+    assert_eq!(guest["retained_at_job_retention"], json!(2), "{out}");
+    assert_eq!(guest["gib_needed_at_job_retention"], json!(2.0), "{out}");
+}
+
+#[test]
 fn a_guest_a_storageless_job_also_backs_up_is_not_prunable_where_another_job_prunes_it() {
     // Arrange: guest 900 is backed up here by a keep-last=1 job whose preview removes its older archive, and also by
     // an enabled job that names no storage.
@@ -1757,4 +1811,668 @@ fn a_defaults_response_never_prints_its_mailto_script_dumpdir_or_other_keys() {
         json!([{"node": "n1", "status": "read", "reason": null, "remove": true}]),
         "{text}"
     );
+}
+
+#[test]
+fn node_local_previews_follow_the_pinned_node_and_shared_previews_every_job() {
+    // Arrange: three online nodes, each listing the node-local `local` (dir) and the shared `backups` (nfs).
+    // Job `pinned` names n1 and backs `local`; job `any` names no node and backs `local`; job `far` names n2
+    // and backs the shared `backups`.
+    let listing = |node: &str| {
+        json!({"item": node, "status": 200, "json": {"data": [
+            {"storage": "local", "content": "backup", "active": 1, "type": "dir", "shared": 0,
+             "total": TOTAL, "used": 0, "avail": TOTAL},
+            {"storage": "backups", "content": "backup", "active": 1, "type": "nfs", "shared": 1,
+             "total": TOTAL, "used": 0, "avail": TOTAL}
+        ]}})
+    };
+    let payload = json!({
+        "nodes": [{"node": "n1", "status": "online"}, {"node": "n2", "status": "online"},
+                  {"node": "n3", "status": "online"}],
+        "jobs": [
+            {"id": "pinned", "type": "vzdump", "storage": "local", "node": "n1", "prune-backups": "keep-last=2"},
+            {"id": "any", "type": "vzdump", "storage": "local", "prune-backups": "keep-last=3"},
+            {"id": "far", "type": "vzdump", "storage": "backups", "node": "n2", "prune-backups": "keep-last=4"}
+        ],
+        "storage_config": [],
+        "storage_listings": [listing("n1"), listing("n2"), listing("n3")]
+    });
+
+    // Act
+    let plan = accepted("plan", &payload);
+
+    // Assert: `local` is previewed for the job pinned to n1 on n1 alone, and for the unpinned job on every node.
+    // `backups` is a shared storage, read once through n1, and it is previewed for the job pinned to n2, because
+    // every job on a shared storage can run on any node.
+    let rows: Vec<Value> = plan["reads"]
+        .as_array()
+        .expect("plan reads")
+        .iter()
+        .map(|read| json!([read["node"], read["storage"], read["retentions"]]))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            json!(["n1", "local", ["keep-last=2", "keep-last=3"]]),
+            json!(["n1", "backups", ["keep-last=4"]]),
+            json!(["n2", "local", ["keep-last=3"]]),
+            json!(["n3", "local", ["keep-last=3"]]),
+        ],
+        "{plan}"
+    );
+}
+
+/// `ceph_tree()` with each OSD's `ceph_version_short` set in OSD id order (osd.0, osd.1, osd.2); `None` removes it.
+fn tree_with_versions(versions: [Option<&str>; 3]) -> Value {
+    let mut tree = ceph_tree();
+    for ((host, osd), version) in [(0, 0), (0, 1), (1, 0)].into_iter().zip(versions) {
+        let leaf = tree["root"]["children"][host]["children"][osd]
+            .as_object_mut()
+            .expect("an OSD object");
+        match version {
+            Some(version) => {
+                leaf.insert("ceph_version_short".to_owned(), json!(version));
+            }
+            None => {
+                leaf.remove("ceph_version_short");
+            }
+        }
+    }
+    tree
+}
+
+/// A payload over one CephFS storage whose only pool `a_data` reports `percent_used`, Ceph's own figure. The OSD tree
+/// is read as `osd` when given, and not read when it is `None`.
+fn scale_payload(percent_used: Value, osd: Option<Value>) -> Value {
+    let mut payload = cephfs_payload(
+        &[("cephA", 10_737_418_240)],
+        json!([{"storage": "cephA", "type": "cephfs", "content": "backup", "fs-name": "fsA"}]),
+        json!([{"name": "fsA", "data_pools": ["a_data"]}]),
+    );
+    payload["ceph_reads"][1]["json"]["data"] = json!([{"pool_name": "a_data", "bytes_used": 1073741824,
+        "percent_used": percent_used, "type": "replicated", "size": 3}]);
+    if let Some(osd) = osd {
+        payload["ceph_capacity_reads"] = json!([osd, status_read(200, ceph_status())]);
+    }
+    payload
+}
+
+#[test]
+fn a_pool_percent_is_scaled_when_every_osd_runs_ceph_13_or_later() {
+    // Arrange: every OSD runs a Ceph 19 release, so the pool's percent_used is Ceph's fraction of 1 (0.3736).
+    let osd = osd_read(
+        200,
+        tree_with_versions([Some("19.2.0"), Some("19.2.0"), Some("19.1.1")]),
+    );
+    let payload = scale_payload(json!(0.3736), Some(osd));
+
+    // Act
+    let out = receipt(&payload);
+
+    // Assert: the fraction is multiplied by 100 and rounded to one decimal, and the scale names that.
+    assert_eq!(
+        out["cephfs"]["percent_scale"],
+        json!("fraction, scaled (Ceph 13 or later)"),
+        "{out}"
+    );
+    assert_eq!(
+        out["cephfs"]["pools"][0]["ceph_percent_used"],
+        json!(37.4),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_pool_percent_is_read_as_reported_on_ceph_12_and_scaled_from_13_on() {
+    // Arrange: first every OSD on Ceph 12.2.13, whose pool percent_used is already a percent (37.36); then
+    // every OSD on Ceph 13.2.0, the first release whose percent_used is a fraction (0.3736).
+    let twelve = scale_payload(
+        json!(37.36),
+        Some(osd_read(
+            200,
+            tree_with_versions([Some("12.2.13"), Some("12.2.13"), Some("12.2.13")]),
+        )),
+    );
+    let thirteen = scale_payload(
+        json!(0.3736),
+        Some(osd_read(
+            200,
+            tree_with_versions([Some("13.2.0"), Some("13.2.0"), Some("13.2.0")]),
+        )),
+    );
+
+    // Act
+    let (twelve, thirteen) = (receipt(&twelve), receipt(&thirteen));
+
+    // Assert: 12 is not multiplied, 13 is; both print 37.4.
+    assert_eq!(
+        twelve["cephfs"]["percent_scale"],
+        json!("percent, as reported (Ceph 12 or earlier)"),
+        "{twelve}"
+    );
+    assert_eq!(
+        twelve["cephfs"]["pools"][0]["ceph_percent_used"],
+        json!(37.4),
+        "{twelve}"
+    );
+    assert_eq!(
+        thirteen["cephfs"]["percent_scale"],
+        json!("fraction, scaled (Ceph 13 or later)"),
+        "{thirteen}"
+    );
+    assert_eq!(
+        thirteen["cephfs"]["pools"][0]["ceph_percent_used"],
+        json!(37.4),
+        "{thirteen}"
+    );
+}
+
+#[test]
+fn a_pool_percent_is_null_when_the_osds_run_releases_on_both_sides_of_13() {
+    // Arrange: osd.0 on Ceph 12, osd.1 and osd.2 on Ceph 19. Neither scale is right for every OSD's report.
+    let payload = scale_payload(
+        json!(0.3736),
+        Some(osd_read(
+            200,
+            tree_with_versions([Some("12.2.13"), Some("19.2.0"), Some("19.2.0")]),
+        )),
+    );
+
+    // Act
+    let out = receipt(&payload);
+
+    // Assert: the percent is unknown, not guessed, and the scale says why.
+    assert_eq!(
+        out["cephfs"]["percent_scale"],
+        json!("unknown: OSDs report Ceph releases on both sides of 13"),
+        "{out}"
+    );
+    assert_eq!(
+        out["cephfs"]["pools"][0]["ceph_percent_used"],
+        json!(null),
+        "{out}"
+    );
+    assert_eq!(
+        out["cephfs"]["pools"][0]["ceph_used_gib"],
+        json!(1.0),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_pool_percent_is_null_when_an_osd_reports_no_readable_ceph_version() {
+    // Arrange: osd.1 carries no version at all, then osd.0 carries one that names no major release.
+    for versions in [
+        [Some("19.2.0"), None, Some("19.2.0")],
+        [Some("v19.2"), Some("19.2.0"), Some("19.2.0")],
+    ] {
+        let payload = scale_payload(
+            json!(0.3736),
+            Some(osd_read(200, tree_with_versions(versions))),
+        );
+
+        // Act
+        let out = receipt(&payload);
+
+        // Assert
+        assert_eq!(
+            out["cephfs"]["percent_scale"],
+            json!("unknown: an OSD reports no Ceph version"),
+            "{out}"
+        );
+        assert_eq!(
+            out["cephfs"]["pools"][0]["ceph_percent_used"],
+            json!(null),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn a_pool_percent_is_null_when_the_osd_tree_was_not_read_or_names_no_osd() {
+    // Arrange: no OSD tree read at all; the tree answers 403; and a tree with a root but no OSD in it.
+    let empty = json!({"root": {"type": "root", "name": "default", "children": []}});
+    for (osd, reason) in [
+        (None, "unknown: the Ceph OSD tree was not read"),
+        (
+            Some(osd_read(403, Value::Null)),
+            "unknown: the Ceph OSD tree was not read",
+        ),
+        (
+            Some(osd_read(200, empty)),
+            "unknown: the Ceph OSD tree lists no OSD",
+        ),
+    ] {
+        let payload = scale_payload(json!(0.3736), osd);
+
+        // Act
+        let out = receipt(&payload);
+
+        // Assert: the percent is null, never the figure as Ceph sent it.
+        assert_eq!(out["cephfs"]["percent_scale"], json!(reason), "{out}");
+        assert_eq!(
+            out["cephfs"]["pools"][0]["ceph_percent_used"],
+            json!(null),
+            "{out}"
+        );
+    }
+}
+
+const SURVEY_PLAYBOOK: &str = "platform/playbooks/survey-proxmox-backup-storage.yml";
+const SURVEY_PLAY: &str = "Survey Proxmox backup storage";
+const URI_KEYS: [&str; 3] = ["uri", "ansible.builtin.uri", "ansible.legacy.uri"];
+
+/// The uri entry of a mapping under any spelling of the module's key: a task's uri call, or a module_defaults entry.
+fn uri_entry(node: &Node) -> Option<&Node> {
+    URI_KEYS.iter().find_map(|key| node.get(key))
+}
+
+/// Every way one play, block or task names a uri method other than GET, or names one this check cannot read: a
+/// module_defaults entry, a uri call's `method` or the task's `args:` method, or a free-form uri argument string. Any
+/// `action` or `local_action` is refused, whatever module it names: this check reads uri calls only in the uri task
+/// form, so the survey playbook writes every task in that form.
+fn uri_method_problems(node: &Node) -> Vec<String> {
+    let name = node
+        .get("name")
+        .and_then(Node::as_str)
+        .unwrap_or("<unnamed>");
+    let mut problems = vec![];
+    if let Some(entry) = node.get("module_defaults").and_then(uri_entry)
+        && let Some(method) = entry
+            .get("method")
+            .filter(|method| method.as_str() != Some("GET"))
+    {
+        problems.push(format!(
+            "{name}: module_defaults sets uri method {method:?}"
+        ));
+    }
+    for key in ["action", "local_action"] {
+        if node.get(key).is_some() {
+            problems.push(format!(
+                "{name}: a task written with {key} cannot be checked, so write it as a module task"
+            ));
+        }
+    }
+    match uri_entry(node) {
+        None | Some(Node::Null) => {}
+        Some(call @ Node::Map(_)) => {
+            let args_method = node.get("args").and_then(|args| args.get("method"));
+            for method in [call.get("method"), args_method].into_iter().flatten() {
+                if method.as_str() != Some("GET") {
+                    problems.push(format!("{name}: a uri call sets method {method:?}"));
+                }
+            }
+        }
+        Some(_) => problems.push(format!(
+            "{name}: a uri call is not a mapping, so its method cannot be read"
+        )),
+    }
+    problems
+}
+
+#[test]
+fn the_survey_playbook_makes_only_get_requests_and_its_play_defaults_uri_to_get() {
+    // Arrange: every play, block and task of the playbook, depth first.
+    let nodes = repo::tasks(SURVEY_PLAYBOOK);
+
+    // Act and assert: the survey play's module_defaults name GET for uri, the one method this survey may send.
+    let play = nodes
+        .iter()
+        .find(|node| node.get("name").and_then(Node::as_str) == Some(SURVEY_PLAY))
+        .expect("the survey play is in the playbook");
+    let uri_default = play
+        .get("module_defaults")
+        .and_then(uri_entry)
+        .expect("the survey play sets uri in its module_defaults");
+    assert_eq!(
+        uri_default.get("method"),
+        Some(&Node::Str("GET".to_owned())),
+        "{uri_default:?}"
+    );
+
+    // No play, block or task at any depth names another method, and the walk saw uri calls to check at all.
+    let problems: Vec<String> = nodes.iter().flat_map(uri_method_problems).collect();
+    assert_eq!(
+        problems,
+        Vec::<String>::new(),
+        "the survey playbook must only GET"
+    );
+    let calls = nodes
+        .iter()
+        .filter(|node| uri_entry(node).is_some())
+        .count();
+    assert!(
+        calls > 0,
+        "no uri task was found, so the GET check proved nothing"
+    );
+}
+
+#[test]
+fn a_task_written_with_action_or_local_action_is_refused_whatever_it_names() {
+    // Arrange: one task each, parsed from text. The first is a uri call by `action` with method GET, the second a uri
+    // call by `local_action` as a string, the third another module by `action`, and the fourth a uri task with GET.
+    let task = |text: &str| yaml::parse(text, "synthetic").remove(0);
+    let action_forms = [
+        "name: a\naction:\n  module: uri\n  method: GET\n",
+        "name: b\nlocal_action: \"ansible.builtin.uri url=x\"\n",
+        "name: c\naction:\n  module: ansible.builtin.debug\n",
+    ];
+    let uri_task = task("name: d\nansible.builtin.uri:\n  url: x\n  method: GET\n");
+
+    // Act and assert: each action form is one problem, and the uri task with GET is no problem at all.
+    for text in action_forms {
+        let problems = uri_method_problems(&task(text));
+        assert_eq!(problems.len(), 1, "{text}: {problems:?}");
+    }
+    assert_eq!(uri_method_problems(&uri_task), Vec::<String>::new());
+}
+
+/// The receipt of two storages `first` and `second` on node n1 that each list the same relative archive, 30 GiB,
+/// with used bytes of 100 GiB and 40 GiB. The used bytes differ, so no identical-bytes pair is inferred: the
+/// `shared_backends` shown are the ones the config and the paths decide. `kind` and `shared` are the type and the
+/// shared flag that every status row carries.
+fn pair_receipt(first: &str, second: &str, config: Value, kind: &str, shared: u8) -> Value {
+    pair_receipt_with_used(first, second, config, kind, shared, [100 * GIB, 40 * GIB])
+}
+
+/// `pair_receipt` with `used` bytes for `first` and `second`, so a test can make their total and used bytes equal.
+fn pair_receipt_with_used(
+    first: &str,
+    second: &str,
+    config: Value,
+    kind: &str,
+    shared: u8,
+    used: [u64; 2],
+) -> Value {
+    let row = |storage: &str, used: u64| {
+        json!({"storage": storage, "content": "backup", "active": 1, "type": kind, "shared": shared,
+               "total": TOTAL, "used": used, "avail": TOTAL - used})
+    };
+    let listing = json!({"item": "n1", "status": 200, "json": {"data": [
+        row(first, used[0]), row(second, used[1])]}});
+    let plan = accepted(
+        "plan",
+        &json!({"nodes": [{"node": "n1", "status": "online"}], "jobs": [],
+                "storage_config": config, "storage_listings": [listing]}),
+    );
+    let content: Vec<Value> = plan["reads"]
+        .as_array()
+        .expect("plan reads")
+        .iter()
+        .map(|read| {
+            let storage = read["storage"].as_str().expect("a storage ID");
+            json!({"item": read, "status": 200, "json": {"data": [
+                {"volid": format!("{storage}:backup/vzdump-qemu-1-0.vma.zst"), "vmid": 1,
+                 "size": 30 * GIB, "ctime": T0}]}})
+        })
+        .collect();
+    receipt(
+        &json!({"plan": plan, "vms": [], "jobs": [], "storage_config": config,
+                    "content_reads": content, "prune_reads": []}),
+    )
+}
+
+#[test]
+fn a_dir_storage_that_is_its_own_mount_point_inside_another_is_not_paired_by_path() {
+    // Arrange: `inner` sits at /srv/inner, inside `outer` at /srv, and names its own path as its mount point.
+    let config = json!([
+        {"storage": "outer", "type": "dir", "path": "/srv"},
+        {"storage": "inner", "type": "dir", "path": "/srv/inner", "is_mountpoint": "yes"}
+    ]);
+
+    // Act
+    let out = pair_receipt("outer", "inner", config, "dir", 0);
+
+    // Assert: the mount point makes the relation unknown, not shared, and the bytes differ, so no pair is listed.
+    assert_eq!(out["shared_backends"], json!([]), "{out}");
+}
+
+#[test]
+fn a_dir_storage_that_may_be_its_own_filesystem_inside_another_is_still_paired_by_equal_bytes() {
+    // Arrange: `inner` is its own mount point inside `outer`, and both report the same total and used bytes.
+    let config = json!([
+        {"storage": "outer", "type": "dir", "path": "/srv"},
+        {"storage": "inner", "type": "dir", "path": "/srv/inner", "is_mountpoint": "yes"}
+    ]);
+
+    // Act
+    let out = pair_receipt_with_used("outer", "inner", config, "dir", 0, [100 * GIB, 100 * GIB]);
+
+    // Assert: its own mount point does not prove a filesystem of its own (a bind mount passes that check), so the
+    // equal bytes still pair the two as an inference.
+    assert_eq!(
+        out["shared_backends"][0]["reason"],
+        json!("identical total and used bytes (inferred, not proven)"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_dir_storage_whose_mount_point_is_a_sibling_of_its_path_keeps_the_pair() {
+    // Arrange: `inner` at /srv/inner names /srv/mnt as its mount point, which is not on its own path chain, so the
+    // mount does not prove a filesystem of its own.
+    let config = json!([
+        {"storage": "outer", "type": "dir", "path": "/srv"},
+        {"storage": "inner", "type": "dir", "path": "/srv/inner", "is_mountpoint": "/srv/mnt"}
+    ]);
+
+    // Act
+    let out = pair_receipt("outer", "inner", config, "dir", 0);
+
+    // Assert
+    assert_eq!(
+        out["shared_backends"],
+        json!([{"storages": ["outer", "inner"], "reason": "one path inside the other", "combined_unaccounted_gib": 40.0}]),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_dir_storage_whose_mount_point_is_an_ancestor_inside_the_outer_path_is_not_paired_by_path() {
+    // Arrange: `inner` at /srv/a/b mounts /srv/a, an ancestor of its own path that lies strictly inside `outer` at /srv.
+    let config = json!([
+        {"storage": "outer", "type": "dir", "path": "/srv"},
+        {"storage": "inner", "type": "dir", "path": "/srv/a/b", "is_mountpoint": "/srv/a"}
+    ]);
+
+    // Act
+    let out = pair_receipt("outer", "inner", config, "dir", 0);
+
+    // Assert
+    assert_eq!(out["shared_backends"], json!([]), "{out}");
+}
+
+#[test]
+fn a_dir_storage_whose_mount_point_is_below_its_own_path_keeps_the_pair() {
+    // Arrange: `inner` at /srv/inner names /srv/inner/disk, which lies below its own path, so the mount does not hold
+    // the storage's path and proves no filesystem of its own.
+    let config = json!([
+        {"storage": "outer", "type": "dir", "path": "/srv"},
+        {"storage": "inner", "type": "dir", "path": "/srv/inner", "is_mountpoint": "/srv/inner/disk"}
+    ]);
+
+    // Act
+    let out = pair_receipt("outer", "inner", config, "dir", 0);
+
+    // Assert: one path inside the other, so the pair stays listed.
+    assert_eq!(
+        out["shared_backends"],
+        json!([{"storages": ["outer", "inner"], "reason": "one path inside the other", "combined_unaccounted_gib": 40.0}]),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_dir_storage_below_its_own_mount_point_inside_another_is_not_paired_by_path() {
+    // Arrange: `inner` at /srv/disk/inner sits on the mount /srv/disk, which lies inside `outer` at /srv, so the mount
+    // holds the storage's path and may be a filesystem of its own.
+    let config = json!([
+        {"storage": "outer", "type": "dir", "path": "/srv"},
+        {"storage": "inner", "type": "dir", "path": "/srv/disk/inner", "is_mountpoint": "/srv/disk"}
+    ]);
+
+    // Act
+    let out = pair_receipt("outer", "inner", config, "dir", 0);
+
+    // Assert: the mount point makes the relation unknown, not shared, and the bytes differ, so no pair is listed.
+    assert_eq!(out["shared_backends"], json!([]), "{out}");
+}
+
+#[test]
+fn a_mount_point_at_or_above_the_outer_path_keeps_the_pair() {
+    // Arrange: `inner` names / or /srv (the outer path itself) as its mount point, so both paths sit on one filesystem.
+    // /srv is refused by the outer-path clause; / normalises to the empty path, which the plain-path rule refuses.
+    for mount in ["/", "/srv"] {
+        let config = json!([
+            {"storage": "outer", "type": "dir", "path": "/srv"},
+            {"storage": "inner", "type": "dir", "path": "/srv/inner", "is_mountpoint": mount}
+        ]);
+
+        // Act
+        let out = pair_receipt("outer", "inner", config, "dir", 0);
+
+        // Assert: one path inside the other. The listings hold 30 GiB each, so 60 of the 100 GiB used is listed.
+        assert_eq!(
+            out["shared_backends"],
+            json!([{"storages": ["outer", "inner"], "reason": "one path inside the other", "combined_unaccounted_gib": 40.0}]),
+            "{mount}: {out}"
+        );
+    }
+}
+
+#[test]
+fn a_dir_storage_with_an_absent_or_no_mount_point_keeps_the_pair() {
+    for inner in [
+        json!({"storage": "inner", "type": "dir", "path": "/srv/inner", "is_mountpoint": "no"}),
+        json!({"storage": "inner", "type": "dir", "path": "/srv/inner"}),
+    ] {
+        // Arrange
+        let config = json!([{"storage": "outer", "type": "dir", "path": "/srv"}, inner]);
+
+        // Act
+        let out = pair_receipt("outer", "inner", config, "dir", 0);
+
+        // Assert
+        assert_eq!(
+            out["shared_backends"],
+            json!([{"storages": ["outer", "inner"], "reason": "one path inside the other", "combined_unaccounted_gib": 40.0}]),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn two_cifs_ids_on_one_share_with_different_subdirectories_count_both_listings_in_full() {
+    // Arrange: `a` and `b` mount two directories of one share, each of which lists its own 30 GiB archive.
+    let config = json!([
+        {"storage": "a", "type": "cifs", "server": "CIFS-SERVER-SENTINEL", "share": "backups", "subdir": "/one"},
+        {"storage": "b", "type": "cifs", "server": "CIFS-SERVER-SENTINEL", "share": "backups", "subdir": "/two"}
+    ]);
+
+    // Act
+    let out = pair_receipt("a", "b", config, "cifs", 1);
+
+    // Assert: a pair under its own reason, with both listings summed (60 of the 100 GiB used is listed), and the
+    // server never printed.
+    assert_eq!(
+        out["shared_backends"],
+        json!([{"storages": ["a", "b"], "reason": "same server and share, different subdirectories", "combined_unaccounted_gib": 40.0}]),
+        "{out}"
+    );
+    assert!(!out.to_string().contains("CIFS-SERVER-SENTINEL"), "{out}");
+}
+
+#[test]
+fn two_cifs_ids_on_one_share_and_subdirectory_are_one_export_and_count_their_listing_once() {
+    // Arrange: `a` and `b` mount the same directory of one share, so they list the same archive.
+    let config = json!([
+        {"storage": "a", "type": "cifs", "server": "CIFS-SERVER-SENTINEL", "share": "backups", "subdir": "/one"},
+        {"storage": "b", "type": "cifs", "server": "CIFS-SERVER-SENTINEL", "share": "backups", "subdir": "/one"}
+    ]);
+
+    // Act
+    let out = pair_receipt("a", "b", config, "cifs", 1);
+
+    // Assert: the same export, with its one 30 GiB listing counted once (100 - 30 = 70 GiB unexplained).
+    assert_eq!(
+        out["shared_backends"],
+        json!([{"storages": ["a", "b"], "reason": "same server and export", "combined_unaccounted_gib": 70.0}]),
+        "{out}"
+    );
+}
+
+#[test]
+fn two_nfs_ids_whose_exports_differ_only_by_a_trailing_slash_are_one_export() {
+    // Arrange: `a` mounts /backups and `b` mounts /backups/ from one server, which is one export.
+    let config = json!([
+        {"storage": "a", "type": "nfs", "server": "NFS-SERVER-SENTINEL", "export": "/backups"},
+        {"storage": "b", "type": "nfs", "server": "NFS-SERVER-SENTINEL", "export": "/backups/"}
+    ]);
+
+    // Act
+    let out = pair_receipt("a", "b", config, "nfs", 1);
+
+    // Assert: one export, its one 30 GiB listing counted once (100 - 30 = 70 GiB unexplained).
+    assert_eq!(
+        out["shared_backends"],
+        json!([{"storages": ["a", "b"], "reason": "same server and export", "combined_unaccounted_gib": 70.0}]),
+        "{out}"
+    );
+}
+
+#[test]
+fn two_cifs_ids_whose_subdirectories_differ_only_by_a_trailing_slash_are_one_export() {
+    // Arrange: `a` mounts /one and `b` mounts /one/, which is the same directory of one share.
+    let config = json!([
+        {"storage": "a", "type": "cifs", "server": "CIFS-SERVER-SENTINEL", "share": "backups", "subdir": "/one"},
+        {"storage": "b", "type": "cifs", "server": "CIFS-SERVER-SENTINEL", "share": "backups", "subdir": "/one/"}
+    ]);
+
+    // Act
+    let out = pair_receipt("a", "b", config, "cifs", 1);
+
+    // Assert: one export, its one 30 GiB listing counted once (100 - 30 = 70 GiB unexplained).
+    assert_eq!(
+        out["shared_backends"],
+        json!([{"storages": ["a", "b"], "reason": "same server and export", "combined_unaccounted_gib": 70.0}]),
+        "{out}"
+    );
+}
+
+#[test]
+fn two_cifs_ids_with_no_subdirectory_and_the_root_subdirectory_are_one_export() {
+    // Arrange: `a` names no subdirectory and `b` names the share's root, which are the same directory.
+    let config = json!([
+        {"storage": "a", "type": "cifs", "server": "CIFS-SERVER-SENTINEL", "share": "backups"},
+        {"storage": "b", "type": "cifs", "server": "CIFS-SERVER-SENTINEL", "share": "backups", "subdir": "/"}
+    ]);
+
+    // Act
+    let out = pair_receipt("a", "b", config, "cifs", 1);
+
+    // Assert: one export, its one 30 GiB listing counted once (100 - 30 = 70 GiB unexplained).
+    assert_eq!(
+        out["shared_backends"],
+        json!([{"storages": ["a", "b"], "reason": "same server and export", "combined_unaccounted_gib": 70.0}]),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_cluster_with_no_own_cephfs_storage_reads_no_capacity_read_and_names_no_pool_scale() {
+    // Arrange: the only CephFS storage is another cluster's, and its capacity read is malformed. No own CephFS means no
+    // release is needed, so the malformed read is never touched and the pool scale is null.
+    let mut payload = cephfs_payload(
+        &[("cephExt", 10_737_418_240)],
+        json!([{"storage": "cephExt", "type": "cephfs", "content": "backup", "monhost": "MONHOST-SENTINEL"}]),
+        json!([]),
+    );
+    payload["ceph_capacity_reads"] = json!(["not-a-read"]);
+
+    // Act
+    let out = receipt(&payload);
+
+    // Assert
+    assert_eq!(out["cephfs"]["percent_scale"], json!(null), "{out}");
+    assert!(!out.to_string().contains("MONHOST-SENTINEL"), "{out}");
 }

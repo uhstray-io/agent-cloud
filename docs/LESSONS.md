@@ -52,6 +52,8 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 - **DERIVED:** A vmid that this cluster does not know is "gone" only on a storage no other cluster can write to: node-local storage, or CephFS on this cluster's own Ceph (no monitor list). On shared NFS, CIFS, PBS or an external CephFS the vmid may be another cluster's guest, and a storage whose sharing is unknown counts as shared. Work that deletes by "guest no longer exists" restricts itself the same way, or needs the operator to declare each pair. That no client outside this cluster's storage configuration mounts its own CephFS comes from the operator (operator, 2026-11-18), not from a Proxmox or Ceph read: no read the run makes shows such a mount, so the work states it as an assumption the operator confirms.
 - **APPLIES TO:** playbooks that remove or prune Proxmox volumes because their guest is missing.
 
+Superseded by L-033
+
 ### L-009 · 2026-11-18 · tests
 
 - **ACCEPTED:** #1186 (AC-949).
@@ -159,3 +161,69 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 - **ACCEPTED:** #1246 (AC-1124).
 - **DERIVED:** A value in the local bootstrap's INI inventory reaches every `(Local)` template with the type `ansible-inventory --export` gives it, not the type a YAML inventory would. The bootstrap writes `_inv_ini`, exports it with `ansible-inventory --list --yaml --export`, and Semaphore stores that YAML (`platform/playbooks/bootstrap-local-dev.yml`, "Convert the local inventory to the static-yaml shape prod uses"). In the stored `local` inventory read on 2026-11-28, `smtp_port=1025` is an integer but `smtp_starttls=false` is the string `"false"`, which is truthy. So a playbook or template reads every boolean switch with `| bool`, and a test of a guard covers the INI string spellings (`"false"`, `"no"`) as well as YAML booleans.
 - **APPLIES TO:** playbooks and templates that read a boolean from the inventory, and their tests, such as the mail settings that plan 29 units S4, S6 and S7 render from `smtp_starttls`.
+
+### L-027 · 2026-11-28 · playbooks
+
+- **ACCEPTED:** #1245 (AC-1147), the o11y receiver's Proxmox metric listener.
+- **DERIVED:** A new compose overlay or a new published port on the o11y receiver's Alloy container is not done until the availability verifier accepts it. `platform/playbooks/files/summarize-o11y-scrape-baseline.py` refuses any overlay outside its allowlist and any Alloy port outside the ones it knows (`namespace_provider_unverified`, `namespace_candidate_ports`), and the deploy's post-apply check runs it whenever availability or a reviewed Alloy target is on. Every `COMPOSE_OVERLAYS` list that renders the Proxmox overlay must name it under the same switch, or the verifier computes a different compose than the one running. There are seven such lists. Six render `compose.otlp-http-tls.yml`: two in `deploy-o11y.yml`, two in `tasks/prepare-o11y-availability.yml`, and one each in `survey-o11y-scrape-baseline.yml` and `survey-o11y-expected-metrics-targets.yml`. The seventh, in `survey-o11y-availability-gate.yml`, is the fixed `compose.availability.yml` and never renders the Proxmox overlay. A switch-off render cannot show either refusal.
+- **APPLIES TO:** changes under `platform/services/o11y/deployment/` that add a compose overlay or publish a port on the Alloy container.
+
+### L-028 · 2026-11-28 · playbooks
+
+- **ACCEPTED:** #1251 (AC-989, AC-1141), the backup-storage survey's scale and preview fixes.
+- **DERIVED:** Two Proxmox backup storages hold the same files only when they share a filesystem, and a path prefix or a server and share does not show that. pve-storage does not tie a dir storage's files to its `is_mountpoint`: the files stay at its `path` (`DirPlugin.pm` at `3ac027fd`). So a dir storage inside another's path can be its own filesystem only when its mount point is its own path or an ancestor of it, and that mount point lies strictly inside the outer path. A mount point beside its path, below it, or at or above the outer path rules that out. Even the right mount point is not proof: pve-storage checks `is_mountpoint` only against the mount point names in `/proc/mounts`, and a bind mount of a directory of the outer storage passes while sharing its filesystem. Treat such a pair as unknown, never as proven separate, and never delete on the strength of it. Two CIFS storages on one share mount different directories when their `subdir` differs. A trailing slash on an NFS `export` or a CIFS `subdir` names the same directory, so compare them without it. `platform/playbooks/files/survey_backup_storage.py` applies these rules when it pairs storages.
+- **APPLIES TO:** the backup-storage survey, and any playbook or helper under `platform/playbooks/` that later pairs, de-duplicates or deletes across Proxmox backup storages.
+
+### L-029 · 2026-11-29 · playbooks
+
+- **ACCEPTED:** #1254 (AC-857).
+- **DERIVED:** A Proxmox backup job pinned to a node backs up only the listed guests that live on that node, and skips the others without an error or a failed task (pve-manager `PVE/VZDump.pm:1606` at `e5ac6d6f`; `PVE/Jobs.pm:322` runs a pinned job on its node alone). An unpinned job runs on every node, and each node backs up its own listed guests (`PVE/API2/VZDump.pm:103-107`). So a playbook that pins a job checks that every declared guest lives on that node now, and a guest that migrates later drops out of its backups until the declaration changes. The per-job "no success in 26 hours" signal does not see it, because the job itself still succeeds.
+- **APPLIES TO:** playbooks and helpers under `platform/playbooks/` that declare or change Proxmox backup jobs, and alerts that judge backup coverage from job results.
+
+### L-030 · 2026-11-29 · playbooks
+
+- **ACCEPTED:** PR #1256 (AC-1002): the backup cleanup's helpers run from the reviewed bytes.
+- **DERIVED:** A playbook that runs a helper reading its JSON input on stdin cannot run the reviewed bytes the way `survey-o11y-alloy-health.yml` does, by piping the code to `python3 -` on stdin. It writes the `_reviewed_checkout_payloads` it needs into a per-run directory and runs them from there with `python3 -I`. If the dry run runs the helper too, those writes run in check mode, and `platform/tests/test_check_mode_contract.py` then allows them only in RELEASE's shape. That means a `tempfile` with its own prefix under the pinned temp root, `delegate_to: localhost`, literal destinations, the directory removed in `always:`, and no play-level `vars:`. It also needs that playbook's constants, `SCRATCH_TARGETS` entry, `PINNED_DEFINITIONS` entry and `_in_runner_scratch` branch in the test. A helper that loads a sibling module by path, as `cleanup_backup_archives.py` loads `survey_backup_storage.py`, needs both files in that directory.
+- **APPLIES TO:** playbooks under `platform/playbooks/` that import `require-reviewed-checkout.yml` and run a Python helper, such as the survey and retention playbooks of AC-1255.
+
+### L-031 · 2026-11-29 · playbooks
+
+- **ACCEPTED:** #1257 (AC-1042).
+- **DERIVED:** A connection variable that a play sets with `set_fact` on a host stays with that host: a task delegated from it to another host connects with the other host's own user and key, on ansible-core 2.20.8 and 2.21.0 (`platform/tests/test_connect_with_host_key.py:226-235`, a real issuance through a logging ssh). The same variable in play, block or task `vars:` written through `hostvars[inventory_hostname]` is templated for the delegated task too and hands it the first host's key; the fault drill relies on that on purpose (`platform/playbooks/o11y-fault-drill.yml:390-399`, proven by `platform/tests/test_o11y_fault_drill.py:357`). So a per-host connection key that delegated steps must not inherit is set by `set_fact` on the host, and a connection that a delegated step must use is set in that task's `vars:`.
+- **APPLIES TO:** playbooks under `platform/playbooks/` that set `ansible_ssh_private_key_file`, `ansible_user` or other connection variables for some hosts and delegate tasks from them (`tasks/connect-with-host-key.yml`, issuance and renewal, the o11y fault drill).
+
+### L-032 · 2026-11-29 · playbooks
+
+- **ACCEPTED:** #1258 (AC-1003, with AC-981).
+- **DERIVED:** A Proxmox storage's `shared` flag says the storage is the same on every node only for the types Proxmox shares by itself: pve-storage `src/PVE/Storage/Plugin.pm` `@SHARED_STORAGE` (iscsi, nfs, cifs, rbd, cephfs, iscsidirect, zfs, drbd, pbs, nvmeof), for which `parse_config` sets it. For any other type, `dir` included, `storage_info` reports what the operator wrote in `storage.cfg`, so `shared` there is the operator's word. Code that drops a node from an identity or a confirmation because a storage is shared checks the type against that list first (`platform/playbooks/files/cleanup_backup_archives.py` `SHARED_TYPES`), and keeps the node otherwise.
+- **APPLIES TO:** playbooks and helpers under `platform/playbooks/` that read `nodes/<node>/storage` or `storage` and decide by `shared` (the backup cleanup, survey and retention).
+
+### L-033 · 2026-11-29 · playbooks
+
+- **ACCEPTED:** #1263 (AC-1004). Supersedes L-008.
+- **DERIVED:** No Proxmox read shows that another cluster cannot write to a storage. A `dir` storage on a network share mounted by one node reports `shared` 0, and two storage IDs can expose one backup directory (AC-1004). So "node-local, or this cluster's own CephFS" does not establish that a missing vmid's archive is ours. Work that deletes because a guest no longer exists does so only on storages the operator names as exclusive to this cluster in inventory (`proxmox_backup_exclusive_storages`, refused as an extra var), and counts every other storage's archives without deleting them. An undeclared list deletes no such archive at all.
+- **APPLIES TO:** playbooks and helpers under `platform/playbooks/` that remove or prune Proxmox volumes because their guest is missing.
+
+### L-034 · 2026-11-29 · playbooks
+
+- **ACCEPTED:** #1259 (AC-1136).
+- **DERIVED:** `ansible.builtin.file` with `state: directory` and a `mode` sets that mode on a directory that already exists, on every run, not only when it creates it: without its new input, `tasks/distribute-ca-root.yml` turns a pre-made `0700` bundle directory into `0755` (`platform/tests/test_distribute_ca_root.py`, the `default` case of `test_an_existing_private_bundle_directory_is_left_alone_only_with_keep_dir_mode`). Issuance makes a leaf's certificates directory under `umask 077`, so it is `0700` (`platform/playbooks/tasks/issue-internal-leaf.yml`, "Generate the key and the certificate request on the consumer"). So a shared task that writes a file into a directory another step or another team created passes no mode for that directory, unless the task owns the directory: the bundle task's `_ca_bundle_keep_dir_mode` leaves the mode alone, and its default keeps the old `0755` for the callers that own their `certs/` directory.
+- **APPLIES TO:** shared tasks under `platform/playbooks/tasks/` that create or ensure a directory before writing into it (`distribute-ca-root.yml`, `mint-internal-cert.yml`, `issue-internal-leaf.yml`), and their callers on certificates-only hosts.
+
+### L-035 · 2026-11-30 · playbooks
+
+- **ACCEPTED:** the pull request titled with AC-1313 (production-internal-ca task 10.3).
+- **DERIVED:** A TLS proof that ends at the client's handshake does not show that the server accepted a client certificate. Under TLS 1.3 the client's handshake ends before the server judges the certificate it presented, so `wrap_socket` returns, and the server's certificate is readable, for a client the server is about to refuse; a foreign-CA leaf then shows as an alert on the next read (`platform/tests/test_renew_node_leaves.py`, `test_a_client_leaf_of_a_foreign_ca_is_an_error`: the alert comes inside the handshake under TLS 1.2 and after it under 1.3). So a proof that a listener accepts a client leaf sends a request and reads the answer, and it has a control: the same request without the leaf must be refused, because a listener that ignores client certificates answers both (`platform/playbooks/tasks/prove-node-server-leaf.yml`, `platform/playbooks/tasks/prove-gateway-upstream.yml`). A proof that only reads the served serial is kept off listeners that demand a certificate.
+- **APPLIES TO:** playbooks and tasks under `platform/playbooks/` that prove mutual TLS, and any new proof class of `renew-internal-certs.yml`.
+
+### L-036 · 2026-11-30 · playbooks
+
+- **ACCEPTED:** the pull request titled with AC-1337 (unit U13b of batch v0.18.0).
+- **DERIVED:** Ansible skips a block's `rescue:` and `always:` for a host that goes UNREACHABLE (ansible-core 2.20.8 drops the host from the play), so a cleanup in `always:` does not run for a host that never answered, and a later cleanup play does not run when every host of the play is unreachable. A block that writes something the run must remove (a runner-local key file, a temporary credential) reaches the host before anything else, with a task that sets `ignore_unreachable: true` and registers its result, followed by a `fail` when the result `is unreachable`: the host stays in the play, the failure is an ordinary one, and `always:` runs (`platform/playbooks/tasks/connect-with-host-key.yml`, `platform/tests/test_connect_with_host_key.py`). Use `ansible.builtin.ping` for that first reach, because it runs in check mode and `raw` and `wait_for_connection` are skipped there. This covers a host lost at its first connection only: a host lost at a later task in the block still skips `always:`.
+- **APPLIES TO:** playbooks and tasks under `platform/playbooks/` that materialise a key or credential on the runner and remove it in `always:` (`tasks/materialise-ssh-key.yml` callers, `tasks/connect-with-host-key.yml` callers).
+
+### L-037 · 2026-11-30 · playbooks
+
+- **ACCEPTED:** the pull request titled with AC-1149 (batch v0.18.0, unit U16c).
+- **DERIVED:** Proxmox runs a connection test inside every create and update of a metric server, and the write is refused when that test fails: `POST` and `PUT` `/cluster/metrics/server/{id}` both call `test_connection` before saving (pve-manager `PVE/API2/Cluster/MetricServer.pm`, `master`, :178 and :252), and the OpenTelemetry plugin's test posts an empty metrics payload to the declared URL with the certificate checked by host name (`PVE/Status/OpenTelemetry.pm`, :665-670). So a declared metric server can be written only after its receiver answers from the cluster: the receiver's listener is deployed, the node trusts the receiver's CA and resolves its name, and the receiver's firewall admits the node. A plan that converges a metric server orders its real run after those steps, and a dry run cannot show that the write will succeed.
+- **APPLIES TO:** `platform/playbooks/converge-proxmox-metric-server.yml` and any later converge of a Proxmox metric server, and the order of production runs that bring up the o11y Proxmox listener.
