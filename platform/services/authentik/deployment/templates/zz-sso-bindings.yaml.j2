@@ -1,6 +1,8 @@
 {# Rendered by deploy-authentik.yml into blueprints-active/zz-sso-bindings.yaml
-   from the ENABLED apps (authentik_apps ∩ app-catalog). The `zz-` prefix makes
-   Authentik apply it LAST, after the per-app blueprints create their providers/
+   from the ENABLED apps (authentik_apps ∩ app-catalog). The `zz-` prefix does not
+   order the apply: the worker applies all custom blueprints at once. The deploy
+   task `Blueprints: apply the app blueprints, then the SSO bindings, in order
+   (AC-1346)` applies this file after the per-app blueprints create their providers/
    apps. Because it is generated from the enabled set, it never !Find's a provider
    or app that this environment didn't create (which is what would break a prod
    deploy if we naively applied the all-apps static file). Do NOT edit the

@@ -442,6 +442,52 @@
       until: _ak_api.rc == 0
       check_mode: false
 
+    # ── Blueprints (AC-1346): the app blueprints, then the SSO bindings, in order ───
+    # The Authentik worker dispatches every custom blueprint at once when discovery runs, and the
+    # file-name prefix orders nothing, so the bindings can fail on a provider that is not created
+    # yet; a failed blueprint is retried only at the hourly discovery. This task applies each file
+    # in the Phase 1 order, in-process, and waits for a file that is not discovered yet. A blueprint
+    # already successful with the same content hash is skipped, so a second deploy changes nothing.
+    # The outpost probe below is the check that the result took effect (context/architecture.md).
+    # Its exit codes are listed in its header.
+    - name: "Blueprints: apply the app blueprints, then the SSO bindings, in order (AC-1346)"
+      ansible.builtin.command:
+        argv: ["{{ _engine }}", exec, -i, authentik-server, ak, shell, -c, "import sys; exec(sys.stdin.read())"]
+        stdin: |
+          # Blueprint apply order (AC-1346). Exit codes: 0 every listed blueprint is successful;
+          # 4 a blueprint did not reach successful after apply; 75 a listed blueprint is not
+          # discovered yet, so the playbook retries.
+          import hashlib
+          import sys
+          from authentik.blueprints.models import BlueprintInstance
+          from authentik.blueprints.v1.tasks import apply_blueprint
+
+          ORDER = {{ ((_enabled_apps | map('extract', authentik_app_catalog, 'file') | list) + ['zz-sso-bindings.yaml']) | map('regex_replace', '^', 'custom/') | list | to_json }}
+          for path in ORDER:
+              row = BlueprintInstance.objects.filter(path=path).first()
+              if row is None:
+                  print("blueprint-order: waiting for discovery " + path)
+                  sys.exit(75)
+              data = open("/blueprints/" + path, "rb").read()
+              want = hashlib.sha512(data).hexdigest()
+              if row.status == "successful" and row.last_applied_hash == want:
+                  print("blueprint-order: ok " + path)
+                  continue
+              apply_blueprint(str(row.pk))
+              row.refresh_from_db()
+              if row.status != "successful":
+                  print("blueprint-order: FAILED " + path + " status=" + str(row.status))
+                  sys.exit(4)
+              print("blueprint-order: APPLIED " + path)
+          sys.exit(0)
+      register: _blueprint_order
+      changed_when: "'blueprint-order: APPLIED' in _blueprint_order.stdout"
+      failed_when: _blueprint_order.rc != 0
+      until: _blueprint_order.rc != 75
+      retries: 20
+      delay: 6
+      when: not ansible_check_mode
+
     # ── Outpost permissions (AC-1135): converge before the forward_auth probe ───
     - name: "Outpost permissions: the Phase 1 app list and catalog have the expected shape"
       # The script below reads both from Phase 1 (host facts persist across plays). A missing or
