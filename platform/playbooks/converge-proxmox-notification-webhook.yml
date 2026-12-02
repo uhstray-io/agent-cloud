@@ -94,8 +94,8 @@
     _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
     # Every pattern ends in \Z, not $: Python's $ also matches before a final newline.
     _webhook_field_rules:
-      - {key: endpoint, re: '^[a-z][a-z0-9_-]+\Z', msg: 'endpoint must be a lowercase letter, then letters, digits, underscores or hyphens (two characters or more)'}
-      - {key: matcher, re: '^[a-z][a-z0-9_-]+\Z', msg: 'matcher must be a lowercase letter, then letters, digits, underscores or hyphens (two characters or more)'}
+      - {key: endpoint, re: &_webhook_name_re '^[a-z][a-z0-9_-]+\Z', msg: 'endpoint must be a lowercase letter, then letters, digits, underscores or hyphens (two characters or more)'}
+      - {key: matcher, re: *_webhook_name_re, msg: 'matcher must be a lowercase letter, then letters, digits, underscores or hyphens (two characters or more)'}
       - key: server
         re: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]([a-z0-9-]*[a-z0-9])?\Z'
         msg: 'server must be a lowercase DNS name of two or more labels, its last label starting with a letter (no IP address)'
@@ -289,10 +289,10 @@
     # The stored endpoint may hold a header or secret value. These facts keep it, and no visible task prints it.
     - name: Keep the stored objects for the plan
       ansible.builtin.set_fact:
-        _endpoint_present: "{{ (_endpoint_target_types | length > 0) and ((_endpoint_read.status | default(-1)) == 200) }}"
+        _endpoint_present: "{{ (_endpoint_read.status | default(-1)) == 200 }}"
         _stored_endpoint: >-
           {{ (_endpoint_read.json.data | default({}, true))
-             if ((_endpoint_target_types | length > 0) and ((_endpoint_read.status | default(-1)) == 200)) else {} }}
+             if ((_endpoint_read.status | default(-1)) == 200) else {} }}
         _stored_matcher: "{{ (_matcher_read.json.data | default({}, true)) if (_matcher_present | bool) else {} }}"
       no_log: true
 
