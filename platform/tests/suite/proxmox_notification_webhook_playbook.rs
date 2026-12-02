@@ -46,11 +46,37 @@ fn declared() -> Value {
     json!({"endpoint": EP, "matcher": MATCHER, "server": SERVER, "port": PORT})
 }
 
-/// The endpoint as Proxmox stores it, every compared setting equal to the declaration. header and body are left out,
-/// so the play compares only the settings the GET returns.
+/// Standard base64 with padding, the encoding of Ansible's b64encode filter (the suite has no base64 crate).
+fn b64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |acc, (i, b)| acc | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The endpoint as Proxmox stores it, every compared setting equal to the declaration. Proxmox's webhook GET returns
+/// header (a list) and body, so both are stored; the body is the play's _body_template without its raw markers.
 fn matching_endpoint() -> Value {
+    let template = webhook_play_plain()["vars"]["_body_template"]
+        .as_str()
+        .expect("_body_template")
+        .replace("{% raw %}", "")
+        .replace("{% endraw %}", "");
     json!({"name": EP, "url": format!("https://{SERVER}:{PORT}/v1/logs"), "method": "post",
-           "disable": 0, "comment": COMMENT})
+           "header": [format!("name=Content-Type,value={}", b64(b"application/json"))],
+           "body": b64(template.as_bytes()), "disable": 0, "comment": COMMENT})
 }
 
 /// The matcher as Proxmox stores it, with its list settings as lists.
@@ -668,4 +694,182 @@ fn the_play_sends_no_delete_outside_its_comments() {
     {
         assert!(!line.contains("DELETE"), "{line}");
     }
+}
+
+#[test]
+fn b64_matches_the_standard_encoding() {
+    assert_eq!(b64(b"application/json"), "YXBwbGljYXRpb24vanNvbg==");
+    assert_eq!(b64(b"ab"), "YWI=");
+    assert_eq!(b64(b"abc"), "YWJj");
+}
+
+#[test]
+fn an_endpoint_stored_without_its_body_or_header_is_drift_and_is_put() {
+    // Arrange: the stored endpoint lacks body and header; the matcher matches.
+    let mut endpoint = matching_endpoint();
+    endpoint.as_object_mut().unwrap().remove("body");
+    endpoint.as_object_mut().unwrap().remove("header");
+    let api = api_stored(endpoint, matching_matcher());
+    let sha = dry_sha(&api);
+
+    // Act
+    let (server, out) = converge(&api, declared(), &sha, false);
+
+    // Assert
+    assert!(out.ok, "{}", out.out);
+    assert!(
+        out.out
+            .contains(&format!("Webhook endpoint {EP}: plan update")),
+        "{}",
+        out.out
+    );
+    assert_eq!(writes(&server), vec![format!("PUT {EP_ENTRY}")]);
+    let fields = &write_fields(&server)[0];
+    assert!(fields.iter().any(|f| f.starts_with("body=")), "{fields:?}");
+    assert!(
+        fields.iter().any(|f| f.starts_with("header=")),
+        "{fields:?}"
+    );
+}
+
+#[test]
+fn a_read_back_without_the_body_fails_and_names_it() {
+    // Arrange: the endpoint reads back without its body.
+    let mut api = api_absent();
+    api.endpoint_after.as_object_mut().unwrap().remove("body");
+    let sha = dry_sha(&api_absent());
+
+    // Act
+    let (_server, out) = converge(&api, declared(), &sha, false);
+
+    // Assert
+    assert!(!out.ok, "{}", out.out);
+    assert!(out.out.contains("webhook endpoint body"), "{}", out.out);
+}
+
+#[test]
+fn the_endpoint_optional_keys_skip_is_gone() {
+    assert!(
+        !text::read(PLAYBOOK).contains("_endpoint_optional_keys"),
+        "a missing body or header must be drift"
+    );
+}
+
+#[test]
+fn the_matcher_foreign_keys_are_declared_and_sent_as_delete() {
+    let play = webhook_play_plain();
+    assert_eq!(
+        play["vars"]["_matcher_foreign_keys"],
+        json!([
+            "match-severity",
+            "match-calendar",
+            "invert-match",
+            "expression"
+        ])
+    );
+    // The write sits inside a block, so it is read from the playbook text.
+    assert!(text::read(PLAYBOOK).contains(
+        "combine({'delete': _plan.matcher['delete'] | join(',')} if _plan.matcher['delete'] | length > 0 else {})"
+    ));
+    let plan = task(&play, "Compute the plan").to_string();
+    assert!(
+        plan.contains("_matcher_foreign_keys | select('in', sm)"),
+        "{plan}"
+    );
+    let keys = play["vars"]["_matcher_foreign_keys"].to_string();
+    assert!(!keys.contains("origin"), "origin is read-only: {keys}");
+}
+
+#[test]
+fn a_stored_matcher_with_a_severity_filter_is_drift_and_the_put_deletes_it() {
+    // Arrange: the stored matcher also filters on severity; every managed setting matches.
+    let mut matcher = matching_matcher();
+    matcher["match-severity"] = json!(["error"]);
+    let api = api_stored(matching_endpoint(), matcher);
+    let sha = dry_sha(&api);
+
+    // Act
+    let (server, out) = converge(&api, declared(), &sha, false);
+
+    // Assert
+    assert!(out.ok, "{}", out.out);
+    assert!(
+        out.out.contains(&format!("Matcher {MATCHER}: plan update")),
+        "{}",
+        out.out
+    );
+    assert_eq!(writes(&server), vec![format!("PUT {M_ENTRY}")]);
+    assert_eq!(
+        write_fields(&server),
+        vec![vec!["delete=match-severity".to_owned()]]
+    );
+}
+
+#[test]
+fn a_created_matcher_sends_no_delete() {
+    // Act
+    let (server, out) = converge(&api_absent(), declared(), &dry_sha(&api_absent()), false);
+
+    // Assert
+    assert!(out.ok, "{}", out.out);
+    for fields in write_fields(&server) {
+        assert!(
+            !fields.iter().any(|f| f.starts_with("delete=")),
+            "{fields:?}"
+        );
+    }
+}
+
+#[test]
+fn a_matcher_predicate_still_stored_after_the_write_fails_the_read_back() {
+    // Arrange: the matcher reads back with an invert-match.
+    let mut api = api_absent();
+    api.matcher_after["invert-match"] = json!(1);
+    let sha = dry_sha(&api_absent());
+
+    // Act
+    let (_server, out) = converge(&api, declared(), &sha, false);
+
+    // Assert
+    assert!(!out.ok, "{}", out.out);
+    assert!(
+        out.out.contains("matcher invert-match still stored"),
+        "{}",
+        out.out
+    );
+}
+
+#[test]
+fn an_endpoint_and_matcher_with_the_same_name_are_refused_before_any_request() {
+    let mut decl = declared();
+    decl["matcher"] = json!(EP);
+    refused_declaration(
+        decl,
+        "proxmox_notification_webhook endpoint and matcher must have different names (Proxmox keeps notification targets and matchers in one namespace)",
+    );
+}
+
+#[test]
+fn the_plan_sha256_covers_the_desired_settings_in_a_no_log_task() {
+    let play = webhook_play_plain();
+    let keep = task(
+        &play,
+        "Keep the sha256 of the plan and the desired settings",
+    );
+    assert_eq!(keep["no_log"], json!(true), "{keep}");
+    let sha = keep["ansible.builtin.set_fact"]["_plan_sha"]
+        .as_str()
+        .expect("_plan_sha");
+    assert!(
+        sha.contains("{'plan': _plan, 'endpoint': _desired_endpoint, 'matcher': _desired_matcher}"),
+        "{sha}"
+    );
+    let report = task(&play, "Report the plan and its sha256").to_string();
+    assert!(report.contains("Plan sha256: {{ _plan_sha }}"), "{report}");
+    let confirm = task(
+        &play,
+        "Refuse a confirm_apply that is not the sha256 of this plan",
+    )
+    .to_string();
+    assert!(confirm.contains("_confirm == _plan_sha"), "{confirm}");
 }

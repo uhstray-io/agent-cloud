@@ -84,6 +84,35 @@
     quiet: true
   when: (o11y_proxmox_backup_jobs | default([])) | length > 0
 
+# A silence window longer than Loki keeps the notifications would alert on a job that still runs.
+- name: Require a Loki retention in hours, days, weeks or years when backup jobs are declared
+  ansible.builtin.assert:
+    that:
+      - (o11y_loki_retention | default('7d') | string) is match('^[1-9][0-9]*(h|d|w|y)\Z')
+    fail_msg: >-
+      o11y_loki_retention must be a positive whole number followed by h, d, w or y (for example 7d) when
+      o11y_proxmox_backup_jobs is declared. No files or containers were changed.
+    quiet: true
+  when: (o11y_proxmox_backup_jobs | default([])) | length > 0
+
+- name: Require every backup job silence window to fit inside the Loki retention
+  vars:
+    _retention: "{{ o11y_loki_retention | default('7d') | string }}"
+    _retention_hours: "{{ (_retention[:-1] | int) * {'h': 1, 'd': 24, 'w': 168, 'y': 8760}[_retention[-1]] }}"
+    _long_jobs: >-
+      {{ o11y_proxmox_backup_jobs | selectattr('max_silence_hours', 'gt', _retention_hours | int)
+         | map(attribute='id') | list }}
+  ansible.builtin.assert:
+    that:
+      - _long_jobs | length == 0
+    fail_msg: >-
+      {% for job in o11y_proxmox_backup_jobs if job.id in _long_jobs %}Backup job {{ job.id }} has
+      max_silence_hours {{ job.max_silence_hours }}, more than the Loki retention {{ _retention }}
+      ({{ _retention_hours }} hours). {% endfor %}Lower max_silence_hours or raise o11y_loki_retention.
+      No files or containers were changed.
+    quiet: true
+  when: (o11y_proxmox_backup_jobs | default([])) | length > 0
+
 - name: Require backup storage thresholds with warning below critical
   ansible.builtin.assert:
     that:

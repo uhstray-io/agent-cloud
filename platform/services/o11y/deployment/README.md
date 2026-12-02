@@ -1658,7 +1658,8 @@ The `proxmox-backup-jobs` alert group renders only while `o11y_otlp_http_tls_ena
 `o11y_proxmox_backup_jobs` is an optional site-config list, empty by default. Each entry is
 `{id: <proxmox-backup-job-id>, max_silence_hours: <hours>}`. The id follows the same character rule as a storage
 ID, and `max_silence_hours` is a whole number from 1 to 744. The deploy refuses other values before any file or
-container change. Set the silence a little longer than the job's schedule interval, for example 26 hours for a
+container change. It also refuses a `max_silence_hours` longer than `o11y_loki_retention` (default `7d`, written as a
+whole number followed by `h`, `d`, `w` or `y`), because the alert would fire once Loki dropped the last notification. Set the silence a little longer than the job's schedule interval, for example 26 hours for a
 daily job. Each declared job must have its `notification-mode` set to `notification-system`, or Proxmox does not
 route its result to the webhook. With the switch off, both rules are listed under `deleteRules`; with the list
 empty, only the absence rule is.

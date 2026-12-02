@@ -4656,6 +4656,50 @@ YAML
   refute_contains "$output" "o11y_proxmox_backup_jobs must be a list of mappings"
 }
 
+@test "o11y: Proxmox listener assert refuses a backup silence window longer than the Loki retention" {
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
+  local deploy_dir="$BATS_TEST_TMPDIR/deploy"
+  mkdir -p "$deploy_dir"
+  cat > "$BATS_TEST_TMPDIR/inventory.yml" <<'YAML'
+all:
+  children:
+    o11y_svc:
+      hosts:
+        o11y-probe:
+          ansible_connection: local
+    step_ca_svc:
+      hosts:
+        o11y-probe: {}
+YAML
+  cat > "$BATS_TEST_TMPDIR/listener-guard.yml" <<YAML
+- hosts: o11y_svc
+  gather_facts: false
+  vars:
+    _deploy_dir: "$deploy_dir"
+    dns_site: site
+    dns_zone: example.test
+    o11y_otlp_http_tls_enabled: true
+    o11y_otlp_http_tls_server_name: o11y-otlp-http.site.example.test
+    o11y_backup_storages: ["ds1.alpha", "ds2"]
+  pre_tasks:
+    - name: Declare the listener leaf for this host
+      ansible.builtin.set_fact:
+        internal_leaves: "{{ test_leaves | default([{'name': 'o11y-otlp-http-server', 'host': inventory_hostname, 'dir': _deploy_dir ~ '/certs/o11y-otlp-http-server', 'profile': 'server', 'sans': ['o11y-otlp-http.site.example.test'], 'reload': 'none'}]) }}"
+  tasks:
+    - name: Run the listener assert
+      ansible.builtin.include_tasks: "$REPO_ROOT/platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml"
+YAML
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_proxmox_backup_jobs": [{"id": "job1", "max_silence_hours": 170}]}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "Backup job job1 has max_silence_hours 170, more than the Loki retention 7d (168 hours)"
+  refute_contains "$output" "Read the root and intermediate from the CA"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_proxmox_backup_jobs": [{"id": "job1", "max_silence_hours": 170}], "o11y_loki_retention": "30days"}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "o11y_loki_retention must be a positive whole number followed by h, d, w or y"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_proxmox_backup_jobs": [{"id": "job1", "max_silence_hours": 170}], "o11y_loki_retention": "2w"}'
+  refute_contains "$output" "more than the Loki retention"
+}
+
 @test "o11y: Proxmox listener assert pins each part of the server name and site suffix patterns" {
   command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
   write_listener_part_guard

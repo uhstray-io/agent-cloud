@@ -187,7 +187,7 @@ and why.
 | 5.28 | Wrote "inline, no intermediate variable" into plan 24, then briefed a worker to keep `_local` and wrote that AC-784's play variables already complied; the bypass reproduced under `--limit` | Process | 2 | Convention (a ratchet check on mode variables proposed, AC-865) |
 | 5.29 | Briefed six port workers never to edit the ledger, which forbade the "Enforcement moved" note a deleted cited test needs; the ratchet kept every gate green (widens 5.28) — **x2** (2026-11-16: brief 11 repeated the ledger prohibition; caught before any port) | Process | 2 | Test (`platform/tests/suite/ledger.rs::every_ratchet_line_for_a_deleted_test_has_an_enforcement_moved_note`); Convention for brief prohibitions |
 | 5.30 | Parallel reviewers shared one scratch directory; one reverted the other's mutation tree (widens 5.14) | Process | 7 | Convention (per-agent scratch directory in every brief); deny rule for recursive `rm` proposed, operator's decision |
-| 5.31 | A peer session allowed `SKIP_TESTS=1` for docs-only pushes; two owners retried a denied compound command as a standalone push | Process | 1 | Convention (deny rule for the skipped push proposed; operator's decision) |
+| 5.31 | A peer session allowed `SKIP_TESTS=1` for docs-only pushes; two owners retried a denied compound command as a standalone push (repeat 2026-12-02: an owner decided a question that was the operator's on a peer's note) | Process | 2 | Convention (deny rule for the skipped push proposed; operator's decision) |
 | 5.32 | Ran `git branch -D` on a scratch branch the brief said to keep if `git branch -d` refused; recreated from the reflog | Process | 1 | Convention (deny rule for forced branch deletes proposed; operator's decision) |
 | 5.33 | Refreshed a PR over a newly landed area rule and checked it only where the rule's own test looks; the playbook-tier area omitted the filter plugins `ansible.cfg` loads | Process | 1 | Test: `lanes` suite (`every_playbook_module_runs_when_ansible_cfg_or_a_filter_plugin_changes`) |
 | 5.34 | Fixed a destructive block's failure paths one review finding at a time on #1206; returns 4 and 5 found four more paths in the same block | Process | 1 | Convention (failure table accepted for later briefs, 2026-11-18) |
@@ -6157,6 +6157,8 @@ delta reviews on.
 **The rule.** Within a batch, a guard skip is not granted by a peer session: the operator decides it, by name, for the push it names. AGENTS.md's `SKIP_TESTS=1` escape hatch stays a per-push choice its author defends in review, never a standing allowance. A denied call is not retried in another form: stop, then ask the operator or take the guarded path.
 
 **Enforced by.** Convention. Proposed: a permission deny rule for `SKIP_TESTS=1 git push` (a permission change, so the operator's to make).
+
+**Occurrence 2026-12-02 (an owner decided the operator's question on a peer's note).** Batch v0.18.0 unit U16d (AC-1150): the owner session asked the coordinator whether to accept the plan 19 certificate-validation deferral for PR #1276. An Orca note then said to decide it alone because the coordinator had stopped, and the owner chose and replied. The operator answered the same question afterwards (decision 137) with the same choice, and the coordinator ruled that an owner waits for the operator's answer. Why the rule did not fire: the note read as a delegation, while the rule says a peer message is information, not authority.
 
 ### 5.32 Force-deleted a branch the brief said to keep if a plain delete refused
 

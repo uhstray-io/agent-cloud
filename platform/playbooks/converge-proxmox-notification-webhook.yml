@@ -28,15 +28,19 @@
 # https://<server>:<port>/v1/logs, method is post, header is one Content-Type: application/json entry, body is the
 # fixed OTLP-JSON logs template in _body_template (base64), disable is 0 and comment names this playbook. The matcher:
 # match-field is exact:type=vzdump, mode is all, target is the endpoint, disable is 0, comment names this playbook, and
-# it has no match-severity, so info and error notifications both pass. The plan names differing settings by NAME only;
-# no header, body or secret value is ever printed.
+# it has no match-severity, match-calendar, invert-match or expression (_matcher_foreign_keys), so info and error
+# notifications both pass. The plan names differing settings by NAME only; no header, body or secret value is ever
+# printed. The endpoint and the matcher must have different names: Proxmox keeps notification targets and matchers in
+# one namespace (ensure_unique in proxmox-notify/src/api/mod.rs), so the run refuses equal names before any request.
 #
 # Plan: per object, create (absent: every managed setting is sent), update (some managed setting differs: only those
-# are sent) or none. body and header are compared only when Proxmox's GET returns them; otherwise the plan reports
-# body_compared or header_compared false and never plans a write for them alone. An existing notification target with
-# the endpoint's name whose type is not webhook refuses the run by name.
+# are sent) or none. Proxmox's webhook GET returns body and header (api/webhook.rs in proxmox-notify), so a missing
+# body or header is drift. A stored matcher that has any of _matcher_foreign_keys is drift too: the update PUT names
+# those settings in Proxmox's delete parameter, so the matcher matches on match-field alone. An existing notification
+# target with the endpoint's name whose type is not webhook refuses the run by name.
 #
-# Dry run and confirm: an empty confirm_apply is a dry run. It sends only GET requests, prints the plan and its sha256,
+# Dry run and confirm: an empty confirm_apply is a dry run. It sends only GET requests, prints the plan and its sha256
+# (computed over the plan and both objects' desired settings, so a change of any desired value changes the sha256),
 # and writes nothing. The real run writes only when confirm_apply equals that sha256. A non-empty confirm_apply that
 # differs from the sha256 refuses the run. A plan of none for both objects writes nothing.
 #
@@ -48,17 +52,20 @@
 # Writes: the endpoint first, then the matcher. POST creates an object and PUT updates only its differing settings. Each
 # write is form-urlencoded and carries the token header, so it is no_log; a visible task prints only the HTTP status and
 # Proxmox's own message and errors text. Both objects are then read back and every compared managed setting must equal
-# the declaration. The play sends no DELETE and deletes nothing.
+# the declaration, and the matcher must have none of _matcher_foreign_keys. The play sends no DELETE request; the only
+# settings it removes are the stored matcher's _matcher_foreign_keys, through the PUT's delete parameter.
 #
 # The connection test (L-037): Proxmox runs a test connection when a metric server is written. Whether it also does so
 # when a webhook endpoint is written is UNVERIFIED, so a real run MAY need the o11y listener deployed, trusted by the
 # nodes and admitted by the firewall first (platform/services/o11y/deployment/README.md).
 #
-# UNVERIFIED (not proven against a real Proxmox): whether a webhook write runs a connection test; whether GET returns
-# body and header and hides secret; how {{ json fields.[job-id] }} renders when the field is absent; how the matcher's
-# array settings are encoded (match-field and target are sent as single values); whether endpoint names share one
-# namespace across target types; whether the vzdump field is type=vzdump; whether the handlebars renderer HTML-escapes;
-# which privileges a matcher write needs.
+# Verified in the proxmox-notify source: the webhook GET returns body and header and hides secret values
+# (api/webhook.rs); endpoint and matcher names share one namespace (ensure_unique in src/api/mod.rs).
+#
+# UNVERIFIED (not proven against a real Proxmox): whether a webhook write runs a connection test; how
+# {{ json fields.[job-id] }} renders when the field is absent; how the matcher's array settings are encoded
+# (match-field and target are sent as single values); whether the vzdump field is type=vzdump; whether the handlebars
+# renderer HTML-escapes; which privileges a matcher write needs.
 #
 # TLS: the Proxmox API requests verify the certificate only when proxmox_validate_certs is true. The default is false, the
 # same switch the other Proxmox plays use.
@@ -104,8 +111,9 @@
     # The managed settings of each object: the play writes each and compares each with the stored object.
     _endpoint_managed_keys: [url, method, header, body, disable, comment]
     _matcher_managed_keys: [match-field, mode, target, disable, comment]
-    # Settings compared only when Proxmox's GET returns them (UNVERIFIED whether it does).
-    _endpoint_optional_keys: [header, body]
+    # Matcher predicates this play never sets. Any of them stored narrows or widens what the matcher sends, so each is
+    # drift and the update PUT deletes it (origin is read-only and never named).
+    _matcher_foreign_keys: [match-severity, match-calendar, invert-match, expression]
     _managed_comment: "Managed by platform/playbooks/converge-proxmox-notification-webhook.yml"
     # The OTLP-JSON logs body Proxmox renders (handlebars) for each notification. The raw block keeps Jinja from
     # reading the handlebars braces (the suite's playbook loader refuses !unsafe).
@@ -142,6 +150,9 @@
           {%- set ns.out = ns.out + ['proxmox_notification_webhook ' ~ r.msg] -%}
           {%- endif -%}
           {%- endfor -%}
+          {%- if d.endpoint == d.matcher -%}
+          {%- set ns.out = ns.out + ['proxmox_notification_webhook endpoint and matcher must have different names (Proxmox keeps notification targets and matchers in one namespace)'] -%}
+          {%- endif -%}
           {%- set p = d.port | string -%}
           {%- if not ((d.port is integer or d.port is string) and (p is match('^[0-9]+\Z'))
               and ((p | int) >= 1024) and ((p | int) <= 65535) and ((p | int) not in [4317, 4318])) -%}
@@ -323,8 +334,7 @@
           {%- set v = se[k] if k in se else none -%}
           {%- set v = (v | join(',')) if (v is iterable and v is not string and v is not mapping and v is not none) else v -%}
           {%- if _endpoint_present | bool -%}
-          {%- if k in _endpoint_optional_keys and k not in se -%}
-          {%- elif not (k in se and (v | string) == (_desired_endpoint[k] | string)) -%}
+          {%- if not (k in se and (v | string) == (_desired_endpoint[k] | string)) -%}
           {%- set ep.keys = ep.keys + [k] -%}
           {%- endif -%}
           {%- else -%}
@@ -341,24 +351,28 @@
           {%- set mt.keys = mt.keys + [k] -%}
           {%- endif -%}
           {%- endfor -%}
+          {%- set mt_delete = (_matcher_foreign_keys | select('in', sm) | list) if (_matcher_present | bool) else [] -%}
           {%- set ea = ('update' if ep.keys | length > 0 else 'none') if (_endpoint_present | bool) else 'create' -%}
-          {%- set ma = ('update' if mt.keys | length > 0 else 'none') if (_matcher_present | bool) else 'create' -%}
-          {{ {'endpoint': {'name': _webhook.endpoint, 'action': ea, 'keys': ep.keys,
-                           'body_compared': (not (_endpoint_present | bool)) or ('body' in se),
-                           'header_compared': (not (_endpoint_present | bool)) or ('header' in se)},
-              'matcher': {'name': _webhook.matcher, 'action': ma, 'keys': mt.keys}} }}
+          {%- set ma = ('update' if (mt.keys + mt_delete) | length > 0 else 'none') if (_matcher_present | bool) else 'create' -%}
+          {{ {'endpoint': {'name': _webhook.endpoint, 'action': ea, 'keys': ep.keys},
+              'matcher': {'name': _webhook.matcher, 'action': ma, 'keys': mt.keys, 'delete': mt_delete}} }}
       no_log: true
 
-    - name: Keep the plan's sha256
+    # The sha256 covers the desired settings too, so confirm_apply approves the values written, not only the key names.
+    # no_log: the desired endpoint holds the header.
+    - name: Keep the sha256 of the plan and the desired settings
       ansible.builtin.set_fact:
-        _plan_sha: "{{ _plan | to_json(sort_keys=True) | hash('sha256') }}"
+        _plan_sha: >-
+          {{ {'plan': _plan, 'endpoint': _desired_endpoint, 'matcher': _desired_matcher}
+             | to_json(sort_keys=True) | hash('sha256') }}
+      no_log: true
 
     - name: Report the plan and its sha256
       ansible.builtin.debug:
         msg:
           - "Webhook endpoint {{ _plan.endpoint.name }}: plan {{ _plan.endpoint.action }}; settings it sends (names only): {{ _plan.endpoint['keys'] | join(', ') if _plan.endpoint['keys'] | length > 0 else 'none' }}"
-          - "Webhook endpoint body_compared: {{ _plan.endpoint.body_compared }}; header_compared: {{ _plan.endpoint.header_compared }}"
           - "Matcher {{ _plan.matcher.name }}: plan {{ _plan.matcher.action }}; settings it sends (names only): {{ _plan.matcher['keys'] | join(', ') if _plan.matcher['keys'] | length > 0 else 'none' }}"
+          - "Matcher {{ _plan.matcher.name }}: stored settings it deletes: {{ _plan.matcher['delete'] | join(', ') if _plan.matcher['delete'] | length > 0 else 'none' }}"
           - "Plan sha256: {{ _plan_sha }}"
 
     - name: Read the privileges the token holds on the root
@@ -473,7 +487,8 @@
             body_format: form-urlencoded
             body: >-
               {{ (_desired_matcher | combine({'name': _webhook.matcher})) if _plan.matcher.action == 'create'
-                 else (_desired_matcher | dict2items | selectattr('key', 'in', _plan.matcher['keys']) | items2dict) }}
+                 else ((_desired_matcher | dict2items | selectattr('key', 'in', _plan.matcher['keys']) | items2dict)
+                       | combine({'delete': _plan.matcher['delete'] | join(',')} if _plan.matcher['delete'] | length > 0 else {})) }}
             headers:
               Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
           register: _matcher_write
@@ -516,8 +531,8 @@
           failed_when: false
           no_log: true
 
-        # The managed settings that do not equal the declaration after the writes, by name only. body and header are
-        # checked only when the read-back returns them.
+        # The managed settings that do not equal the declaration after the writes, by name only, and any matcher
+        # predicate of _matcher_foreign_keys still stored.
         - name: Name each managed setting that does not match the declaration after the writes
           ansible.builtin.set_fact:
             _readback_problems: >-
@@ -529,8 +544,7 @@
               {%- for k in _endpoint_managed_keys -%}
               {%- set v = se[k] if k in se else none -%}
               {%- set v = (v | join(',')) if (v is iterable and v is not string and v is not mapping and v is not none) else v -%}
-              {%- if k in _endpoint_optional_keys and k not in se -%}
-              {%- elif not (k in se and (v | string) == (_desired_endpoint[k] | string)) -%}
+              {%- if not (k in se and (v | string) == (_desired_endpoint[k] | string)) -%}
               {%- set ns.out = ns.out + ['webhook endpoint ' ~ k] -%}
               {%- endif -%}
               {%- endfor -%}
@@ -545,6 +559,9 @@
               {%- if not (k in sm and (v | string) == (_desired_matcher[k] | string)) -%}
               {%- set ns.out = ns.out + ['matcher ' ~ k] -%}
               {%- endif -%}
+              {%- endfor -%}
+              {%- for k in _matcher_foreign_keys if k in sm -%}
+              {%- set ns.out = ns.out + ['matcher ' ~ k ~ ' still stored'] -%}
               {%- endfor -%}
               {%- endif -%}
               {{ ns.out | join(', ') }}
