@@ -111,12 +111,13 @@
   changed_when: false
   check_mode: false
 
-# The available column is the number before the capacity's NN%. A line that does not parse
-# gives -1, so the assert fails: an unreadable df never counts as enough room.
+# The available column is the field before the capacity's NN%, read with its sign: GNU df prints
+# a negative count once reserved blocks are in use. A line that does not parse gives -1, so the
+# assert fails: an unreadable df never counts as enough room.
 - name: "Require room for the backup: twice the data"
   vars:
     _weft_free_bytes: >-
-      {{ (((_weft_df.stdout_lines | last | default('')) | regex_findall('([0-9]+) +[0-9]+%'))
+      {{ (((_weft_df.stdout_lines | last | default('')) | regex_findall('(?:^| )(-?[0-9]+) +[0-9]+%'))
       + ['-1']) | first | int * 1024 }}
   ansible.builtin.assert:
     that:
