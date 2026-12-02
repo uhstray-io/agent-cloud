@@ -19,6 +19,11 @@
 # A host already running its pin is left alone, so re-launching a rollout continues it where it
 # stopped. weft_force_redeploy deploys it again anyway.
 #
+# On the rack, a pin older than the release the host was last started on is refused: going back
+# is Roll Back weft Host, because the newer release has migrated the catalog. Everything from the
+# backup's reads to the end runs under the host's lock (tasks/weft-host-lock.yml), so a second
+# deploy or a rollback of the same host is refused rather than interleaved with this one.
+#
 # Caller passes (and loads vars/weft.yml):
 #   weft_release          the host's pin (tasks/weft-release.yml)
 #   _weft_role            workspace | door
@@ -84,6 +89,36 @@
          and (_weft_running.stdout_lines | length) > 0
          and (_weft_running.stdout_lines | reject('equalto', _weft_images[_weft_images_by_role[_weft_role][0]] ~ ' true') | list | length) == 0 }}
 
+# The release this host was last started on, recorded by the deploy (below) and by a rollback in
+# the state directory, root's: the deploy user cannot write it, so the orchestrator cannot forge it
+# to let a downgrade through.
+- name: "Read the release this host was last started on"
+  ansible.builtin.command:
+    argv: [cat, "{{ _weft_state_dir }}/deploy.release"]
+  register: _weft_last_release
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# A release's first start migrates the catalog, and an older binary cannot open a newer catalog. So a
+# pin moved back is not a deploy: going back restores the backup taken before the newer release, a
+# person's step through Roll Back weft Host, which does not pass here. The rack only: its pins are
+# versions, which have an order; staging's commits have none.
+- name: "Refuse a rack pin older than the release this host was last started on"
+  vars:
+    _weft_last: "{{ _weft_last_release.stdout | default('') | trim }}"
+    _weft_semver: '^v[0-9]+\.[0-9]+\.[0-9]+$'
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (_weft_to is match(_weft_semver) and _weft_last is match(_weft_semver)
+             and (_weft_to[1:] is version(_weft_last[1:], '<', version_type='semver')))
+    fail_msg: >-
+      {{ _weft_label }} was last started on {{ _weft_last }}, and its pin names {{ _weft_to }}, an
+      older release. Nothing was changed. A deploy only moves a host forward: to go back, launch
+      Roll Back weft Host with this host and the backup set taken before {{ _weft_last }}.
+  when: weft_environment | default('') == 'rack'
+
 - name: "Leave alone a host already on its pin"
   ansible.builtin.debug:
     msg: "{{ _weft_label }} already runs {{ _weft_to }} (release.json {{ _weft_release_digest }}); weft_force_redeploy deploys it again."
@@ -97,179 +132,46 @@
     - _weft_on_pin | bool
     - not (weft_force_redeploy | default(false) | bool)
 
-- name: "Find the data a backup must copy"
-  ansible.builtin.stat:
-    path: "{{ _weft_data_dir }}/{{ 'weft.db' if _weft_role == 'workspace' else 'front-door.db' }}"
-  register: _weft_data
+# Before anything is read for the backup, fetched into the workspace or stopped: a second deploy
+# or a rollback of this host is refused here while this one runs, and the lock is released however
+# this one ends (tasks/weft-host-lock.yml).
+- name: "Take the host's lock: {{ _weft_label }}"
+  ansible.builtin.include_tasks: weft-host-lock.yml
+  vars:
+    _weft_lock_action: take
 
-- name: "Read the free space beside it"
-  ansible.builtin.command:
-    argv: [df, --output=avail, -B1, "{{ _weft_data_dir }}"]
-  register: _weft_df
-  changed_when: false
-  check_mode: false
-
-- name: "Require room for the backup: twice the data"
-  ansible.builtin.assert:
-    that:
-      - (_weft_df.stdout_lines | last | trim | int) > 2 * (_weft_data.stat.size | default(0) | int)
-    fail_msg: >-
-      {{ _weft_label }} has {{ _weft_df.stdout_lines | last | trim }} bytes free beside a
-      {{ _weft_data.stat.size | default(0) }}-byte database: not enough for the backup copy.
-      Nothing was stopped.
-
-# Fetched and checked against the signed sum before anything stops: a model that cannot be had
-# leaves the running release alone.
-- name: "Workspace: the release's whisper model, before the stop"
-  ansible.builtin.include_tasks: weft-whisper-model.yml
-  when: _weft_role == 'workspace'
-
-- name: "Mark this host deploying {{ _weft_release_digest }}"
-  ansible.builtin.copy:
-    content: "deploying {{ _weft_release_digest }}\n"
-    dest: "{{ _weft_state_dir }}/deploy.state"
-    owner: "{{ _weft_state_owner }}"
-    group: "{{ _weft_state_group }}"
-    mode: "0644"
-  become: true
-  when: not ansible_check_mode
-
-- name: "Stop and back up"
+- name: "Under the host's lock"
   block:
-    # Unconditional, and safe on a fresh host: .env is rendered further down, and `deploy.sh stop`
-    # with no .env says nothing runs and exits 0 (agent-cloud#890 B1).
-    - name: "Stop {{ _weft_label }}"
+    - name: "Find the data a backup must copy"
+      ansible.builtin.stat:
+        path: "{{ _weft_data_dir }}/{{ 'weft.db' if _weft_role == 'workspace' else 'front-door.db' }}"
+      register: _weft_data
+
+    - name: "Read the free space beside it"
       ansible.builtin.command:
-        argv: [bash, deploy.sh, stop]
-        chdir: "{{ _weft_deploy_dir }}"
-      environment: "{{ _weft_deploy_env }}"
-      changed_when: true
-      when: not ansible_check_mode
+        argv: [df, --output=avail, -B1, "{{ _weft_data_dir }}"]
+      register: _weft_df
+      changed_when: false
+      check_mode: false
 
-    - name: "Back up before deploying {{ _weft_to }}"
-      ansible.builtin.command:
-        argv: [bash, deploy.sh, backup, --from, "{{ _weft_from }}", --to, "{{ _weft_to }}"]
-        chdir: "{{ _weft_deploy_dir }}"
-      environment: "{{ _weft_deploy_env }}"
-      register: _weft_backup
-      changed_when: true
-      when:
-        - _weft_data.stat.exists
-        - not ansible_check_mode
+    - name: "Require room for the backup: twice the data"
+      ansible.builtin.assert:
+        that:
+          - (_weft_df.stdout_lines | last | trim | int) > 2 * (_weft_data.stat.size | default(0) | int)
+        fail_msg: >-
+          {{ _weft_label }} has {{ _weft_df.stdout_lines | last | trim }} bytes free beside a
+          {{ _weft_data.stat.size | default(0) }}-byte database: not enough for the backup copy.
+          Nothing was stopped.
 
-    - name: "Keep the backup set's path"
-      ansible.builtin.set_fact:
-        _weft_backup_set: "{{ (_weft_backup.stdout_lines | default([''])) | last }}"
-      when: _weft_data.stat.exists
-
-  rescue:
-    - name: "Start what was running again"
-      ansible.builtin.command:
-        argv: [bash, deploy.sh, up]
-        chdir: "{{ _weft_deploy_dir }}"
-      environment: "{{ _weft_deploy_env }}"
-      changed_when: true
-      when:
-        - _weft_from != 'none'
-        - not ansible_check_mode
-
-    - name: "Fail: the backup did not verify"
-      ansible.builtin.fail:
-        msg: >-
-          {{ _weft_label }} was not deployed to {{ _weft_to }}: '{{ ansible_failed_task.name | default('unknown step') }}'
-          failed before anything changed. It is still on {{ _weft_from }}.
-
-- name: "Note when the deploy started (health counts passes after this)"
-  ansible.builtin.command: date -u +%Y-%m-%dT%H:%M:%SZ
-  register: _weft_started
-  changed_when: false
-  check_mode: false
-
-- name: "Deploy, check and watch"
-  block:
-    - name: "Render .env for {{ _weft_to }}"
-      ansible.builtin.template:
-        src: "{{ playbook_dir }}/../services/weft-{{ _weft_role }}/deployment/templates/{{ _weft_role }}.env.j2"
-        dest: "{{ _weft_deploy_dir }}/.env"
-        mode: "0600"
-
-    - name: "Workspace: weft.toml for {{ _weft_to }}"
-      ansible.builtin.include_tasks: weft-workspace-files.yml
+    # Fetched and checked against the signed sum before anything stops: a model that cannot be had
+    # leaves the running release alone.
+    - name: "Workspace: the release's whisper model, before the stop"
+      ansible.builtin.include_tasks: weft-whisper-model.yml
       when: _weft_role == 'workspace'
 
-    - name: "Start the new release, {{ _weft_to }}"
-      ansible.builtin.command:
-        argv: [bash, deploy.sh, up]
-        chdir: "{{ _weft_deploy_dir }}"
-      environment: "{{ _weft_deploy_env }}"
-      changed_when: true
-      when: not ansible_check_mode
-
-    - name: "Health, within the window in minutes: {{ _weft_health_minutes }}"
-      ansible.builtin.command:
-        argv: "{{ _weft_health_argv }}"
-        chdir: "{{ _weft_deploy_dir }}"
-      environment: "{{ _weft_deploy_env }}"
-      register: _weft_health
-      changed_when: false
-      check_mode: false
-      retries: "{{ (_weft_health_minutes | int) * 6 }}"
-      delay: 10
-      until: _weft_health.rc == 0
-
-    # /mail, not the page: Cloudflare challenges every non-browser request to a proxied name, and
-    # exempting the page would also exempt the browser's first load, so the challenge clearance a
-    # browser needs for the sign-in posts would never be set. /mail is the door's one public GET,
-    # answered by the door process itself, and waf.tf skips the challenge for that path alone.
-    - name: "Front door: the door answers through the edge"
-      ansible.builtin.uri:
-        url: "https://{{ weft_domain }}/mail"
-        status_code: [200]
-        timeout: 15
-      delegate_to: localhost
-      check_mode: false
-      when: _weft_role == 'door'
-
-    - name: "Restart counts at the start of the watch"
-      ansible.builtin.command:
-        argv: [bash, deploy.sh, restarts]
-        chdir: "{{ _weft_deploy_dir }}"
-      environment: "{{ _weft_deploy_env }}"
-      register: _weft_restarts_before
-      changed_when: false
-      check_mode: false
-
-    - name: "Watch, in minutes: {{ _weft_watch_minutes }}"
-      ansible.builtin.pause:
-        minutes: "{{ _weft_watch_minutes | int }}"
-      when: (_weft_watch_minutes | int) > 0
-
-    - name: "Restart counts at the end of the watch"
-      ansible.builtin.command:
-        argv: [bash, deploy.sh, restarts]
-        chdir: "{{ _weft_deploy_dir }}"
-      environment: "{{ _weft_deploy_env }}"
-      register: _weft_restarts_after
-      changed_when: false
-      check_mode: false
-      # A crash loop looks like "up" at any single moment; a count that moved is the evidence.
-      failed_when: >-
-        _weft_restarts_after.rc != 0
-        or _weft_restarts_after.stdout != _weft_restarts_before.stdout
-        or 'missing' in _weft_restarts_after.stdout
-
-    - name: "Health, again, at the end of the watch"
-      ansible.builtin.command:
-        argv: "{{ _weft_health_argv }}"
-        chdir: "{{ _weft_deploy_dir }}"
-      environment: "{{ _weft_deploy_env }}"
-      changed_when: false
-      check_mode: false
-
-    # Only here: the one state in which a re-launch may leave this host alone.
-    - name: "Mark this host healthy at {{ _weft_release_digest }}"
+    - name: "Mark this host deploying {{ _weft_release_digest }}"
       ansible.builtin.copy:
-        content: "healthy {{ _weft_release_digest }}\n"
+        content: "deploying {{ _weft_release_digest }}\n"
         dest: "{{ _weft_state_dir }}/deploy.state"
         owner: "{{ _weft_state_owner }}"
         group: "{{ _weft_state_group }}"
@@ -277,19 +179,182 @@
       become: true
       when: not ansible_check_mode
 
-    - name: "Report {{ _weft_label }}"
-      ansible.builtin.debug:
-        msg: "{{ _weft_label }} is on {{ _weft_to }} (from {{ _weft_from }}), healthy after a {{ _weft_watch_minutes }}-minute watch."
+    - name: "Stop and back up"
+      block:
+        # Unconditional, and safe on a fresh host: .env is rendered further down, and `deploy.sh stop`
+        # with no .env says nothing runs and exits 0 (agent-cloud#890 B1).
+        - name: "Stop {{ _weft_label }}"
+          ansible.builtin.command:
+            argv: [bash, deploy.sh, stop]
+            chdir: "{{ _weft_deploy_dir }}"
+          environment: "{{ _weft_deploy_env }}"
+          changed_when: true
+          when: not ansible_check_mode
 
-  rescue:
-    # No automatic rollback: the previous release is the host's previous pin, a person's choice
-    # in site-config, and going back restores data. The host is left as it is, and the run fails so
-    # a rollout goes no further.
-    - name: "Fail the run: {{ _weft_to ~ ' failed on ' ~ _weft_label }}"
-      ansible.builtin.fail:
-        msg: >-
-          {{ _weft_label }}: {{ _weft_to }} failed '{{ ansible_failed_task.name | default('unknown step') }}'
-          and is left as it is; nothing was rolled back and nothing was deleted.
-          {{ ('The backup taken before it is ' ~ _weft_backup_set ~ '. ') if (_weft_backup_set | default('') | length > 0) else '' }}To
-          go back to {{ _weft_from }}: revert this host's weft_release in site-config, sync the
-          inventory, then launch Roll Back weft Host with this host and that backup set.
+        - name: "Back up before deploying {{ _weft_to }}"
+          ansible.builtin.command:
+            argv: [bash, deploy.sh, backup, --from, "{{ _weft_from }}", --to, "{{ _weft_to }}"]
+            chdir: "{{ _weft_deploy_dir }}"
+          environment: "{{ _weft_deploy_env }}"
+          register: _weft_backup
+          changed_when: true
+          when:
+            - _weft_data.stat.exists
+            - not ansible_check_mode
+
+        - name: "Keep the backup set's path"
+          ansible.builtin.set_fact:
+            _weft_backup_set: "{{ (_weft_backup.stdout_lines | default([''])) | last }}"
+          when: _weft_data.stat.exists
+
+      rescue:
+        - name: "Start what was running again"
+          ansible.builtin.command:
+            argv: [bash, deploy.sh, up]
+            chdir: "{{ _weft_deploy_dir }}"
+          environment: "{{ _weft_deploy_env }}"
+          changed_when: true
+          when:
+            - _weft_from != 'none'
+            - not ansible_check_mode
+
+        - name: "Fail: the backup did not verify"
+          ansible.builtin.fail:
+            msg: >-
+              {{ _weft_label }} was not deployed to {{ _weft_to }}: '{{ ansible_failed_task.name | default('unknown step') }}'
+              failed before anything changed. It is still on {{ _weft_from }}.
+
+    - name: "Note when the deploy started (health counts passes after this)"
+      ansible.builtin.command: date -u +%Y-%m-%dT%H:%M:%SZ
+      register: _weft_started
+      changed_when: false
+      check_mode: false
+
+    - name: "Deploy, check and watch"
+      block:
+        - name: "Render .env for {{ _weft_to }}"
+          ansible.builtin.template:
+            src: "{{ playbook_dir }}/../services/weft-{{ _weft_role }}/deployment/templates/{{ _weft_role }}.env.j2"
+            dest: "{{ _weft_deploy_dir }}/.env"
+            mode: "0600"
+
+        - name: "Workspace: weft.toml for {{ _weft_to }}"
+          ansible.builtin.include_tasks: weft-workspace-files.yml
+          when: _weft_role == 'workspace'
+
+        # Here, after the backup verified and before the start that migrates: from now the
+        # catalog may be the new release's. Written earlier, a backup that failed and restarted
+        # the old release would leave the record naming a release the host never ran, and the
+        # downgrade check above would refuse that release's own pin.
+        - name: "Record the release this host was last started on: {{ _weft_to }}"
+          ansible.builtin.copy:
+            content: "{{ _weft_to }}\n"
+            dest: "{{ _weft_state_dir }}/deploy.release"
+            owner: "{{ _weft_state_owner }}"
+            group: "{{ _weft_state_group }}"
+            mode: "0644"
+          become: true
+          when: not ansible_check_mode
+
+        - name: "Start the new release, {{ _weft_to }}"
+          ansible.builtin.command:
+            argv: [bash, deploy.sh, up]
+            chdir: "{{ _weft_deploy_dir }}"
+          environment: "{{ _weft_deploy_env }}"
+          changed_when: true
+          when: not ansible_check_mode
+
+        - name: "Health, within the window in minutes: {{ _weft_health_minutes }}"
+          ansible.builtin.command:
+            argv: "{{ _weft_health_argv }}"
+            chdir: "{{ _weft_deploy_dir }}"
+          environment: "{{ _weft_deploy_env }}"
+          register: _weft_health
+          changed_when: false
+          check_mode: false
+          retries: "{{ (_weft_health_minutes | int) * 6 }}"
+          delay: 10
+          until: _weft_health.rc == 0
+
+        # /mail, not the page: Cloudflare challenges every non-browser request to a proxied name, and
+        # exempting the page would also exempt the browser's first load, so the challenge clearance a
+        # browser needs for the sign-in posts would never be set. /mail is the door's one public GET,
+        # answered by the door process itself, and waf.tf skips the challenge for that path alone.
+        - name: "Front door: the door answers through the edge"
+          ansible.builtin.uri:
+            url: "https://{{ weft_domain }}/mail"
+            status_code: [200]
+            timeout: 15
+          delegate_to: localhost
+          check_mode: false
+          when: _weft_role == 'door'
+
+        - name: "Restart counts at the start of the watch"
+          ansible.builtin.command:
+            argv: [bash, deploy.sh, restarts]
+            chdir: "{{ _weft_deploy_dir }}"
+          environment: "{{ _weft_deploy_env }}"
+          register: _weft_restarts_before
+          changed_when: false
+          check_mode: false
+
+        - name: "Watch, in minutes: {{ _weft_watch_minutes }}"
+          ansible.builtin.pause:
+            minutes: "{{ _weft_watch_minutes | int }}"
+          when: (_weft_watch_minutes | int) > 0
+
+        - name: "Restart counts at the end of the watch"
+          ansible.builtin.command:
+            argv: [bash, deploy.sh, restarts]
+            chdir: "{{ _weft_deploy_dir }}"
+          environment: "{{ _weft_deploy_env }}"
+          register: _weft_restarts_after
+          changed_when: false
+          check_mode: false
+          # A crash loop looks like "up" at any single moment; a count that moved is the evidence.
+          failed_when: >-
+            _weft_restarts_after.rc != 0
+            or _weft_restarts_after.stdout != _weft_restarts_before.stdout
+            or 'missing' in _weft_restarts_after.stdout
+
+        - name: "Health, again, at the end of the watch"
+          ansible.builtin.command:
+            argv: "{{ _weft_health_argv }}"
+            chdir: "{{ _weft_deploy_dir }}"
+          environment: "{{ _weft_deploy_env }}"
+          changed_when: false
+          check_mode: false
+
+        # Only here: the one state in which a re-launch may leave this host alone.
+        - name: "Mark this host healthy at {{ _weft_release_digest }}"
+          ansible.builtin.copy:
+            content: "healthy {{ _weft_release_digest }}\n"
+            dest: "{{ _weft_state_dir }}/deploy.state"
+            owner: "{{ _weft_state_owner }}"
+            group: "{{ _weft_state_group }}"
+            mode: "0644"
+          become: true
+          when: not ansible_check_mode
+
+        - name: "Report {{ _weft_label }}"
+          ansible.builtin.debug:
+            msg: "{{ _weft_label }} is on {{ _weft_to }} (from {{ _weft_from }}), healthy after a {{ _weft_watch_minutes }}-minute watch."
+
+      rescue:
+        # No automatic rollback: the previous release is the host's previous pin, a person's choice
+        # in site-config, and going back restores data. The host is left as it is, and the run fails so
+        # a rollout goes no further.
+        - name: "Fail the run: {{ _weft_to ~ ' failed on ' ~ _weft_label }}"
+          ansible.builtin.fail:
+            msg: >-
+              {{ _weft_label }}: {{ _weft_to }} failed '{{ ansible_failed_task.name | default('unknown step') }}'
+              and is left as it is; nothing was rolled back and nothing was deleted.
+              {{ ('The backup taken before it is ' ~ _weft_backup_set ~ '. ') if (_weft_backup_set | default('') | length > 0) else '' }}To
+              go back to {{ _weft_from }}: revert this host's weft_release in site-config, sync the
+              inventory, then launch Roll Back weft Host with this host and that backup set.
+
+  always:
+    - name: "Release the host's lock: {{ _weft_label }}"
+      ansible.builtin.include_tasks: weft-host-lock.yml
+      vars:
+        _weft_lock_action: release

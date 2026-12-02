@@ -17,7 +17,9 @@ Every step is launched by a person; no weft template has a schedule.
 - **Deploy weft Staging** (`deploy-weft-staging.yml`): staging's front door, then staging's workspace.
 - **Roll Back weft Host** (`rollback-weft-host.yml`): a front door is one of the hosts it takes.
 
-Don't launch a deploy and a rollback of the same host at once; check Semaphore's running tasks first.
+A deploy or a rollback holds its host's lock from before it fetches anything for the stop until it
+ends, so a second launch against the same host is refused, naming the run that holds it. If the run
+holding it is killed, the lock lapses after `weft_host_lock_minutes` (default 120).
 
 Each runs `weft-door.yml`:
 

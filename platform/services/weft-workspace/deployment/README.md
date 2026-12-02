@@ -73,15 +73,23 @@ A failure in 4 or 5 **fails the run and leaves the host as it is**. Nothing roll
 The run prints the backup set it took and how to go back:
 
 1. revert the host's `weft_release` in site-config and sync the inventory;
-2. launch **Roll Back weft Host**: the host, its name again, that backup set, a reason. It verifies
-   the release the host is pinned to now like any deploy, stops the host, restores the set (the
+2. launch **Roll Back weft Host**: the host, its name again, that backup set, the release you are
+   going back to, a reason. It refuses when the host's pin names another release (an inventory not
+   yet synced, or the wrong host reverted), verifies the release the host is pinned to now like any
+   deploy, stops the host, restores the set (the
    current database is set aside as its `failed-<release>` copy, never deleted), starts it and
    checks its health. If that fails too, everything is stopped and no file is deleted.
 
 On staging, which has no pin in site-config, the rollback takes the commit or pin to go back to in
 its survey.
 
-Don't launch a deploy and a rollback of the same host at once; check Semaphore's running tasks first.
+Reverting a rack host's pin and launching a deploy instead is refused: a deploy refuses a pin older
+than the release the host was last started on (`deploy.release` in the state directory), because
+that release has migrated the catalog and only a restore takes it back.
+
+A deploy or a rollback holds its host's lock from before it fetches anything for the stop until it
+ends, so a second launch against the same host is refused, naming the run that holds it. If the run
+holding it is killed, the lock lapses after `weft_host_lock_minutes` (default 120).
 
 ## Files
 
@@ -159,6 +167,7 @@ The front door's own variables are in its README; the shared ones are here.
 | `weft_builder_memory`, `weft_builder_cpus`, `weft_builder_processes` | `4g`, `2`, `512` | `[builders.limits]` |
 | `weft_orchestrator_command`, `weft_sessions_every_seconds`, `weft_sessions_idle_minutes` | `["claude-agent-acp"]`, `30`, `10` | `[sessions]` |
 | `weft_health_minutes`, `weft_watch_minutes` | `5`, `15` | the deploy's health window and watch |
+| `weft_host_lock_minutes` | `120` | how long a host's lock outlives a run killed while holding it; must exceed the two above together |
 | `weft_root`, `weft_state_root` | `/srv/weft`, `/srv/weft-state` | the workspace directory's parent and the root-owned state directory; the state root may not be inside a mounted directory |
 | `weft_registry`, `weft_github_repository`, `weft_signer_identity`, `weft_oras_image` | `platform/playbooks/vars/weft.yml` | where weft's images live and who must have signed them |
 

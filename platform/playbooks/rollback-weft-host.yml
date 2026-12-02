@@ -15,11 +15,17 @@
 #   confirm_rollback=<that same host name>      no default: the launch names the host twice
 #   weft_restore_from=<backup set>              a set under the host's deploys/ directory, never
 #                                               "the latest": the person says which copy they mean
+#   weft_rollback_to=<version or commit>        the release the person means to go back to: the
+#                                               host's pin must name it, or nothing is changed
 #   weft_rollback_reason=<one line>             kept in the task's log
 #   weft_staging_release=<commit or pin>        staging only, which has no pin in site-config
 #
 # `restore` refuses while anything has the database open, refuses a copy that does not verify, and
 # refuses one newer than the release's binary, each before anything moves.
+#
+# The rollback holds the host's lock (tasks/weft-host-lock.yml) from before the whisper model is
+# fetched until it ends, so a deploy of the same host launched meanwhile is refused, and so is this
+# rollback while a deploy runs.
 
 # An extra var outranks every value this playbook computes, so refuse any that sets an
 # internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
@@ -87,6 +93,23 @@
       when:
         - weft_environment | default('') == 'staging'
         - weft_staging_release | default('') | length > 0
+
+    # The pin is site-config's, synced into Semaphore's inventory by hand, so the release a host
+    # goes back to is whatever the last sync left there: a revert not yet synced, or one made to the
+    # wrong host, would restore the backup onto a release nobody chose. The person names the
+    # release they mean, and a pin that names another is refused before anything is read or moved.
+    - name: "Refuse a rollback to a release other than the one the person named"
+      vars:
+        _weft_pinned: "{{ ((_weft_pin_override if _weft_pin_override is defined else (weft_release | default(''))) | string).split('@')[0] }}"
+      ansible.builtin.assert:
+        that:
+          - weft_rollback_to | default('') | trim | length > 0
+          - weft_rollback_to | trim == _weft_pinned
+        fail_msg: >-
+          {{ inventory_hostname }} is pinned to '{{ _weft_pinned }}', and weft_rollback_to names
+          '{{ weft_rollback_to | default('') | trim }}'. Nothing was changed. On the rack, revert the
+          host's weft_release in site-config and sync the inventory first; on staging, give the same
+          release in weft_staging_release and weft_rollback_to.
 
     - name: "Refuse a cleartext OpenBao endpoint"
       ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
@@ -156,73 +179,22 @@
       changed_when: false
       check_mode: false
 
-    - name: "Workspace: the release's whisper model, before the stop"
-      ansible.builtin.include_tasks: tasks/weft-whisper-model.yml
-      when: _weft_role == 'workspace'
+    - name: "Take the host's lock: {{ _weft_label }}"
+      ansible.builtin.include_tasks: tasks/weft-host-lock.yml
+      vars:
+        _weft_lock_action: take
 
-    # The deploy's record (tasks/weft-deploy.yml): until this rollback comes back healthy, a
-    # re-launched deploy must not take the host for one already on its pin.
-    - name: "Mark this host deploying {{ _weft_release_digest }}"
-      ansible.builtin.copy:
-        content: "deploying {{ _weft_release_digest }}\n"
-        dest: "{{ _weft_state_dir }}/deploy.state"
-        owner: "{{ _weft_state_owner }}"
-        group: "{{ _weft_state_group }}"
-        mode: "0644"
-      become: true
-      when: not ansible_check_mode
-
-    - name: "Restore and start {{ _weft_to }}"
+    - name: "Under the host's lock"
       block:
-        - name: "Stop every container of {{ _weft_label }}"
-          ansible.builtin.command:
-            argv: [bash, deploy.sh, stop]
-            chdir: "{{ _weft_deploy_dir }}"
-          environment: "{{ _weft_deploy_env }}"
-          changed_when: true
-          when: not ansible_check_mode
-
-        - name: "Render .env for {{ _weft_to }}"
-          ansible.builtin.template:
-            src: "{{ playbook_dir }}/../services/weft-{{ _weft_role }}/deployment/templates/{{ _weft_role }}.env.j2"
-            dest: "{{ _weft_deploy_dir }}/.env"
-            mode: "0600"
-
-        - name: "Render the workspace's files for {{ _weft_to }}"
-          ansible.builtin.include_tasks: tasks/weft-workspace-files.yml
+        - name: "Workspace: the release's whisper model, before the stop"
+          ansible.builtin.include_tasks: tasks/weft-whisper-model.yml
           when: _weft_role == 'workspace'
 
-        - name: "Restore the named backup, setting the current database aside"
-          ansible.builtin.command:
-            argv: [bash, deploy.sh, restore, --from, "{{ weft_restore_from }}", --label, "failed-{{ _weft_leaving }}"]
-            chdir: "{{ _weft_deploy_dir }}"
-          environment: "{{ _weft_deploy_env }}"
-          changed_when: true
-          when: not ansible_check_mode
-
-        - name: "Start {{ _weft_to }}"
-          ansible.builtin.command:
-            argv: [bash, deploy.sh, up]
-            chdir: "{{ _weft_deploy_dir }}"
-          environment: "{{ _weft_deploy_env }}"
-          changed_when: true
-          when: not ansible_check_mode
-
-        - name: "Health of {{ _weft_to }}"
-          ansible.builtin.command:
-            argv: "{{ _weft_health_argv }}"
-            chdir: "{{ _weft_deploy_dir }}"
-          environment: "{{ _weft_deploy_env }}"
-          register: _weft_rollback_health
-          changed_when: false
-          check_mode: false
-          retries: "{{ (_weft_health_minutes | int) * 6 }}"
-          delay: 10
-          until: _weft_rollback_health.rc == 0
-
-        - name: "Mark this host healthy at {{ _weft_release_digest }}"
+        # The deploy's record (tasks/weft-deploy.yml): until this rollback comes back healthy, a
+        # re-launched deploy must not take the host for one already on its pin.
+        - name: "Mark this host deploying {{ _weft_release_digest }}"
           ansible.builtin.copy:
-            content: "healthy {{ _weft_release_digest }}\n"
+            content: "deploying {{ _weft_release_digest }}\n"
             dest: "{{ _weft_state_dir }}/deploy.state"
             owner: "{{ _weft_state_owner }}"
             group: "{{ _weft_state_group }}"
@@ -230,26 +202,102 @@
           become: true
           when: not ansible_check_mode
 
-        - name: "Rolled back"
-          ansible.builtin.debug:
-            msg: >-
-              {{ _weft_label }} runs {{ _weft_to }} from {{ weft_restore_from }}. What was written on
-              {{ _weft_leaving }} is kept beside the database as its failed-{{ _weft_leaving }} copy.
+        - name: "Restore and start {{ _weft_to }}"
+          block:
+            - name: "Stop every container of {{ _weft_label }}"
+              ansible.builtin.command:
+                argv: [bash, deploy.sh, stop]
+                chdir: "{{ _weft_deploy_dir }}"
+              environment: "{{ _weft_deploy_env }}"
+              changed_when: true
+              when: not ansible_check_mode
 
-      rescue:
-        - name: "Stop everything and leave every file where it is"
-          ansible.builtin.command:
-            argv: [bash, deploy.sh, stop]
-            chdir: "{{ _weft_deploy_dir }}"
-          environment: "{{ _weft_deploy_env }}"
-          changed_when: true
-          failed_when: false
-          when: not ansible_check_mode
+            - name: "Render .env for {{ _weft_to }}"
+              ansible.builtin.template:
+                src: "{{ playbook_dir }}/../services/weft-{{ _weft_role }}/deployment/templates/{{ _weft_role }}.env.j2"
+                dest: "{{ _weft_deploy_dir }}/.env"
+                mode: "0600"
 
-        - name: "Fail: the rollback did not come back healthy"
-          ansible.builtin.fail:
-            msg: >-
-              {{ _weft_label }}: going back to {{ _weft_to }} failed at
-              '{{ ansible_failed_task.name | default('unknown step') }}'. Every container is stopped
-              and no file was deleted. Look at the containers' logs before anything else; a Proxmox
-              snapshot of the VM, if one was taken before the rollout, is the last resort.
+            - name: "Render the workspace's files for {{ _weft_to }}"
+              ansible.builtin.include_tasks: tasks/weft-workspace-files.yml
+              when: _weft_role == 'workspace'
+
+            - name: "Restore the named backup, setting the current database aside"
+              ansible.builtin.command:
+                argv: [bash, deploy.sh, restore, --from, "{{ weft_restore_from }}", --label, "failed-{{ _weft_leaving }}"]
+                chdir: "{{ _weft_deploy_dir }}"
+              environment: "{{ _weft_deploy_env }}"
+              changed_when: true
+              when: not ansible_check_mode
+
+            # The release whose first start opens the restored catalog. A later deploy reads it to
+            # refuse a pin older than this (tasks/weft-deploy.yml).
+            - name: "Record the release this host was last started on: {{ _weft_to }}"
+              ansible.builtin.copy:
+                content: "{{ _weft_to }}\n"
+                dest: "{{ _weft_state_dir }}/deploy.release"
+                owner: "{{ _weft_state_owner }}"
+                group: "{{ _weft_state_group }}"
+                mode: "0644"
+              become: true
+              when: not ansible_check_mode
+
+            - name: "Start {{ _weft_to }}"
+              ansible.builtin.command:
+                argv: [bash, deploy.sh, up]
+                chdir: "{{ _weft_deploy_dir }}"
+              environment: "{{ _weft_deploy_env }}"
+              changed_when: true
+              when: not ansible_check_mode
+
+            - name: "Health of {{ _weft_to }}"
+              ansible.builtin.command:
+                argv: "{{ _weft_health_argv }}"
+                chdir: "{{ _weft_deploy_dir }}"
+              environment: "{{ _weft_deploy_env }}"
+              register: _weft_rollback_health
+              changed_when: false
+              check_mode: false
+              retries: "{{ (_weft_health_minutes | int) * 6 }}"
+              delay: 10
+              until: _weft_rollback_health.rc == 0
+
+            - name: "Mark this host healthy at {{ _weft_release_digest }}"
+              ansible.builtin.copy:
+                content: "healthy {{ _weft_release_digest }}\n"
+                dest: "{{ _weft_state_dir }}/deploy.state"
+                owner: "{{ _weft_state_owner }}"
+                group: "{{ _weft_state_group }}"
+                mode: "0644"
+              become: true
+              when: not ansible_check_mode
+
+            - name: "Rolled back"
+              ansible.builtin.debug:
+                msg: >-
+                  {{ _weft_label }} runs {{ _weft_to }} from {{ weft_restore_from }}. What was written on
+                  {{ _weft_leaving }} is kept beside the database as its failed-{{ _weft_leaving }} copy.
+
+          rescue:
+            - name: "Stop everything and leave every file where it is"
+              ansible.builtin.command:
+                argv: [bash, deploy.sh, stop]
+                chdir: "{{ _weft_deploy_dir }}"
+              environment: "{{ _weft_deploy_env }}"
+              changed_when: true
+              failed_when: false
+              when: not ansible_check_mode
+
+            - name: "Fail: the rollback did not come back healthy"
+              ansible.builtin.fail:
+                msg: >-
+                  {{ _weft_label }}: going back to {{ _weft_to }} failed at
+                  '{{ ansible_failed_task.name | default('unknown step') }}'. Every container is stopped
+                  and no file was deleted. Look at the containers' logs before anything else; a Proxmox
+                  snapshot of the VM, if one was taken before the rollout, is the last resort.
+
+      always:
+        - name: "Release the host's lock: {{ _weft_label }}"
+          ansible.builtin.include_tasks: tasks/weft-host-lock.yml
+          vars:
+            _weft_lock_action: release

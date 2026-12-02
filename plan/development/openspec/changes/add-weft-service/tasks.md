@@ -36,7 +36,7 @@ Every task is safe to rerun after an interruption. Deploy work goes through the 
 - [ ] 3.1 site-config#155 declares `weft_door`, `weft_workspaces`, `weft_staging_door` and `weft_staging_workspace` under `weft_svc`, and each rack host's `weft_release`; `sync-inventory.yml` pushes them into Semaphore. The VM sizes are confirmed with Joe first (`design.md`, declared deviations).
 - [ ] 3.2 The GitHub App for weft's deployments (Deployments: read and write, installed on weft only), its key and client id seeded at `secret/services/github` (`weft_app_key`, `weft_app_client_id`) through Seed OpenBao Key.
 - [ ] 3.3 F34: the front door's key is rendered outside the monorepo clone.
-- [ ] 3.4 N3: the rack refuses a pin older than the release a host runs, unless the launch says it is a rollback.
+- [x] 3.4 N3: the rack refuses a pin older than the release a host was last started on, which the deploy and the rollback record in the root-owned `deploy.release`; the launch that says it is a rollback is "Roll Back weft Host", which restores the backup taken before the newer release.
 - [ ] 3.5 Validation gate: scenarios "A branch-built image is refused" and "A failed deploy rolls nothing back by itself" hold on the local control plane.
 
 ## 4. The edge [steps 21, 22, 22a, 23]
@@ -55,7 +55,7 @@ Every task is safe to rerun after an interruption. Deploy work goes through the 
 - [ ] 5.4 A weft-only package-read credential, read by `tasks/registry-login.yml` through `registry_login_key`, in place of the shared `secret/services/github:pat`, which until then sits in the deploy user's `auth.json` on every weft VM: a GitHub App installation token if GitHub's container registry accepts one for these packages. Before the rack.
 - [ ] 5.5 The orchestrator gets the podman socket of a separate unprivileged user, who runs only agent and egress-proxy containers, so its compromise no longer owns the deploy user's image store and containers, nor the account Ansible escalates from (`design.md`, known gaps). A gate before the rack: no customer workspace is stood up while it is open.
 - [ ] 5.6 Staging's front door mails Mailpit (`weft_door_mailpit`, `compose.mailpit.yml`), because a front door from weft #541 on refuses to start without mail and no provider is chosen yet. Its UI is reached through an SSH tunnel to the door VM, and a sign-up on staging is proved from it.
-- [ ] 5.8 One host-scoped lock shared by all six deploy and rollback entrypoints: a root-owned lock file in the role's state directory, taken before the stop and released after the watch or the failure, so two launches against one host cannot interleave (`design.md`, known gaps). Before the rack.
+- [x] 5.8 One host-scoped lock shared by all six deploy and rollback entrypoints: a root-owned lock file in the role's state directory, taken before the stop and released after the watch or the failure, so two launches against one host cannot interleave (`design.md`, known gaps). Before the rack. `tasks/weft-host-lock.yml`: a kernel flock held by a detached process, released by the run or, if the run dies, after `weft_host_lock_minutes` (120).
 - [ ] 5.7 Validation gate: scenarios "Staging runs the commit a person launched", "A signed artifact for another commit is refused", "Health fails within the watch window" and "Staging's front door keeps its mail" hold on staging.
 
 ## 6. The rack [step 28]

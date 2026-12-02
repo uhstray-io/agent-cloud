@@ -17,6 +17,7 @@ its `run` of a `health` one-off fails for one chosen digest, which is how a rele
 unhealthy.
 """
 
+import fcntl
 import grp
 import hashlib
 import ipaddress
@@ -104,7 +105,7 @@ def host(tmp_path):
     pb = tmp_path / "pb"
     (pb / "tasks").mkdir(parents=True)
     for name in ("weft-deploy.yml", "weft-verify-images.yml", "verify-cosign.yml", "weft-workspace-files.yml",
-                 "weft-whisper-model.yml", "weft-board-header.yml", "weft-bind.yml"):
+                 "weft-whisper-model.yml", "weft-board-header.yml", "weft-bind.yml", "weft-host-lock.yml"):
         shutil.copy(PLAYBOOKS / "tasks" / name, pb / "tasks" / name)
     (pb / "tasks" / "weft-release.yml").write_text(yaml.safe_dump(RELEASE_STUB))
     # Templates are read from {{ playbook_dir }}/../services/weft-<role>/deployment/templates.
@@ -139,6 +140,9 @@ def _deploy(tmp_path: Path, release: dict, extra: dict | None = None):
             "weft_release": f"{release['commit']}@{DIGEST}", "weft_workspace_id": "ws1",
             "weft_root": str(srv / "weft"), "weft_state_root": str(srv / "weft-state"),
             "weft_health_minutes": 0, "weft_watch_minutes": 0, "weft_board_bind": "192.0.2.10",
+            # A run that fails before it releases its host's lock leaves the holder asleep for this
+            # long: a minute, rather than the default two hours of sleeping processes per failure.
+            "weft_host_lock_minutes": 1,
             "_weft_role": "workspace", "_weft_workspace_dir": str(srv / "weft/ws1"),
             "_weft_state_dir": "{{ _weft_workspace_state_dir }}",
             "_weft_deploy_dir": str(tmp_path / "clone/platform/services/weft-workspace/deployment"),
@@ -994,6 +998,126 @@ def test_a_host_marked_healthy_at_another_digest_is_deployed(host):
     assert proc.returncode == 0, proc.stdout[-4000:]
     assert len(_ups(log)) == 1, log
     assert (_state(host) / "deploy.state").read_text() == f"healthy {DIGEST}\n"
+
+
+def _lock_file(tmp_path: Path) -> Path:
+    return _state(tmp_path) / "deploy.lock"
+
+
+def _lock_is_free(tmp_path: Path) -> bool:
+    with open(_lock_file(tmp_path), "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(f, fcntl.LOCK_UN)
+        return True
+
+
+def test_a_deploy_is_refused_while_another_run_holds_the_host_s_lock(host):
+    # Semaphore runs a deploy and a rollback of one host side by side if both are launched; their
+    # stop, backup, start and deploy.state writes would interleave. The second run must stop before
+    # it touches the host, and say which run holds it.
+    _state(host).mkdir(parents=True)
+    with open(_lock_file(host), "w") as held:
+        held.write("'Roll back one weft host by hand' since 2026-12-02T10:00:00Z\n")
+        held.flush()
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        proc, log = _deploy(host, _release(NEW, "a"))
+
+    assert proc.returncode != 0, proc.stdout[-4000:]
+    assert "locked by another deploy or rollback" in proc.stdout, proc.stdout[-4000:]
+    assert "Roll back one weft host by hand" in proc.stdout, "the refusal must name the run holding the host"
+    assert not _stops(log) and not _ups(log), "a locked host was touched:\n" + log
+    assert not (_state(host) / "deploy.state").exists(), "a refused run marked the host deploying"
+
+
+@pytest.mark.parametrize("healthy", [True, False], ids=["passed", "failed-health"])
+def test_a_deploy_releases_the_host_s_lock_however_it_ends(host, healthy):
+    # A lock left held by a finished run would refuse every later launch against the host until it
+    # lapsed, including the rollback a failed deploy tells the person to launch.
+    if not healthy:
+        (host / "unhealthy").write_text(f"sha256:{'a' * 64}")
+
+    proc, _ = _deploy(host, _release(NEW, "a"))
+
+    assert (proc.returncode == 0) is healthy, proc.stdout[-4000:]
+    assert _lock_is_free(host), "the deploy ended and left its host locked:\n" + proc.stdout[-4000:]
+
+
+RACK = {"weft_environment": "rack"}
+
+
+def test_a_rack_pin_older_than_the_release_the_host_last_started_is_refused_before_anything_stops(host):
+    # The newer release migrated the catalog on its first start, and an older binary cannot open
+    # it. Going back is a restore (Roll Back weft Host); a deploy of the older pin must not stop the
+    # host to find that out.
+    proc, _ = _deploy(host, _release(NEW, "a", version="v1.2.0"), RACK)
+    assert proc.returncode == 0, proc.stdout[-4000:]
+    (host / "engine.log").unlink()
+
+    proc, log = _deploy(host, _release(OLD, "b", version="v1.1.0"), RACK)
+
+    assert proc.returncode != 0, proc.stdout[-4000:]
+    assert "Roll Back weft Host" in proc.stdout, proc.stdout[-4000:]
+    assert not _stops(log) and not _ups(log), "a downgrade touched the host:\n" + log
+    assert (_state(host) / "deploy.release").read_text() == "v1.2.0\n"
+
+
+@pytest.mark.parametrize("last, pin", [("v1.9.0", "v1.10.0"), ("v1.2.0", "v1.2.0")], ids=["newer", "same"])
+def test_a_rack_pin_at_or_after_the_release_the_host_last_started_deploys(host, last, pin):
+    # Versions compare as numbers: v1.10.0 follows v1.9.0, though it sorts before it as text.
+    _state(host).mkdir(parents=True)
+    (_state(host) / "deploy.release").write_text(f"{last}\n")
+
+    proc, log = _deploy(host, _release(NEW, "a", version=pin), RACK)
+
+    assert proc.returncode == 0, proc.stdout[-4000:]
+    assert len(_ups(log)) == 1, log
+    assert (_state(host) / "deploy.release").read_text() == f"{pin}\n"
+
+
+def test_staging_deploys_whatever_commit_it_is_given(host):
+    # Staging's pins are commits, which have no order, so the downgrade check is the rack's alone.
+    _state(host).mkdir(parents=True)
+    (_state(host) / "deploy.release").write_text("v9.0.0\n")
+
+    proc, log = _deploy(host, _release(NEW, "a"), {"weft_environment": "staging"})
+
+    assert proc.returncode == 0, proc.stdout[-4000:]
+    assert len(_ups(log)) == 1, log
+
+
+def _rollback(tmp_path: Path, rollback_to: str) -> subprocess.CompletedProcess:
+    """The real rollback-weft-host.yml against a rack front door pinned to v1.1.0, as far as its first
+    checks: OpenBao is not given, so a launch that passes them stops at the transport check."""
+    inventory = _rack_inventory(tmp_path, {}, door={
+        "ansible_connection": "local", "ansible_python_interpreter": "{{ ansible_playbook_python }}",
+        "weft_environment": "rack", "weft_release": f"v1.1.0@{DIGEST}"})
+    launch = {"weft_rollback_host": "weft-door-svc", "confirm_rollback": "weft-door-svc",
+              "weft_restore_from": "/srv/weft-door/deploys/set-1", "weft_rollback_reason": "a drill",
+              "weft_rollback_to": rollback_to}
+    return run_playbook(PLAYBOOKS / "rollback-weft-host.yml", tmp_path, "-e", json.dumps(launch),
+                        inventory=inventory)
+
+
+def test_a_rollback_to_a_release_other_than_the_one_named_is_refused(tmp_path):
+    # The pin reaches Semaphore by a manual inventory sync, so it may still name the release the host
+    # is leaving, or another host may be the one reverted. Restoring a backup onto a release nobody
+    # chose is the one outcome a rollback must not reach.
+    proc = _rollback(tmp_path, "v1.0.0")
+
+    assert proc.returncode != 0, proc.stdout[-4000:]
+    assert "weft_rollback_to names 'v1.0.0'" in proc.stdout, proc.stdout[-4000:]
+    assert "Refuse a cleartext OpenBao endpoint" not in proc.stdout, "the rollback went on past the refusal"
+
+
+def test_a_rollback_to_the_release_the_pin_names_goes_on(tmp_path):
+    proc = _rollback(tmp_path, "v1.1.0")
+
+    assert "weft_rollback_to names" not in proc.stdout, proc.stdout[-4000:]
+    assert "Refuse a cleartext OpenBao endpoint" in proc.stdout, proc.stdout[-4000:]
 
 
 def _wiring(tmp_path: Path, playbook: str, play_name: str) -> dict:

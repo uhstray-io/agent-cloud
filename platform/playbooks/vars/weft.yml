@@ -96,3 +96,9 @@ _weft_secrets: "{{ weft_secret_root | default('weft') }}"
 # it is; going back is a person's (rollback-weft-host.yml).
 _weft_health_minutes: "{{ weft_health_minutes | default(5) }}"
 _weft_watch_minutes: "{{ weft_watch_minutes | default(15) }}"
+
+# How long a deploy's or rollback's host lock lasts if the run holding it dies before releasing it
+# (tasks/weft-host-lock.yml). A run that finishes releases it at once; this bounds how long a
+# killed run keeps every later launch against the host refused. It must outlast the health window
+# and the watch, with room for the pulls and the backup before them.
+_weft_host_lock_minutes: "{{ weft_host_lock_minutes | default(120) }}"

@@ -1,0 +1,141 @@
+---
+# weft-host-lock.yml — take or release the one lock every deploy and rollback of a weft host holds
+# from before it touches the host until it is done (OpenSpec add-weft-service, task 5.8).
+#
+# Six launchers reach a weft host (Deploy weft Front Door, Deploy weft Workspace, Roll Out weft
+# Release, Deploy weft Staging, Stand Up weft Workspace and Roll Back weft Host), and Semaphore runs
+# two of them at once if a person launches both. Their stop, backup, start and deploy.state writes
+# would then interleave, and one run could mark a host healthy at state the other wrote. So the five
+# deploys (through tasks/weft-deploy.yml) and the rollback take this lock first, and the second run
+# is refused before it changes anything, naming the run that holds it.
+#
+# The lock is a kernel flock, the platform's practice (tasks/issue-internal-leaf.yml): non-blocking,
+# and released by the kernel when the process holding it exits. An Ansible run is many short
+# processes, so the holder is one small process left on the host: it takes the lock, detaches, and
+# sleeps until the release below stops it. The lock file is root's, 0600, in the role's state
+# directory, which no container mounts, so neither the deploy user nor a container acting as it can
+# open the file to hold it or to take it first.
+#
+# The cost accepted: if the controller dies mid-deploy (a Semaphore task killed, the controller
+# rebooted), nothing runs the release, and the holder keeps the lock until weft_host_lock_minutes after
+# it was taken. Every launch inside that time is refused with the holder's start time and its
+# deadline. The default outlasts a deploy's health window and watch with room for the backup and
+# the pulls; the play refuses a value that does not.
+#
+# Caller passes:
+#   _weft_lock_action   take | release
+#   _weft_state_dir     the role's state directory (root's; vars/weft.yml)
+#   _weft_label         how the messages name this host
+# with vars/weft.yml loaded. `take` sets _weft_lock_holder, which `release` reads.
+
+- name: "Take the host's lock"
+  when: _weft_lock_action == 'take'
+  block:
+    - name: "Refuse a lock that would lapse inside a deploy's health window and watch"
+      ansible.builtin.assert:
+        that:
+          - (_weft_host_lock_minutes | int) > (_weft_health_minutes | int) + (_weft_watch_minutes | int)
+        fail_msg: >-
+          weft_host_lock_minutes is {{ _weft_host_lock_minutes }}, no longer than the health window
+          ({{ _weft_health_minutes }}) and the watch ({{ _weft_watch_minutes }}) together, so the
+          lock would lapse while this run still holds the host. Nothing was changed.
+
+    - name: "Take the lock, or refuse naming the run that holds it: {{ _weft_label }}"
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - "{{ _weft_lock_taker }}"
+          - "{{ _weft_state_dir }}/deploy.lock"
+          - "{{ (_weft_host_lock_minutes | int) * 60 }}"
+          - "{{ ansible_play_name }}"
+      vars:
+        # The parent prints the holder's pid only once the lock is held, so a pid on stdout is the
+        # evidence. The child closes the module's pipes, or the command module would wait for it.
+        _weft_lock_taker: |
+          import datetime, fcntl, os, sys, time
+          path, ttl, who = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+          # O_NOFOLLOW: a link planted at the name must not be opened through.
+          fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+          try:
+              fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+          except BlockingIOError:
+              held = os.pread(fd, 512, 0).decode(errors="replace").strip() or "a run that recorded nothing"
+              sys.exit("held by " + held)
+          now = datetime.datetime.now(datetime.timezone.utc)
+          until = now + datetime.timedelta(seconds=ttl)
+          r, w = os.pipe()
+          pid = os.fork()
+          if pid == 0:
+              os.setsid()
+              null = os.open(os.devnull, os.O_RDWR)
+              for n in (0, 1, 2):
+                  os.dup2(null, n)
+              os.close(r)
+              os.close(w)
+              time.sleep(ttl)
+              os._exit(0)
+          os.close(r)
+          os.close(w)
+          os.ftruncate(fd, 0)
+          os.pwrite(fd, ("'%s' since %s, until %s at the latest (pid %d)\n" % (
+              who, now.strftime("%Y-%m-%dT%H:%M:%SZ"), until.strftime("%Y-%m-%dT%H:%M:%SZ"), pid)).encode(), 0)
+          print(pid)
+      register: _weft_lock_taken
+      become: true
+      changed_when: true
+      failed_when: false
+      # Every caller has ended the host before this under --check; the guard keeps it so.
+      when: not ansible_check_mode
+
+    - name: "Refuse: another run holds the host: {{ _weft_label }}"
+      ansible.builtin.fail:
+        msg: >-
+          {{ _weft_label }} is locked by another deploy or rollback:
+          {{ (_weft_lock_taken.stderr | default('') | trim) or (_weft_lock_taken.msg | default('no answer')) }}.
+          Nothing was changed. Wait for that run to finish or, if it was killed, for the time it names.
+      when:
+        - not ansible_check_mode
+        - _weft_lock_taken.rc != 0 or not (_weft_lock_taken.stdout | trim is match('^[0-9]+$'))
+
+    - name: "Keep the holder's pid for the release"
+      ansible.builtin.set_fact:
+        _weft_lock_holder: "{{ _weft_lock_taken.stdout | trim }}"
+      when: not ansible_check_mode
+
+- name: "Release the host's lock: {{ _weft_label }}"
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - "{{ _weft_lock_releaser }}"
+      - "{{ _weft_lock_holder }}"
+      - "{{ _weft_state_dir }}/deploy.lock"
+  vars:
+    # Only a process that is this lock's holder is stopped: its command line names the taker's
+    # script and this lock file. A pid reused after the holder lapsed is left alone.
+    _weft_lock_releaser: |
+      import os, signal, sys, time
+      pid, path = int(sys.argv[1]), sys.argv[2]
+      try:
+          with open("/proc/%d/cmdline" % pid, "rb") as f:
+              argv = f.read().split(b"\0")
+      except FileNotFoundError:
+          print("lapsed"); sys.exit(0)
+      if path.encode() not in argv or b"fcntl.flock" not in b" ".join(argv):
+          print("lapsed"); sys.exit(0)
+      os.kill(pid, signal.SIGTERM)
+      for _ in range(100):
+          try:
+              os.kill(pid, 0)
+          except ProcessLookupError:
+              break
+          time.sleep(0.1)
+      print("released")
+  register: _weft_lock_released
+  become: true
+  changed_when: "'released' in _weft_lock_released.stdout"
+  when:
+    - _weft_lock_action == 'release'
+    - not ansible_check_mode
+    - _weft_lock_holder | default('') | length > 0
