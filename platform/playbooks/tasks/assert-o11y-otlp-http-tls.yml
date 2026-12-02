@@ -63,6 +63,31 @@
       letter or digit. No files or containers were changed.
     quiet: true
 
+- name: Require a valid Proxmox backup job list before any file or container change
+  ansible.builtin.assert:
+    that:
+      - o11y_proxmox_backup_jobs is sequence
+      - o11y_proxmox_backup_jobs is not string
+      - o11y_proxmox_backup_jobs is not mapping
+      - o11y_proxmox_backup_jobs | select('mapping') | list | length == o11y_proxmox_backup_jobs | length
+      # Each id lands inside a LogQL string matcher, so the anchored pattern admits no quote or backslash.
+      - >-
+        o11y_proxmox_backup_jobs | map(attribute='id', default='') | map('string')
+        | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') | list | length == o11y_proxmox_backup_jobs | length
+      # The anchored pattern above still accepts one trailing newline (Python's $ matches before it), so refuse any padding.
+      - >-
+        o11y_proxmox_backup_jobs | map(attribute='id', default='') | map('string') | map('trim') | list
+        == o11y_proxmox_backup_jobs | map(attribute='id', default='') | map('string') | list
+      - >-
+        o11y_proxmox_backup_jobs | map(attribute='max_silence_hours', default='') | select('integer')
+        | select('ge', 1) | select('le', 744) | list | length == o11y_proxmox_backup_jobs | length
+    fail_msg: >-
+      o11y_proxmox_backup_jobs must be a list of mappings, each with an id of 1 to 64 characters from
+      letters, digits, dot, underscore and hyphen, starting with a letter or digit, and a
+      max_silence_hours integer from 1 to 744. No files or containers were changed.
+    quiet: true
+  when: (o11y_proxmox_backup_jobs | default([])) | length > 0
+
 - name: Require backup storage thresholds with warning below critical
   ansible.builtin.assert:
     that:

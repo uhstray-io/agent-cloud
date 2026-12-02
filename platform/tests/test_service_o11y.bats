@@ -4084,12 +4084,14 @@ assert 'reload_interval = "1m"' in block
 assert 'max_request_body_size = "10MiB"' in block
 assert 'client_ca_file' not in block
 assert 'metrics = [otelcol.processor.memory_limiter.proxmox.input]' in block
-assert 'logs' not in block and 'traces' not in block
+assert 'logs = [otelcol.processor.memory_limiter.proxmox.input]' in block
+assert 'traces' not in block
 limiter = re.search(r'otelcol\.processor\.memory_limiter "proxmox" \{.*?\n\}', on, re.S).group()
 conformance_limiter = re.search(r'otelcol\.processor\.memory_limiter "conformance" \{.*?\n\}', on, re.S).group()
 assert 'check_interval = "1s"' in limiter and 'limit = "384MiB"' in limiter and 'spike_limit = "64MiB"' in limiter
 assert 'metrics = [otelcol.exporter.prometheus.proxmox.input]' in limiter
-assert 'logs' not in limiter and 'traces' not in limiter
+assert 'logs = [otelcol.processor.attributes.proxmox_logs.input]' in limiter
+assert 'traces' not in limiter
 for key in ('check_interval = ', 'limit = ', 'spike_limit = '):
     mine = [line.strip() for line in limiter.splitlines() if line.strip().startswith(key)]
     shared = [line.strip() for line in conformance_limiter.splitlines() if line.strip().startswith(key)]
@@ -4519,6 +4521,135 @@ YAML
   [ "$status" -ne 0 ]
   assert_contains "$output" "needs o11y_backup_storages as a non-empty list of Proxmox storage IDs"
   refute_contains "$output" "Read the root and intermediate from the CA"
+}
+
+@test "o11y: Proxmox notification logs get a fixed service label and reach Loki only when the listener is enabled" {
+  python3 - "$DEPLOY_DIR/templates/config.alloy.j2" <<'PY'
+import json
+import re
+import sys
+from jinja2 import Environment, StrictUndefined
+
+template = open(sys.argv[1], encoding='utf-8').read()
+env = Environment(undefined=StrictUndefined)
+env.filters['bool'] = bool
+env.filters['to_json'] = json.dumps
+prod = {'local_mode': False, 'o11y_cluster': 'prod-west', 'o11y_environment': 'prod',
+        '_o11y_forbidden_metric_label_names_regex': 'x', 'o11y_backup_storages': ['ds1']}
+off = env.from_string(template).render(**prod)
+assert 'proxmox_logs' not in off and 'otelcol.exporter.loki "proxmox"' not in off
+
+on = env.from_string(template).render(**prod, o11y_otlp_http_tls_enabled=True)
+block = re.search(r'otelcol\.processor\.attributes "proxmox_logs" \{.*?\n\}', on, re.S).group()
+actions = re.findall(r'action \{\s*key\s*= "([^"]*)"\s*action\s*= "([^"]*)"\s*value\s*= "([^"]*)"\s*\}', block)
+assert ('service', 'upsert', 'proxmox/backup-jobs') in actions, actions
+labels = [value for key, action, value in actions if key == 'loki.attribute.labels']
+assert labels == ['service,proxmox_severity,proxmox_hostname,proxmox_job_id'], labels
+assert 'logs = [otelcol.exporter.loki.proxmox.input]' in block
+exporter = re.search(r'otelcol\.exporter\.loki "proxmox" \{.*?\n\}', on, re.S).group()
+assert 'forward_to = [loki.write.default.receiver]' in exporter
+PY
+}
+
+@test "o11y: Proxmox backup job alerts render with the listener, and the absence rule only for declared jobs" {
+  python3 - "$DEPLOY_DIR/templates/alerts.yml.j2" <<'PY'
+import json
+import sys
+import yaml
+from jinja2 import Environment, StrictUndefined
+
+template = open(sys.argv[1], encoding='utf-8').read()
+env = Environment(undefined=StrictUndefined, trim_blocks=True)
+env.filters['bool'] = bool
+env.filters['to_json'] = json.dumps
+base = {'local_mode': False, 'o11y_alerts_enabled': True, 'o11y_cluster': 'prod-west', 'o11y_environment': 'prod',
+        'o11y_backup_storages': ['ds1']}
+FAILED, ABSENT = 'o11y_proxmox_backup_job_failed', 'o11y_proxmox_backup_results_absent'
+
+def render(**extra):
+    return yaml.safe_load(env.from_string(template).render(**base, **extra))
+
+def deleted(doc):
+    return [entry['uid'] for entry in doc.get('deleteRules', [])]
+
+jobs = [{'id': 'backup-a1', 'max_silence_hours': 26}, {'id': 'nightly.b', 'max_silence_hours': 170}]
+doc = render(o11y_otlp_http_tls_enabled=True, o11y_proxmox_backup_jobs=jobs)
+group = next(group for group in doc['groups'] if group['name'] == 'proxmox-backup-jobs')
+assert group['folder'] == 'agent-cloud' and group['interval'] == '5m'
+names = [group['name'] for group in doc['groups']]
+assert names.index('proxmox-backup-jobs') == names.index('proxmox-backup-storage') + 1
+rules = {rule['uid']: rule for rule in group['rules']}
+assert set(rules) == {FAILED, ABSENT}
+assert FAILED not in deleted(doc) and ABSENT not in deleted(doc)
+failed = rules[FAILED]
+assert failed['data'][0]['model']['expr'] == 'sum by (proxmox_job_id, proxmox_hostname) (count_over_time({service="proxmox/backup-jobs", proxmox_severity="error"}[24h]))'
+assert failed['data'][0]['relativeTimeRange']['from'] == 86400 and failed['for'] == '0s'
+assert failed['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [0]}
+assert failed['labels']['severity'] == 'critical' and failed['labels']['service'] == 'proxmox/backup-jobs'
+absent = rules[ABSENT]
+assert absent['data'][0]['model']['expr'] == (
+    'absent_over_time({service="proxmox/backup-jobs", proxmox_job_id="backup-a1"}[26h])'
+    ' or absent_over_time({service="proxmox/backup-jobs", proxmox_job_id="nightly.b"}[170h])')
+assert absent['data'][0]['relativeTimeRange']['from'] == 170 * 3600 and absent['for'] == '5m'
+assert absent['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [0.5]}
+assert absent['labels']['severity'] == 'warning'
+
+empty = render(o11y_otlp_http_tls_enabled=True)
+group = next(group for group in empty['groups'] if group['name'] == 'proxmox-backup-jobs')
+assert [rule['uid'] for rule in group['rules']] == [FAILED]
+assert ABSENT in deleted(empty) and FAILED not in deleted(empty)
+
+off = render(o11y_proxmox_backup_jobs=jobs)
+assert not any(group['name'] == 'proxmox-backup-jobs' for group in off['groups'])
+assert FAILED in deleted(off) and ABSENT in deleted(off)
+PY
+}
+
+@test "o11y: Proxmox listener assert refuses an unsafe backup job id or silence before any change" {
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
+  local deploy_dir="$BATS_TEST_TMPDIR/deploy"
+  mkdir -p "$deploy_dir"
+  cat > "$BATS_TEST_TMPDIR/inventory.yml" <<'YAML'
+all:
+  children:
+    o11y_svc:
+      hosts:
+        o11y-probe:
+          ansible_connection: local
+    step_ca_svc:
+      hosts:
+        o11y-probe: {}
+YAML
+  cat > "$BATS_TEST_TMPDIR/listener-guard.yml" <<YAML
+- hosts: o11y_svc
+  gather_facts: false
+  vars:
+    _deploy_dir: "$deploy_dir"
+    dns_site: site
+    dns_zone: example.test
+    o11y_otlp_http_tls_enabled: true
+    o11y_otlp_http_tls_server_name: o11y-otlp-http.site.example.test
+    o11y_backup_storages: ["ds1.alpha", "ds2"]
+  pre_tasks:
+    - name: Declare the listener leaf for this host
+      ansible.builtin.set_fact:
+        internal_leaves: "{{ test_leaves | default([{'name': 'o11y-otlp-http-server', 'host': inventory_hostname, 'dir': _deploy_dir ~ '/certs/o11y-otlp-http-server', 'profile': 'server', 'sans': ['o11y-otlp-http.site.example.test'], 'reload': 'none'}]) }}"
+  tasks:
+    - name: Run the listener assert
+      ansible.builtin.include_tasks: "$REPO_ROOT/platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml"
+YAML
+  local jobs
+  for jobs in \
+    '[{"id": "job\"1", "max_silence_hours": 26}]' \
+    '[{"id": "job1\n", "max_silence_hours": 26}]' \
+    '[{"id": "job1", "max_silence_hours": 0}]'; do
+    run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e "{\"o11y_proxmox_backup_jobs\": $jobs}"
+    [ "$status" -ne 0 ]
+    assert_contains "$output" "o11y_proxmox_backup_jobs must be a list of mappings"
+    refute_contains "$output" "Read the root and intermediate from the CA"
+  done
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_proxmox_backup_jobs": [{"id": "job1", "max_silence_hours": 26}]}'
+  refute_contains "$output" "o11y_proxmox_backup_jobs must be a list of mappings"
 }
 
 @test "o11y: Proxmox listener assert pins each part of the server name and site suffix patterns" {

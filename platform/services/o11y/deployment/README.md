@@ -1635,6 +1635,34 @@ issued" and renews no leaf. Do these steps in order:
 
 Run step 2 right after step 1. While the leaf is still declared with the switch on, the daily Renew Internal Certs run issues it again, so if a renewal runs between the two steps, repeat step 1 before step 2.
 
+### Proxmox backup job notifications
+
+The same listener also accepts OTLP logs at `/v1/logs`. Proxmox sends each backup (`vzdump`) notification there as
+one log record, through the notification webhook that `platform/playbooks/converge-proxmox-notification-webhook.yml`
+(Converge Proxmox Notification Webhook (Dev), AC-1150) converges. The record body is the notification title, and its
+attributes are `proxmox_job_id`, `proxmox_hostname`, and `proxmox_severity`. Proxmox sets the severity to `error`
+when a backup failed and to `info` otherwise, and it sets a job id only for scheduled runs, so a "Run now" backup
+arrives with no job id.
+
+Alloy writes these records to Loki with the labels `service`, `proxmox_severity`, `proxmox_hostname`, and
+`proxmox_job_id`. It always sets `service` to `proxmox/backup-jobs`, so a sender cannot choose its own service
+label. As for the storage metrics, the host firewall's admit-list is the only sender control.
+
+The `proxmox-backup-jobs` alert group renders only while `o11y_otlp_http_tls_enabled` is on:
+
+- `o11y_proxmox_backup_job_failed` (critical) fires when any job reported `proxmox_severity="error"` in the last
+  24 hours, labelled with the job id and node.
+- `o11y_proxmox_backup_results_absent` (warning) fires when a declared job has sent no notification within its
+  allowed silence. It renders only when `o11y_proxmox_backup_jobs` is non-empty.
+
+`o11y_proxmox_backup_jobs` is an optional site-config list, empty by default. Each entry is
+`{id: <proxmox-backup-job-id>, max_silence_hours: <hours>}`. The id follows the same character rule as a storage
+ID, and `max_silence_hours` is a whole number from 1 to 744. The deploy refuses other values before any file or
+container change. Set the silence a little longer than the job's schedule interval, for example 26 hours for a
+daily job. Each declared job must have its `notification-mode` set to `notification-system`, or Proxmox does not
+route its result to the webhook. With the switch off, both rules are listed under `deleteRules`; with the list
+empty, only the absence rule is.
+
 ## Receiver-host journal collector positions volume
 
 The `Deploy o11y Journal Collector (Dev)` workflow runs the collector in its own
