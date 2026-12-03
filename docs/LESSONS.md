@@ -230,6 +230,12 @@ Superseded by L-033
 
 ### L-038 · 2026-12-02 · playbooks
 
+- **ACCEPTED:** the pull request titled with AC-1346 (batch proton-smtp, unit 11).
+- **DERIVED:** A blueprint file's name does not order when Authentik applies it: the `zz-` prefix on the SSO bindings blueprint did not keep it from running before the app blueprints that create the providers it `!Find`s, and Authentik tries a failed blueprint again only at its next discovery, which the worker schedules hourly (`/authentik/blueprints/settings.py:9-10` in the deployed image). A deploy that needs one blueprint applied after another applies them itself, in that order, in-process (`authentik.blueprints.v1.tasks.apply_blueprint` through `ak shell -c`), and skips a blueprint whose stored status is `successful` with the current file's sha512 as its last applied hash, so a second deploy changes nothing.
+- **APPLIES TO:** `platform/playbooks/deploy-authentik.yml`, and any Authentik blueprint that refers to an object another blueprint file creates.
+
+### L-039 · 2026-12-03 · playbooks
+
 - **ACCEPTED:** the pull request titled with AC-1127 (unit 06 of batch proton-smtp, #1249).
 - **DERIVED:** Plane's `manage.py test_email` exits 0 when delivery fails: it catches the send exception and prints an `Error: Email could not be delivered` line instead (`apps/api/plane/db/management/commands/test_email.py`, makeplane/plane default branch, :64-67). A task that sends a test mail through it judges the exact line `Email successfully sent` in its output and then the delivery itself (the local catcher, or the relay), never the exit code alone.
 - **APPLIES TO:** any playbook or test under `platform/playbooks/` and `platform/tests/` that proves Plane's outbound mail by running its test-mail command (the local verify of `deploy-plane.yml` and the production test send, plan 29 unit S9).
