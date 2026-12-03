@@ -761,10 +761,12 @@
             fail_msg: "expected exactly one Plane worker container, found {{ _plane_worker_names | default([]) | length }}"
             quiet: true
 
-        # The send is judged from the time just before it, so the catcher check counts only this run's mail.
-        - name: "Mark the time just before the test mail"
+        # The catcher check counts only this run's mail: sent after the mark, to an address unique to the run,
+        # so a message an earlier run sent in the same second does not match (batch proton-smtp decision 40).
+        - name: "Mark the time just before the test mail, and this run's recipient"
           ansible.builtin.set_fact:
             _plane_mail_since: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+            _plane_mail_recipient: "mail-proof-{{ now(utc=true).strftime('%Y%m%d%H%M%S%f') }}-{{ 1000000 | random }}@{{ smtp_from_address | string | split('@') | last }}"
 
         - name: "Send a test mail from the Plane worker"
           ansible.builtin.command:
@@ -775,7 +777,7 @@
               - python
               - manage.py
               - test_email
-              - "{{ smtp_from_address | string }}"
+              - "{{ _plane_mail_recipient }}"
           register: _plane_test_mail
           changed_when: false
           failed_when: _plane_test_mail.rc != 0 or 'Email successfully sent' not in _plane_test_mail.stdout_lines
@@ -784,7 +786,7 @@
           ansible.builtin.include_tasks: tasks/assert-mail-captured.yml
           vars:
             mail_captured_api_url: "http://mailpit:8025"
-            mail_captured_recipient: "{{ smtp_from_address }}"
+            mail_captured_recipient: "{{ _plane_mail_recipient }}"
             mail_captured_subject: "Test email"
             mail_captured_since: "{{ _plane_mail_since }}"
 

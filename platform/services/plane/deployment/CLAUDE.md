@@ -158,10 +158,12 @@ cleared, and Plane's disable endpoint is not called, so Plane keeps the settings
 guard (`tasks/assert-smtp-settings.yml`) is the first task of Phases 1, 3 and 4.
 
 Local verification runs in Phase 4 on local-dev only, with mail on. It finds the one running Plane worker
-by its compose service label, sends a test mail from it to `smtp_from_address` with
+by its compose service label, sends a test mail from it to an address unique to the run (a
+`mail-proof-<time>-<random>` name at the domain of `smtp_from_address`) with
 `python manage.py test_email`, and requires the exact line `Email successfully sent`, because
 `test_email` exits 0 even when delivery fails. It then checks the Mailpit catcher for a message to that
-address with subject `Test email` created since just before the send. The worker joins `local-dev` in
+address with subject `Test email` created since just before the send, so an earlier run's message
+never matches. The worker joins `local-dev` in
 `compose.local.yml` so it can reach `mailpit:1025`.
 
 Only outbound mail is covered here. The inbound `email` service stays disabled by its profile. Production

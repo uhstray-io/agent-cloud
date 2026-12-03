@@ -36,7 +36,7 @@ CONTAINERS_STABLE = "Every container is running and stable (no crash loop)"
 MAIL_BLOCK = "Local mail check: a test mail from the Plane worker reaches the local catcher"
 FIND = "Find the Plane worker container (local mail check)"
 WORKER_ASSERT = "Require exactly one Plane worker container"
-MARK = "Mark the time just before the test mail"
+MARK = "Mark the time just before the test mail, and this run's recipient"
 SEND = "Send a test mail from the Plane worker"
 CATCHER = "The test mail reached the local mail catcher"
 RECORD = "Record the service-deploy step result"
@@ -355,10 +355,11 @@ def send_batch(tmp_path_factory):
     send |= {"ignore_errors": True}
     probe = (
         "{{ {'failed': _plane_test_mail is failed, 'rc': _plane_test_mail.rc | default(none),"
-        " 'stdout_lines': _plane_test_mail.stdout_lines | default(none), 'since': _plane_mail_since} | to_json }}"
+        " 'stdout_lines': _plane_test_mail.stdout_lines | default(none), 'since': _plane_mail_since,"
+        " 'recipient': _plane_mail_recipient} | to_json }}"
     )
     tasks = [_task(_play(PHASE4), MARK), send, _emit(probe)]
-    return _batch(tmp_path_factory.mktemp("send"), hosts, {}, tasks)
+    return _batch(tmp_path_factory.mktemp("send"), hosts, {"smtp_from_address": MAIL["smtp_from_address"]}, tasks)
 
 
 @pytest.mark.parametrize(
@@ -376,6 +377,14 @@ def test_the_since_time_is_the_fixed_utc_form_the_catcher_check_accepts(send_bat
     for label, *_ in SEND_CASES:
         since = send_batch.result(_host(label))["since"]
         assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", since), since
+
+
+def test_each_run_sends_to_its_own_recipient_at_the_from_domain(send_batch):
+    # Decision 40: the catcher check matches this run's message, not an earlier one from the same second.
+    recipients = [send_batch.result(_host(label))["recipient"] for label, *_ in SEND_CASES]
+    for recipient in recipients:
+        assert re.fullmatch(r"mail-proof-\d{20}-\d+@example\.test", recipient), recipient
+    assert len(set(recipients)) == len(recipients)
 
 
 # ── Static: the shape of the plays and the block ─────────────────────────────
@@ -412,6 +421,13 @@ def test_the_catcher_check_reads_the_mailpit_api_and_this_runs_since_the_mark():
     assert catcher["vars"]["mail_captured_api_url"] == "http://mailpit:8025"
     assert catcher["vars"]["mail_captured_since"] == "{{ _plane_mail_since }}"
     assert catcher["vars"]["mail_captured_subject"] == "Test email"
+
+
+def test_the_test_mail_goes_to_the_run_recipient_and_the_catcher_looks_for_it():
+    send = _task(_play(PHASE4), SEND)
+    assert send["ansible.builtin.command"]["argv"][-1] == "{{ _plane_mail_recipient }}"
+    catcher = _task(_play(PHASE4), CATCHER)
+    assert catcher["vars"]["mail_captured_recipient"] == "{{ _plane_mail_recipient }}"
 
 
 def test_the_catcher_inputs_are_set_only_as_the_include_vars_of_the_catcher_check():
