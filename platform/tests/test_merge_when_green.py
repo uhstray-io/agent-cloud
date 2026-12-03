@@ -82,6 +82,10 @@ RETIRED_WORKFLOW = Path(__file__).with_name("fixtures").joinpath(
 RUST_TESTS_WORKFLOW = Path(__file__).with_name("fixtures").joinpath(
     "lint-and-test-rust-tests.txt").read_bytes()
 
+# The workflow dev held until the shellcheck pin; the predecessor of the shellcheck-pinned transition.
+RUST_ANSIBLE_WORKFLOW = Path(__file__).with_name("fixtures").joinpath(
+    "lint-and-test-rust-ansible.txt").read_bytes()
+
 
 def _blob_sha(source):
     return hashlib.sha1(b"blob " + str(len(source)).encode() + b"\0" + source).hexdigest()
@@ -103,7 +107,8 @@ assert _blob_sha(SHARDED_WORKFLOW) == guard.SHARDED_WORKFLOW_BLOB_SHA
 assert _blob_sha(BATS_PINNED_WORKFLOW) == guard.BATS_PINNED_WORKFLOW_BLOB_SHA
 assert _blob_sha(RETIRED_WORKFLOW) == guard.RETIRED_WORKFLOW_BLOB_SHA
 assert _blob_sha(RUST_TESTS_WORKFLOW) == guard.RUST_TESTS_WORKFLOW_BLOB_SHA
-assert _blob_sha(CURRENT_WORKFLOW) == guard.RUST_ANSIBLE_WORKFLOW_BLOB_SHA
+assert _blob_sha(RUST_ANSIBLE_WORKFLOW) == guard.RUST_ANSIBLE_WORKFLOW_BLOB_SHA
+assert _blob_sha(CURRENT_WORKFLOW) == guard.SHELLCHECK_PINNED_WORKFLOW_BLOB_SHA
 # The on-disk workflow carries exactly one Version job; the policy-drift tests below depend on it.
 assert CURRENT_WORKFLOW.count(b"\n    name: Version\n") == 1
 
@@ -316,6 +321,11 @@ class FakeGitHub:
 
     def set_rust_ansible_transition(self):
         self.workflow_sources[BASE] = RUST_TESTS_WORKFLOW
+        self.workflow_sources[HEAD] = RUST_ANSIBLE_WORKFLOW
+        self.files = [guard.WORKFLOW]
+
+    def set_shellcheck_transition(self):
+        self.workflow_sources[BASE] = RUST_ANSIBLE_WORKFLOW
         self.workflow_sources[HEAD] = CURRENT_WORKFLOW
         self.files = [guard.WORKFLOW]
 
@@ -1087,15 +1097,19 @@ class MergeGuardTests(unittest.TestCase):
                 api.workflow_sources.__setitem__(BASE, CURRENT_WORKFLOW + b"# extra\n")),
              "Workflow base is outside the exact pre-partition or reviewed partition states"),
             ("rust-ansible base to edited head", lambda api: (
-                api.workflow_sources.__setitem__(HEAD, CURRENT_WORKFLOW + b"# extra\n")),
+                api.workflow_sources.__setitem__(BASE, RUST_ANSIBLE_WORKFLOW),
+                api.workflow_sources.__setitem__(HEAD, RUST_ANSIBLE_WORKFLOW + b"# extra\n")),
              "Workflow head is not the exact reviewed Rust-ansible workflow"),
             ("rust-ansible base to rust-tests head", lambda api: (
+                api.workflow_sources.__setitem__(BASE, RUST_ANSIBLE_WORKFLOW),
                 api.workflow_sources.__setitem__(HEAD, RUST_TESTS_WORKFLOW)),
              "Workflow head is not the exact reviewed Rust-ansible workflow"),
             ("rust-ansible base to retired head", lambda api: (
+                api.workflow_sources.__setitem__(BASE, RUST_ANSIBLE_WORKFLOW),
                 api.workflow_sources.__setitem__(HEAD, RETIRED_WORKFLOW)),
              "Workflow head is not the exact reviewed Rust-ansible workflow"),
             ("rust-ansible base to uv head", lambda api: (
+                api.workflow_sources.__setitem__(BASE, RUST_ANSIBLE_WORKFLOW),
                 api.workflow_sources.__setitem__(HEAD, UV_WORKFLOW)),
              "Workflow head is not the exact reviewed Rust-ansible workflow"),
         ]
@@ -1104,6 +1118,84 @@ class MergeGuardTests(unittest.TestCase):
                 api = FakeGitHub()
                 change(api)
                 run_refusal(self, api, message)
+
+    def test_rust_ansible_to_shellcheck_pinned_transition_is_allowed(self):
+        api = FakeGitHub()
+        api.set_shellcheck_transition()
+        self.assertEqual(guard.main(["--pr", str(PR), "--head", HEAD], api), 0)
+        self.assertEqual(api.merge_calls, [])
+
+    def test_rust_ansible_to_shellcheck_pinned_transition_requires_one_modified_workflow_record(self):
+        for status, previous in (("renamed", "old-workflow.yml"), ("added", None),
+                                 ("removed", None), ("copied", None), ("modified", "old-workflow.yml")):
+            with self.subTest(status=status, previous=previous):
+                api = FakeGitHub()
+                api.set_shellcheck_transition()
+                api.file_pages = [[{"filename": guard.WORKFLOW, "status": status,
+                                    **({"previous_filename": previous} if previous else {})}]]
+                run_refusal(self, api, "one modified record")
+        api = FakeGitHub()
+        api.set_shellcheck_transition()
+        api.files = []
+        run_refusal(self, api, "one modified record")
+        api = FakeGitHub()
+        api.set_shellcheck_transition()
+        api.file_pages = [[{"filename": guard.WORKFLOW, "status": "modified"},
+                           {"filename": guard.WORKFLOW, "status": "modified"}]]
+        run_refusal(self, api, "one modified record")
+
+    def test_only_exact_shellcheck_pinned_transition_or_shellcheck_pinned_baseline_is_accepted(self):
+        cases = [
+            ("rust-ansible to shellcheck-pinned with extra byte", lambda api: (
+                api.set_shellcheck_transition(),
+                api.workflow_sources.__setitem__(HEAD, CURRENT_WORKFLOW + b"# extra\n")),
+             "Workflow head is not the exact reviewed Rust-ansible workflow"),
+            ("rust-ansible to shellcheck-pinned base with extra byte", lambda api: (
+                api.set_shellcheck_transition(),
+                api.workflow_sources.__setitem__(BASE, RUST_ANSIBLE_WORKFLOW + b"# extra\n")),
+             "Workflow base is outside the exact pre-partition or reviewed partition states"),
+            ("shellcheck-pinned base with extra byte", lambda api: (
+                api.workflow_sources.__setitem__(BASE, CURRENT_WORKFLOW + b"# extra\n")),
+             "Workflow base is outside the exact pre-partition or reviewed partition states"),
+            ("shellcheck-pinned base to edited head", lambda api: (
+                api.workflow_sources.__setitem__(BASE, CURRENT_WORKFLOW),
+                api.workflow_sources.__setitem__(HEAD, CURRENT_WORKFLOW + b"# extra\n")),
+             "Workflow head is not the exact reviewed shellcheck-pinned workflow"),
+            ("shellcheck-pinned base to rust-ansible head", lambda api: (
+                api.workflow_sources.__setitem__(BASE, CURRENT_WORKFLOW),
+                api.workflow_sources.__setitem__(HEAD, RUST_ANSIBLE_WORKFLOW)),
+             "Workflow head is not the exact reviewed shellcheck-pinned workflow"),
+            ("shellcheck-pinned base to rust-tests head", lambda api: (
+                api.workflow_sources.__setitem__(BASE, CURRENT_WORKFLOW),
+                api.workflow_sources.__setitem__(HEAD, RUST_TESTS_WORKFLOW)),
+             "Workflow head is not the exact reviewed shellcheck-pinned workflow"),
+            ("shellcheck-pinned base to retired head", lambda api: (
+                api.workflow_sources.__setitem__(BASE, CURRENT_WORKFLOW),
+                api.workflow_sources.__setitem__(HEAD, RETIRED_WORKFLOW)),
+             "Workflow head is not the exact reviewed shellcheck-pinned workflow"),
+            ("shellcheck-pinned base to uv head", lambda api: (
+                api.workflow_sources.__setitem__(BASE, CURRENT_WORKFLOW),
+                api.workflow_sources.__setitem__(HEAD, UV_WORKFLOW)),
+             "Workflow head is not the exact reviewed shellcheck-pinned workflow"),
+        ]
+        for label, change, message in cases:
+            with self.subTest(label=label):
+                api = FakeGitHub()
+                change(api)
+                run_refusal(self, api, message)
+
+    def test_shellcheck_pinned_workflow_unchanged_passes_the_workflow_check(self):
+        api = FakeGitHub()
+        api.workflow_source = CURRENT_WORKFLOW
+        self.assertEqual(guard.main(["--pr", str(PR), "--head", HEAD], api), 0)
+        self.assertEqual(api.merge_calls, [])
+
+    def test_shellcheck_pin_sits_in_the_lint_step_and_not_in_the_predecessor(self):
+        text = CURRENT_WORKFLOW.decode()
+        lint = text[text.index("\n  lint:\n"):text.index("\n  security:\n")]
+        step = lint[lint.index("      - name: Shell lint (shellcheck)\n"):]
+        assert "\n          version: v0.11.0\n" in step
+        assert "version: v0.11.0" not in RUST_ANSIBLE_WORKFLOW.decode()
 
     def test_uv_workflow_unchanged_passes_the_workflow_check(self):
         api = FakeGitHub()
@@ -1383,10 +1475,10 @@ class MergeGuardTests(unittest.TestCase):
         api.file_pages = [[{"filename": guard.WORKFLOW, "status": "modified"}]]
         run_refusal(self, api, "Rust-tests workflow may only remain byte-identical")
 
-    def test_rust_ansible_baseline_rejects_misleading_workflow_change_record(self):
+    def test_shellcheck_pinned_baseline_rejects_misleading_workflow_change_record(self):
         api = FakeGitHub()
         api.file_pages = [[{"filename": guard.WORKFLOW, "status": "modified"}]]
-        run_refusal(self, api, "Rust-ansible workflow may only remain byte-identical")
+        run_refusal(self, api, "Shellcheck-pinned workflow may only remain byte-identical")
 
     def test_ruff_pinned_pr_without_the_version_job_is_refused(self):
         # What happens live to a pull request opened before the transition: its workflow runs no
