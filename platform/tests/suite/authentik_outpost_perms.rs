@@ -135,6 +135,23 @@ fn blueprint_apply_runs_before_the_outpost_checks_with_the_bindings_last() {
         stdin.contains("+ ['zz-sso-bindings.yaml']"),
         "{ORDER}: the SSO bindings file must be last in the order"
     );
+    let first_apply = stdin.find("apply_blueprint(").expect("apply call");
+    let last_apply = stdin.rfind("apply_blueprint(").expect("apply call");
+    assert!(
+        stdin
+            .find("rows.append((path, row))")
+            .is_some_and(|i| i < first_apply),
+        "{ORDER}: every row must be discovered (exit 75 otherwise) in its own loop before \
+         any apply, or a retry after a partial apply reports no change"
+    );
+    let reread = stdin
+        .rfind("for path, row in rows:")
+        .expect("final re-read loop");
+    assert!(
+        reread > last_apply && stdin.rfind("sys.exit(4)").is_some_and(|i| i > reread),
+        "{ORDER}: every row must be re-read after all applies, so a worker run that \
+         saved an error over a successful status fails the deploy"
+    );
     assert_eq!(
         str_field(task, "when"),
         "not ansible_check_mode",

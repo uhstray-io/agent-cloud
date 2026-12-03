@@ -463,22 +463,36 @@
           from authentik.blueprints.v1.tasks import apply_blueprint
 
           ORDER = {{ ((_enabled_apps | map('extract', authentik_app_catalog, 'file') | list) + ['zz-sso-bindings.yaml']) | map('regex_replace', '^', 'custom/') | list | to_json }}
+          # Every row must exist before any apply: a retry after a partial apply would
+          # otherwise print only "ok" and the task would report no change.
+          rows = []
           for path in ORDER:
               row = BlueprintInstance.objects.filter(path=path).first()
               if row is None:
                   print("blueprint-order: waiting for discovery " + path)
                   sys.exit(75)
-              data = open("/blueprints/" + path, "rb").read()
-              want = hashlib.sha512(data).hexdigest()
-              if row.status == "successful" and row.last_applied_hash == want:
-                  print("blueprint-order: ok " + path)
-                  continue
-              apply_blueprint(str(row.pk))
+              rows.append((path, row))
+
+          def current(path, row):
               row.refresh_from_db()
-              if row.status != "successful":
+              want = hashlib.sha512(open("/blueprints/" + path, "rb").read()).hexdigest()
+              return row.status == "successful" and row.last_applied_hash == want
+
+          # Two ordered passes: a worker run that started before the providers existed can
+          # save an error over a status the first pass saved, so the second pass re-reads
+          # every row after all have applied and re-applies, in order, any not current.
+          for attempt in (1, 2):
+              for path, row in rows:
+                  if current(path, row):
+                      if attempt == 1:
+                          print("blueprint-order: ok " + path)
+                      continue
+                  apply_blueprint(str(row.pk))
+                  print("blueprint-order: APPLIED " + path)
+          for path, row in rows:
+              if not current(path, row):
                   print("blueprint-order: FAILED " + path + " status=" + str(row.status))
                   sys.exit(4)
-              print("blueprint-order: APPLIED " + path)
           sys.exit(0)
       register: _blueprint_order
       changed_when: "'blueprint-order: APPLIED' in _blueprint_order.stdout"
