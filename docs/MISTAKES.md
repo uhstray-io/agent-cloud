@@ -209,6 +209,7 @@ and why.
 | 5.50 | A batch checked its own registry for who held a pull request, not the live sessions (widens 6.10); a takeover was planned and approved over a session already working it | Process | 1 | Convention |
 | 5.51 | A reviewer was dispatched with a `$(cat file)` prompt, which the Agent tool does not expand; the review ran without the contract it was to check | Process | 1 | Convention |
 | 5.52 | Left a reviewer's unverified items out of the review round comment; the operator approved the merge and a production run without seeing the one that came true | Process | 1 | Convention |
+| 5.53 | A portability brief named one GNU-only call (`tac`) from the first failure; the same push failed 16 tests on a second (`df --output=avail -B1`) | Process | 1 | Convention |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -6479,6 +6480,18 @@ one named way for the change to fail in production, and the owner was the only r
 **The rule.** A round comment carries every item of the reviewer's report, the unverified ones included and marked so.
 Before the merge request, the owner checks each unverified item that names a way the change fails, or says in the
 request that it is unchecked.
+
+**Enforced by.** Convention.
+
+### 5.53 A portability brief named one GNU-only call from the first failure; the same suite failed on a second
+
+**Occurrences: 1** — 2026-12-02
+
+**What happened.** On 2026-12-02 brief 10 of the proton-smtp batch (AC-1243) scoped the fix of a Mac push failure to one call: `tac` in `platform/tests/test_service_weft.bats:162`. Its goal said that after the fix "the pre-push hook can pass on a Mac for any branch that holds current `dev`". The owner's first push with the fix, hook on, failed 16 pytest cases in `platform/tests/test_weft_deploy_runs.py`. All 16 came from one more GNU-only call, in the task the tests run: `df --output=avail -B1` at `platform/playbooks/tasks/weft-deploy.yml:107` on `dev`, which macOS `df` refuses. The unit was widened by the operator's decision 48 of the batch, and the free-space read now uses POSIX `df -Pk`.
+
+**Root cause.** In the plan. The brief took the first failing command as the whole cause and stated that the gate would then pass without a run of the gate's suites against the fix. Nobody searched the area for other GNU-only calls before the brief was cut.
+
+**The rule.** A brief that says a fix lets a gate pass names a run of that gate, against the fix, that showed no other failure. A portability fix first searches the area it touches, tests and the playbooks they run, for the same class (GNU-only tools and flags such as `tac`, `--output=`, `-B1`, `stat -c`, `readlink -f`, `date -d`, `grep -P`, `sed -i`), and the brief lists each hit or says there is none. Related: 1.30 (a macOS fact unchecked); 5.49 (a plan judged a mechanism by its header).
 
 **Enforced by.** Convention.
 
