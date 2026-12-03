@@ -170,7 +170,7 @@ and why.
 | 5.11 | Started a second push of a branch whose first push was still running, from buffered output read as finished | Process | 1 | Pre-push branch lock + test (`test_pre_push_branch_lock.bats`) |
 | 5.12 | A bulk check-mode retrofit trusted `changed_when: false`; a dry run stopped and removed the local orb agent | Process | 1 | Test |
 | 5.13 | A broad stage commits whatever a tool generated in the tree (widens 6.6; 3 occurrences) | Process | 3 | Convention (pre-commit hook proposed) |
-| 5.14 | Wrote a file into a checkout another task owns with a path checkout; widens 5.10 past branch switches | Process | 1 | Convention (hook proposed) |
+| 5.14 | **x2** — Wrote a file into a checkout another task owns with a path checkout; widens 5.10 past branch switches (x2: another session's worker wrote a fixture into a batch row's worktree, 2026-12-03) | Process | 2 | Convention (hook proposed) |
 | 5.15 | Published AI attribution in a PR body; widens 5.9 from commits to every GitHub artifact | Process | 1 | Convention (`gh` wrapper proposed) |
 | 5.16 | Merged on a PR status rollup that still showed the previous head's checks; CI on the merged head was running | Process | 1 | Convention (operator-side script; `dev` has no required checks) |
 | 5.17 | Upgraded production's ansible-core before CI ran the playbooks on the new version; 2.20 templates `delegate_to` strictly, a probe drill dry run failed | Process | 1 | Test (`test_delegate_to_strict_undefined.py`) + CI pin + Convention (upgrade ordering) |
@@ -5489,6 +5489,8 @@ unless the commit message names it. The graph pair is already gated by
 
 ### 5.14 Wrote a file into a checkout another task owns (widens 5.10)
 
+**Occurrences: 2** — 2026-09-28, 2026-12-03
+
 **What happened.** See 5.10 occurrence 2: `git checkout origin/main -- inventory/production.yml`
 ran in the main site-config checkout, which belongs to another task, because the command
 started with the wrong `cd`. It overwrote the file in both the index and the working tree.
@@ -5509,6 +5511,16 @@ verb whose working directory is a checkout a different live session holds.
 
 **Note 2026-09-29.** 5.10's hook is itself only proposed (index row 5.10), so this proposal
 depends on building that hook first.
+
+**Occurrence 2 — 2026-12-03.** A dev-worker that session a4924d02 dispatched (an interactive session started in the
+`v018-backup-recovery` checkout; what launched it is unverified) wrote `platform/tests/fixtures/lint-and-test-rust-ansible.txt`
+into the `v018-shellcheck-pin` worktree between 15:09 and 15:10 EST. That worktree belonged to row 25 of batch v0.18.0, whose
+owner session had already dispatched its own executor there. By that session's own report, its edit of
+`platform/tests/test_merge_when_green.py` failed on its first match and wrote nothing else. It then stood down and told the
+owner. The owner compared the file with `cmp` against `git show 1ea78d843:.github/workflows/lint-and-test.yml`: identical,
+`git hash-object` `bc97004798ad7e65c9b1b394fc39410068985547`, the exact fixture the row's brief names, so it was kept. Why the
+rule did not fire: by its own message, the other session stood down only once it learned Joseph had chosen this owner
+session for row 25, and nothing checks, before a write, which live session holds a worktree. The hook proposed above would have refused the write.
 
 ### 5.15 AI attribution in a PR body, which no hook reads (widens 5.9)
 
