@@ -44,7 +44,9 @@ certificates depend on.
   name, management address and the instances it carries. Hosts this repository does not
   manage (GPU nodes, hypervisor nodes) are declared as entries in a
   variables list, `dns_records_only_hosts`, not as inventory hosts, so no play can
-  target them.
+  target them. A machine reached only through a certificates-only account may instead be an
+  inventory host of its own group, with its records on that host entry (amendment of
+  2026-11-21 to design decision 9).
 - The DNS deploy renders service, instance, host, management and reverse (PTR) records
   from that declaration, refuses an invalid or reserved label and a CNAME that shares an
   owner with other data, and renders no wildcard in production.
