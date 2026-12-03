@@ -164,7 +164,7 @@ and why.
 | 5.5 | Repeated 5.2 — committed with a failing test; hooks do not gate the suite | Process | 1 | Pre-push hook |
 | 5.6 | Repeated 5.2 twice more — committed with a failing suite; hooks did not gate it | Process | 2 | Pre-push hook |
 | 5.7 | Pushed, opened and merged a PR without the per-action authorization | Process | 1 | Superseded by 5.26 |
-| 5.8 | A required CI gate installed whatever upstream published last | Reproducibility | 1 | Pinned binary and SHA256 in CI |
+| 5.8 | **x2** — A required CI gate installed whatever upstream published last (x2: the shellcheck step of Static Analysis installed `stable`, 2026-12-03) | Reproducibility | 2 | Pinned binary and SHA256 in CI (TruffleHog); shellcheck pinned by version; a test rejecting floating tool versions is AC-1354 |
 | 5.9 | **x2** — Added AI attribution to commits against the repo rule (six commits, one pushed); then to a PR body, which no hook reads (widened by 5.15) | Process | 2 | commit-msg hook |
 | 5.10 | **x2** — Switched branches inside a checkout another task was using; the rule is one worktree per work item (widened by 5.14) | Process | 2 | Convention (hook proposed) |
 | 5.11 | Started a second push of a branch whose first push was still running, from buffered output read as finished | Process | 1 | Pre-push branch lock + test (`test_pre_push_branch_lock.bats`) |
@@ -5321,6 +5321,8 @@ principle above, an approval covers exactly the action it names, stays for the a
 
 ### 5.8 A required CI gate installed whatever upstream published last
 
+**Occurrences: 2** — 2026-09-23, 2026-12-03
+
 **What happened.** On 2026-09-23, the required TruffleHog scan selected v3.97.7
 before its Linux release asset was available. The installer returned HTTP 404,
 blocking unrelated PRs before a scan ran. The verified scan also used an action
@@ -5335,6 +5337,15 @@ Update the version and digest together in a reviewed commit.
 **Enforced by.** Both scans run one v3.97.6 binary whose release archive is checked
 against its published SHA256 before execution. A future CI rule could reject
 floating scanner references in workflow files.
+
+**Occurrence 2 — 2026-12-03.** The `Shell lint (shellcheck)` step of the `lint` job (`Static Analysis`) ran
+`ludeeus/action-shellcheck@2.0.0` with no `version` input, so it installed the input's default, `stable` (`action.yaml:43-46`
+at tag `2.0.0`). shellcheck v0.12.0, published 2026-12-03T04:47:02Z, reports SC2337 at 16 places in 7 scripts, and
+`Static Analysis` failed on pull request #1276, which changes no shell file (job 144534308903). Why the rule did not fire:
+it says "required scanners", its enforcement covers TruffleHog only, and nothing checks a workflow for a tool installed
+at a floating version. The fix pins `version: v0.11.0`, a version without a digest: whether the action checks a
+checksum of the archive it downloads is unverified. AC-1354 holds pinning the other floating tools in the workflow and a
+test that rejects a floating version.
 
 ### 5.11 A second push started while the first was still running
 
