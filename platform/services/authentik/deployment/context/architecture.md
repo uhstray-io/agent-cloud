@@ -182,6 +182,20 @@ to guess a repair if the running image has no `build_user_permissions` or no
 and booleans only. This is a deploy-side convergence, not an upstream fix; the race was
 observed on the pinned image `ghcr.io/goauthentik/server:2024.12.3` in local-dev.
 
+## Blueprint apply order (AC-1346)
+
+The Authentik worker dispatches every custom blueprint at once when discovery runs, and the
+file-name prefix orders nothing. The SSO bindings blueprint (`custom/zz-sso-bindings.yaml`) references
+providers and applications that the app blueprints create, so applied in the same batch it can fail. A
+failed blueprint is retried only at the hourly discovery, which the deploy does not wait for. The deploy
+task `Blueprints: apply the app blueprints, then the SSO bindings, in order (AC-1346)` in Phase 3
+therefore applies each file in the Phase 1 order, the app blueprints first and the bindings last, in the
+server container through `ak shell -c`. It waits, up to 20 retries at 6 s, for a file the worker has not
+discovered yet. A blueprint that is already successful with the same content hash (sha512 of the file)
+is skipped, so a second deploy applies nothing. Under `--check` the task is skipped. The outpost
+permissions probe that follows is the check that the applied result took effect; the task does not read
+the state back itself.
+
 ## Dispatch Console directory reader (view-only)
 
 The console reads the user and group directory with `svc-console-directory`, a service

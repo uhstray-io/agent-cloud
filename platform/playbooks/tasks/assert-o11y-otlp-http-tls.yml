@@ -66,8 +66,9 @@
 - name: Require backup storage thresholds with warning below critical
   ansible.builtin.assert:
     that:
-      - (o11y_backup_storage_warn_percent | default(80)) | string is match('^[0-9]+(\.[0-9]+)?$')
-      - (o11y_backup_storage_critical_percent | default(90)) | string is match('^[0-9]+(\.[0-9]+)?$')
+      # The patterns end in \Z, not $: Python's $ also matches before a final newline, so "80\n" would pass a $-anchored pattern.
+      - (o11y_backup_storage_warn_percent | default(80)) | string is match('^[0-9]+(\.[0-9]+)?\Z')
+      - (o11y_backup_storage_critical_percent | default(90)) | string is match('^[0-9]+(\.[0-9]+)?\Z')
       - (o11y_backup_storage_warn_percent | default(80)) | float > 0
       - (o11y_backup_storage_warn_percent | default(80)) | float < (o11y_backup_storage_critical_percent | default(90)) | float
       - (o11y_backup_storage_critical_percent | default(90)) | float <= 100
@@ -80,7 +81,8 @@
 - name: Require a listener port the host can publish and that does not reuse the gRPC or conformance ports
   ansible.builtin.assert:
     that:
-      - (o11y_otlp_http_tls_port | default(4319) | string) is match('^[0-9]+$')
+      # Ends in \Z, not $, for the same reason as the threshold patterns above: "4319\n" must not pass.
+      - (o11y_otlp_http_tls_port | default(4319) | string) is match('^[0-9]+\Z')
       - (o11y_otlp_http_tls_port | default(4319) | int) >= 1024
       - (o11y_otlp_http_tls_port | default(4319) | int) <= 65535
       - (o11y_otlp_http_tls_port | default(4319) | int) not in [4317, 4318]

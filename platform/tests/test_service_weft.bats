@@ -159,7 +159,7 @@ PY
   # The last rescue in the file is the deploy's own (the first belongs to the stop and backup, and
   # starts what was running again when the backup does not verify).
   local rescue
-  rescue=$(tac "$PB/tasks/weft-deploy.yml" | sed '/^  rescue:$/q' | tac)
+  rescue=$(awk '/^  rescue:$/{buf=""} {buf=buf $0 "\n"} END{printf "%s", buf}' "$PB/tasks/weft-deploy.yml")
   assert_grep -qE '^  rescue:$' <<<"$rescue"
   assert_grep -qF 'ansible.builtin.fail:' <<<"$rescue"
   refute_grep -qE 'deploy\.sh, (restore|up)|include_tasks' <<<"$rescue"
@@ -215,6 +215,24 @@ PY
   # seal.key is written, never read back.
   seal_on=$(grep -rnE 'slurp:' "$PB"/*weft*.yml "$PB"/tasks/weft-*.yml || true)
   [ -z "$seal_on" ] || { echo "$seal_on"; false; }
+}
+
+@test "weft: the front door is scheduled to back itself up, into a directory the deploy makes for it" {
+  # weft #556: WEFT_FRONT_DOOR_BACKUPS set nowhere means no schedule, and `front-door health`
+  # reports not_scheduled while the only copies are the ones taken before a deploy.
+  assert_grep -qF 'WEFT_FRONT_DOOR_BACKUPS: ${WEFT_DOOR_DIR}/backups' "$DOOR_DIR/compose.yml"
+  assert_grep -qF 'WEFT_FRONT_DOOR_BACKUP_EVERY_HOURS: ${WEFT_DOOR_BACKUP_EVERY_HOURS}' "$DOOR_DIR/compose.yml"
+  assert_grep -qF 'WEFT_FRONT_DOOR_BACKUP_KEEP: ${WEFT_DOOR_BACKUP_KEEP}' "$DOOR_DIR/compose.yml"
+  # The workspace's policy: every 24 hours, the newest 7.
+  assert_grep -qF 'WEFT_DOOR_BACKUP_EVERY_HOURS={{ weft_door_backup_every_hours | default(24) }}' "$DOOR_DIR/templates/door.env.j2"
+  assert_grep -qF 'WEFT_DOOR_BACKUP_KEEP={{ weft_door_backup_keep | default(7) }}' "$DOOR_DIR/templates/door.env.j2"
+  # The deploy user is the container's uid 10001 (keep-id), so it owns the directory; 0700 because a
+  # set holds every company's password hashes.
+  local task
+  task=$(sed -n '/Make the scheduled backups. directory/,/become: true/p' "$PB/weft-door.yml")
+  assert_grep -qF 'path: "{{ _weft_door_dir }}/backups"' <<<"$task"
+  assert_grep -qF 'owner: "{{ ansible_user }}"' <<<"$task"
+  assert_grep -qF 'mode: "0700"' <<<"$task"
 }
 
 @test "weft: the front door's key is a 0600 file, never an environment variable" {

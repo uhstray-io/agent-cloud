@@ -4550,6 +4550,33 @@ YAML
     assert_contains "$output" "censored"
     refute_contains "$output" "TASK [$storage_task]"
   done
+  # The endpoints of each class of the label pattern, in a first label and in a later label: the lead, middle and
+  # trailing character of each label take a, z, 0 and 9, each accepted. The fillers x, y and m are not endpoints.
+  for case in aym.site.example.test zym.site.example.test 0ym.site.example.test 9ym.site.example.test \
+              xam.site.example.test xzm.site.example.test x0m.site.example.test x9m.site.example.test \
+              xya.site.example.test xyz.site.example.test xy0.site.example.test xy9.site.example.test \
+              o11y.aym.site.example.test o11y.zym.site.example.test o11y.0ym.site.example.test o11y.9ym.site.example.test \
+              o11y.xam.site.example.test o11y.xzm.site.example.test o11y.x0m.site.example.test o11y.x9m.site.example.test \
+              o11y.xya.site.example.test o11y.xyz.site.example.test o11y.xy0.site.example.test o11y.xy9.site.example.test; do
+    echo "case: $case" >&2
+    listener_part_run "{\"leaf_name\": \"$case\"}"
+    assert_contains "$output" "TASK [$storage_task]"
+  done
+  # The character one past each endpoint refused in the same positions: the backtick before a, the brace after z,
+  # the slash before 0 and the colon after 9.
+  for case in '`ym.site.example.test' '{ym.site.example.test' '/ym.site.example.test' ':ym.site.example.test' \
+              'x`m.site.example.test' 'x{m.site.example.test' 'x/m.site.example.test' 'x:m.site.example.test' \
+              'xy`.site.example.test' 'xy{.site.example.test' 'xy/.site.example.test' 'xy:.site.example.test' \
+              'o11y.`ym.site.example.test' 'o11y.{ym.site.example.test' 'o11y./ym.site.example.test' 'o11y.:ym.site.example.test' \
+              'o11y.x`m.site.example.test' 'o11y.x{m.site.example.test' 'o11y.x/m.site.example.test' 'o11y.x:m.site.example.test' \
+              'o11y.xy`.site.example.test' 'o11y.xy{.site.example.test' 'o11y.xy/.site.example.test' 'o11y.xy:.site.example.test'; do
+    echo "case: $case" >&2
+    listener_part_run "{\"leaf_name\": \"$case\"}"
+    [ "$status" -ne 0 ]
+    assert_contains "$output" "TASK [$name_task]"
+    assert_contains "$output" "censored"
+    refute_contains "$output" "TASK [$storage_task]"
+  done
 }
 
 @test "o11y: Proxmox listener assert pins each part of the storage ID pattern" {
@@ -4594,13 +4621,41 @@ YAML
     assert_listener_passed "$port_task" "$warn_pattern"
     refute_contains "$output" "\"assertion\": \"$critical_pattern"
   done
-  # Every value here converts to a number the range checks accept, so only the pattern refuses it.
-  for case in '8_0' '+80' ' 80' '٨٠' '.5' '80.' '80.5_5' '80.٥' '80.5 ' '1_5'; do
+  # The endpoints 0 and 9 of each digit class, at the integer part and the fraction of each pattern, each accepted.
+  for case in '{"o11y_backup_storage_warn_percent": "9"}' \
+              '{"o11y_backup_storage_warn_percent": "0.1"}' \
+              '{"o11y_backup_storage_warn_percent": "8.0"}' \
+              '{"o11y_backup_storage_warn_percent": "8.9"}'; do
+    echo "case: $case" >&2
+    listener_part_run "$case"
+    assert_listener_passed "$port_task" "$warn_pattern"
+  done
+  for case in '{"o11y_backup_storage_warn_percent": "0.1", "o11y_backup_storage_critical_percent": "0.5"}' \
+              '{"o11y_backup_storage_warn_percent": "0.1", "o11y_backup_storage_critical_percent": "9"}' \
+              '{"o11y_backup_storage_warn_percent": "0.1", "o11y_backup_storage_critical_percent": "90.0"}' \
+              '{"o11y_backup_storage_warn_percent": "0.1", "o11y_backup_storage_critical_percent": "90.9"}'; do
+    echo "case: $case" >&2
+    listener_part_run "$case"
+    assert_listener_passed "$port_task" "$critical_pattern"
+  done
+  # The one-past characters, the slash before 0 and the colon after 9, at the integer part and the fraction.
+  for case in '8/' '8:' '8.5/' '8.5:'; do
     echo "case: warning $case" >&2
     listener_part_run "{\"o11y_backup_storage_warn_percent\": \"$case\"}"
     assert_listener_refused_by "$threshold_task" "$warn_pattern" "$port_task"
   done
-  for case in '9_5' '+95' ' 95' '٩٥' '.5' '95.' '95.5_5' '95.٥' '95.5 '; do
+  for case in '9/' '9:' '9.5/' '9.5:'; do
+    echo "case: critical $case" >&2
+    listener_part_run "{\"o11y_backup_storage_warn_percent\": \"0.1\", \"o11y_backup_storage_critical_percent\": \"$case\"}"
+    assert_listener_refused_by "$threshold_task" "$critical_pattern" "$port_task"
+  done
+  # Every value here converts to a number the range checks accept, so only the pattern refuses it.
+  for case in '8_0' '+80' ' 80' '٨٠' '.5' '80.' '80.5_5' '80.٥' '80.5 ' '1_5' '80\n'; do
+    echo "case: warning $case" >&2
+    listener_part_run "{\"o11y_backup_storage_warn_percent\": \"$case\"}"
+    assert_listener_refused_by "$threshold_task" "$warn_pattern" "$port_task"
+  done
+  for case in '9_5' '+95' ' 95' '٩٥' '.5' '95.' '95.5_5' '95.٥' '95.5 ' '95\n'; do
     echo "case: critical $case" >&2
     listener_part_run "{\"o11y_backup_storage_warn_percent\": \"0.1\", \"o11y_backup_storage_critical_percent\": \"$case\"}"
     assert_listener_refused_by "$threshold_task" "$critical_pattern" "$port_task"
@@ -4620,7 +4675,7 @@ YAML
     assert_listener_passed "$next_task" "$port_pattern"
   done
   # Each value converts to 4319, so only the pattern refuses it.
-  for case in '+4319' ' 4319' '4_319' '٤٣١٩'; do
+  for case in '+4319' ' 4319' '4_319' '٤٣١٩' '4319\n' '4319/' '4319:'; do
     echo "case: $case" >&2
     listener_part_run "{\"o11y_otlp_http_tls_port\": \"$case\"}"
     assert_listener_refused_by "$port_task" "$port_pattern" "$next_task"

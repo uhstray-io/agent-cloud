@@ -456,16 +456,20 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
 
 ## 10. Certificates-only consumers on the DGX Spark nodes (2026-11-21, launch list 2026-11-28)
 
-- [ ] 10.1 Code: the per-host connection key for certificates-only consumers (decision (c) of
+- [x] 10.1 Code: the per-host connection key for certificates-only consumers (decision (c) of
       2026-11-21) in `issue-internal-leaf.yml` and `renew-internal-certs.yml`, one shared task
       that wires the existing `tasks/materialise-ssh-key.yml` and `tasks/remove-ssh-key.yml`,
       with tests that the key is removed in `always:`, is used for those hosts only, and that the
       signing step delegated to the CA host still connects with the CA host's own credentials
-      (AC-1042).
-- [ ] 10.2 Code: the bundle written by issuance and renewal on a certificates-only host (decision
-      (c) of 2026-11-21).
-- [ ] 10.3 Code, in `renew-internal-certs.yml` and `vars/renew-listener-servers.yml` (decision
-      (b) of 2026-11-21, with its open build points settled on 2026-11-28 as listed here,
+      (AC-1042). Built as `tasks/connect-with-host-key.yml`, read from the inventory host var
+      `connection_ssh_key` (task 10.4 declares it), with tests in
+      `platform/tests/test_connect_with_host_key.py`.
+- [x] 10.2 Code: the bundle written by issuance and renewal on a certificates-only host (decision
+      (c) of 2026-11-21). Built in `issue-internal-leaf.yml` and `renew-internal-certs.yml` through
+      `tasks/distribute-ca-root.yml` for hosts whose inventory names `connection_ssh_key`, with tests
+      in `platform/tests/test_connect_with_host_key.py` (AC-1136).
+- [x] 10.3 Code, in `renew-internal-certs.yml` and `vars/renew-listener-servers.yml` (decision
+      (b) of 2026-11-21, with its open build points settled by decisions (h) to (j) of 2026-11-28,
       AC-1041). This task builds:
       (a) the two node listener rows, admitted while their switch is off, with no `default_port`,
       refused at admission when the bind or the port variable the listener proof reads is
@@ -473,17 +477,23 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       `bind_var` and `port_var` (`renew-internal-certs.yml:829`, `:831`);
       (b) while a node's switch is off, a TLS check run on the leaf's own host against the declared
       bind and port of (a), dialled through the own-host mapping of a wildcard bind
-      (`renew-internal-certs.yml:829-830`): any TLS answer, a ServerHello or an alert, fails and
+      (`renew-internal-certs.yml:829-830`), making one connection and presenting no client leaf:
+      any TLS answer, a ServerHello or an alert, fails and
       names the switch; a refused connection, a close before any byte, or a first answer that is
       not TLS passes; no answer within the time limit, or an unreachable connect (host or network
-      unreachable), fails and names the address. It is gated like the listener proofs
-      (`renew-internal-certs.yml:733`), and the inspect checks for these two leaves run with it
+      unreachable), fails and names the address. It runs in place of the listener proof, which on
+      the base runs for every admitted listener leaf (`renew-internal-certs.yml:348`, `:835`). It
+      is gated like the listener proofs
+      (`renew-internal-certs.yml:733`), and the leaf-file checks of the inspect assert for these
+      two leaves (a current certificate, a matching key with mode `0600`, a certificate that
+      verifies for its profile and not the other: `issue-internal-leaf.yml:302-306`) run with it
       while the switch is off;
       (c) with the switch on and `vllm_tls_require_client` on, the `vllm-server` listener proof
       presenting the head node's `vllm-lifecycle` leaf, run on the head node against its own
       declared bind and port through the own-host mapping (`renew-internal-certs.yml:829-830`);
       (d) the no-certificate prover extended to take address, port and verified name separately;
-      the `vllm_tls_require_client` probe that uses it, run on the head node against its own
+      the `vllm_tls_require_client` probe that uses it, gated like the listener proofs and run
+      with `vllm_tls` on, verifying `vllm-primary.<site>.<zone>`, on the head node against its own
       declared bind and port through the same mapping, which must read SERVED with that switch off
       and REFUSED with it on, and fails on anything else; the admission refusal of
       `vllm_tls_require_client` on with `vllm_tls` off;
@@ -501,8 +511,9 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       `agw_upstream_base_url`, presenting the new files and verifying `vllm-primary.<site>.<zone>`;
       and the container's `.State.StartedAt` later than a swap time recorded on the gateway host.
       That proof shows vLLM accepts the new files; it does not show which leaf the gateway process
-      presents to vLLM (decision (b) of 2026-11-21, `design.md:591-595`), and how the build proves
-      that is decided under AC-1041.
+      presents to vLLM (decision (b) of 2026-11-21, `design.md:591-595`). Decision (j) of
+      2026-11-28 decides that no renewal reads it: task 10.11's drill record and the start-time
+      read above stand for it.
       Every handshake in (c), (e) and (f) that presents a client leaf sends a request and reads
       the answer after the handshake, as the no-certificate prover does
       (`renew-internal-certs.yml:612-619`); the listener prover reads nothing after the handshake
@@ -514,14 +525,16 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       Tests for each refusal, for the switch-off check's outcomes, for the probe's three results,
       for a client leaf refused after the handshake, and for the skip, including that a skipped
       leaf does not trigger its host's renewal.
+      Built as decision (l) of 2026-11-30 records (AC-1313); the line numbers in this task's text are
+      those of commit `8b2ae3d86`, before it. Tests: `platform/tests/test_renew_node_leaves.py`.
 - [ ] 10.4 site-config: the two consumer hosts and groups, the connection key var, the two node
       rows' bind and port values, and the four `internal_leaves` entries with every switch off
       (and `vllm_tls_require_client` off). Merged by the operator after tasks 10.1 to 10.3 have
       merged. Before task 10.3, a declared leaf that no class admits stops the daily renewal for
-      every host: the classification records an error for it (`renew-internal-certs.yml:149-254`),
-      the assert at `:300-304` refuses the run, the rescue at `:319-323` empties the plan, so no
-      host joins the renewal play (`:312-317`, `:327`), and the run fails naming the refusal
-      (`:1013`, `:1102-1106`).
+      every host: the classification records an error for it (`renew-internal-certs.yml:175-361`),
+      the assert at `:415-419` refuses the run, the rescue at `:434-438` empties the plan, so no
+      host joins the renewal play (`:427-432`, `:442`), and the run fails naming the refusal
+      (`:1231`, `:1320-1324`).
 - [ ] 10.5 Launches 0 to 6 of the launch list recorded 2026-11-28 in design.md, in order; record
       each task id and the inspect output.
 - [ ] 10.6 Hand dgx-spark the reply: names, leaf directory `image-server` confirmed, `current`
@@ -531,7 +544,7 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       node's together with launch 9, task 10.10), then launch 8 once, after launch 9.
 - [ ] 10.8 Validation gate, read on launch 8's run: each new leaf with a current certificate
       shows in the renewal's expiry lines in Loki (one `kind="cert"` line per leaf the run read,
-      `renew-internal-certs.yml:1021-1030`, pushed at `:1081-1086` outside check mode). By class:
+      `renew-internal-certs.yml:1239-1248`, pushed at `:1299-1304` outside check mode). By class:
       `vllm-server` and `image-server` pass the listener proof of the rows task 10.3 (a) admits,
       and task 10.3 (d)'s probe reads SERVED; `vllm-lifecycle` and `agw-upstream` are not checked
       while `vllm_tls_require_client` is off and before Phase B, the state of launch 8 (task 10.3
@@ -540,18 +553,18 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       Before it is declared, name its renewal proof class; if no admitted class fits, add the proof
       path to the design and to `renew-internal-certs.yml` first. A declared leaf with no proof
       path stops the renewal for every host: the classification records an error for it
-      (`renew-internal-certs.yml:149-254`), the assert at `:300-304` refuses the run, and the rescue
-      at `:319-323` empties the plan, so nothing is issued on any host. Then declare it in
+      (`renew-internal-certs.yml:175-361`), the assert at `:415-419` refuses the run, and the rescue
+      at `:434-438` empties the plan, so nothing is issued on any host. Then declare it in
       `internal_leaves` (site-config) and run launch 10 (a). Do not assume the existing
       `o11y-inference-probe` leaf fits. This addresses CodeRabbit thread `PRRT_kwDOMLqEhM66cMKu`.
 - [ ] 10.10 Launches 9 and 10 of the launch list: 9 in dgx-spark's Phase A window, together with
       the head node's launch 7 and before launch 8; 10 in Phase B after task 10.11. Before launch 7,
       code in `platform/semaphore/templates.yml` and `renew-internal-certs.yml`: a survey input
       `renew_verify_only` on `Renew Internal Certs (Dev)`, a closed list `false`|`true`, default
-      `false`, that selects the verify path (`_verify_only`, `renew-internal-certs.yml:355`): every
+      `false`, that selects the verify path (`_verify_only`, `renew-internal-certs.yml:470`): every
       leaf proven in use, nothing issued and no Loki line pushed, as `--tags verify` does today,
-      where the re-issue task (`renew-internal-certs.yml:689`) and the two Loki pushes (`:1081`,
-      `:1090`) are untagged and so skipped. A launch cannot set tags: the launcher sends survey
+      where the re-issue task (`renew-internal-certs.yml:853`) and the two Loki pushes (`:1299`,
+      `:1308`) are untagged and so skipped. A launch cannot set tags: the launcher sends survey
       values and the dry-run flag only (`scripts/semaphore-launch.py:94-105`), and no template in
       `platform/semaphore/templates.yml` declares arguments. With a test that `true` selects the
       verify path, issues nothing and pushes no Loki line, and `false` does not. Launches 7 and
@@ -560,4 +573,6 @@ host. Push, pull requests and merges happen only when Joe authorizes each one.
       client certificate and records the serial presented, record that a started gateway presents
       the leaf `current` held at start, that after a swap and a restart it presents the new one,
       whether it reloads model-side files on change without a restart, and that the engine's start
-      time changes on a restart. Launch 10 waits on this record.
+      time changes on a restart. Launch 10 waits on this record. If the first, the second or the
+      last of those fails, launch 10 does not run and decision (j) of 2026-11-28 returns to
+      design.md.

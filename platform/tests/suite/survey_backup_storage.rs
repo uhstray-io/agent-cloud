@@ -804,10 +804,7 @@ fn an_osd_tree_without_a_root_refuses_the_survey() {
     let text = refusal(&payload);
 
     // Assert
-    assert_eq!(
-        text,
-        "Proxmox returned no Ceph OSD tree; nothing was summarized."
-    );
+    assert_eq!(text, "Proxmox returned no Ceph OSD tree.");
 }
 
 #[test]
@@ -819,10 +816,7 @@ fn a_cluster_status_without_data_refuses_the_survey() {
     let text = refusal(&payload);
 
     // Assert
-    assert_eq!(
-        text,
-        "Proxmox returned no Ceph status; nothing was summarized."
-    );
+    assert_eq!(text, "Proxmox returned no Ceph status.");
 }
 
 #[test]

@@ -42,6 +42,14 @@ services:
       WEFT_FRONT_DOOR_LISTEN: "0.0.0.0:8081"
       WEFT_FRONT_DOOR_KEY_FILE: /run/weft/door.key
       WEFT_FRONT_DOOR_RECORDS: ${WEFT_DOOR_DIR}/front-door.db
+      # The door's own scheduled backup (weft #491), the policy a workspace has: a copy of the
+      # records every 24 hours, the newest 7 kept. Under the door directory, beside deploys/ (the
+      # copies taken before a deploy), so it is on the VM's own disk and mounted at the same path.
+      # Without WEFT_FRONT_DOOR_BACKUPS the door takes none and `front-door health` reports
+      # not_scheduled, which on the rack left only the deploy-time copies.
+      WEFT_FRONT_DOOR_BACKUPS: ${WEFT_DOOR_DIR}/backups
+      WEFT_FRONT_DOOR_BACKUP_EVERY_HOURS: ${WEFT_DOOR_BACKUP_EVERY_HOURS}
+      WEFT_FRONT_DOOR_BACKUP_KEEP: ${WEFT_DOOR_BACKUP_KEEP}
       # https://{name}.<weft domain>: a workspace's address is the company name its admin chose.
       WEFT_FRONT_DOOR_WORKSPACE_URL: ${WEFT_DOOR_WORKSPACE_URL}
       WEFT_FRONT_DOOR_SECURE: "true"

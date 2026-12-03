@@ -24,7 +24,7 @@
 # message carry it: a recipient made for the run in mail_captured_recipient (the catcher accepts any recipient), or a
 # marker in mail_captured_subject when the sender lets the caller choose the subject. mail_captured_since is only a
 # second condition: it is precise to the second, so on its own it lets through a matching message stored earlier in the
-# same second (docs/MISTAKES.md 5.53). The Authentik proof in deploy-authentik.yml sends to a recipient made for the run;
+# same second (docs/MISTAKES.md 5.55). The Authentik proof in deploy-authentik.yml sends to a recipient made for the run;
 # platform/playbooks/tasks/o11y-alert-probe.yml matches its Discord delivery on a per-run marker the same way.
 #
 # Refusal. The first task refuses a run that sets one of the four catcher inputs (mail_captured_api_url,

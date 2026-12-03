@@ -826,7 +826,7 @@
       read-only, by `renew-internal-certs.yml` (PR #420). The other consumers this task lists
       (personal keys, benchmark VM, access-record verify) are not checked here
       2026-10-04: NOT ticked. The deploy and the renewal proof use the shared probe
-      (`deploy-agentgateway.yml:615,665,714`, `renew-internal-certs.yml:550`), but the task says every
+      (`deploy-agentgateway.yml:615,665,714`, `renew-internal-certs.yml:1079`), but the task says every
       check from outside Caddy uses it: the personal-key gates, the benchmark VM's attribution check
       and the access-record verify do not exist in `platform/playbooks/` yet, and
       `run-agw-conformance.yml` reaches the gateway with its own curl and `--resolve`, not this probe.
@@ -862,7 +862,7 @@
       as recorded 2026-10-05. Checks owned by sibling changes (benchmark, personal keys,
       observability) are tracked there. Ticked. Evidence read from `origin/dev`: the shared
       probe `tasks/agw-probe.yml` is included by `deploy-agentgateway.yml:713,763,812`,
-      `renew-internal-certs.yml:558` (as `file:`), `run-agw-conformance.yml:221` and
+      `renew-internal-certs.yml:1079` (as `file:`), `run-agw-conformance.yml:221` and
       `probe-agentgateway-client-tls.yml:164,181,198`. `rollback-inference-route.yml` sends no
       gateway request: its `uri` calls (`:255,:269,:893,:908`) hit OpenBao only, and its
       readiness check execs `wget` in the db container (`:398`). The sibling checks are named in

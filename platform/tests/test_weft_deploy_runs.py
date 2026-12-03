@@ -219,6 +219,21 @@ def test_the_first_deploy_to_a_host_with_no_env_reaches_up(host):
     assert (host / "github-record").exists()
 
 
+@pytest.mark.parametrize("avail, deploys", [("8192", True), ("-8192", False)], ids=["room", "negative"])
+def test_the_free_space_is_read_with_its_sign(host, avail, deploys):
+    # GNU df prints a negative available count once reserved blocks are in use. Read without its
+    # sign, -8192 became 8 MiB free and the backup ran into a full disk.
+    df = host / "bin/df"
+    df.write_text("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\n"
+                  f"echo '/dev/sda1 958192 950000 {avail} 101% /srv'\n")
+    df.chmod(0o755)
+    proc, log = _deploy(host, _release(NEW, "a"))
+    assert (proc.returncode == 0) is deploys, proc.stdout[-4000:]
+    assert len(_ups(log)) == (1 if deploys else 0), log
+    if not deploys:
+        assert "not enough for the backup copy" in proc.stdout, proc.stdout[-4000:]
+
+
 def test_a_workspace_holds_no_call_port_while_calls_are_off_on_the_rack(host):
     # weft D578: every weft name is proxied by Cloudflare, which carries no UDP, so live calls are
     # off on the rack until a media route is chosen. A [voice] table would start weft-voice and tell
@@ -369,6 +384,32 @@ def test_the_front_door_is_told_which_header_names_the_client_and_which_proxy_to
     assert "WEFT_FRONT_DOOR_BEHIND_A_PROXY" not in compose, "a door given it alone refuses to start"
     assert compose["WEFT_FRONT_DOOR_CLIENT_ADDRESS_HEADER"].startswith("${WEFT_DOOR_CLIENT_ADDRESS_HEADER:?"), compose
     assert compose["WEFT_FRONT_DOOR_TRUSTED_PROXIES"].startswith("${WEFT_DOOR_TRUSTED_PROXIES:?"), compose
+
+
+def test_the_front_door_takes_its_own_scheduled_backups_on_the_workspace_s_policy(tmp_path):
+    # weft #556: with WEFT_FRONT_DOOR_BACKUPS set nowhere the door takes no copy and `front-door
+    # health` says not_scheduled, so the rack held only the copies taken before a deploy. The
+    # workspace's policy is every 24 hours, the newest 7 kept.
+    proc, env_file = _door_env(tmp_path, PROXIES)
+    assert proc.returncode == 0, proc.stdout[-4000:]
+    env = _env_lines(env_file)
+    assert env["WEFT_DOOR_BACKUP_EVERY_HOURS"] == "24", env_file.read_text()
+    assert env["WEFT_DOOR_BACKUP_KEEP"] == "7", env_file.read_text()
+    door = yaml.safe_load((DOOR_DIR / "compose.yml").read_text())["services"]["door"]
+    scheduled = door["environment"]
+    assert scheduled["WEFT_FRONT_DOOR_BACKUPS"] == "${WEFT_DOOR_DIR}/backups", (
+        "the schedule's directory must be under the door's own mounted directory: " + str(scheduled))
+    assert scheduled["WEFT_FRONT_DOOR_BACKUP_EVERY_HOURS"] == "${WEFT_DOOR_BACKUP_EVERY_HOURS}", scheduled
+    assert scheduled["WEFT_FRONT_DOOR_BACKUP_KEEP"] == "${WEFT_DOOR_BACKUP_KEEP}", scheduled
+    assert "${WEFT_DOOR_DIR}:${WEFT_DOOR_DIR}" in door["volumes"], (
+        "the backups directory is writable only if the door directory is mounted at the same path")
+
+
+def test_a_site_may_change_the_front_door_s_backup_interval_and_count(tmp_path):
+    proc, env_file = _door_env(tmp_path, {**PROXIES, "weft_door_backup_every_hours": 6, "weft_door_backup_keep": 14})
+    assert proc.returncode == 0, proc.stdout[-4000:]
+    env = _env_lines(env_file)
+    assert (env["WEFT_DOOR_BACKUP_EVERY_HOURS"], env["WEFT_DOOR_BACKUP_KEEP"]) == ("6", "14"), env_file.read_text()
 
 
 @pytest.mark.parametrize("extra", [{}, {"weft_door_trusted_proxies": []}, {"weft_door_trusted_proxies": [" "]},

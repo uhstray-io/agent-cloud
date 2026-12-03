@@ -22,6 +22,7 @@ import playbook_yaml
 import pytest
 import yaml
 from ansible_python import ansible_python, needs_ansible
+from test_connection_identity_vars import CONNECTION_NAMES
 
 REPO = Path(__file__).resolve().parents[2]
 PLAYBOOKS = REPO / "platform/playbooks"
@@ -137,6 +138,15 @@ def test_every_step_result_emitter_is_a_registry_executor():
 
 GUARD_TASK = playbook_yaml.load(PLAYBOOKS / GUARD)[0]["tasks"][0]
 GUARD_PATTERN = re.search(r"select\('match', '([^']+)'\)", GUARD_TASK["ansible.builtin.assert"]["that"]).group(1)
+# The files allowed to set public names, with the names each sets: tasks/connect-with-host-key.yml
+# points a certificates-only host at its own key (AC-1042). Each is a connection name the guard
+# refuses as an extra var (CONNECTION_NAMES, which test_connection_identity_vars.py holds equal to
+# the guard's list), so no extra var can replace it either. test_connect_with_host_key.py pins
+# what the shared task sets.
+CONNECTION_SETTERS = {
+    PLAYBOOKS / "tasks/connect-with-host-key.yml":
+        frozenset({"ansible_ssh_private_key_file", "ansible_ssh_extra_args"}),
+}
 
 
 INCLUDE_KEYS = ("ansible.builtin.import_playbook", "import_playbook", "ansible.builtin.include_tasks",
@@ -184,8 +194,15 @@ def test_every_value_a_launched_run_computes_is_refused_by_the_guard(path):
     # A register or set_fact the guard does not cover can be replaced by an extra var (PR #459
     # reviews: `all_vms` let a forged cluster read classify a foreign VM as owned, and a JSON
     # `validation_results` suppressed Proxmox validation's final failure).
-    public = sorted(n for n in _computed(path) if not re.match(GUARD_PATTERN, n))
+    allowed = CONNECTION_SETTERS.get(path, frozenset())
+    public = sorted(n for n in _computed(path) if not re.match(GUARD_PATTERN, n) and n not in allowed)
     assert public == [], f"{path.name}: name a computed value with a leading underscore: {public}"
+
+
+def test_only_names_the_guard_refuses_are_exempt():
+    for path, names in CONNECTION_SETTERS.items():
+        assert path in _reached(), path
+        assert names <= set(CONNECTION_NAMES), sorted(names - set(CONNECTION_NAMES))
 
 
 def test_the_reach_covers_imports_and_task_files():
