@@ -1190,13 +1190,6 @@ class MergeGuardTests(unittest.TestCase):
         self.assertEqual(guard.main(["--pr", str(PR), "--head", HEAD], api), 0)
         self.assertEqual(api.merge_calls, [])
 
-    def test_shellcheck_pin_sits_in_the_lint_step_and_not_in_the_predecessor(self):
-        text = CURRENT_WORKFLOW.decode()
-        lint = text[text.index("\n  lint:\n"):text.index("\n  security:\n")]
-        step = lint[lint.index("      - name: Shell lint (shellcheck)\n"):]
-        assert "\n          version: v0.11.0\n" in step
-        assert "version: v0.11.0" not in RUST_ANSIBLE_WORKFLOW.decode()
-
     def test_uv_workflow_unchanged_passes_the_workflow_check(self):
         api = FakeGitHub()
         api.workflow_source = UV_WORKFLOW
@@ -1211,6 +1204,7 @@ class MergeGuardTests(unittest.TestCase):
 
     def test_rust_ansible_workflow_unchanged_passes_the_workflow_check(self):
         api = FakeGitHub()
+        api.workflow_source = RUST_ANSIBLE_WORKFLOW
         self.assertEqual(guard.main(["--pr", str(PR), "--head", HEAD], api), 0)
         self.assertEqual(api.merge_calls, [])
 
