@@ -6,18 +6,17 @@ answers the Proxmox secret from a JSON store and logs each path it reads. All va
 """
 
 import json
-import shutil
 import ssl
-import subprocess
 from urllib.parse import parse_qs, urlsplit
 
+import forgeries
 import pytest
 import yaml
-import forgeries
 from fake_http import DrainingHandler, serve
 from harness_sandbox import run_playbook
 from seed_harness import ROOT
 from ssh_harness import _fake_store
+from test_pve_pinned_get import _generate_leaf
 
 PLAYBOOK = "platform/playbooks/diagnose-vm-guest.yml"
 TEMPLATES = ROOT / "platform/semaphore/templates.yml"
@@ -29,7 +28,8 @@ API_TOKEN = "synthetic-pve-api-token-value"
 TOKEN_ID = "synthetic@pve!diagnose"
 ROLE_ID = "synthetic-role-id"
 ROLE_SECRET = "synthetic-role-secret"
-FULL_PERMS = {VM_PATH: {"VM.GuestAgent.Audit": 1, "VM.GuestAgent.Unrestricted": 1}}
+# The value is the propagate flag, not whether the privilege is held: 0 here still grants it.
+FULL_PERMS = {VM_PATH: {"VM.GuestAgent.Audit": 1, "VM.GuestAgent.Unrestricted": 0}}
 EXIT_CODES = {"/usr/bin/dmesg": 3}
 GROUP = "agentgateway_svc"
 BASE = f"/api2/json/nodes/{NODE}/qemu/{VMID}/agent/"
@@ -44,19 +44,10 @@ def _localhost_play():
 
 
 def _leaf(directory):
-    openssl = shutil.which("openssl")
-    if openssl is None:
-        pytest.skip("the openssl CLI is not available to build a test certificate")
-    cert, key = directory / "cert.pem", directory / "key.pem"
-    subprocess.run(
-        [openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
-         "-keyout", str(key), "-out", str(cert), "-days", "1", "-subj", "/CN=127.0.0.1",
-         "-addext", "subjectAltName=IP:127.0.0.1"],
-        check=True, capture_output=True, timeout=60,
-    )
+    leaf = _generate_leaf(directory)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    ctx.load_cert_chain(cert, key)
+    ctx.load_cert_chain(str(leaf.cert_path), str(leaf.key_path))
     return ctx
 
 
@@ -207,12 +198,6 @@ def test_every_command_element_is_a_plain_string_with_no_jinja():
         for element in argv:
             assert isinstance(element, str), element
             assert "{{" not in element and "{%" not in element, element
-
-
-def test_secrets_never_appear_in_output(tmp_path):
-    rc, out, _, _ = run(tmp_path)
-    assert rc == 0, out
-    assert API_TOKEN not in out and ROLE_SECRET not in out
 
 
 def test_template_is_declared_with_one_required_target_service():

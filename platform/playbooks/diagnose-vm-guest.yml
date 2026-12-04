@@ -10,6 +10,8 @@
 # through the agent's file-read call, nothing is written to OpenBao, and nothing is
 # passed at launch: the VM comes from the inventory group `<name>_svc` (exactly one host),
 # its vm_vmid and vm_node read from that host. An extra var that would set the VM refuses the run.
+# vars/declared-vm.yml is not loaded on purpose: it appends _svc to target_service, lets
+# target_vmid/target_node/target_host win over the inventory, and falls back to proxmox/vm-specs.yml.
 #
 # Every finding is recorded and printed; a missing privilege, a failed ping, or a command that
 # never exited fails the run only at the final assert, after the summary has printed.
@@ -37,6 +39,8 @@
     # Extra var names of this launch. An extra var outranks the inventory, and launch rights
     # are runner rights, so the VM's identity must come from the inventory alone.
     _extra_names: "{{ '' | extra_var_names }}"
+    # target_host is read nowhere here; it is listed because the other VM playbooks honour it
+    # (vars/declared-vm.yml), so an operator's habit of passing it must fail, not be ignored.
     _refused_extra_names: "{{ ['vm_vmid', 'vm_node', 'target_vmid', 'target_node', 'target_host'] | intersect(_extra_names) }}"
 
     # The one host of the named group carries the VM's identity (inventory vm_vmid, vm_node).
@@ -46,6 +50,7 @@
     _vmid: "{{ (_decl.vm_vmid | default('')) | string }}"
     _node: "{{ (_decl.vm_node | default('')) | string }}"
     _vm_path: "/vms/{{ _vmid }}"
+    _agent_url: "{{ _pve_host }}/api2/json/nodes/{{ _node | urlencode }}/qemu/{{ _vmid }}/agent"
 
     # Fixed, read-only, argv form. Each element is a plain string: no shell, no Jinja.
     # Quoted numbers keep YAML from reading them as integers.
@@ -191,7 +196,8 @@
       no_log: true
 
     # Read 2 of 5: the privileges this token holds on the declared VM. A path missing from the
-    # reply means no privileges there.
+    # reply means no privileges there. A privilege is held when its key is present: the value is
+    # only its propagate flag (files/cleanup_backup_archives.py, missing_privileges).
     - name: Read the privileges this token holds on the declared VM
       ansible.builtin.uri:
         url: "{{ _pve_host }}/api2/json/access/permissions?path={{ _vm_path | urlencode }}"
@@ -207,7 +213,7 @@
 
     - name: Record which privileges the VM path holds
       ansible.builtin.set_fact:
-        _held_privileges: "{{ ((((_perm_read.json | default({})).data | default({})).get(_vm_path, {})) | dict2items | selectattr('value') | map(attribute='key') | sort | list) }}"
+        _held_privileges: "{{ ((((_perm_read.json | default({})).data | default({})).get(_vm_path, {})) | list | sort) }}"
       no_log: true
 
     - name: Record whether the two guest-agent privileges are held
@@ -219,7 +225,7 @@
     # Read 3 of 5: the guest agent's ping. Its status and, when not 200, Proxmox's message cut to 300 chars.
     - name: Ping the guest agent
       ansible.builtin.uri:
-        url: "{{ _pve_host }}/api2/json/nodes/{{ _node | urlencode }}/qemu/{{ _vmid }}/agent/ping"
+        url: "{{ _agent_url }}/ping"
         method: POST
         status_code: [200, 500]
         headers:
@@ -241,7 +247,7 @@
     # AND the ping answered 200. Check mode runs no command.
     - name: Submit each fixed command to the guest agent once
       ansible.builtin.uri:
-        url: "{{ _pve_host }}/api2/json/nodes/{{ _node | urlencode }}/qemu/{{ _vmid }}/agent/exec"
+        url: "{{ _agent_url }}/exec"
         method: POST
         body_format: form-urlencoded
         body:
@@ -258,14 +264,16 @@
       no_log: true
       when: not ansible_check_mode and _unrestricted_held and _ping_status == 200
 
+    # ponytail: per-command budget of 12 polls (worst case about 3 minutes per command against a hung
+    # agent, 21 for all seven). A shared budget across pids is the upgrade if that proves too slow.
     - name: Poll each started command until the guest reports it exited
       ansible.builtin.uri:
-        url: "{{ _pve_host }}/api2/json/nodes/{{ _node | urlencode }}/qemu/{{ _vmid }}/agent/exec-status?pid={{ _submit_pid }}"
+        url: "{{ _agent_url }}/exec-status?pid={{ _submit_pid }}"
         method: GET
         status_code: [200]
         headers:
           Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
-        timeout: 30
+        timeout: 10
       failed_when: false
       changed_when: false
       loop: "{{ _commands }}"
@@ -273,7 +281,7 @@
         index_var: _cmd_index
       register: _exec_poll
       until: (((_exec_poll.json | default({})).data | default({})).exited | default(false)) | bool
-      retries: 24
+      retries: 12
       delay: 5
       no_log: true
       when: not ansible_check_mode and _submit_pid > 0
@@ -282,7 +290,7 @@
     # faulty filesystem could stall the agent. Only the four named fields are recorded.
     - name: Read the guest filesystem summary
       ansible.builtin.uri:
-        url: "{{ _pve_host }}/api2/json/nodes/{{ _node | urlencode }}/qemu/{{ _vmid }}/agent/get-fsinfo"
+        url: "{{ _agent_url }}/get-fsinfo"
         method: GET
         status_code: [200, 500]
         headers:
@@ -292,6 +300,7 @@
       failed_when: false
       register: _fsinfo_read
       no_log: true
+      when: _ping_status == 200
 
     # Clean facts only: one entry per command, built from the registers by index. Each entry
     # holds the argv, whether it started and exited, its exit code, the capped output, and
