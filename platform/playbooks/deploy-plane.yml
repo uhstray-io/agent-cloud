@@ -147,6 +147,16 @@
     - name: "Refuse SMTP settings that would send the mail token somewhere it must not go"
       ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml
 
+    # The Phase 4 mail check passes these four inputs to tasks/assert-mail-captured.yml, which cannot
+    # guard its own inputs: an extra var outranks the include vars, so an old recipient or an empty
+    # since-time could pass the check with an earlier run's mail. Refused before any work. The probe
+    # facts left behind are outranked by the catcher's include vars.
+    - name: "Refuse extra-var overrides of the mail check's fixed inputs"
+      ansible.builtin.include_tasks: tasks/refuse-var-overrides.yml
+      loop: [mail_captured_api_url, mail_captured_recipient, mail_captured_subject, mail_captured_since]
+      loop_control:
+        loop_var: _rvo_name
+
     # manage-secrets sends the controller AppRole and receives every secret over this
     # connection — refuse a public cleartext endpoint before any of it is sent.
     - name: "Refuse a cleartext OpenBao endpoint"

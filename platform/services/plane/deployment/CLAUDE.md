@@ -153,7 +153,8 @@ The token is read from `secret/services/smtp:plane_smtp_token` through `_shared_
 mail is on. A listed read of a missing key fails the run before Phase 3 reaches the mail settings. The
 token goes on the stdin of the configuration task, which is `no_log`, as the OIDC secret does.
 
-With `smtp_host` unset, `false`, `0`, blank or null, mail is off. No mail key is sent, nothing is
+With `smtp_host` unset, `false`, `0`, null or exactly the empty string, mail is off. A
+whitespace-only `smtp_host` is malformed: the SMTP guard refuses it rather than reading it as off. No mail key is sent, nothing is
 cleared, and Plane's disable endpoint is not called, so Plane keeps the settings it already has. The SMTP
 guard (`tasks/assert-smtp-settings.yml`) is the first task of Phases 1, 3 and 4.
 

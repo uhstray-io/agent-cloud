@@ -17,6 +17,7 @@ import json
 import re
 from pathlib import Path
 
+import forgeries
 import harness_sandbox
 import playbook_yaml
 import pytest
@@ -398,6 +399,29 @@ def test_every_play_that_renders_a_mail_setting_starts_with_the_guard():
         first = plays[name]["tasks"][0]
         assert first.get("name") == GUARD, name
         assert first.get("ansible.builtin.include_tasks") == GUARD_FILE, name
+
+
+@pytest.mark.parametrize(
+    "forge", forgeries.templated_forgeries("mail_captured_recipient", "mail-proof-1@example.test", "old@example.test")
+)
+def test_phase_1_refuses_extra_vars_for_the_catcher_inputs_right_after_the_guard(tmp_path, forge):
+    # assert-mail-captured.yml cannot guard its own inputs; an extra var outranks its include vars.
+    tasks = _play(PHASE1)["tasks"]
+    assert tasks[0].get("name") == GUARD
+    refuse = copy.deepcopy(tasks[1])
+    assert refuse.get("ansible.builtin.include_tasks") == "tasks/refuse-var-overrides.yml"
+    assert refuse.get("loop_control") == {"loop_var": "_rvo_name"}
+    assert sorted(refuse.get("loop")) == sorted(
+        ["mail_captured_api_url", "mail_captured_recipient", "mail_captured_subject", "mail_captured_since"]
+    )
+    refuse["ansible.builtin.include_tasks"] = str(REPO / "platform/playbooks/tasks/refuse-var-overrides.yml")
+    (tmp_path / "play.yml").write_text(
+        yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [refuse]}])
+    )
+    run = harness_sandbox.run_playbook(tmp_path / "play.yml", tmp_path, "-c", "local", "-e", forge(tmp_path))
+    out = run.stdout + run.stderr
+    assert run.returncode != 0, out
+    assert "Refusing to run: mail_captured_recipient is internal to this play" in out, out
 
 
 def test_the_local_mail_check_follows_the_containers_check_and_precedes_the_report():
