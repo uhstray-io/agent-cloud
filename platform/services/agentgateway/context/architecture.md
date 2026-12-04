@@ -347,6 +347,29 @@ agw_openrouter_admins: false          # true: also every admin-derived identity 
   `legacy-shared` can never be granted OpenRouter models, and a glob character in any model name is
   refused.
 
+## Reasoning effort map (Plane AC-1364)
+
+An `agw_models` entry may carry `effort_map`, a mapping from the reasoning effort a client sends to the
+effort the gateway forwards to vLLM, for example `{ name: qwen, effort_map: { medium: high, max: xhigh } }`.
+The template rewrites two places per request, both on the vLLM branch only: `reasoning_effort` (chat
+and Responses) and `reasoning.effort` on any request whose `reasoning` is a map (the Responses shape; a
+chat request carrying one is rewritten the same way). A string outside the map is
+left as sent, and a request without the field gets no new field. A `null`, list, map or number
+effort is in no map; what the upstream receives for each, per route, is pinned on the image by
+`test_responses_effort_is_mapped_on_both_fields` and `test_a_malformed_effort_never_drops_the_forced_stream_usage`
+in `platform/tests/test_agw_effort_map.py`. An entry without `effort_map` renders
+byte-for-byte as before. The pooled relay entry and OpenRouter entries get nothing: a pooled entry's relay
+forwards the value as sent, and its inner `pool/<name>` entry maps it once.
+
+- **Refused.** The deploy refuses `effort_map` on `provider: openrouter`, a value that is not a mapping,
+  an empty mapping, and any key or value outside `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
+  `max`, `off`. The refusal names the entry (task "Refuse a malformed reasoning effort map", list
+  `_agw_effort_map_problems`), before anything is rendered.
+- **Quote `off`.** YAML 1.1 loads an unquoted `off` as boolean `false`, so write `'off'` in the inventory.
+- **Legacy route not rewritten.** agentgateway v1.5.0 does not transform `/v1/completions`, and the
+  recording test shows the upstream sees `/v1/v1/completions` with the field unchanged. This is tracked as
+  AC-1366.
+
 ## skynet orchestration route (workflow task 3.3, render half)
 
 With `agw_skynet_route_enabled`, the gateway serves skynet's orchestration API at `/skynet/...` on the

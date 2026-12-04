@@ -246,7 +246,19 @@ Superseded by L-033
 - **DERIVED:** In a Proxmox `access/permissions` reply, a privilege is held when its key is present; the value is only the propagate flag (`platform/playbooks/files/cleanup_backup_archives.py`, `missing_privileges`). A check that filters on the value treats a held, non-propagating privilege as missing.
 - **APPLIES TO:** any playbook or helper that reads `GET /api2/json/access/permissions`.
 
-### L-041 · 2026-12-04 · docs
+### L-041 · 2026-12-04 · agentgateway
+
+- **ACCEPTED:** the pull request titled with AC-1364 (batch agentgateway-updates, unit U1).
+- **DERIVED:** On agentgateway v1.5.0 a per-model `transformation` in `config.yaml.j2` changes only requests on the routes the gateway parses as an LLM format: `/v1/chat/completions` and `/v1/responses` are transformed, while legacy `/v1/completions` is passed through with its body untouched and its path appended to the model's `baseUrl`, so a `baseUrl` ending in `/v1` sends it to `/v1/v1/completions` (`platform/tests/test_agw_effort_map.py`, `test_legacy_completions_is_not_rewritten_by_v1_5_0`; tracked as AC-1366). So a change that relies on rewriting a request body, or on forcing a field such as `stream_options`, names the routes it covers and proves each one live on the pinned image; it never assumes the legacy completions route is covered.
+- **APPLIES TO:** `platform/services/agentgateway/deployment/templates/config.yaml.j2` model `transformation` keys, and any plan that rewrites or forces a request field at the gateway.
+
+### L-042 · 2026-12-04 · process
+
+- **ACCEPTED:** #1284 (AC-1380, batch agentgateway-updates, unit U8).
+- **DERIVED:** When a pull request into `dev` merges after one review round that asked for changes and one correction, `scripts/merge-when-green.py` accepts the corrected head without a new approving review only through an owner-check receipt (`"verdict": "OWNER_CHECK"`), and it reads the evidence for that receipt from the pull request's comments by the exact forms in `plan/development/dev-merge-guard.md`, Owner-check receipt. So a plan or brief that ends in a correction and an owner check has the round's result posted as a pull request conversation comment in its form, by any account, and the owner check posted after it, in its form, from the pull request author's account and naming the final head; a result kept only as a GitHub review, a reworded first line or a short SHA leaves the guard nothing to accept.
+- **APPLIES TO:** owner sessions and briefs that close a pull request into `dev` after one review round and one correction; the review-round and owner-check comments they post.
+
+### L-043 · 2026-12-04 · docs
 
 - **ACCEPTED:** the pull request titled with AC-1365 (#1281, batch agentgateway-updates, unit U2).
 - **DERIVED:** `openspec validate <change>` checks a change in a worktree only when it runs from that worktree's `plan/development` directory. From the repository root it stops with "No OpenSpec root found", and `--store agent-cloud` reads the registered store, which is another checkout's `plan/development` at whatever branch that checkout is on: on 2026-12-03 it answered "Unknown item 'agentgateway-openrouter'" for a change this worktree holds. A brief or a check that validates a new or changed OpenSpec change runs `cd plan/development && openspec validate <change> --strict`.
