@@ -4,9 +4,13 @@
 # Phase 1: Place repo + manage-secrets (secret_key, bootstrap admin creds, DB
 #          password — generated once into OpenBao, reused thereafter) + template
 #          .env. The committed blueprints/ travel with the repo (config-as-code).
+#          When outbound mail is on (smtp_host set), it also reads Authentik's SMTP token from the shared SMTP path.
 # Phase 2: deploy.sh — container lifecycle (pull, up postgres+redis+server+
 #          worker, wait healthy; first boot migrates + applies blueprints).
 # Phase 3: Verify the server is healthy + the API answers.
+#          Locally, it also sends Authentik's test mail to a recipient made for this run and finds it in the mail
+#          catcher, after the other checks.
+#          The workstation-direct genesis (local_compose_cmd set) skips that proof: the catcher is not deployed yet.
 #
 # Step result: workflow step oidc-config (platform/workflows/service-onboarding/registry.yml),
 # in check mode too. Phase 3 decides it from the two live checks — every custom blueprint
@@ -53,6 +57,11 @@
     _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
     _env_templates:
       - { src: env.j2, dest: .env, mode: "0600" }
+    # Outbound mail (plan 29, S4): read Authentik's own token from the shared SMTP path only while mail is on.
+    # A listed read of a missing field fails the deploy, so an empty list when smtp_host is unset.
+    _shared_reads: >-
+      {{ [{'from_service': 'smtp', 'read_keys': ['authentik_smtp_token']}]
+         if (smtp_host | default('', true) | string) | length > 0 else [] }}
     # Blueprints always applied regardless of environment (groups, flows, named
     # users, and the retired-apps tombstones). Per-app blueprints are selected from
     # the catalog by `authentik_apps`.
@@ -68,6 +77,11 @@
     _authentik_tpls: "{{ playbook_dir }}/../services/authentik/deployment"
 
   tasks:
+    # First, before any task reads or renders a mail setting (AC-1124): refuse an SMTP setting that would send the
+    # mail token to a host the inventory does not name.
+    - name: "Refuse SMTP settings that would send the mail token astray"
+      ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml
+
     # ── Retirement collision guard ───────────────────────────────────────────
     # A `state: absent` entry DELETES. platform-users.yaml keeps active and
     # retired accounts apart by using different variables, and a test refuses any
@@ -421,6 +435,10 @@
          and (_verify_apps | default([]) | length > 0) }}
 
   tasks:
+    # First, before any task here reads a mail setting (AC-1124); see the Phase 1 guard.
+    - name: "Refuse SMTP settings that would send the mail token astray"
+      ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml
+
     - name: "Server healthcheck (ak healthcheck)"
       ansible.builtin.command: "{{ _engine }} exec authentik-server ak healthcheck"
       register: _ak_health
@@ -681,6 +699,54 @@
       ansible.builtin.fail:
         msg: "{{ _oidc_errors | join('; ') if _oidc_errors else 'another authentik host failed its verify' }}"
       when: _oidc_group_errors | length > 0
+
+    # The workstation-direct genesis (bootstrap-local-dev.yml) passes local_compose_cmd and deploys this service before the
+    # mail catcher is deployed, so the proof below is skipped there. Nothing runs it afterwards on its own: Deploy mailpit
+    # (Local), then Deploy Authentik (Local), proves the mail.
+    - name: "Local mail proof: skipped on the workstation-direct genesis path"
+      ansible.builtin.debug:
+        msg: "Local mail proof skipped: workstation-direct genesis (local_compose_cmd is set), the mail catcher is not deployed yet; to prove the mail, run Deploy mailpit (Local), then Deploy Authentik (Local)."
+      when:
+        - (smtp_host | default('', true) | string) | length > 0
+        - groups['all'] | local_dev_inventory
+        - not ansible_check_mode
+        - local_compose_cmd is defined
+
+    # Local mail proof (plan 29, S4): local-dev only, real run only. It runs after the other verify checks, so a proof
+    # failure does not skip the outpost convergence or the OIDC verdict, but it still stops the play before the report
+    # and the service-deploy record. The worker sends flow mail, so the test mail is sent from the worker; ak test_email
+    # sends synchronously and exits 1 when the send fails. Its subject is fixed and the catcher is shared, so the proof
+    # sends to a recipient made for this run (mail-proof-<time to the microsecond>-<random number>@ the sender's domain)
+    # and only a message to that recipient counts; the catcher accepts any recipient. The since-time taken just before
+    # the send is a second condition. The recipient is not a secret and is printed. Production sends nothing here: its
+    # first test mail is the rollout's (unit S9).
+    - name: "Local mail proof: send Authentik's test mail and find it in the catcher"
+      when:
+        - (smtp_host | default('', true) | string) | length > 0
+        - groups['all'] | local_dev_inventory
+        - not ansible_check_mode
+        # Not on the workstation-direct genesis path, which sets local_compose_cmd: the skip report above says so.
+        - local_compose_cmd is not defined
+      block:
+        - name: "Local mail proof: note the time just before the send, and this run's recipient"
+          ansible.builtin.set_fact:
+            _authentik_mail_since: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+            _authentik_mail_recipient: "mail-proof-{{ now(utc=true).strftime('%Y%m%d%H%M%S%f') }}-{{ 1000000 | random }}@{{ smtp_from_address | string | split('@') | last }}"
+
+        - name: "Local mail proof: send Authentik's test mail from the worker"
+          ansible.builtin.command:
+            argv: ["{{ _engine }}", "exec", "authentik-worker", "ak", "test_email", "{{ _authentik_mail_recipient }}"]
+            # The recipient is passed as it is: a `$` in it is not expanded on the controller.
+            expand_argument_vars: false
+          changed_when: false
+
+        - name: "Local mail proof: the test mail reached the catcher"
+          ansible.builtin.include_tasks: tasks/assert-mail-captured.yml
+          vars:
+            mail_captured_api_url: "http://mailpit:8025"
+            mail_captured_recipient: "{{ _authentik_mail_recipient }}"
+            mail_captured_subject: "authentik Test-Email"
+            mail_captured_since: "{{ _authentik_mail_since }}"
 
     - name: "Report"
       ansible.builtin.debug:

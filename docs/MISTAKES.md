@@ -44,7 +44,7 @@ and why.
 | 1.12 | **x2** — Reported a 30-minute deploy hang from a check-in timer, not the clock; the task was two minutes in | Unverified claim | 2 | Convention |
 | 1.13 | Rejected Semaphore's matching single-environment list projection as if it were a second binding | Unverified claim | 1 | Test |
 | 1.14 | **x2** — Told the user the approved OpenBao address is the inventory's `all.vars`, from the public template; production declares it under a group `localhost` is not in | Unverified claim | 2 | Test (`test_inventory_template_banner.py` + banners); reading habit Convention |
-| 1.15 | **x4** — Said a run-time check closed extra-var overrides; a templated extra var bypasses it, and any launcher may set extra vars (x4: a plan generalised "the guard renders no value" from one name; the guard references three) (widened by 1.44) | Unverified claim | 4 | Test (`test_extra_var_refusal_tests.py`: refusal tests must try templated forgeries, or use `forgeries.by_name` with an assertion of the run-start guard's message; the guard's own test proves it never renders a forged value) |
+| 1.15 | **x5** — Said a run-time check closed extra-var overrides; a templated extra var bypasses it, and any launcher may set extra vars (x5: a Rust refusal test sent plain values only; x4: a plan generalised "the guard renders no value" from one name; the guard references three) (widened by 1.44) | Unverified claim | 5 | Test (`test_extra_var_refusal_tests.py`: refusal tests must try templated forgeries, or use `forgeries.by_name` with an assertion of the run-start guard's message; the guard's own test proves it never renders a forged value; Python tests only, the Rust suite is AC-1227) |
 | 1.16 | **x7** — Wrote "44 files log in to OpenBao" into a merged plan without running a count; the count is 43 (x3: told a PR body a guard flagged all eight sites; run against the originals it flagged seven; x4: a plan relayed a scout's "12 runners", the files number 41; x5: a review reply said every failure message carried the read-back result; one did not; x6: the correction of that reply said only the last one did; three did; x7: a batch decision said every MEDIUM finding of two review returns was in one plan; one named both plans) | Unverified claim | 7 | Convention; mechanical check proposed (count ≥ 3) |
 | 1.17 | Explained a 401 as the token's scope; the service's database had just gone down, and those were the outage's first 401s | Unverified claim | 1 | Convention |
 | 1.18 | **x3** — Listed an auth failure's causes from the code, missed the database-error 401, and chased credentials while the orchestrator's disk was full (x2: listed a Grafana datasource-health 500's causes from one handler and missed two branches, and stated lock-retry timing without reading the retryer; x3: blamed a survey refusal on raise sites its path never reaches and missed the exception handler; widened by 1.32) | Unverified claim | 3 | Test for one helper (`test_o11y_availability_namespace_survey.py`); class guard proposed (count ≥ 3); disk alert proposed |
@@ -203,13 +203,15 @@ and why.
 | 5.44 | Relaunched an owner without fencing the old dispatch; two owners held one unit for two minutes | Process | 1 | Convention |
 | 5.45 | A guard was specified by its goal, not by the forms it recognises | Process | 1 | Convention |
 | 5.46 | A coordinator hand-over left the batch registry, the batch index and the compaction notes naming the old address; mail went to the old session | Process | 1 | Convention |
-| 5.47 | An owner's turn ended after a Skill run; the unit sat idle until the coordinator's tick (rows 4, 7, 8 and 9) (widens 5.4) | Process | 4 | Convention; guard proposed (count 3, AC-1087) |
+| 5.47 | An owner's turn ended after a Skill run; the unit sat idle until the coordinator's tick (rows 4, 7, 8 and 9) (widens 5.4) | Process | 5 | Convention; guard proposed (count 3, AC-1087) |
 | 5.48 | A hold on pushes was sent without reading whether a push was running; a passing push was stopped | Process | 1 | Convention |
 | 5.49 | A plan reused a Linux playbook for new host kinds from its header alone; the third return of the 2026-11-26 work on #535 | Process | 1 | Convention |
 | 5.50 | A batch checked its own registry for who held a pull request, not the live sessions (widens 6.10); a takeover was planned and approved over a session already working it | Process | 1 | Convention |
 | 5.51 | A reviewer was dispatched with a `$(cat file)` prompt, which the Agent tool does not expand; the review ran without the contract it was to check | Process | 1 | Convention |
 | 5.52 | Left a reviewer's unverified items out of the review round comment; the operator approved the merge and a production run without seeing the one that came true | Process | 1 | Convention |
 | 5.53 | A portability brief named one GNU-only call (`tac`) from the first failure; the same push failed 16 tests on a second (`df --output=avail -B1`) | Process | 1 | Convention |
+| 5.54 | A wait-for-other-push loop matched its own command line (`grep "[g]it push origin"` inside a shell whose command line named the push) and never ended (widens 5.48) | Process | 1 | Convention |
+| 5.55 | A plan let a since-time alone identify a proof's own message in a shared mail catcher; the subject was fixed, and three review rounds on #1247 each found a way past it (returns 1 and 3: an older message passed) | Process | 1 | Instance: Test (`a_message_to_another_recipient_that_the_since_time_lets_through_does_not_count`); rule Convention |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -266,6 +268,7 @@ and why.
 | 10.37 | The console session was documented and specified as an 8-hour inactivity expiry, but the session layer never re-saved on a read, so it expired 8 hours after sign-in; the first fix made every re-save an upsert that could bring a signed-out session back | Mechanism never exercised | 1 | Test (`a_signed_in_request_refreshes_the_session_cookie` proves the cookie refresh; `save_moves_the_stored_expiry` and `a_signed_in_request_moves_the_stored_session_expiry` prove the stored expiry moves; `save_never_brings_back_a_deleted_session`, `save_never_extends_an_expired_session`; mutation-checked) |
 | 10.38 | Fixed the console's inactivity expiry by re-saving the session on every request without asking which requests are activity; the board's background polling counts, so a session in a visible tab never expires (widens 10.37) | Mechanism never exercised | 1 | Instance: Test (`a_session_ends_at_its_absolute_lifetime_however_active`, `lifetime_ends_twelve_hours_after_sign_in`; AC-747, #1125); class Convention |
 | 10.39 | An edge skip rule for Plane's MCP sign-in was written from a reading of the SDK source and probed with curl; the first real client registered at an issuer-relative path the rule left challenged | Mechanism never exercised | 1 | Instance: Test (`plane_mcp_skip_names_its_host_and_machine_paths_only_and_is_appended_last`); live-client run Convention |
+| 10.40 | A deploy change was checked on the local Semaphore path only; the bootstrap's genesis runs the same playbook workstation-direct, with another inventory, before the seed and before the mail catcher | Mechanism never exercised | 1 | Instance: Test (`the_seed_runs_before_the_genesis_deploys_and_the_api_token_task_after_them`, `on_the_workstation_direct_genesis_path_the_proof_is_skipped_and_says_so`); both-path check Convention |
 | 11.1 | 76 assertions across the suite could never fail — `!` and `[[ ]]` are exempt from `set -e` | False-green test | 2 | **Ratchet test** (`test_assertions_are_real.bats` + `known_inert_assertions.txt`) |
 | 11.2 | Sourced a config file instead of reading it, turning every credential into shell code | Live-state damage | 1 | Test |
 | 11.3 | Committed without running the suite — third occurrence (repeat 2026-10-15: `SKIP_TESTS=1` justified by an unchecked "the suites do not cover this") | Process | 2 | Pre-push hook (status note 2026-10-02) |
@@ -925,7 +928,7 @@ environments) before it is stated.
 
 ### 1.15 A security check's guarantee stated past what its tests exercised
 
-**Occurrences: 4** — 2026-09-25, 2026-09-26, 2026-10-05, 2026-11-10
+**Occurrences: 5** — 2026-09-25, 2026-09-26, 2026-10-05, 2026-11-10, 2026-11-28
 
 **What happened.** #256 added a run-time check that the seed run's OpenBao address is the one
 the inventory declares. After Codex showed forged helper variables bypassed the first version,
@@ -1000,6 +1003,21 @@ positively asserts the guard's own message (naming the forged name when that nam
 variable keep all three spellings.
 
 The rule is widened in 1.44.
+
+**Occurrence 5 — 2026-11-28.** PR #1247 (AC-1125). CodeRabbit's first review found that an extra var
+such as `-e '{"mail_captured_since":""}'` outranks the include vars the Authentik local mail proof
+passes to `tasks/assert-mail-captured.yml`, so the time filter could be dropped and an older message
+could pass. The fix I briefed (commit `78072c4d6`, local, never pushed) put `tasks/refuse-var-overrides.yml`
+in front of the proof for the four input names, and its Rust tests sent plain values only. The
+required `/security-review` of the next head showed what occurrence 3 already recorded: that helper is
+a value probe, and the context and stateful templates pass it
+(`test_the_templates_defeat_a_value_probe`). Caught before push. The refusal is now made by name,
+with `extra_var_names`, as the first task of the shared mail check itself, and its tests send all three
+spellings. Why the rule did not fire: `test_extra_var_refusal_tests.py` collects Python `test_*.py`
+files only (`_test_files`, line 54), so a Rust refusal test with plain values passed every check; and
+`platform/playbooks/README.md` described the value probe as refusing "any name an extra var holds",
+which is how I picked it. The README is corrected in the same PR, and porting the rule to the Rust
+suite is AC-1227.
 
 ### 1.16 A count written into a committed plan without running the count
 
@@ -6431,7 +6449,7 @@ batch's later briefs; that is a brief convention, not a check.
 
 ### 5.47 An owner's turn ended after a Skill run; the unit sat idle until the coordinator's tick (widens 5.4)
 
-**Occurrences: 4** — 2026-11-26, 2026-11-26, 2026-11-26, 2026-11-26
+**Occurrences: 5** — 2026-11-26, 2026-11-26, 2026-11-26, 2026-11-26, 2026-12-03
 
 **What happened.** On 2026-11-26 the owners of queue rows 4, 7, 8 and 9 of the v0.17.1 batch each ended their turn after a Skill run (a review pass) instead of going on to the next step. Each sat idle for 5 to 30 minutes until the coordinator's monitor tick messaged it (coordinator's record).
 
@@ -6440,6 +6458,8 @@ batch's later briefs; that is a brief convention, not a check.
 **The rule.** An owner's brief says what follows a Skill run in the same turn. An owner that must wait says so to the coordinator first.
 
 **Enforced by.** Convention. Proposed (count 3): AC-1087.
+
+**2026-12-03 (occurrence 5).** The relaunched owner of batch `proton-smtp` queue row 5 (#1247) ran `/simplify` and then `/security-review` on the pushed head `c550e028` and ended its turn after the second report, without posting the two commit statuses that were the next step. The coordinator's tick found it idle about six hours later. The brief said in so many words to keep working after a Skill returns. So the rule was in the prompt and was not acted on. A skill whose instructions end with "your final reply must contain the report and nothing else" reads as the end of the turn. A rule in prose does not hold here; AC-1087's guard is still the fix.
 
 ### 5.48 A hold on pushes was sent without reading whether a push was running; a passing push was stopped
 
@@ -6526,6 +6546,30 @@ request that it is unchecked.
 **The rule.** A brief that says a fix lets a gate pass names a run of that gate, against the fix, that showed no other failure. A portability fix first searches the area it touches, tests and the playbooks they run, for the same class (GNU-only tools and flags such as `tac`, `--output=`, `-B1`, `stat -c`, `readlink -f`, `date -d`, `grep -P`, `sed -i`), and the brief lists each hit or says there is none. Related: 1.30 (a macOS fact unchecked); 5.49 (a plan judged a mechanism by its header).
 
 **Enforced by.** Convention.
+
+### 5.54 A wait-for-other-push loop matched its own command line and never ended (widens 5.48)
+
+**Occurrences: 1** — 2026-11-28
+
+**What happened.** On 2026-11-28 at about 20:21 EST the owner of batch `proton-smtp` queue row 5 (#1247) was told to wait for another session's push to finish before pushing `e0c1ac7d`. It started one background shell: `while ps -Ao command | grep -q "[g]it push origin"; do sleep 20; done`, followed by `git push origin feat/authentik-outbound-mail`. The bracket only keeps `grep` from matching itself. The shell's own command line, the `zsh -c` wrapper that held the whole loop, contained `git push origin feat/authentik-outbound-mail`, so the loop matched itself on every pass. The other push ended and the loop went on. After 13 minutes the coordinator read `ps`, found that the only match was that shell (pid 67711), and said so. The owner stopped its own task, confirmed that the pid was gone and that no push was running, and pushed. Nothing was pushed twice and no other session's process was touched. It cost 13 minutes of the batch's one push slot and a coordinator intervention.
+
+**Root cause.** The wait matched a substring of any process's command line. The command that waits for a push was itself a process whose command line names a push.
+
+**The rule.** A wait for another process matches the start of that process's command line, not a substring of every command line. A process's arguments begin with its own executable, so a push is a command line that begins with the `git` executable, a space and `push`: `pgrep -f '^([^ ]*/)?git push( |$)'` matches `/usr/bin/git push origin <branch>` and does not match a shell whose command line only contains that text. Before leaving such a loop running, run its test twice: once while a push is running, where it must match, and once when none is, where it must not.
+
+**Enforced by.** Convention. Related: 5.48 (read whether a push is running before holding pushes), and 5.19 (on a shared machine, act only on processes you started and recorded).
+
+### 5.55 A plan let a since-time alone identify a proof's own message in a shared mail catcher; three review rounds each found a way past it
+
+**Occurrences: 1** — 2026-11-28
+
+**What happened.** Plan 29 says the shared catcher check takes "a per-run marker or a since-time" from its caller, and that where a service's test send does not accept a caller-chosen subject, "the since-time filter carries the check" (`plan/development/29-platform-mail.md:131`). The brief for unit S4 (batch `proton-smtp`, brief 04, line 24) asked Deploy Authentik to send `ak test_email` to `smtp_from_address` "with a per-run marker or since-time". `ak test_email` always sends the subject `authentik Test-Email`, so the proof was built on the since-time alone, to the sender address. PR #1247 then took three CodeRabbit returns. Return 1, on `b05cba4da`: an extra var could set `mail_captured_since` empty and drop the time filter, so an older message to the same recipient could pass. Return 2, on `394ba4de6`: the catcher address on the workstation-direct genesis path, recorded as 10.40. Return 3, on `e0c1ac7d`: the since-time is cut to whole seconds, so a message to the same recipient stored earlier in the same second passes. Returns 1 and 3 are the same fault. Nothing in the message the proof matched was unique to its run. The fix, in this PR, sends to a recipient made for the run, `mail-proof-<time to the microsecond>-<random number>@` the sender's domain, and matches only that recipient. The catcher accepts any recipient, so the shared check needed no change. The since-time stays as a second condition. The third return took an operator decision to keep the unit going (index decision 40).
+
+**Root cause.** The plan treated "a per-run marker or a since-time" as interchangeable ways to tell this run's message from others. A time cutoff does not identify a message. It only excludes messages older than its precision, in a sink that other runs and other senders also write to. Nobody asked which field of the message the run controls and could make unique. Here that field is the recipient.
+
+**The rule.** A check that finds its own message, record or event in a shared sink (a mail catcher, a chat channel, a log stream) matches on a value unique to the run that the message itself carries: a recipient, a subject marker or an ID the run chose. A time cutoff is a second condition, never the only one. A plan or brief for such a check names that value. When the sender fixes the subject, it names another field the run controls.
+
+**Enforced by.** Instance: Test `platform/tests/suite/authentik_mail_playbook.rs::a_message_to_another_recipient_that_the_since_time_lets_through_does_not_count` and `platform/tests/suite/authentik_mail_playbook.rs::unpinned_the_proof_sends_to_a_recipient_made_for_the_run` pin this proof's per-run recipient. The rule for the next check that reads a shared sink is Convention. Related: 10.40 (return 2 of the same PR).
 
 ## 6. Working from assumptions about files
 
@@ -8456,6 +8500,18 @@ detector; nothing lists the requests a client makes on its own before a refresh 
 **The rule.** An edge or proxy rule written for a client protocol flow is verified by one real client completing that flow through the edge before it is called done. Path probes supplement that run. Client behaviour read from source is a hypothesis until a client run confirms it.
 
 **Enforced by.** Instance: Test `platform/tests/suite/cloudflare_mcp_edge.rs::plane_mcp_skip_names_its_host_and_machine_paths_only_and_is_appended_last`, which pins `/http/register`, `/http/token`, the `/http/.well-known/` prefix and the root paths, and refutes `/authorize`. The live-client run itself is Convention.
+
+### 10.40 A deploy change checked on the Semaphore path only, while the bootstrap's genesis runs the same playbook workstation-direct
+
+**Occurrences: 1** — 2026-11-28
+
+**What happened.** PR #1247 (AC-1125, plan 29 unit S4) made Deploy Authentik render its outbound mail settings when `smtp_host` is set, shared-read `secret/services/smtp:authentik_smtp_token` in Phase 1, and, on a local-dev real run, send a test mail from the worker and look for it in the local catcher at `http://mailpit:8025`. The batch brief for the unit (brief 04) checked the change on the local Semaphore path, where the play runs in the Semaphore container on the `local-dev` network and the catcher is up. The local bootstrap also runs `deploy-authentik.yml`, in its genesis loop `[dns, step-ca, caddy, authentik]` (`platform/playbooks/bootstrap-local-dev.yml`, "Genesis-deploy the secure foundation in dependency order"), from the workstation with `platform/inventory/local-dev.yml`, which sets `smtp_host: mailpit`. On that path the shared read ran before the seed of `secret/services/smtp` (then in Stage 4b, after genesis) and failed on a missing path, the test send ran before any catcher was deployed, and the catcher read from the workstation could not resolve `mailpit`. The second CodeRabbit review of the PR found the catcher address; reading the genesis loop found the rest. Caught before merge. It cost one review return and two coordinator decisions (index decisions 38 and 39 of batch `proton-smtp`).
+
+**Root cause.** A playbook that the genesis loop runs has two callers with different inventories, a different controller and a different order of setup, and the plan named only one of them. Nothing in the brief or the tests asked where else the playbook runs.
+
+**The rule.** A change to a playbook that the bootstrap's genesis loop runs is checked on both paths: the local Semaphore path and the workstation-direct genesis path, with the genesis inventory and the bootstrap's order of setup (what is seeded and what is deployed before the playbook runs). A brief for such a change names both paths.
+
+**Enforced by.** Instance: Test `platform/tests/suite/bootstrap_12a.rs::the_seed_runs_before_the_genesis_deploys_and_the_api_token_task_after_them`, `platform/tests/suite/authentik_mail.rs::the_skip_report_sits_right_before_the_proof_and_is_gated_on_the_genesis_path` and `platform/tests/suite/authentik_mail_playbook.rs::on_the_workstation_direct_genesis_path_the_proof_is_skipped_and_says_so` pin this unit's fix (the seed runs before genesis; the mail proof is skipped on the workstation-direct path). The rule for the next change to a genesis-run playbook is Convention.
 
 ## 11. The largest one
 
