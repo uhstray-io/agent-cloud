@@ -25,10 +25,12 @@
 # Inventory (agentgateway_svc host):
 #   agw_upstream_base_url  e.g. http://<head>:8000/v1 (prod) or, local-dev off the LAN,
 #                          https://inference.uhstray.io/v1 (the public edge, as identity local-gateway)
-#   agw_models             [{name, upstream_model?, provider?}] one entry per served name
+#   agw_models             [{name, upstream_model?, provider?, effort_map?}] one entry per served name
 #                          `provider: openrouter` (agentgateway-openrouter) serves the entry from OpenRouter
 #                          instead of the vLLM upstream: `upstream_model` (vendor/model) is then required,
 #                          a wildcard name is refused, and someone must be allowed to call it (below)
+#                          `effort_map` (vLLM entries only) maps the client's reasoning_effort value to the value
+#                          sent upstream, e.g. {medium: high}; OpenRouter entries refuse it (see architecture.md)
 #   agw_openrouter_identities / agw_openrouter_admins  who may call OpenRouter models, as a union: the
 #                          explicit identity list, plus (agw_openrouter_admins: true, default false) every
 #                          admin-derived identity. The union must not be empty while any entry has
@@ -244,6 +246,14 @@
       ansible.builtin.assert:
         that: _agw_pool_problems | length == 0
         fail_msg: "The shared model pools cannot be rendered: {{ _agw_pool_problems | join('; ') }}."
+        quiet: true
+
+    # Reasoning effort maps (AC-1364): each effort_map must be a non-empty mapping of known effort names, on a
+    # vLLM entry (vars/secret-declarations/agentgateway.yml, _agw_effort_map_problems), refused before anything is rendered.
+    - name: "Refuse a malformed reasoning effort map"
+      ansible.builtin.assert:
+        that: _agw_effort_map_problems | length == 0
+        fail_msg: "The reasoning effort maps cannot be rendered: {{ _agw_effort_map_problems | join('; ') }}."
         quiet: true
 
     # The skynet route (agentgateway task 3.3): its backend, identities and reserved names are checked before
