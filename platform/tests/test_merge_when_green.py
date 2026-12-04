@@ -2414,6 +2414,7 @@ def owner_check(login, sha=HEAD):
 
 
 RETURN_COMMENT = conversation_comment(10, "review: changes requested\n\nOne finding remains open.", "reviewer")
+NO_RETURN_MESSAGE = 'Owner-check receipt: no "review: changes requested" comment on the PR'
 NO_OWNER_CHECK_MESSAGE = ('Owner-check receipt: no "owner check:" comment by the PR author naming --head after the '
                           "last review return")
 
@@ -2445,14 +2446,15 @@ class OwnerCheckReceiptTests(unittest.TestCase):
         self.assertEqual(api.merge_calls, [])
 
     def test_owner_check_without_return_comment_refuses(self):
-        self.assert_refused(self.owner_api(owner_check("author")),
-                            'Owner-check receipt: no "review: changes requested" comment on the PR')
+        self.assert_refused(self.owner_api(owner_check("author")), NO_RETURN_MESSAGE)
 
     def test_return_comment_without_owner_check_refuses(self):
         self.assert_refused(self.owner_api(RETURN_COMMENT))
 
     def test_owner_check_naming_another_sha_refuses(self):
-        self.assert_refused(self.owner_api(RETURN_COMMENT, owner_check("author", "c" * 40)))
+        for sha in ("c" * 40, HEAD.upper()):
+            with self.subTest(sha=sha):
+                self.assert_refused(self.owner_api(RETURN_COMMENT, owner_check("author", sha)))
 
     def test_owner_check_by_someone_other_than_the_author_refuses(self):
         self.assert_refused(self.owner_api(RETURN_COMMENT, owner_check("someone-else")))
@@ -2476,15 +2478,17 @@ class OwnerCheckReceiptTests(unittest.TestCase):
         self.assert_refused(api, "changes-requested")
 
     def test_owner_check_without_its_exact_prefix_refuses(self):
-        # Case-folded, so a reader that lowercases or strips the first line would also accept it.
-        check = conversation_comment(11, f"Owner check: head `{HEAD}` answers the review round above.", "author")
-        self.assert_refused(self.owner_api(RETURN_COMMENT, check))
+        # A reader that lowercases, or strips leading space from, the first line would accept one of these.
+        for prefix in ("Owner check:", " owner check:"):
+            with self.subTest(prefix=prefix):
+                body = f"{prefix} head `{HEAD}` answers the review round above."
+                self.assert_refused(self.owner_api(RETURN_COMMENT, conversation_comment(11, body, "author")))
 
     def test_a_failing_owner_check_refuses_beside_an_exact_head_github_approval(self):
-        api = self.owner_api(RETURN_COMMENT)
+        # The owner check is present but fails the author rule, while FakeGitHub's own approval of HEAD stays.
+        api = self.owner_api(RETURN_COMMENT, owner_check("someone-else"))
         api.reviews = FakeGitHub().reviews
-        self.assertEqual(api.reviews[0]["state"], "APPROVED")
-        self.assertEqual(api.reviews[0]["commit_id"], HEAD)
+        self.assertEqual((api.reviews[0]["state"], api.reviews[0]["commit_id"]), ("APPROVED", HEAD))
         self.assert_refused(api)
 
     def test_the_owner_check_sha_counts_only_on_the_first_line(self):
@@ -2492,10 +2496,11 @@ class OwnerCheckReceiptTests(unittest.TestCase):
         self.assert_refused(self.owner_api(RETURN_COMMENT, check))
 
     def test_the_return_counts_only_as_the_exact_first_line(self):
-        for body in ("Round 1 notes.\nreview: changes requested", " review: changes requested"):
+        for body in ("Round 1 notes.\nreview: changes requested", " review: changes requested",
+                     "Review: changes requested"):
             with self.subTest(body=body):
                 self.assert_refused(self.owner_api(conversation_comment(10, body, "reviewer"), owner_check("author")),
-                                    'Owner-check receipt: no "review: changes requested" comment on the PR')
+                                    NO_RETURN_MESSAGE)
 
 
 if __name__ == "__main__":
