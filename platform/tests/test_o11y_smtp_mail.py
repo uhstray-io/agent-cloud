@@ -358,6 +358,17 @@ def test_local_test_send_reads_the_catcher_by_its_marker_and_recipient():
     assert "/api/alertmanager/grafana/config/api/v1/receivers/test" in argv
 
 
+def test_local_test_send_recipient_is_unique_to_the_run():
+    inner = _send_block()["block"]
+    facts = [task["ansible.builtin.set_fact"] for task in inner if "ansible.builtin.set_fact" in task]
+    marker_at = next(i for i, f in enumerate(facts) if "_o11y_mail_marker" in f)
+    recipient_at = next(i for i, f in enumerate(facts) if "_o11y_mail_recipient" in f)
+    assert "now(" in facts[marker_at]["_o11y_mail_marker"]
+    assert "random" in facts[marker_at]["_o11y_mail_marker"]
+    assert recipient_at > marker_at
+    assert facts[recipient_at]["_o11y_mail_recipient"].startswith("{{ _o11y_mail_marker }}@")
+
+
 def test_every_task_that_reads_live_contact_points_is_no_log_and_the_asserts_read_only_derived_lists():
     for task in _verify_block():
         dump = yaml.safe_dump(task)

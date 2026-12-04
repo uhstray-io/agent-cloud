@@ -2136,10 +2136,16 @@
         - groups['all'] | local_dev_inventory
         - (smtp_host | default('', true) | string) | length > 0
       block:
-        - name: Choose this run's test mail recipient and marker
+        - name: Choose this run's test mail marker
           ansible.builtin.set_fact:
-            _o11y_mail_recipient: "o11y-verify@{{ o11y_zone | default('agent-cloud.test') }}"
             _o11y_mail_marker: "o11y-mail-verify-{{ now(utc=true, fmt='%Y%m%dT%H%M%S') }}-{{ 999999 | random }}"
+
+        # A recipient unique to the run, so the capture check cannot match an earlier run's
+        # message (batch decision 40). Its own task: set_fact templates each value before
+        # assigning any, so the marker must already be a fact here.
+        - name: Choose this run's test mail recipient from the marker
+          ansible.builtin.set_fact:
+            _o11y_mail_recipient: "{{ _o11y_mail_marker }}@{{ o11y_zone | default('agent-cloud.test') }}"
 
         - name: Build the test mail request body
           ansible.builtin.set_fact:
