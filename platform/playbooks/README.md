@@ -103,12 +103,18 @@ list of files allowed to write a private key).
 registers or sets, so `-e` could forge a probe result or a scratch path. A play whose gates or
 cleanup read such names includes `tasks/refuse-var-overrides.yml` first, passing each name as
 the loop variable `_rvo_name` (a loop variable, unlike an include var, is not outranked by
-`-e`); it refuses any name an extra var holds. The materialise and pin tasks and the gateway
-probe tasks (`agw-probe.yml`, `agw-probe-resolution.yml`) guard their own internal names the
-same way. A shared task cannot guard its INPUTS: they arrive as include vars, which outrank
-`set_fact`, so the read-back would refuse every honest caller. A caller whose gate depends on
-them refuses those names itself, then passes each one explicitly to the include
-(`run-agw-conformance.yml`).
+`-e`); it refuses a name a plain extra var holds. It is a value probe, so a templated extra
+var can pass it (`platform/tests/test_extra_var_refusal_tests.py`,
+`test_the_templates_defeat_a_value_probe`), and a playbook that relies on it opens with
+`refuse-internal-extra-vars.yml`, which refuses underscore names by name. The materialise and
+pin tasks and the gateway probe tasks (`agw-probe.yml`, `agw-probe-resolution.yml`) guard their
+own internal names the same way. A shared task cannot guard its INPUTS with that probe: they
+arrive as include vars, which outrank `set_fact`, so the read-back would refuse every honest
+caller. It can refuse them by NAME instead, with the `extra_var_names` filter, which reads the
+names of the run's extra vars and never their values, so no template slips past and include
+vars are untouched (`tasks/assert-mail-captured.yml`, `tasks/assert-smtp-settings.yml`).
+Otherwise a caller whose gate depends on them refuses those names itself, then passes each one
+explicitly to the include (`run-agw-conformance.yml`).
 
 Every playbook Semaphore launches goes further: its FIRST entry imports
 `refuse-internal-extra-vars.yml`, a localhost play that refuses the run when any
