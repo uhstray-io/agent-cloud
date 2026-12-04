@@ -139,7 +139,7 @@ and why.
 | 3.17 | A dry-run-then-real shell loop launched the real Semaphore run after the dry run failed (local; the real run failed at the same check and changed nothing) | Process | 1 | Convention |
 | 3.18 | Knew the Semaphore root was at its limit and routed the guest grow through a review cycle; the root filled and Postgres crashed about 1.5h before an operator-side grow was authorized | Live state | 1 | Convention (root-disk alert proposed, plan 18 Phase 4) |
 | 3.19 | Grew the down Semaphore root, then ran an unbounded diagnostic before restarting it; the restart came ~11.5h later | Live state | 1 | Convention |
-| 3.20 | **x2** — Launched production Semaphore tasks at the top of the hour, into the scheduled burst; the shared inventory file was removed mid-parse, failing my task; the same race may have caused the four scheduled tasks that started with it to fail (inferred, not proven) (x2: three more launches in forbidden minutes, no failure) | Live state | 2 | Convention (launch away from schedule slots); per-task inventory proposed; widened by 3.22 |
+| 3.20 | **x3** — Launched production Semaphore tasks at the top of the hour, into the scheduled burst; the shared inventory file was removed mid-parse, failing my task; the same race may have caused the four scheduled tasks that started with it to fail (inferred, not proven) (x2: three more launches in forbidden minutes, no failure; x3: 2026-12-04, two launches in forbidden minutes, one failed on the empty inventory) | Live state | 3 | Launcher guard proposed as Plane AC-1393; per-task inventory proposed; widened by 3.22 |
 | 3.21 | Merged and synced two shared-inventory switches for a mode never run in production (availability probes on, Alloy self-source declared native) before any proof run read them; every `Deploy o11y` refused until both were reverted (related: 3.15) | Live state | 1 | Convention (merge such a switch off; prove it first); read-only pre-enable gate run proposed |
 | 3.22 | **x2** — A manual launch in a minute 3.20 allows ran into the next schedule slot; the scheduled liveness check that started there failed on an empty shared inventory (link inferred from timing, not proven); widens 3.20 (x2: a check-mode run estimated from older runs ended 21 s into the next slot; that slot's task passed) | Live state | 2 | Convention (finish before the next slot, or accept and check); launcher duration check proposed |
 | 3.23 | Ran an 18-minute production drill whose second deploy clones the moving `dev` head against a SHA pinned at launch; three merges landed mid-drill and the restore refused, leaving the drilled projection live | Live state | 1 | Convention |
@@ -4445,7 +4445,7 @@ every remote command in a recovery with `timeout`.
 
 ### 3.20 Launched production tasks into the scheduled burst and broke the shared inventory
 
-**Occurrences: 2** — 2026-11-07, 2026-11-10
+**Occurrences: 3** — 2026-11-07, 2026-11-10, 2026-12-04
 
 **What happened.** On 2026-11-07, running the journal collector rollout (2.3b.5), I launched
 `Deploy o11y Journal Collector (Dev)` at 21:00:10 UTC (task 13410) and its dry-run apply at 22:00:36
@@ -4476,7 +4476,7 @@ inventory, re-run it alone, and check whether scheduled tasks started in the sam
 
 **Enforced by.** Convention. Proposed: `scripts/semaphore-launch.py` refuses a launch within a
 minute of a schedule declared in `templates.yml`, and the foundational fix is a per-task copy of
-the inventory so no task can remove another's.
+the inventory so no task can remove another's. At three occurrences the launcher guard is Plane AC-1393.
 
 **Occurrence 2 — 2026-11-10.** Running the check-mode VM-writer runs on `main` (Create VM Template, Provision VM,
 Resize VM), I launched at 23:03:54 UTC (task 14727, under five minutes after the :00 slot), at 23:10:49 UTC (task
@@ -4486,6 +4486,18 @@ The rule did not fire because it was not recalled: the launches were sequenced b
 by the clock. Two other launches, in minutes the rule allows, ran into the next slot, and the scheduled task that
 started there failed on an empty inventory; that the two are linked is inferred from timing, not proven. The rule does
 not cover that case, and 3.22 widens it.
+
+**Occurrence 3 — 2026-12-04.** Running the approved diagnosis of the agentgateway VM (batch agentgateway-updates,
+unit U0, AC-1363), I launched `Diagnose VM Guest (Dev)` in check mode at 15:10:09 UTC (task 25588), nine seconds into
+the :10 slot; scheduled tasks 25586 and 25587 had started at 15:10:00 on the same inventory. It failed with "Unable to parse
+/tmp/semaphore/project_1/inventory_2.yml as an inventory source" and an empty target group; the same check-mode run
+passed at 15:37 (task 25598). I then launched the real run at 19:53:35 UTC (task 25698), three minutes after the :50
+slot; it did not fail on the inventory. The first launch went out as soon as its approval was read, with no look at
+the clock. The second followed its approval's own timing condition ("minute 2, 3, 7 or 8", which I read as the
+minute's last digit and the coordinator meant as the literal minutes), not this rule; the rule allows neither 15:10
+nor 19:53. The rule did not fire because it was not recalled: the first approval named no time, and the second
+carried a timing condition that was taken as complete. Three occurrences retire `Convention`; the launcher guard this
+entry proposes is now Plane AC-1393.
 
 ### 3.21 Shared-inventory switches merged and synced before any run had read them
 
