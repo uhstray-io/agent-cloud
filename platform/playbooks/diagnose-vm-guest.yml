@@ -105,7 +105,7 @@
     _cmd_raw_out: "{{ _cmd_pdata['out-data'] | default('') | string }}"
     _cmd_raw_err: "{{ _cmd_pdata['err-data'] | default('') | string }}"
     # dmesg: the last 60 lines first, then the 6000-character cap for every command.
-    _cmd_scoped_out: "{{ (_cmd_raw_out.splitlines()[-60:] | join('\\n')) if (item[0] == '/usr/bin/dmesg') else _cmd_raw_out }}"
+    _cmd_scoped_out: "{{ (_cmd_raw_out.splitlines(true)[-60:] | join('')) if (item[0] == '/usr/bin/dmesg') else _cmd_raw_out }}"
     _cmd_stdout: "{{ _cmd_scoped_out[-6000:] }}"
     _cmd_stderr: "{{ _cmd_raw_err[-2000:] }}"
     _cmd_truncated: >-
@@ -213,6 +213,7 @@
 
     - name: Record which privileges the VM path holds
       ansible.builtin.set_fact:
+        _perm_status: "{{ _perm_read.status | default(0) | int }}"
         _held_privileges: "{{ ((((_perm_read.json | default({})).data | default({})).get(_vm_path, {})) | list | sort) }}"
       no_log: true
 
@@ -264,7 +265,7 @@
       no_log: true
       when: not ansible_check_mode and _unrestricted_held and _ping_status == 200
 
-    # ponytail: per-command budget of 12 polls (worst case about 3 minutes per command against a hung
+    # ponytail: per-command budget of 13 tries, retries 12 (worst case about 3 minutes per command against a hung
     # agent, 21 for all seven). A shared budget across pids is the upgrade if that proves too slow.
     - name: Poll each started command until the guest reports it exited
       ansible.builtin.uri:
@@ -336,6 +337,7 @@
           privileges_held: "{{ _held_privileges }}"
           unrestricted_held: "{{ _unrestricted_held }}"
           audit_held: "{{ _audit_held }}"
+          permissions_status: "{{ _perm_status }}"
           ping_status: "{{ _ping_status }}"
           ping_message: "{{ _ping_message }}"
           filesystems: "{{ _fsinfo }}"
@@ -349,7 +351,8 @@
     - name: Collect the conditions this run fails on
       ansible.builtin.set_fact:
         _fail_reasons: >-
-          {{ ([] if _unrestricted_held else ['token does not hold VM.GuestAgent.Unrestricted on ' ~ _vm_path])
+          {{ ([] if _unrestricted_held else (['token does not hold VM.GuestAgent.Unrestricted on ' ~ _vm_path] if _perm_status == 200
+                else ['access/permissions answered HTTP ' ~ (_perm_status | string) ~ ', so the privileges on ' ~ _vm_path ~ ' are unknown']))
              + ([] if _ping_status == 200 else ['guest agent ping answered HTTP ' ~ (_ping_status | string) ~ ', not 200'])
              + ([] if (ansible_check_mode or (_incomplete_cmds | length == 0)) else ['commands not started or not exited: ' ~ (_incomplete_cmds | join(', '))]) }}
 

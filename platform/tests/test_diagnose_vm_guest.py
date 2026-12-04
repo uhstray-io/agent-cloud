@@ -51,7 +51,8 @@ def _leaf(directory):
     return ctx
 
 
-def make_proxmox(*, perms=FULL_PERMS, ping_status=200, ping_message="QEMU guest agent is not running"):
+def make_proxmox(*, perms=FULL_PERMS, ping_status=200, ping_message="QEMU guest agent is not running",
+                 exec_status=200, perm_status=200):
     class Pve(DrainingHandler):
         requests = []
         pids = {}
@@ -78,6 +79,8 @@ def make_proxmox(*, perms=FULL_PERMS, ping_status=200, ping_message="QEMU guest 
             if url.path == BASE + "exec":
                 argv = parse_qs(self._body()).get("command", [])
                 cls.requests[-1] = ("POST", url.path, argv)
+                if exec_status != 200:
+                    return self._reply({"message": "guest agent refused"}, exec_status)
                 pid = 1000 + len(cls.pids)
                 cls.pids[pid] = argv
                 return self._reply({"data": {"pid": pid}})
@@ -90,13 +93,15 @@ def make_proxmox(*, perms=FULL_PERMS, ping_status=200, ping_message="QEMU guest 
             if url.path == "/api2/json/version":
                 return self._reply({"data": {"version": "9.0.3", "release": "9.0"}})
             if url.path == "/api2/json/access/permissions":
+                if perm_status != 200:
+                    return self._reply({"message": "permission read failed"}, perm_status)
                 return self._reply({"data": perms})
             if url.path == BASE + "exec-status":
                 pid = int(parse_qs(url.query)["pid"][0])
                 argv = cls.pids.get(pid, [])
                 return self._reply({"data": {
                     "exited": 1, "exitcode": EXIT_CODES.get(argv[0] if argv else "", 0),
-                    "out-data": f"synthetic output for {' '.join(argv)}", "err-data": "",
+                    "out-data": f"synthetic output for {' '.join(argv)}\n", "err-data": "",
                     "out-truncated": False, "err-truncated": False}})
             if url.path == BASE + "get-fsinfo":
                 return self._reply({"data": {"result": [
@@ -107,9 +112,10 @@ def make_proxmox(*, perms=FULL_PERMS, ping_status=200, ping_message="QEMU guest 
     return Pve
 
 
-def run(tmp_path, *, perms=FULL_PERMS, ping_status=200, extra=None, forged=None, check=False):
+def run(tmp_path, *, perms=FULL_PERMS, ping_status=200, exec_status=200, perm_status=200,
+        extra=None, forged=None, check=False):
     """Run the playbook once. Returns (returncode, output, proxmox requests, OpenBao paths read)."""
-    pve = make_proxmox(perms=perms, ping_status=ping_status)
+    pve = make_proxmox(perms=perms, ping_status=ping_status, exec_status=exec_status, perm_status=perm_status)
     with serve(pve, ssl_context=_leaf(tmp_path)) as pve_url:
         bao_env = _fake_store(tmp_path, {"secret/data/services/proxmox": {
             "url": pve_url, "token_id": TOKEN_ID, "api_token": API_TOKEN}})
@@ -208,3 +214,27 @@ def test_template_is_declared_with_one_required_target_service():
     survey = entry["survey_vars"]
     assert [v["name"] for v in survey] == ["target_service"]
     assert survey[0]["required"] is True and survey[0]["type"] == "string"
+
+
+def test_a_failed_permissions_read_is_reported_as_unknown_not_as_missing(tmp_path):
+    rc, out, pve_requests, _ = run(tmp_path, perm_status=500)
+    assert rc != 0, out
+    assert "access/permissions answered HTTP 500" in out
+    assert "token does not hold" not in out
+    assert exec_posts(pve_requests) == []
+
+
+def test_a_command_the_agent_refuses_to_start_fails_the_run_after_the_summary(tmp_path):
+    rc, out, pve_requests, _ = run(tmp_path, exec_status=500)
+    assert rc != 0, out
+    assert len(exec_posts(pve_requests)) == 7
+    assert '"started": false' in out
+    assert "commands not started or not exited" in out
+    assert out.index('"started": false') < out.index("commands not started or not exited")
+
+
+def test_output_that_ends_in_a_newline_is_not_reported_as_cut(tmp_path):
+    rc, out, _, _ = run(tmp_path)
+    assert rc == 0, out
+    assert '"truncated": false' in out
+    assert '"truncated": true' not in out
