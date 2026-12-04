@@ -1642,6 +1642,17 @@ templates:
         type: string
         required: true
 
+  # Reads fixed facts from inside one declared VM through the Proxmox guest agent (no SSH). Read-only.
+  - name: Diagnose VM Guest (Dev)
+    playbook: platform/playbooks/diagnose-vm-guest.yml
+    repository: agent-cloud dev
+    survey_vars:
+      - name: target_service
+        title: Target group
+        description: Inventory group <name>_svc holding exactly one VM
+        type: string
+        required: true
+
   # The setup half of systemd-enablement: linger + podman's user boot unit (rootless), the
   # system podman-restart.service (rootful) or docker.service (Docker). Boot settings only;
   # restarts nothing, so it is safe on a running service. Verify Service Persistence checks it.
