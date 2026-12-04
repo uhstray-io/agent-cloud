@@ -1705,6 +1705,11 @@ templates:
         description: Service whose declared VM to check (its <service>_svc group declares vm_*)
         type: string
         required: true
+      - name: target_host
+        title: Target host
+        description: Which declared host to check — REQUIRED when the group declares more than one
+        type: string
+        required: false
 
   # Workflow step validate-address: the address is not live in pfSense ARP (unless it is the
   # service's own running VM), and the NetBox VM record exists (created planned if absent).
@@ -1719,6 +1724,11 @@ templates:
         description: Service whose declared VM to check (its <service>_svc group declares vm_*)
         type: string
         required: true
+      - name: target_host
+        title: Target host
+        description: Which declared host to check — REQUIRED when the group declares more than one
+        type: string
+        required: false
 
   - name: Check Discovery Pipeline
     playbook: platform/playbooks/check-discovery.yml
