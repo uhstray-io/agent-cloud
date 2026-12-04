@@ -353,8 +353,10 @@ An `agw_models` entry may carry `effort_map`, a mapping from the reasoning effor
 effort the gateway forwards to vLLM, for example `{ name: qwen, effort_map: { medium: high, max: xhigh } }`.
 The template rewrites two places per request, both on the vLLM branch only: `reasoning_effort` (chat
 and Responses) and `reasoning.effort` on any request whose `reasoning` is a map (the Responses shape; a
-chat request carrying one is rewritten the same way). A value outside the map is
-left as sent, and a request without the field gets no new field. An entry without `effort_map` renders
+chat request carrying one is rewritten the same way). A string outside the map is
+left as sent, and a request without the field gets no new field. A `null` effort is removed (its lookup
+fails, and a failed transformation removes its key); a list, map or number is refused by the gateway before
+the upstream (`platform/tests/test_agw_effort_map.py`, `test_a_malformed_effort_never_drops_the_forced_stream_usage`). An entry without `effort_map` renders
 byte-for-byte as before. The pooled relay entry and OpenRouter entries get nothing: a pooled entry's relay
 forwards the value as sent, and its inner `pool/<name>` entry maps it once.
 
