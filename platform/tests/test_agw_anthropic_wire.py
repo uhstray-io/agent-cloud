@@ -11,9 +11,9 @@ The recorder answers with the Messages replies at tag v1.5.0 in crates/llm/src/t
 
 One test per claim: the path the gateway posts to; the anthropic-version header; the header that carries the
 gateway's Anthropic key, and whether the client's key leaks; the OpenAI chat to Messages translation; usage
-numbers and the per-key budget charge, streamed and not; the usage opt-out; the other OpenAI routes; and a
-shared pool. A refusal or an unexpected answer is a result: each negative check asserts the exact status and the
-exact recorder call count.
+numbers and the per-key budget charge, streamed and not, and what one call is charged; the usage opt-out; the
+other OpenAI routes, direct and through a shared pool; and a shared pool. A refusal or an unexpected answer is
+a result: each negative check asserts the exact status and the exact recorder call count.
 """
 
 import json
@@ -24,6 +24,7 @@ import urllib.request
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
+import pytest
 import yaml
 from fake_http import DrainingHandler, serve
 from test_agw_model_pool import BASE, KEYS
@@ -151,17 +152,17 @@ def _anthropic_model(name, base_url):
     }
 
 
-def _config(base_url, budget=False):
+def _config(base_url, budget=None):
     """The hand-written config: one built-in anthropic model, a strict Bearer apiKey policy with one caller key.
-    With `budget`, that key carries a 10-token hourly Tokens budget, which needs the sqlite database."""
+    With `budget`, that key carries an hourly Tokens budget of that many tokens, which needs the sqlite database."""
     key = {"key": CLIENT_KEY, "metadata": {"name": "c1"}}
     config = {"adminAddr": "127.0.0.1:15000"}
-    if budget:
+    if budget is not None:
         config["database"] = BUDGET_DB
         key["budgets"] = [
             {
                 "name": "hourly-tokens",
-                "limit": {"unit": "Tokens", "amount": 10},
+                "limit": {"unit": "Tokens", "amount": budget},
                 "window": {"rolling": "1h"},
                 "onBudgetExceeded": "Block",
             }
@@ -306,6 +307,7 @@ def test_the_gateway_key_goes_in_a_header_and_the_client_key_goes_nowhere_upstre
     assert gw_hits == [("x-api-key", GW_KEY)], call["headers"]
     assert not [(k, v) for k, v in call["headers"] if CLIENT_KEY in v], call["headers"]
     assert CLIENT_KEY.encode() not in call["raw"], call["raw"]
+    assert GW_KEY.encode() not in call["raw"], call["raw"]
 
 
 @live
@@ -334,7 +336,7 @@ def test_a_non_streamed_call_reports_usage_and_the_budget_blocks_the_second_call
     rec = Recorder()
     with (
         serve(rec.handler, host="0.0.0.0") as url,
-        _running(tmp_path, "d", _config(_base(url), budget=True), ENV) as port,
+        _running(tmp_path, "d", _config(_base(url), budget=10), ENV) as port,
     ):
         status, raw = _send(port, "/v1/chat/completions", _chat())
         assert status == 200, raw
@@ -347,6 +349,23 @@ def test_a_non_streamed_call_reports_usage_and_the_budget_blocks_the_second_call
 
 
 @live
+@pytest.mark.parametrize(("limit", "second"), [(60, 429), (62, 200)])
+def test_a_non_streamed_call_charges_the_budget_with_the_cache_tokens_as_observed(tmp_path, limit, second):
+    """Claim d2: the budget charge of one non-streamed call, bracketed by two limits. The caller's usage says 36
+    (15 in, 21 out), but a 60-token budget blocks the second call and a 62-token budget lets it through: the call
+    is charged 61, the input, output, cache read (12) and cache write (13) counts together."""
+    rec = Recorder()
+    with (
+        serve(rec.handler, host="0.0.0.0") as url,
+        _running(tmp_path, f"d2-{limit}", _config(_base(url), budget=limit), ENV) as port,
+    ):
+        assert _send(port, "/v1/chat/completions", _chat())[0] == 200
+        got = _send(port, "/v1/chat/completions", _chat())[0]
+    assert got == second, got
+    assert len(rec.seen) == (1 if second == 429 else 2), rec.seen
+
+
+@live
 def test_a_streamed_call_reports_usage_on_a_chunk_and_the_budget_blocks_the_second_call(tmp_path):
     """Claim e: with `stream_options.include_usage` set by the caller, the recorder gets a streamed Messages
     body, and the caller gets `chat.completion.chunk` lines, then `[DONE]`, with a chunk that carries usage. A
@@ -354,7 +373,7 @@ def test_a_streamed_call_reports_usage_on_a_chunk_and_the_budget_blocks_the_seco
     rec = Recorder()
     with (
         serve(rec.handler, host="0.0.0.0") as url,
-        _running(tmp_path, "e", _config(_base(url), budget=True), ENV) as port,
+        _running(tmp_path, "e", _config(_base(url), budget=10), ENV) as port,
     ):
         status, raw = _send(port, "/v1/chat/completions", _chat(stream=True, stream_options={"include_usage": True}))
         assert status == 200, raw
@@ -378,11 +397,14 @@ def test_a_caller_who_opts_out_of_usage_still_spends_the_budget_as_observed(tmp_
     rec = Recorder()
     with (
         serve(rec.handler, host="0.0.0.0") as url,
-        _running(tmp_path, "e2", _config(_base(url), budget=True), ENV) as port,
+        _running(tmp_path, "e2", _config(_base(url), budget=10), ENV) as port,
     ):
         status, raw = _send(port, "/v1/chat/completions", _chat(stream=True, stream_options={"include_usage": False}))
         assert status == 200, raw
-        assert b'"usage"' in raw, raw  # observed: the client stream carries usage despite the opt-out
+        events = [ln[len("data: ") :] for ln in raw.decode().splitlines() if ln.startswith("data: ")]
+        usage = [c["usage"] for c in map(json.loads, events[:-1]) if c.get("usage")]
+        # observed: one chunk carries usage despite the opt-out; the others carry "usage": null
+        assert [(u["prompt_tokens"], u["completion_tokens"], u["total_tokens"]) for u in usage] == [(15, 21, 36)], usage
         second = _send(port, "/v1/chat/completions", _chat(stream=True, stream_options={"include_usage": False}))[0]
     assert second == 429, second
     assert len(rec.seen) == 1, rec.seen
@@ -403,27 +425,32 @@ def test_the_responses_and_completions_routes_for_the_anthropic_model_as_observe
     assert [c["path"] for c in rec.seen] == ["/v1/completions"], rec.seen
 
 
+def _pool(tmp_path, url):
+    """A shared pool (test_agw_model_pool._render, real template) with a 10-token pool budget, whose hidden
+    `pool/` entry is replaced by hand with the built-in anthropic provider, because the template has no anthropic
+    branch. The client-facing entry stays the template's relay. Returns the config and the container env."""
+    cfg, _ = _render_pool(
+        tmp_path,
+        agw_models=[{"name": MODEL, "pool_identity": "anthropic-pool"}],
+        agw_clients=["opencode", "anthropic-pool"],
+        agw_client_policies={"anthropic-pool": {"tokens_per_hour": 10}},
+        _legacy_shared_active=False,
+        secrets={**BASE["secrets"], "client_anthropic-pool": POOL_KEY},
+    )
+    cfg["config"]["database"] = BUDGET_DB
+    names = [m["name"] for m in cfg["llm"]["models"]]
+    assert names.count(f"pool/{MODEL}") == 1, names
+    cfg["llm"]["models"][names.index(f"pool/{MODEL}")] = _anthropic_model(f"pool/{MODEL}", _base(url))
+    return cfg, {"AGW_POOL_KEY_ANTHROPIC_POOL": POOL_KEY, **ENV}
+
+
 @live
 def test_a_shared_pool_calls_the_built_in_anthropic_provider_under_the_pool_budget(tmp_path):
-    """Claim g: a shared pool (test_agw_model_pool._render, real template) whose hidden `pool/` entry is the
-    built-in anthropic provider. The caller's first call reaches the recorder with the same path as claim a, the
-    model name and the gateway's key; the second is blocked with 429 by the pool's 10-token budget. The hidden entry
-    is replaced by hand, because the template has no anthropic branch."""
+    """Claim g: through the pool, the caller's first call reaches the recorder with the same path as claim a, the
+    model name and the gateway's key; the second is blocked with 429 by the pool's 10-token budget."""
     rec = Recorder()
     with serve(rec.handler, host="0.0.0.0") as url:
-        cfg, _ = _render_pool(
-            tmp_path,
-            agw_models=[{"name": MODEL, "pool_identity": "anthropic-pool"}],
-            agw_clients=["opencode", "anthropic-pool"],
-            agw_client_policies={"anthropic-pool": {"tokens_per_hour": 10}},
-            _legacy_shared_active=False,
-            secrets={**BASE["secrets"], "client_anthropic-pool": POOL_KEY},
-        )
-        cfg["config"]["database"] = BUDGET_DB
-        names = [m["name"] for m in cfg["llm"]["models"]]
-        assert names.count(f"pool/{MODEL}") == 1, names
-        cfg["llm"]["models"][names.index(f"pool/{MODEL}")] = _anthropic_model(f"pool/{MODEL}", _base(url))
-        env = {"AGW_POOL_KEY_ANTHROPIC_POOL": POOL_KEY, **ENV}
+        cfg, env = _pool(tmp_path, url)
         with _running(tmp_path, "g", cfg, env) as port:
             status, raw = _first_answer(port, _chat(), OPENCODE_KEY)
             assert status == 200, raw
@@ -434,3 +461,20 @@ def test_a_shared_pool_calls_the_built_in_anthropic_provider_under_the_pool_budg
     assert call["path"] == PATH, call["path"]
     assert call["body"]["model"] == MODEL, call["body"]
     assert _values(call, "x-api-key") == [GW_KEY], call["headers"]
+
+
+@live
+def test_the_responses_and_completions_routes_through_the_pool_as_observed(tmp_path):
+    """Claim g2: claim f's two routes through the pool, whose client-facing entry is the template's relay (a
+    custom provider that lists the completions and responses formats). Each route's status and the recorder call
+    count are pinned; a chat call first proves the pool answers."""
+    rec = Recorder()
+    with serve(rec.handler, host="0.0.0.0") as url:
+        cfg, env = _pool(tmp_path, url)
+        with _running(tmp_path, "g2", cfg, env) as port:
+            r1 = _send(port, "/v1/responses", {"model": MODEL, "input": "x"}, OPENCODE_KEY)[0]
+            r2 = _send(port, "/v1/completions", {"model": MODEL, "prompt": "x"}, OPENCODE_KEY)[0]
+            n = len(rec.seen)
+            status, raw = _first_answer(port, _chat(), OPENCODE_KEY)
+    assert (r1, r2, n) == (400, 403, 0), (r1, r2, n, [c["path"] for c in rec.seen])
+    assert status == 200, raw

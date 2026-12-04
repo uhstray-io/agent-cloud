@@ -23,7 +23,9 @@ capped by one shared pool. A typo or a wildcard must not open a paid route to ev
 
 - The built-in Anthropic provider is used for two models, `claude-haiku-5-5` and `claude-opus-5-5`.
   Each is an `agw_models` entry with `provider: anthropic`, the client name and `params.model` both
-  the Anthropic model id. No `baseUrl` is rendered and no `transformation` is rendered.
+  the Anthropic model id. The Anthropic provider entry renders no `baseUrl`, `transformation` or
+  `formats`; behind the shared pool that is the hidden `pool/<name>` entry, and the client-facing pool
+  relay keeps its own (`design.md`, P10).
 - The key is `secret/services/agentgateway:anthropic_api_key`, an `existing` secret seeded with
   `Seed OpenBao Key`, declared and required only while an Anthropic model is declared, rendered into
   the gateway's 0600 `.env` as `ANTHROPIC_API_KEY`, and referenced from the configuration as

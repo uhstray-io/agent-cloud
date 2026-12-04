@@ -11,9 +11,11 @@ templates, never one-off writes.
 
 ## 2. Build (U3)
 - [ ] 2.1 `platform/services/agentgateway/deployment/templates/config.yaml.j2`: an Anthropic branch
-      that renders each of the two models as `name` and `params.model` set to the Anthropic id,
-      `provider: anthropic`, `params.apiKey: $ANTHROPIC_API_KEY`, with no `params.baseUrl` and no
-      `transformation`. Entries without `provider` render byte-identically to before.
+      that renders the provider entry of each of the two models with `params.model` set to the Anthropic
+      id, `provider: anthropic`, `params.apiKey: $ANTHROPIC_API_KEY`, and no `params.baseUrl`,
+      `transformation` or `formats`. For a pooled model the provider entry is the hidden `pool/<name>`
+      entry, and the client-facing entry stays the template's pool relay, `formats` and `transformation`
+      included (`design.md`, P10). Entries without `provider` render byte-identically to before.
 - [ ] 2.2 `config.yaml.j2`: `allowedModels` removes the Anthropic names for every identity not in
       `agw_anthropic_identities` or the admin union, the shared-key identity (`legacy-shared`) and
       internal identities included, starting from each identity's existing allow-list (D2).
@@ -21,12 +23,12 @@ templates, never one-off writes.
       both Anthropic models behind it and `agw_client_policies.anthropic-pool.tokens_per_hour` honoured
       (D3).
 - [ ] 2.4 `platform/playbooks/vars/secret-declarations/agentgateway.yml`: extend `_agw_openrouter_problems`
-      (`:298-330`, the refusal at `:309-310` currently accepts only `openrouter`) so that `anthropic` is
+      (`:298-337`, the refusal at `:309-310` currently accepts only `openrouter`) so that `anthropic` is
       accepted, and add an Anthropic guard list that refuses a duplicate name, an `upstream_model` on an
       Anthropic entry, and an empty caller union. A glob character in the name of any entry that is not an
       OpenRouter entry is already refused (`:307-308`), so Anthropic entries need no glob rule of their own.
       First read `design.md`, "Open for the build": a provider table may replace this copy. Also refuse a
-      glob character in any identity's `allowed_models` (`design.md`, "Open for the build"). `_agw_pool_problems` (`agentgateway.yml:179-212`) already refuses a pool
+      glob character in any identity's `allowed_models` (`design.md`, "Open for the build"). `_agw_pool_problems` (`agentgateway.yml:179-214`) already refuses a pool
       identity that is missing from `agw_clients` or listed in `agw_openrouter_identities`; extend it to
       refuse one listed in `agw_anthropic_identities` too.
 - [ ] 2.5 `platform/playbooks/vars/secret-declarations/agentgateway.yml` (the same file as 2.4): declare
@@ -44,7 +46,8 @@ templates, never one-off writes.
       in this task; no new dependency is added.
 - [ ] 2.9 Docs: the gateway's `architecture.md` section for the Anthropic models, and one row of the
       OpenBao layout in `AGENTS.md` for `anthropic_api_key`.
-- [ ] 2.10 Confirm that no Anthropic entry lists `formats`, by a render test (D7).
+- [ ] 2.10 Confirm by a render test that no Anthropic provider entry lists `formats` or a `transformation`,
+      and that a pooled model's client-facing relay keeps both (D6, D7).
 - [ ] 2.11 Run the pinned image's validator on the real render with an Anthropic model declared, as
       `test_the_render_passes_the_pinned_images_validator` does for OpenRouter
       (`platform/tests/test_agw_openrouter.py:771`), skipped where podman or the image is missing.
@@ -59,7 +62,7 @@ templates, never one-off writes.
 - [ ] 3.1 Declare `claude-haiku-5-5` and `claude-opus-5-5` in site-config's gateway inventory, each
       with `provider: anthropic` and `pool_identity: anthropic-pool`, and add `anthropic-pool` to
       `agw_clients` after a caller identity (the pool rules in
-      `platform/playbooks/vars/secret-declarations/agentgateway.yml:179-212` require both).
+      `platform/playbooks/vars/secret-declarations/agentgateway.yml:179-214` require both).
 - [ ] 3.2 Set `agw_anthropic_identities` to the operator's own gateway identity and `agw_anthropic_admins`
       to `true`: the operator decided on 2026-12-03 that the callers are the same as OpenRouter's, the
       operator's identity plus every admin-derived identity, with service clients refused.

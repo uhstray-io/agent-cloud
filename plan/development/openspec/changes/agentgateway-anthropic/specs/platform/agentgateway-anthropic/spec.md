@@ -7,7 +7,9 @@ same per-identity keys and a shared spend pool, opt-in per model and per identit
 
 ### Requirement: An Anthropic model is declared by name and reachable only by allowed identities
 The gateway SHALL serve an `agw_models` entry with `provider: anthropic` through its built-in Anthropic
-provider, using the entry's `name` as the client-facing model name and as `params.model`. The rendered
+provider, using the entry's `name` as the client-facing model name and as `params.model`. When the model
+is pooled, the Anthropic provider is the hidden `pool/<name>` entry and the client-facing entry is the
+pool's relay. The rendered
 configuration MUST NOT contain a wildcard model, and MUST remove every Anthropic model name from the
 `allowedModels` of each identity, the shared-key identity included, that is not allowed. The allowed
 identities are those in `agw_anthropic_identities` and, when `agw_anthropic_admins` is true, every
@@ -47,12 +49,17 @@ and the key value MUST NOT appear in the rendered configuration.
 ### Requirement: Spend is capped by the shared pool and per-identity budgets, including streamed usage
 The gateway SHALL charge the per-identity budget and the `anthropic-pool` budget from the usage Anthropic
 reports, for both non-streamed and streamed replies. A caller that opts out of streamed usage MUST still
-be charged. The Anthropic entries MUST NOT carry a streamed-usage `transformation`.
+be charged. The Anthropic provider entry MUST NOT carry a streamed-usage `transformation` or `formats`;
+a pool's client-facing relay keeps its own.
 
 #### Scenario: A caller who opts out of usage is still charged
 - WHEN a caller streams a request to an Anthropic model with `stream_options.include_usage` set to false
-- THEN the caller still receives usage on a chunk, and a second call that exceeds the budget is refused
-  with HTTP 429
+- THEN the caller still receives usage on exactly one chunk, and a second call that exceeds the budget is
+  refused with HTTP 429
+
+#### Scenario: Cache tokens count against the budget
+- WHEN a non-streamed reply reports input, output, cache read and cache write token counts
+- THEN the budget is charged all four together, more than the total the caller's usage shows
 
 #### Scenario: The shared pool blocks the second call
 - WHEN the `anthropic-pool` identity has a budget that the first call exhausts

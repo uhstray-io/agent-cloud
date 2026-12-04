@@ -34,33 +34,48 @@ was sent to Anthropic.
   36 from Anthropic's input 15 and output 21. `prompt_tokens_details` carries `cached_tokens` 12 and
   `cache_write_tokens` 13, and those cache counts are not added to `prompt_tokens`. A 10-token budget
   refuses the second call with HTTP 429 before any upstream call (test
-  `test_a_non_streamed_call_reports_usage_and_the_budget_blocks_the_second_call`). For U3 this means
-  the per-identity budget is charged from the reported input and output counts, as observed; billing
-  of cache tokens is not proven (see "Not proven here").
+  `test_a_non_streamed_call_reports_usage_and_the_budget_blocks_the_second_call`). The budget is charged
+  more than the caller's total: a 60-token budget refuses the second call and a 62-token budget lets it
+  through, so the call is charged 61, the input, output, cache read and cache write counts together (test
+  `test_a_non_streamed_call_charges_the_budget_with_the_cache_tokens_as_observed`). For U3 this means the
+  per-identity and pool budgets count cache tokens, so a budget runs out sooner than the usage a caller sees
+  adds up to. The fixture's stream carries zero cache counts, so the charge of streamed cache tokens is not
+  proven, and neither is Anthropic's billing of them (see "Not proven here").
 - P6, usage with streaming, PROVEN. The streamed reply is `chat.completion.chunk` lines ending with
   `[DONE]`, and one chunk carries usage (15, 21, 36). The second call is refused with HTTP 429 (test
   `test_a_streamed_call_reports_usage_on_a_chunk_and_the_budget_blocks_the_second_call`). For U3 this
   means the budget is charged from a streamed reply without a per-model transformation.
 - P7, usage opt-out, PROVEN, no bypass. A streamed request with `stream_options.include_usage: false`
-  still carries usage to the caller, and the second call is refused with HTTP 429 (test
+  still carries usage to the caller on exactly one chunk (15, 21, 36; the other chunks carry `"usage": null`),
+  and the second call is refused with HTTP 429 (test
   `test_a_caller_who_opts_out_of_usage_still_spends_the_budget_as_observed`). For U3 this means the
   Anthropic entries need no streamed-usage `transformation`, unlike the vLLM and OpenRouter entries
   (`platform/services/agentgateway/deployment/templates/config.yaml.j2:413-414` for the OpenRouter
   one).
 - P8, `/v1/responses`, REFUTED. The request is refused with HTTP 400 and no upstream call is made
-  (test `test_the_responses_and_completions_routes_for_the_anthropic_model_as_observed`). For U3 this
-  means no route for `/v1/responses` needs to be blocked in the render; the gateway already refuses it.
+  (test `test_the_responses_and_completions_routes_for_the_anthropic_model_as_observed`). Through the
+  pool it is refused too, with HTTP 400 "unsupported conversion: from Responses to provider anthropic"
+  and no upstream call (test `test_the_responses_and_completions_routes_through_the_pool_as_observed`).
+  For U3 this means no route for `/v1/responses` needs to be blocked in the render; the gateway already
+  refuses it.
 - P9, `/v1/completions`, forwarded UNTRANSLATED. The request reaches the recorder at
   `<baseUrl>/completions`, and the recorder answered 200 only because it answers any path. The
   Anthropic API has no such path, so this route is unusable for these models (test
-  `test_the_responses_and_completions_routes_for_the_anthropic_model_as_observed`). For U3 this means
-  the documentation says chat completions only, and no render test is needed beyond checking that no
-  Anthropic entry lists `formats`. The limit is recorded under "Not done here".
-- P10, shared pool, PROVEN. Through the real template pool render, with the inner `pool/claude-haiku-5-5`
-  entry replaced by the Anthropic provider, the first call returns 200 at `/v1/messages` with model
+  `test_the_responses_and_completions_routes_for_the_anthropic_model_as_observed`). Through the pool
+  the gateway answers HTTP 403 `model_not_allowed` and makes no upstream call (test
+  `test_the_responses_and_completions_routes_through_the_pool_as_observed`). For U3 this means the
+  documentation says chat completions only, and no render test is needed beyond checking that no
+  Anthropic provider entry lists `formats`. The limit is recorded under "Not done here".
+- P10, shared pool, PROVEN. A pooled model renders as two entries. The client-facing entry, named
+  `claude-haiku-5-5`, is the template's relay: a `custom` provider that lists the `completions` and
+  `responses` formats and carries the streamed-usage `transformation`, pointed at the gateway's own loopback
+  pool listener. The hidden entry, `pool/claude-haiku-5-5`, is the one that calls the upstream. Through the
+  real template pool render, with that hidden entry replaced by the Anthropic provider, the first call
+  returns 200 at `/v1/messages` with model
   `claude-haiku-5-5` and `x-api-key` set to the gateway key. The second call returns 429 from the
   pool's 10-token budget (test `test_a_shared_pool_calls_the_built_in_anthropic_provider_under_the_pool_budget`).
-  For U3 this means the Anthropic models can sit behind the existing pool path with no pool change.
+  For U3 this means the Anthropic models can sit behind the existing pool path with no change to the
+  client-facing relay: the Anthropic rules of D5 to D7 bind the hidden `pool/<name>` entry only.
 
 ## Decisions
 
@@ -91,15 +106,19 @@ provider default host `api.anthropic.com` and base path `/v1` apply. Why: one so
 fallback, if the rollout check fails, is to render `https://api.anthropic.com/v1` explicitly, which
 `crates/agentgateway/src/types/local.rs:1062-1064` turns into backend TLS.
 
-**D6. No streamed-usage transformation.** Anthropic entries carry no `transformation`. Why: P7 shows
+**D6. No streamed-usage transformation.** The Anthropic provider entry (the hidden `pool/<name>` entry
+when the model is pooled) carries no `transformation`; the pool's client-facing relay keeps the template's.
+Why: P7 shows
 that the budget already counts streamed usage when the caller opts out. The vLLM entries' transformation
 also covers a caller who disconnects before the stream ends
 (`platform/services/agentgateway/deployment/templates/config.yaml.j2:158-161`); that case is not proven
 for Anthropic (see "Not proven here"), so this decision holds only after task 2.12 passes.
 
 **D7. No blocking of `/v1/responses` or `/v1/completions` in the render.** Why: P8 is refused by the
-gateway already, and P9 is forwarded to a path Anthropic does not serve, which the documentation
-covers. No Anthropic entry lists `formats`, and a render test checks that.
+gateway already, directly and through the pool. P9 is forwarded to a path Anthropic does not serve when
+the model is not pooled, and refused with 403 when it is; the documentation covers both. The Anthropic
+provider entry lists no `formats`, and a render test checks that; the pool's client-facing relay keeps the
+template's `formats`.
 
 ## Not proven here
 
@@ -118,7 +137,9 @@ covers. No Anthropic entry lists `formats`, and a render test checks that.
 - How much a streamed call is charged when the caller disconnects before the stream ends. P6 and P7
   prove complete streams only. Task 2.12 tests it before D6 is built.
 - Real token counts and prompt-caching billing on Anthropic's side. P5 shows what the gateway reports
-  for one fixture reply, not what Anthropic bills.
+  and charges for one fixture reply, not what Anthropic bills.
+- What a streamed call with cache tokens is charged. The stream fixture's cache counts are zero, so P6 and
+  P7 show a charge from input and output only.
 
 ## Open for the build
 
