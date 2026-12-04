@@ -24,22 +24,23 @@ setup() {
 
 # ── bootstrap: the local Semaphore has the runner tools (decision 1) ──────────────────────────────────────────────
 
-# The local Semaphore's install script: the one lookup of the install task and the one extraction of its sh -c text.
-step_script() {
+# The local Semaphore's install step: the one lookup of the install task. It prints the task's full
+# ansible.builtin.command string, and each test extracts the sh -c text from that string itself.
+step_command() {
   python3 - "$BOOTSTRAP" <<'PY'
-import re, sys, yaml
+import sys, yaml
 tasks = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))[0]["tasks"]
 [task] = [t for t in tasks if isinstance(t, dict) and str(t.get("name", "")).startswith("Install the runner tools inside Semaphore")]
-print(re.search(r'sh -c\s+"(.*)"\s*$', task["ansible.builtin.command"], re.S).group(1))
+print(task["ansible.builtin.command"])
 PY
 }
 
 @test "launch-gate local: the local Semaphore install step loops over podman, openssl and sshpass, each guarded so a warm re-run adds nothing" {
-  python3 - "$BOOTSTRAP" <<'PY'
-import re, sys, yaml
-tasks = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))[0]["tasks"]
-[task] = [t for t in tasks if isinstance(t, dict) and str(t.get("name", "")).startswith("Install the runner tools inside Semaphore")]
-cmd = task["ansible.builtin.command"]
+  local cmd
+  cmd="$(step_command)"
+  python3 - "$cmd" <<'PY'
+import re, sys
+cmd = sys.argv[1]
 assert "--user root" in cmd, cmd
 script = re.search(r'sh -c\s+"(.*)"\s*$', cmd, re.S).group(1)
 assert script.startswith("set -e; "), script
@@ -50,8 +51,13 @@ PY
 @test "launch-gate local: a failed install of each runner tool fails the step, with the other two tools present" {
   # For each tool: stubs of the other two are present, the tool is absent, and apk fails only for that tool.
   # The step's own script must exit non-zero, so a failed install cannot pass by the status of a later clause.
-  local inner tool other stub
-  inner="$(step_script)"
+  local cmd inner tool other stub
+  cmd="$(step_command)"
+  inner="$(python3 - "$cmd" <<'PY'
+import re, sys
+print(re.search(r'sh -c\s+"(.*)"\s*$', sys.argv[1], re.S).group(1))
+PY
+)"
   for tool in podman openssl sshpass; do
     stub="$BATS_TEST_TMPDIR/bin-$tool"
     mkdir -p "$stub"

@@ -21,10 +21,11 @@
 #            to the address on that line.
 #
 # A CA update that fails or is interrupted is retried: before a new root is written, install writes
-# the marker file .agent-cloud-root.pending in the CA directory and copies the current root to
-# .agent-cloud-root.prev. It runs update-ca-certificates whenever the root differs or the marker is
-# present, and removes both files only after update-ca-certificates succeeds. When it fails, the
-# previous root is put back (or the new root removed when there was none) and the marker stays.
+# the marker file .agent-cloud-root.pending in the CA directory and, only when no marker is present,
+# copies the current root to .agent-cloud-root.prev. It runs update-ca-certificates whenever the root
+# differs or the marker is present, and removes both files only after update-ca-certificates succeeds.
+# When it fails, the previous root is put back (or the new root removed when there was none) and the
+# marker stays. A retry keeps the pre-run root in .agent-cloud-root.prev, so that restore is still correct.
 #
 # The fixed values (the pinned fingerprint, the receiver name and port) come from
 # /etc/agent-cloud-node-trust.conf, which the bootstrap playbook writes as root. This script parses
@@ -134,7 +135,7 @@ is_rfc1918() {
 do_install() {
   local in addr_line addr rest block fp_line got want
   local nonblank_all nonblank_block begins count n newline changed=0
-  local hosts_new hosts_changed=0 size had_prev=0
+  local hosts_new hosts_changed=0 size same=0
   in=$work/stdin
   # Read one byte past the limit, so a larger stdin is seen without spooling all of it.
   head -c $((MAX_STDIN + 1)) > "$in"
@@ -187,15 +188,20 @@ do_install() {
 
   # From here on the node is written.
   mkdir -p -- "$CA_DIR"
-  if ! cmp -s "$block" "$CA_FILE" 2>/dev/null || [[ -e $CA_PENDING ]]; then
+  cmp -s "$block" "$CA_FILE" 2>/dev/null && same=1
+  if [[ $same -eq 0 || -e $CA_PENDING ]]; then
+    # A fresh run snapshots the current root before it writes the marker, so a crash between the
+    # two leaves no marker and the next run snapshots again. A retry (marker present) keeps CA_PREV.
+    if [[ ! -e $CA_PENDING ]]; then
+      rm -f -- "$CA_PREV"
+      if [[ -f $CA_FILE ]]; then
+        cp -p -- "$CA_FILE" "$CA_PREV"
+      fi
+      : > "$CA_PENDING"
+    fi
     # The marker stays until update-ca-certificates succeeds, so an interrupted or failed
     # update is run again by the next install even when the root file already matches.
-    : > "$CA_PENDING"
-    if [[ -f $CA_FILE ]]; then
-      cp -p -- "$CA_FILE" "$CA_PREV"
-      had_prev=1
-    fi
-    if ! cmp -s "$block" "$CA_FILE" 2>/dev/null; then
+    if [[ $same -eq 0 ]]; then
       tmp_ca=$(mktemp "$CA_DIR/.agent-cloud-root.XXXXXX")
       cat "$block" > "$tmp_ca"
       chmod 0644 "$tmp_ca"
@@ -203,9 +209,10 @@ do_install() {
       tmp_ca=""
     fi
     if ! update-ca-certificates >&2; then
-      # Put the previous root back (or remove the new one) and keep the marker.
-      if [[ $had_prev -eq 1 ]]; then
-        mv -f -- "$CA_PREV" "$CA_FILE"
+      # Copy the previous root back (or remove the new one when there was none). Keep the marker
+      # and CA_PREV, so a later retry skips the snapshot and still finds the pre-run root.
+      if [[ -f $CA_PREV ]]; then
+        cp -p -- "$CA_PREV" "$CA_FILE"
       else
         rm -f -- "$CA_FILE"
       fi

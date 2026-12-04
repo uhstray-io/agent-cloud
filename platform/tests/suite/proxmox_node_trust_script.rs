@@ -342,6 +342,75 @@ fn install_restores_the_previous_root_and_keeps_the_marker_when_update_ca_fails(
 }
 
 #[test]
+fn install_retry_restores_the_pre_run_root_when_update_ca_fails() {
+    // An interrupted run wrote the new root and left the marker and the pre-run root in .prev.
+    let fx = Fixture::new(DEFAULT_HOSTS);
+    let (older_pem, _) = make_cert(&fx.root().join("certs"), "older");
+    fs::write(fx.ca_file(), &fx.pem).unwrap();
+    fs::write(fx.ca_dir().join(".agent-cloud-root.prev"), &older_pem).unwrap();
+    fs::write(fx.pending(), "").unwrap();
+    fs::write(fx.root().join("ca.exit"), "1").unwrap();
+
+    let out = fx.run(Some("install"), &fx.install_input(&private_addr()));
+    assert!(!out.status.success(), "{}", process::output_text(&out));
+    assert_eq!(
+        fs::read(fx.ca_file()).unwrap(),
+        older_pem.as_bytes(),
+        "the pre-run root is back, not the root the interrupted run wrote"
+    );
+    assert!(
+        fx.pending().exists(),
+        "the marker stays after a failed retry"
+    );
+}
+
+#[test]
+fn install_retry_removes_the_root_when_the_interrupted_run_had_none() {
+    let fx = Fixture::new(DEFAULT_HOSTS);
+    fs::write(fx.ca_file(), &fx.pem).unwrap();
+    fs::write(fx.pending(), "").unwrap();
+    fs::write(fx.root().join("ca.exit"), "1").unwrap();
+
+    let out = fx.run(Some("install"), &fx.install_input(&private_addr()));
+    assert!(!out.status.success(), "{}", process::output_text(&out));
+    assert!(
+        !fx.ca_file().exists(),
+        "the new root is removed when there was no pre-run root"
+    );
+    assert!(
+        fx.pending().exists(),
+        "the marker stays after a failed retry"
+    );
+}
+
+#[test]
+fn install_keeps_the_pre_run_root_across_two_failed_runs() {
+    let fx = Fixture::new(DEFAULT_HOSTS);
+    let (older_pem, _) = make_cert(&fx.root().join("certs"), "older");
+    fs::write(fx.ca_file(), &older_pem).unwrap();
+    fs::write(fx.root().join("ca.exit"), "1").unwrap();
+    let input = fx.install_input(&private_addr());
+
+    for run in 1..=2 {
+        let out = fx.run(Some("install"), &input);
+        assert!(
+            !out.status.success(),
+            "run {run}: {}",
+            process::output_text(&out)
+        );
+        assert_eq!(
+            fs::read(fx.ca_file()).unwrap(),
+            older_pem.as_bytes(),
+            "run {run}: the pre-run root is back, byte-identical"
+        );
+        assert!(
+            fx.pending().exists(),
+            "run {run}: the marker stays after a failed update"
+        );
+    }
+}
+
+#[test]
 fn install_refuses_stdin_larger_than_16384_bytes() {
     let fx = Fixture::new(DEFAULT_HOSTS);
     let before = fx.snapshot();
