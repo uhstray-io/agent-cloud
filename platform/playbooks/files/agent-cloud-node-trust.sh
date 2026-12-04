@@ -14,8 +14,17 @@
 #            It checks the certificate against the pinned ROOT_FINGERPRINT, installs it into the
 #            system trust store, and sets one /etc/hosts line that maps the receiver name to the
 #            address. It prints `changed` or `unchanged`.
-#   verify   makes one HTTPS request to the receiver with the system trust store. It succeeds only
-#            when the TLS check passes and an HTTP status comes back.
+#            Stdin larger than 16384 bytes is refused before any other check.
+#   verify   makes one HTTPS request to the receiver with the system trust store, with every proxy
+#            turned off. It succeeds only when /etc/hosts holds exactly one agent-cloud-node-trust
+#            line, the TLS check passes, an HTTP status comes back, and curl reports that it connected
+#            to the address on that line.
+#
+# A CA update that fails or is interrupted is retried: before a new root is written, install writes
+# the marker file .agent-cloud-root.pending in the CA directory and copies the current root to
+# .agent-cloud-root.prev. It runs update-ca-certificates whenever the root differs or the marker is
+# present, and removes both files only after update-ca-certificates succeeds. When it fails, the
+# previous root is put back (or the new root removed when there was none) and the marker stays.
 #
 # The fixed values (the pinned fingerprint, the receiver name and port) come from
 # /etc/agent-cloud-node-trust.conf, which the bootstrap playbook writes as root. This script parses
@@ -60,6 +69,9 @@ HOSTS_DIR=$PREFIX/etc
 HOSTS=$HOSTS_DIR/hosts
 CA_DIR=$PREFIX/usr/local/share/ca-certificates
 CA_FILE=$CA_DIR/agent-cloud-root.crt
+CA_PENDING=$CA_DIR/.agent-cloud-root.pending
+CA_PREV=$CA_DIR/.agent-cloud-root.prev
+MAX_STDIN=16384
 
 ROOT_FP=""
 RECV_NAME=""
@@ -122,9 +134,12 @@ is_rfc1918() {
 do_install() {
   local in addr_line addr rest block fp_line got want
   local nonblank_all nonblank_block begins count n newline changed=0
-  local hosts_new hosts_changed=0
+  local hosts_new hosts_changed=0 size had_prev=0
   in=$work/stdin
-  cat > "$in"
+  # Read one byte past the limit, so a larger stdin is seen without spooling all of it.
+  head -c $((MAX_STDIN + 1)) > "$in"
+  size=$(wc -c < "$in")
+  (( size <= MAX_STDIN )) || fail "refused: stdin is larger than $MAX_STDIN bytes"
 
   addr_line=$(head -n 1 "$in")
   case $addr_line in
@@ -172,15 +187,31 @@ do_install() {
 
   # From here on the node is written.
   mkdir -p -- "$CA_DIR"
-  if ! cmp -s "$block" "$CA_FILE" 2>/dev/null; then
-    tmp_ca=$(mktemp "$CA_DIR/.agent-cloud-root.XXXXXX")
-    cat "$block" > "$tmp_ca"
-    chmod 0644 "$tmp_ca"
-    mv -f "$tmp_ca" "$CA_FILE"
-    tmp_ca=""
-    # Remove the new root on failure: the next install compares it with the CA file and
-    # must see a difference, so it runs update-ca-certificates again.
-    update-ca-certificates >&2 || { rm -f -- "$CA_FILE"; fail "update-ca-certificates failed"; }
+  if ! cmp -s "$block" "$CA_FILE" 2>/dev/null || [[ -e $CA_PENDING ]]; then
+    # The marker stays until update-ca-certificates succeeds, so an interrupted or failed
+    # update is run again by the next install even when the root file already matches.
+    : > "$CA_PENDING"
+    if [[ -f $CA_FILE ]]; then
+      cp -p -- "$CA_FILE" "$CA_PREV"
+      had_prev=1
+    fi
+    if ! cmp -s "$block" "$CA_FILE" 2>/dev/null; then
+      tmp_ca=$(mktemp "$CA_DIR/.agent-cloud-root.XXXXXX")
+      cat "$block" > "$tmp_ca"
+      chmod 0644 "$tmp_ca"
+      mv -f "$tmp_ca" "$CA_FILE"
+      tmp_ca=""
+    fi
+    if ! update-ca-certificates >&2; then
+      # Put the previous root back (or remove the new one) and keep the marker.
+      if [[ $had_prev -eq 1 ]]; then
+        mv -f -- "$CA_PREV" "$CA_FILE"
+      else
+        rm -f -- "$CA_FILE"
+      fi
+      fail "update-ca-certificates failed"
+    fi
+    rm -f -- "$CA_PENDING" "$CA_PREV"
     changed=1
   fi
 
@@ -201,14 +232,23 @@ do_install() {
 }
 
 do_verify() {
-  local url status rc=0
+  local url out status remote want count rc=0
+  [[ -f $HOSTS ]] || fail "verify: $HOSTS is missing"
+  count=$(grep -c -E ' # agent-cloud-node-trust$' "$HOSTS" || true)
+  [[ $count -eq 1 ]] || fail "verify: $HOSTS holds $count agent-cloud-node-trust lines, not exactly one"
+  want=$(grep -E ' # agent-cloud-node-trust$' "$HOSTS" | awk '{print $1}')
   url="https://$RECV_NAME:$RECV_PORT/"
-  status=$(curl -q -sS -o /dev/null -w '%{http_code}' --max-time 15 "$url" 2>"$work/curl.err") || rc=$?
+  out=$(curl -q -sS --noproxy '*' -o /dev/null -w '%{http_code} %{remote_ip}' --max-time 15 "$url" \
+    2>"$work/curl.err") || rc=$?
   if [[ $rc -ne 0 ]]; then
     fail "verify: curl exited $rc for $RECV_NAME:$RECV_PORT ($(head -n 1 "$work/curl.err" || true))"
   fi
+  status=${out%% *}
+  remote=${out#* }
   local re_status='^[1-9][0-9][0-9]$'
   [[ $status =~ $re_status ]] || fail "verify: no HTTP status received from $RECV_NAME:$RECV_PORT"
+  [[ $remote == "$want" ]] \
+    || fail "verify: curl connected to $remote, not $want from the agent-cloud-node-trust line in $HOSTS"
   return 0
 }
 

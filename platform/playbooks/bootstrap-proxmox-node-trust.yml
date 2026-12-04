@@ -15,8 +15,9 @@
 # A re-run pins the recorded key before the password is sent. When OpenBao already holds host_key_<target_node>,
 # the first play writes that key to a known_hosts file in a per-run scratch directory on the runner (prefix
 # .node-trust-kh- under the runner's temp root) and gives the target the host vars ansible_host_key_checking: true
-# and ansible_ssh_common_args "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=<that file>", so ssh refuses a
-# host that presents another key before the password login. The host var is needed because Semaphore turns
+# and ansible_ssh_common_args "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=<that file>
+# -o GlobalKnownHostsFile=/dev/null", so ssh refuses a host that presents another key before the password login, and
+# no key in the runner's global known_hosts file is accepted in place of the recorded one. The host var is needed because Semaphore turns
 # host-key checking off, and with that setting the ssh connection plugin of ansible-core puts
 # -o StrictHostKeyChecking=no before ssh_common_args; ssh keeps the first value of an option, so the pin would be
 # ignored. A host variable outranks the environment setting, so ansible_host_key_checking: true removes that
@@ -24,7 +25,9 @@
 # unreachable after the login probe is dropped from the play and skips that section, and the directory left
 # behind holds only the recorded public host key. The pinned known_hosts line is the port-22 form, so a target
 # whose ansible_port or ansible_ssh_port is set to anything but 22 is refused. First contact (no recorded key)
-# stays trust on first use.
+# stays trust on first use. The login probe tests the password only: the target also gets the host var
+# ansible_ssh_extra_args "-o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive", so a
+# key the runner's ssh agent offers cannot stand in for the password.
 #
 # The key line is cluster-wide. On Proxmox VE /root/.ssh/authorized_keys is a symlink to
 # /etc/pve/priv/authorized_keys on pmxcfs, the cluster filesystem every node shares, so the line lands on every node
@@ -218,6 +221,7 @@
       ansible.builtin.add_host:
         name: "{{ target_node }}"
         ansible_password: "{{ _bnt_root_password }}"
+        ansible_ssh_extra_args: "-o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive"
       changed_when: false
       no_log: true
 
@@ -247,7 +251,7 @@
           ansible.builtin.add_host:
             name: "{{ target_node }}"
             ansible_host_key_checking: true
-            ansible_ssh_common_args: "-o StrictHostKeyChecking=yes -o UserKnownHostsFile={{ _bnt_kh_dir.path }}/known_hosts"
+            ansible_ssh_common_args: "-o StrictHostKeyChecking=yes -o UserKnownHostsFile={{ _bnt_kh_dir.path }}/known_hosts -o GlobalKnownHostsFile=/dev/null"
           changed_when: false
 
 - name: Bootstrap CA trust on the Proxmox node

@@ -166,10 +166,19 @@ impl Fixture {
         fs::write(self.root().join("etc/agent-cloud-node-trust.conf"), body).unwrap();
     }
 
-    /// What the stub `curl` prints and exits with on its next call.
-    fn curl_next(&self, exit: i32, status: &str) {
+    /// What the stub `curl` prints (`<status> <remote address>`, the script's `-w` format) and
+    /// exits with on its next call.
+    fn curl_next(&self, exit: i32, status: &str, remote: &str) {
         fs::write(self.root().join("curl.exit"), exit.to_string()).unwrap();
-        fs::write(self.root().join("curl.status"), status).unwrap();
+        fs::write(
+            self.root().join("curl.status"),
+            format!("{status} {remote}"),
+        )
+        .unwrap();
+    }
+
+    fn pending(&self) -> PathBuf {
+        self.ca_dir().join(".agent-cloud-root.pending")
     }
 
     /// The stdin of `install`: the address line, then the certificate.
@@ -282,6 +291,71 @@ fn install_runs_update_ca_again_after_it_failed() {
         lines_in(&fx.ca_log()),
         2,
         "update-ca-certificates runs on the failed install and on the retry"
+    );
+}
+
+#[test]
+fn install_reruns_update_ca_when_the_pending_marker_is_left_with_the_same_root() {
+    let fx = Fixture::new(DEFAULT_HOSTS);
+    let input = fx.install_input(&private_addr());
+    let first = fx.run(Some("install"), &input);
+    assert!(first.status.success(), "{}", process::output_text(&first));
+    // An install interrupted after it wrote the root and before update-ca-certificates finished.
+    fs::write(fx.pending(), "").unwrap();
+
+    let second = fx.run(Some("install"), &input);
+    assert!(second.status.success(), "{}", process::output_text(&second));
+    assert_eq!(String::from_utf8_lossy(&second.stdout), "changed\n");
+    assert_eq!(
+        lines_in(&fx.ca_log()),
+        2,
+        "update-ca-certificates runs again for the marker"
+    );
+    assert!(
+        !fx.pending().exists(),
+        "the marker is removed after success"
+    );
+    assert!(
+        !fx.ca_dir().join(".agent-cloud-root.prev").exists(),
+        "the previous-root copy is removed after success"
+    );
+}
+
+#[test]
+fn install_restores_the_previous_root_and_keeps_the_marker_when_update_ca_fails() {
+    let fx = Fixture::new(DEFAULT_HOSTS);
+    let (previous_pem, _) = make_cert(&fx.root().join("certs"), "previous");
+    fs::write(fx.ca_file(), &previous_pem).unwrap();
+    fs::write(fx.root().join("ca.exit"), "1").unwrap();
+
+    let out = fx.run(Some("install"), &fx.install_input(&private_addr()));
+    assert!(!out.status.success(), "{}", process::output_text(&out));
+    assert_eq!(
+        fs::read(fx.ca_file()).unwrap(),
+        previous_pem.as_bytes(),
+        "the previous root is back, byte-identical"
+    );
+    assert!(
+        fx.pending().exists(),
+        "the marker stays after a failed update"
+    );
+}
+
+#[test]
+fn install_refuses_stdin_larger_than_16384_bytes() {
+    let fx = Fixture::new(DEFAULT_HOSTS);
+    let before = fx.snapshot();
+    let mut stdin = fx.install_input(&private_addr());
+    while stdin.len() < 16385 {
+        stdin.push('\n');
+    }
+    assert_eq!(stdin.len(), 16385);
+    let out = fx.run(Some("install"), &stdin);
+    assert_refused(&fx, &out, &before);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        err.contains("refused: stdin is larger than 16384 bytes"),
+        "stderr: {err}"
     );
 }
 
@@ -535,10 +609,15 @@ fn config_file_is_never_sourced() {
     assert!(!marker.exists(), "the config file ran a command");
 }
 
+/// A hosts file whose one marker line maps the receiver name to the private address.
+fn hosts_with_marker() -> String {
+    format!("{DEFAULT_HOSTS}{} {RECEIVER}{MARK}\n", private_addr())
+}
+
 #[test]
 fn verify_passes_when_curl_exits_0_with_an_http_status() {
-    let fx = Fixture::new(DEFAULT_HOSTS);
-    fx.curl_next(0, "200");
+    let fx = Fixture::new(&hosts_with_marker());
+    fx.curl_next(0, "200", &private_addr());
     let out = fx.run(Some("verify"), "");
     assert!(out.status.success(), "{}", process::output_text(&out));
     let log = fs::read_to_string(fx.curl_log()).unwrap();
@@ -550,20 +629,64 @@ fn verify_passes_when_curl_exits_0_with_an_http_status() {
         log.contains("--max-time"),
         "curl argv has no timeout: {log}"
     );
+    assert!(
+        log.contains("--noproxy *"),
+        "curl argv does not turn proxies off: {log}"
+    );
+}
+
+#[test]
+fn verify_fails_naming_both_addresses_when_curl_reached_another_address() {
+    let fx = Fixture::new(&hosts_with_marker());
+    let other = ip(&["10", "20", "30", "41"]);
+    fx.curl_next(0, "200", &other);
+    let out = fx.run(Some("verify"), "");
+    assert!(!out.status.success(), "{}", process::output_text(&out));
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        err.starts_with("agent-cloud-node-trust: verify:"),
+        "stderr: {err}"
+    );
+    assert!(
+        err.contains(&other),
+        "stderr names the reached address: {err}"
+    );
+    assert!(
+        err.contains(&private_addr()),
+        "stderr names the managed address: {err}"
+    );
+}
+
+#[test]
+fn verify_fails_without_the_marker_line_and_runs_no_curl() {
+    let fx = Fixture::new(DEFAULT_HOSTS);
+    fx.curl_next(0, "200", &private_addr());
+    let out = fx.run(Some("verify"), "");
+    assert!(!out.status.success(), "{}", process::output_text(&out));
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        err.starts_with("agent-cloud-node-trust: verify:") && err.contains("etc/hosts"),
+        "stderr names the hosts file: {err}"
+    );
+    assert_eq!(
+        lines_in(&fx.curl_log()),
+        0,
+        "curl ran without a marker line"
+    );
 }
 
 #[test]
 fn verify_passes_on_any_http_status_because_tls_and_name_resolution_are_the_proof() {
-    let fx = Fixture::new(DEFAULT_HOSTS);
-    fx.curl_next(0, "404");
+    let fx = Fixture::new(&hosts_with_marker());
+    fx.curl_next(0, "404", &private_addr());
     let out = fx.run(Some("verify"), "");
     assert!(out.status.success(), "{}", process::output_text(&out));
 }
 
 #[test]
 fn verify_fails_when_curl_exits_60() {
-    let fx = Fixture::new(DEFAULT_HOSTS);
-    fx.curl_next(60, "000");
+    let fx = Fixture::new(&hosts_with_marker());
+    fx.curl_next(60, "000", "");
     let out = fx.run(Some("verify"), "");
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -576,8 +699,8 @@ fn verify_fails_when_curl_exits_60() {
 
 #[test]
 fn verify_fails_when_curl_exits_0_with_status_000() {
-    let fx = Fixture::new(DEFAULT_HOSTS);
-    fx.curl_next(0, "000");
+    let fx = Fixture::new(&hosts_with_marker());
+    fx.curl_next(0, "000", &private_addr());
     let out = fx.run(Some("verify"), "");
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr).into_owned();

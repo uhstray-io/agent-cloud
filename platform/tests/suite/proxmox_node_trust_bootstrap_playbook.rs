@@ -14,11 +14,13 @@
 //! - `node_trust_prefix`, `proxmox_metric_server`, `firewall_controller_cidr` and `stepca_root_fingerprint` sent as extra
 //!   vars are refused in every
 //!   templated spelling; the same values from inventory pass.
-//! - Check mode changes no node file and sends no OpenBao request.
+//! - Check mode changes no node file and writes nothing to OpenBao; the test stubs the AppRole login and the secret
+//!   read, so it shows only that the merge server receives no request.
 //! - A re-run with a recorded host key gives the node the host vars `ansible_host_key_checking: true` and
-//!   `ansible_ssh_common_args` with `StrictHostKeyChecking=yes` and a `UserKnownHostsFile=` holding exactly
-//!   `<address> <recorded key>`, and removes that per-run scratch directory, also when the run is refused; a first
-//!   contact sets neither var.
+//!   `ansible_ssh_common_args` with `StrictHostKeyChecking=yes`, `GlobalKnownHostsFile=/dev/null` and a
+//!   `UserKnownHostsFile=` holding exactly `<address> <recorded key>`, and removes that per-run scratch directory, also when the run is refused; a first
+//!   contact sets neither var. Both give the node the host var `ansible_ssh_extra_args` that limits the login probe
+//!   to the password.
 //! - An `ansible_port` or `ansible_ssh_port` other than 22 set on the node in inventory is refused before any OpenBao
 //!   request.
 //! - The root password never appears in any run's output.
@@ -60,6 +62,8 @@ const RECEIVER: &str = "o11y-otlp-http.example.internal";
 const PORT: i64 = 4319;
 const CIDR: &str = "192.0.2.10/32";
 const SECRET_PATH: &str = "/v1/secret/data/services/ssh/proxmox-nodes";
+const PASSWORD_ONLY: &str =
+    "-o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive";
 const OLD_LINES: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOldKeyOne old-one\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOldKeyTwo old-two\n";
 
 /// `ssh-keygen` writes an ed25519 pair at `file`; returns the public key file's text.
@@ -473,13 +477,92 @@ fn another_agent_cloud_node_trust_key_line_is_refused_and_the_file_kept() {
     assert_eq!(std::fs::read_to_string(&target).unwrap(), foreign);
 }
 
-/// PATH with every directory that holds `sshpass` left out.
-fn path_without_sshpass() -> String {
+/// A shim directory for a run without `sshpass`: it holds a symlink to the first executable of each name found on
+/// `path`, except `sshpass`. The run's PATH is the shim directory alone, so leaving out `sshpass` leaves out no other
+/// program, even when `sshpass` shares a directory such as `/usr/bin` with `mkdir` and `sh`.
+fn shim_without_sshpass(path: &std::ffi::OsStr) -> (TempDir, String) {
+    let shim = TempDir::new().unwrap();
+    for dir in std::env::split_paths(path) {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name == "sshpass" || shim.path().join(&name).symlink_metadata().is_ok() {
+                continue;
+            }
+            let target = entry.path();
+            let executable = std::fs::metadata(&target)
+                .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false);
+            if executable {
+                std::os::unix::fs::symlink(&target, shim.path().join(&name)).unwrap();
+            }
+        }
+    }
+    let shim_path = shim.path().display().to_string();
+    (shim, shim_path)
+}
+
+/// Runs the first play with no `sshpass` on PATH (through the shim built from `path`) and asserts the refusal.
+fn assert_refused_without_sshpass(node: &Node, path: &std::ffi::OsStr) {
+    let before = node.snapshot();
+    let server = bao(stored(node, None), stored(node, None));
+    let inv = inventory(node, &server.url());
+    let (_shim, shim_path) = shim_without_sshpass(path);
+
+    let run = ansible(
+        &plays(node, None),
+        &inv,
+        &confirmed(),
+        false,
+        Some(shim_path),
+    );
+
+    assert!(!run.ok, "{}", run.out);
+    assert!(
+        run.out.contains("sshpass is not on the runner"),
+        "{}",
+        run.out
+    );
+    assert!(sent(&server).is_empty(), "{:?}", sent(&server));
+    assert_eq!(node.snapshot(), before);
+}
+
+#[test]
+fn the_no_sshpass_row_refuses_when_sshpass_shares_a_directory_with_mkdir_and_sh() {
+    // Arrange: a directory first on PATH that holds sshpass beside mkdir, sh and the other programs, as /usr/bin does
+    // on the CI runner. Every inherited directory that holds mkdir or sh is folded into it (each of its programs
+    // symlinked there) and left out of PATH, so that directory is the only source of those programs.
+    let node = Node::new();
+    let fake = TempDir::new().unwrap();
+    std::fs::write(fake.path().join("sshpass"), "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(
+        fake.path().join("sshpass"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
     let inherited = std::env::var_os("PATH").unwrap_or_default();
-    let kept: Vec<PathBuf> = std::env::split_paths(&inherited)
-        .filter(|d| !d.join("sshpass").exists())
-        .collect();
-    std::env::join_paths(kept).unwrap().into_string().unwrap()
+    let mut rest = Vec::new();
+    for dir in std::env::split_paths(&inherited) {
+        if !(dir.join("mkdir").is_file() || dir.join("sh").is_file()) {
+            rest.push(dir);
+            continue;
+        }
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let link = fake.path().join(entry.file_name());
+            if link.symlink_metadata().is_err() {
+                std::os::unix::fs::symlink(entry.path(), link).unwrap();
+            }
+        }
+    }
+    assert!(fake.path().join("mkdir").exists() && fake.path().join("sh").exists());
+    let mut dirs = vec![fake.path().to_path_buf()];
+    dirs.extend(rest);
+    let path = std::env::join_paths(dirs).unwrap();
+
+    // Act and assert
+    assert_refused_without_sshpass(&node, &path);
 }
 
 #[test]
@@ -682,6 +765,7 @@ fn each_input_refusal_stops_before_any_request_or_node_change() {
             true,
         ),
     ];
+    let (_shim, shim_path) = shim_without_sshpass(&std::env::var_os("PATH").unwrap_or_default());
     for (label, edit, message, sshpass) in cases {
         // Arrange
         let before = node.snapshot();
@@ -689,7 +773,7 @@ fn each_input_refusal_stops_before_any_request_or_node_change() {
         let mut inv = inventory(&node, &server.url());
         let mut extra = json!({"target_node": NODE, "confirm_bootstrap": NODE});
         edit(&mut inv, &mut extra);
-        let path = (!sshpass).then(path_without_sshpass);
+        let path = (!sshpass).then(|| shim_path.clone());
 
         // Act
         let run = ansible(&plays(&node, None), &inv, &extra.to_string(), false, path);
@@ -914,7 +998,7 @@ fn plays_with_probe(node: &Node, recorded: Option<&str>, probe: &Path) -> Value 
         0,
         json!({"name": "Probe the pin host vars", "delegate_to": "localhost",
             "ansible.builtin.copy": {
-                "content": format!("{{{{ {{'args': {args}, 'checking': hostvars[inventory_hostname].ansible_host_key_checking | default('unset')}} | to_json }}}}"),
+                "content": format!("{{{{ {{'args': {args}, 'checking': hostvars[inventory_hostname].ansible_host_key_checking | default('unset'), 'extra': hostvars[inventory_hostname].ansible_ssh_extra_args | default('unset')}} | to_json }}}}"),
                 "dest": probe.join("vars.json").display().to_string()}}),
     );
     out
@@ -955,7 +1039,9 @@ fn a_re_run_with_a_recorded_key_pins_it_before_the_password_and_removes_the_scra
     let args = vars["args"].as_str().unwrap();
     assert!(args.contains("-o StrictHostKeyChecking=yes"), "{args}");
     assert!(args.contains("-o UserKnownHostsFile="), "{args}");
+    assert!(args.contains("-o GlobalKnownHostsFile=/dev/null"), "{args}");
     assert_eq!(vars["checking"], json!(true), "{vars}");
+    assert_eq!(vars["extra"], json!(PASSWORD_ONLY), "{vars}");
     assert_eq!(
         std::fs::read_to_string(probe.path().join("known_hosts")).unwrap(),
         format!("{NODE} {recorded}\n")
@@ -977,6 +1063,7 @@ fn a_first_contact_sets_no_pin() {
     let vars = probed_vars(probe.path());
     assert_eq!(vars["args"], json!(""), "{vars}");
     assert_eq!(vars["checking"], json!("unset"), "{vars}");
+    assert_eq!(vars["extra"], json!(PASSWORD_ONLY), "{vars}");
     assert!(!probe.path().join("known_hosts").exists());
     assert!(run.leftover.is_empty(), "{:?}", run.leftover);
 }

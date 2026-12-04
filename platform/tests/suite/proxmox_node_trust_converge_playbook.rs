@@ -303,7 +303,14 @@ fn a_run_installs_then_verifies_over_the_pinned_key_and_removes_it() {
     assert_eq!(run.calls.len(), 2, "{}", run.out);
     for (call, command) in run.calls.iter().zip(["install", "verify"]) {
         assert_eq!(call.argv.last().unwrap(), command);
-        for arg in ["-T", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes"] {
+        for arg in [
+            "-T",
+            "IdentitiesOnly=yes",
+            "StrictHostKeyChecking=yes",
+            "GlobalKnownHostsFile=/dev/null",
+            "ServerAliveInterval=15",
+            "ServerAliveCountMax=4",
+        ] {
             assert!(
                 call.argv.iter().any(|a| a == arg),
                 "{arg} missing: {:?}",
@@ -456,6 +463,36 @@ fn each_guard_refusal_stops_before_any_ssh() {
         assert!(run.calls.is_empty(), "{label}: ssh was called");
         assert!(run.out.contains("Refusing"), "{label}: {}", run.out);
         assert!(run.out.contains(message), "{label}: {}", run.out);
+    }
+}
+
+#[test]
+fn a_ca_root_with_text_before_the_certificate_is_refused_before_any_ssh_in_check_mode_and_a_real_run()
+ {
+    // Arrange: the CA read returns a banner line, then the one certificate.
+    let m = Material::new();
+    let pem = m.pem();
+    std::fs::write(&m.root_pem, format!("banner from the CA host\n{pem}")).unwrap();
+
+    for check in [true, false] {
+        // Act
+        let run = converge(
+            &m,
+            &secret(&m, true),
+            &inventory(),
+            &confirmed(),
+            check,
+            &[],
+        );
+
+        // Assert
+        assert!(!run.ok, "check={check}: {}", run.out);
+        assert!(run.calls.is_empty(), "check={check}: ssh was called");
+        assert!(
+            run.out.contains("holds text outside its one certificate"),
+            "check={check}: {}",
+            run.out
+        );
     }
 }
 

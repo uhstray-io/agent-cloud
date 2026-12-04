@@ -191,13 +191,19 @@
           - _cnt_root.stdout | regex_findall('-----BEGIN CERTIFICATE-----') | length == 1
         fail_msg: "Refusing: the CA root read from {{ _cnt_ca_host }} does not hold exactly one certificate."
 
+    - name: Require the CA root to be the certificate alone
+      ansible.builtin.assert:
+        that:
+          - _cnt_root.stdout | trim is match('-----BEGIN CERTIFICATE-----')
+          - (_cnt_root.stdout | trim).endswith('-----END CERTIFICATE-----')
+        fail_msg: "Refusing: the CA root read from {{ _cnt_ca_host }} holds text outside its one certificate."
+
     - name: Read the CA root's subject (check mode)
       ansible.builtin.command:
         argv: [openssl, x509, -noout, -subject]
         stdin: "{{ _cnt_root.stdout }}"
       register: _cnt_subject
       changed_when: false
-      failed_when: false
       check_mode: false
       when: ansible_check_mode
 
@@ -205,7 +211,7 @@
       ansible.builtin.debug:
         msg: >-
           Check mode: would send to {{ target_node }} ({{ _cnt_address }}) the receiver address {{ _cnt_bind }} and the
-          CA root {{ _cnt_subject.stdout | default('') | trim if (_cnt_subject.rc | default(1)) == 0 else '(subject unread)' }},
+          CA root {{ _cnt_subject.stdout | trim }},
           then run verify.
       when: ansible_check_mode
 
@@ -221,11 +227,17 @@
           - -o
           - ConnectTimeout=10
           - -o
+          - ServerAliveInterval=15
+          - -o
+          - ServerAliveCountMax=4
+          - -o
           - IdentitiesOnly=yes
           - -o
           - StrictHostKeyChecking=yes
           - -o
           - "UserKnownHostsFile={{ _cnt_key.known_hosts }}"
+          - -o
+          - GlobalKnownHostsFile=/dev/null
           - -o
           - PasswordAuthentication=no
           - -o
@@ -255,6 +267,7 @@
               ansible.builtin.command:
                 argv: "{{ _cnt_ssh + ['install'] }}"
                 stdin: "address={{ _cnt_bind }}\n{{ _cnt_root.stdout }}"
+              timeout: 300
               register: _cnt_install
               changed_when: _cnt_install.stdout == 'changed'
               failed_when: _cnt_install.rc != 0 or _cnt_install.stdout not in ['changed', 'unchanged']
@@ -262,6 +275,7 @@
             - name: Verify the node (verify)
               ansible.builtin.command:
                 argv: "{{ _cnt_ssh + ['verify'] }}"
+              timeout: 300
               register: _cnt_verify
               changed_when: false
               failed_when: false
