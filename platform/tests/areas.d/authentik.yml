@@ -1,11 +1,23 @@
-# The embedded outpost's provider permissions (AC-1135): the convergence step in Phase 3 of
-# deploy-authentik.yml and the script it renders from the deployment templates. The module reads
-# only those two places, so a change to either selects it.
+# The authentik deployment: the embedded outpost's provider permissions (AC-1135), and the outbound mail settings with the
+# local mail proof (AC-1125). The modules read the deploy playbook, the deployment templates, and the files the deploy
+# playbook loads or reads at fixed paths, so a change to any of them selects them.
 paths:
   - "platform/playbooks/deploy-authentik.yml"
   - "platform/services/authentik/deployment/**"
-# Its module joins the security set (`always`), because docs/MISTAKES.md 2.42 cites it; the paths
+  # Files the deploy playbook's chain loads (lanes test every_file_a_playbook_chain_loads_selects_its_module).
+  - "platform/playbooks/refuse-internal-extra-vars.yml"
+  - "platform/playbooks/preflight-target-group.yml"
+  # The secret declaration the static tier reads as a fixed path (lanes test every_fixed_path_read_runs_when_its_file_changes).
+  - "platform/playbooks/vars/secret-declarations/authentik.yml"
+  # ansible.cfg loads every filter plugin into every playbook run (lanes test
+  # every_playbook_module_runs_when_ansible_cfg_or_a_filter_plugin_changes).
+  - "platform/playbooks/filter_plugins/**"
+# The mail modules: the static tier reads the playbook, env.j2 and the compose files as text and as YAML; the playbook tier
+# renders env.j2 and runs the Phase 3 proof through ansible-playbook.
+# authentik_outpost_perms joins the security set (`always`), because docs/MISTAKES.md 2.42 cites it; the paths
 # stay, so a change here is classified rather than unclassified (which runs everything).
-tiers: {}
+tiers:
+  static: [authentik_mail]
+  playbook: [authentik_mail_playbook]
 always:
   static: [authentik_outpost_perms]

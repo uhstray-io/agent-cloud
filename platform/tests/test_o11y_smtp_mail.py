@@ -11,9 +11,10 @@ What is pinned:
 - alert-contact.yml.j2 renders each known receiver on its own gate and names every other known uid in
   deleteContactPoints, so every known uid sits in exactly one of the two lists.
 - The rendered Discord receiver is byte-identical to origin/dev's render.
-- deploy-o11y.yml: the SMTP guard is the second task of Phase 1 and precedes every task that reads or renders SMTP
-  settings; _shared_reads holds the smtp entry exactly when mail is on; the local test send has its three gates in
-  one when list; the verify tasks, run against stub live contact points, pass and fail as the live set dictates.
+- deploy-o11y.yml: the SMTP guard is the only pre_task of Phases 1 and 3, so it runs before every task that reads or
+  renders SMTP settings (AC-1192), and the profile-pilot refusal stays the first task of Phase 1; _shared_reads holds
+  the smtp entry exactly when mail is on; the local test send has its three gates in one when list; the verify tasks,
+  run against stub live contact points, pass and fail as the live set dictates.
 
 Every value is synthetic: example.test addresses and FAKE tokens.
 """
@@ -286,13 +287,15 @@ def _reads_smtp(task):
     return bool(re.search(r"smtp_|tasks/o11y-alert-provision\.yml", yaml.safe_dump(task)))
 
 
-def test_smtp_guard_is_the_second_task_of_phase_one_before_every_smtp_reader():
-    tasks = _phase("Phase 1:")["tasks"]
-    assert tasks[0]["ansible.builtin.include_tasks"] == PROFILE_GUARD
-    assert tasks[1]["ansible.builtin.include_tasks"] == GUARD
-    readers = [i for i, task in enumerate(tasks) if _reads_smtp(task)]
-    assert readers, "no task in Phase 1 reads SMTP settings"
-    assert min(readers) > 1, f"task {min(readers)} reads SMTP settings before the guard"
+@pytest.mark.parametrize("phase", ["Phase 1:", "Phase 3:"])
+def test_smtp_guard_is_the_only_pre_task_of_each_play_that_reads_smtp(phase):
+    play = _phase(phase)
+    assert [task["ansible.builtin.include_tasks"] for task in play["pre_tasks"]] == [GUARD]
+    assert any(_reads_smtp(task) for task in play["tasks"]), f"no task in {phase} reads SMTP settings"
+
+
+def test_profile_pilot_refusal_stays_the_first_task_of_phase_one():
+    assert _phase("Phase 1:")["tasks"][0]["ansible.builtin.include_tasks"] == PROFILE_GUARD
 
 
 def test_mail_on_expression_is_verbatim_wherever_mail_is_gated():

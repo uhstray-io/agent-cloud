@@ -258,7 +258,13 @@ Superseded by L-033
 - **DERIVED:** When a pull request into `dev` merges after one review round that asked for changes and one correction, `scripts/merge-when-green.py` accepts the corrected head without a new approving review only through an owner-check receipt (`"verdict": "OWNER_CHECK"`), and it reads the evidence for that receipt from the pull request's comments by the exact forms in `plan/development/dev-merge-guard.md`, Owner-check receipt. So a plan or brief that ends in a correction and an owner check has the round's result posted as a pull request conversation comment in its form, by any account, and the owner check posted after it, in its form, from the pull request author's account and naming the final head; a result kept only as a GitHub review, a reworded first line or a short SHA leaves the guard nothing to accept.
 - **APPLIES TO:** owner sessions and briefs that close a pull request into `dev` after one review round and one correction; the review-round and owner-check comments they post.
 
-### L-044 · 2026-12-04 · o11y
+### L-043 · 2026-11-28 · playbooks
+
+- **ACCEPTED:** #1247 (AC-1125).
+- **DERIVED:** On the pinned Authentik image (2024.12.3), flow mail is sent by the worker, and `ak test_email` sends from whichever container runs it; both were read in the running local Authentik on 2026-11-28 for this unit. So a mail proof runs `ak test_email` in `authentik-worker` (`platform/playbooks/deploy-authentik.yml:678`), and the local overlay joins the worker to the network the catcher is on (`platform/services/authentik/deployment/compose.local.yml:31`). A send from `authentik-server` would pass while the worker that sends enrollment and recovery mail cannot reach the catcher.
+- **APPLIES TO:** Authentik's mail settings, its local compose overlay and any check that proves Authentik mail, such as the enrollment and recovery flows of plan 29 unit S5.
+
+### L-045 · 2026-12-04 · o11y
 
 - **ACCEPTED:** #1250 (AC-1128, batch proton-smtp, unit S7).
 - **DERIVED:** Grafana 11.4.0 refuses to send an SMTP login over a connection without TLS: a send with `GF_SMTP_USER` set and `GF_SMTP_STARTTLS_POLICY=NoStartTLS` fails with "failed to send email: unencrypted connection" and never reaches the server. A Grafana mail path that runs without STARTTLS (the local-dev Mailpit catcher) must render no login at all, and the login lines must sit behind the same STARTTLS read as the policy line. Other services' SMTP clients may send a login over plain text, so a Mailpit proof that passes for one service does not show that Grafana's send works.

@@ -146,13 +146,15 @@
          ([{'src': '../probe/inference-probe.env.j2', 'dest': 'probe/inference-probe.env', 'mode': '0600'}]
           if _probe_enabled | bool else []) }}
 
+  # The SMTP guard is first in run order, ahead of the profile-pilot refusal that stays first in
+  # tasks: every play that reads a mail setting starts with it (AC-1192).
+  pre_tasks:
+    - name: Refuse SMTP settings that would send the mail token to the wrong host before o11y mutation
+      ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml
+
   tasks:
     - name: Refuse an unverified profile pilot operation before o11y mutation
       ansible.builtin.include_tasks: tasks/assert-o11y-profile-pilot-operation.yml
-
-    # Second, after the profile-pilot refusal and before any task that reads or renders SMTP settings (AC-1128).
-    - name: Refuse SMTP settings that would send the mail token to the wrong host before o11y mutation
-      ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml
 
     - name: Prepare the bounded private availability source projection
       ansible.builtin.import_tasks: tasks/prepare-o11y-availability.yml
@@ -970,6 +972,11 @@
     _o11y_availability_internal_ca: >-
       {{ (_o11y_availability | default({})).get('targets', [])
          | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0 }}
+
+  # The verify reads smtp_host for the local test send, so it starts with the SMTP guard (AC-1192).
+  pre_tasks:
+    - name: Refuse SMTP settings that would send the mail token to the wrong host before the verify
+      ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml
 
   tasks:
     # A dry run skipped the deploy, so on a fresh host o11y-grafana does not exist and every
