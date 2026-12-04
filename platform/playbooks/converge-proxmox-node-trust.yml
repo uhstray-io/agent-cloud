@@ -1,0 +1,260 @@
+---
+# converge-proxmox-node-trust.yml — for one Proxmox node, send the internal CA root and the metric receiver's address
+# to the node's forced command (files/agent-cloud-node-trust.sh, `install`), then run its `verify`, over the
+# restricted key that bootstrap-proxmox-node-trust.yml placed, with the node's recorded SSH host key pinned (AC-1151).
+#
+#   -e target_node=<one host of group proxmox_nodes> -e confirm_converge=<the same name>
+#   -e expected_repository_sha=<the reviewed commit>
+#
+# The forced command stops Ansible's module transfer, so this play never connects to the node as an Ansible host: it
+# runs ssh from localhost, in argv form, with the controller key from OpenBao written to a runner-local scratch
+# directory (tasks/materialise-ssh-key.yml) that the block's always: removes (tasks/remove-ssh-key.yml).
+#
+# This play learns no host key. It pins the one the bootstrap recorded in OpenBao as host_key_<target_node>, with
+# StrictHostKeyChecking=yes; a node with none recorded is refused before any ssh call. The pinned known_hosts line is
+# the port-22 form, so a target whose ansible_port or ansible_ssh_port is set to anything but 22 is refused.
+#
+# The bytes sent to `install` are `address=<o11y_otlp_bind>`, a newline, the root certificate in PEM form, and one
+# final newline. `install` prints changed or unchanged; any other answer or a non-zero exit fails the run, and
+# `verify` is not run. A failing `verify` fails the run, naming the node and the script's error output.
+#
+# Every run of this playbook is a lane C action that Joseph approves.
+#
+# Inputs.
+#   Launch time: target_node, confirm_converge (must equal target_node), expected_repository_sha.
+#   Inventory: ansible_host of the target (one IPv4 address); the one step_ca_svc host and its container_engine
+#   (default podman); o11y_otlp_bind of the one o11y_svc host (one RFC 1918 IPv4 address).
+#   OpenBao: secret/services/ssh/proxmox-nodes, fields private_key and host_key_<target_node>.
+#
+# Refusals, before any OpenBao call or ssh: target_node not exactly one member of proxmox_nodes, or confirm_converge
+# not equal to it; not exactly one step_ca_svc host; not exactly one o11y_svc host, or its o11y_otlp_bind not one
+# RFC 1918 IPv4 address; the target's ansible_host not one IPv4 address; a port other than 22.
+#
+# Check mode (a dry run) runs the checks and the reads (OpenBao, the CA root) and prints what it would send (the node,
+# the address and the root's subject). It writes no known_hosts file and makes no ssh call, since without the pinned
+# file no ssh call could pass host-key checking.
+#
+# Every pattern ends in \Z, not $: Python's $ also matches before a final newline.
+
+# An extra var outranks every value this playbook computes, so refuse any that sets an
+# internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+
+# The run changes the trust store of a node, so it runs only at the exact commit a review approved
+# (expected_repository_sha).
+- name: Require the exact reviewed checkout
+  ansible.builtin.import_playbook: require-reviewed-checkout.yml
+  vars:
+    _reviewed_checkout_payload_paths:
+      - platform/playbooks/converge-proxmox-node-trust.yml
+
+- name: Install the CA root and receiver address on one Proxmox node
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    _cnt_octet: '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+    _cnt_rfc1918_pattern: >-
+      (?x)\A(?:
+      10\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])
+      |192\.168\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])
+      |172\.(?:1[6-9]|2[0-9]|3[01])\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])
+      )\Z
+  tasks:
+    - name: Require one node of proxmox_nodes, named by the launch
+      ansible.builtin.assert:
+        that:
+          - (target_node | default('') | string) in groups.get('proxmox_nodes', [])
+          - (confirm_converge | default('') | string) == (target_node | default('') | string)
+        fail_msg: >-
+          Refusing: target_node '{{ target_node | default('') }}' must be one host of group proxmox_nodes, named again
+          with -e confirm_converge=<that host>.
+
+    - name: Require one step-ca host
+      ansible.builtin.assert:
+        that:
+          - groups.get('step_ca_svc', []) | length == 1
+        fail_msg: "Refusing: group step_ca_svc must hold exactly one host."
+
+    - name: Require one o11y host with an RFC 1918 receiver address
+      ansible.builtin.assert:
+        that:
+          - groups.get('o11y_svc', []) | length == 1
+          - (hostvars[groups['o11y_svc'][0]].o11y_otlp_bind | default(none)) is string
+          - hostvars[groups['o11y_svc'][0]].o11y_otlp_bind is match(_cnt_rfc1918_pattern)
+        fail_msg: "Refusing: group o11y_svc must hold exactly one host, and its o11y_otlp_bind must be one RFC 1918 IPv4 address."
+
+    - name: Require a plain IPv4 address for the target node
+      ansible.builtin.assert:
+        that:
+          - (hostvars[target_node].ansible_host | default(none)) is string
+          - hostvars[target_node].ansible_host is match('\A' ~ _cnt_octet ~ '(?:\.' ~ _cnt_octet ~ '){3}\Z')
+        fail_msg: "Refusing: ansible_host of the target node must be one IPv4 address."
+
+    # The argv carries no -p, and the pinned known_hosts line is the port-22 form.
+    - name: Require the default SSH port on the target node
+      ansible.builtin.assert:
+        that:
+          - (hostvars[target_node].ansible_port | default(22) | string) == '22'
+          - (hostvars[target_node].ansible_ssh_port | default(22) | string) == '22'
+        fail_msg: "Refusing: ansible_port and ansible_ssh_port of the target node must be unset or 22; the pinned host key line is for port 22."
+
+    - name: Keep the checked inputs
+      ansible.builtin.set_fact:
+        _cnt_bao_url: "{{ openbao_addr | default(lookup('env', 'OPENBAO_ADDR'), true) | default('', true) }}"
+        _cnt_address: "{{ hostvars[target_node].ansible_host }}"
+        _cnt_bind: "{{ hostvars[groups['o11y_svc'][0]].o11y_otlp_bind }}"
+        _cnt_ca_host: "{{ groups['step_ca_svc'][0] }}"
+
+    - name: Refuse a cleartext OpenBao endpoint
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ _cnt_bao_url }}"
+
+    - name: Authenticate to OpenBao (AppRole)
+      ansible.builtin.uri:
+        url: "{{ _cnt_bao_url }}/v1/auth/approle/login"
+        method: POST
+        follow_redirects: none
+        body_format: json
+        body:
+          role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
+          secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
+        status_code: [200]
+      register: _cnt_auth
+      changed_when: false
+      no_log: true
+      check_mode: false
+
+    - name: Read the Proxmox node SSH secret
+      ansible.builtin.uri:
+        url: "{{ _cnt_bao_url }}/v1/secret/data/services/ssh/proxmox-nodes"
+        follow_redirects: none
+        headers:
+          X-Vault-Token: "{{ _cnt_auth.json.auth.client_token }}"
+        status_code: [200]
+      register: _cnt_secret
+      no_log: true
+      check_mode: false
+
+    - name: Keep the controller key and the recorded host key
+      ansible.builtin.set_fact:
+        _cnt_private_key: "{{ _cnt_secret.json.data.data.private_key | default('') }}"
+        _cnt_host_key: "{{ _cnt_secret.json.data.data['host_key_' ~ target_node] | default('') }}"
+      no_log: true
+
+    - name: Require the controller private key
+      ansible.builtin.assert:
+        that: _cnt_private_key | length > 0
+        fail_msg: "Refusing: secret/services/ssh/proxmox-nodes holds no private_key."
+        quiet: true
+
+    - name: Require a recorded host key for the node
+      ansible.builtin.assert:
+        that: _cnt_host_key is match('ssh-ed25519 [A-Za-z0-9+/=]+\Z')
+        fail_msg: "Refusing: no host key recorded for {{ target_node }}: run Bootstrap Proxmox Node Trust first."
+        quiet: true
+
+    - name: Read the CA root from the CA on {{ _cnt_ca_host }}
+      ansible.builtin.command: >-
+        {{ hostvars[_cnt_ca_host].container_engine | default('podman') }} exec step-ca
+        cat /home/step/certs/root_ca.crt
+      delegate_to: "{{ _cnt_ca_host }}"
+      register: _cnt_root
+      changed_when: false
+      check_mode: false
+
+    - name: Require exactly one certificate in the CA root
+      ansible.builtin.assert:
+        that:
+          - _cnt_root.stdout | regex_findall('-----BEGIN CERTIFICATE-----') | length == 1
+        fail_msg: "Refusing: the CA root read from {{ _cnt_ca_host }} does not hold exactly one certificate."
+
+    - name: Read the CA root's subject (check mode)
+      ansible.builtin.command:
+        argv: [openssl, x509, -noout, -subject]
+        stdin: "{{ _cnt_root.stdout }}"
+      register: _cnt_subject
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: ansible_check_mode
+
+    - name: Say what the run would send (check mode)
+      ansible.builtin.debug:
+        msg: >-
+          Check mode: would send to {{ target_node }} ({{ _cnt_address }}) the receiver address {{ _cnt_bind }} and the
+          CA root {{ _cnt_subject.stdout | default('') | trim if (_cnt_subject.rc | default(1)) == 0 else '(subject unread)' }},
+          then run verify.
+      when: ansible_check_mode
+
+    - name: Install and verify over the restricted key, then remove the key
+      vars:
+        _cnt_ssh:
+          - ssh
+          - -T
+          - -i
+          - "{{ _cnt_key.key }}"
+          - -o
+          - BatchMode=yes
+          - -o
+          - ConnectTimeout=10
+          - -o
+          - IdentitiesOnly=yes
+          - -o
+          - StrictHostKeyChecking=yes
+          - -o
+          - "UserKnownHostsFile={{ _cnt_key.known_hosts }}"
+          - -o
+          - PasswordAuthentication=no
+          - -o
+          - KbdInteractiveAuthentication=no
+          - -o
+          - PreferredAuthentications=publickey
+          - "root@{{ _cnt_address }}"
+      block:
+        - name: Write the controller key to the runner
+          ansible.builtin.include_tasks: tasks/materialise-ssh-key.yml
+          no_log: true
+          vars:
+            ssh_key_content: "{{ _cnt_private_key }}"
+            ssh_key_result_var: _cnt_key
+
+        - name: Pin the recorded host key
+          ansible.builtin.copy:
+            dest: "{{ _cnt_key.known_hosts }}"
+            content: "{{ _cnt_address }} {{ _cnt_host_key }}\n"
+            mode: "0600"
+          when: not ansible_check_mode
+
+        - name: Send the CA root and the receiver address to the node (install)
+          ansible.builtin.command:
+            argv: "{{ _cnt_ssh + ['install'] }}"
+            stdin: "address={{ _cnt_bind }}\n{{ _cnt_root.stdout }}"
+          register: _cnt_install
+          changed_when: _cnt_install.stdout == 'changed'
+          failed_when: _cnt_install.rc != 0 or _cnt_install.stdout not in ['changed', 'unchanged']
+          when: not ansible_check_mode
+
+        - name: Verify the node (verify)
+          ansible.builtin.command:
+            argv: "{{ _cnt_ssh + ['verify'] }}"
+          register: _cnt_verify
+          changed_when: false
+          failed_when: false
+          when: not ansible_check_mode
+
+        - name: Require a passing verify
+          ansible.builtin.assert:
+            that: _cnt_verify.rc == 0
+            fail_msg: >-
+              verify failed on {{ target_node }} (exit {{ _cnt_verify.rc }}):
+              {{ (_cnt_verify.stderr | default('')).splitlines() | last | default('') }}
+          when: not ansible_check_mode
+      always:
+        - name: Remove the controller key from the runner
+          ansible.builtin.include_tasks: tasks/remove-ssh-key.yml
+          vars:
+            ssh_key_result_var: _cnt_key

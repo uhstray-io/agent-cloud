@@ -3,7 +3,8 @@
 # (suite/proxmox_node_trust_script.rs, cli tier). A change to the script selects this area.
 # The playbook that bootstraps that script, its config and the restricted key line on one node, and records the
 # node's SSH host key in OpenBao, with every file its chain loads (suite/proxmox_node_trust_bootstrap_playbook.rs,
-# playbook tier).
+# playbook tier). The playbook that installs the CA root and the receiver address on one node over that key, with
+# every file its chain loads (suite/proxmox_node_trust_converge_playbook.rs, playbook tier).
 paths:
   - "platform/playbooks/files/agent-cloud-node-trust.sh"
   - "platform/playbooks/bootstrap-proxmox-node-trust.yml"
@@ -13,6 +14,10 @@ paths:
   - "platform/playbooks/tasks/assert-bao-transport.yml"
   - "platform/playbooks/tasks/bao-merge-keys.yml"
   - "platform/playbooks/filter_plugins/**"
+  - "platform/playbooks/converge-proxmox-node-trust.yml"
+  - "platform/playbooks/tasks/materialise-ssh-key.yml"
+  - "platform/playbooks/tasks/remove-ssh-key.yml"
+  - "platform/playbooks/tasks/refuse-var-overrides.yml"
 tiers:
   cli: [proxmox_node_trust_script]
-  playbook: [proxmox_node_trust_bootstrap_playbook]
+  playbook: [proxmox_node_trust_bootstrap_playbook, proxmox_node_trust_converge_playbook]
