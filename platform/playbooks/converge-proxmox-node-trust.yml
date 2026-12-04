@@ -28,7 +28,9 @@
 #
 # Refusals, before any OpenBao call or ssh: target_node not exactly one member of proxmox_nodes, or confirm_converge
 # not equal to it; not exactly one step_ca_svc host; not exactly one o11y_svc host, or its o11y_otlp_bind not one
-# RFC 1918 IPv4 address; the target's ansible_host not one IPv4 address; a port other than 22.
+# RFC 1918 IPv4 address; the target's ansible_host not one IPv4 address; a port other than 22; container_engine or
+# o11y_otlp_bind sent as an extra var; the step_ca_svc host's container_engine not podman or docker (the engine is the
+# first word of the CA read's argv, so only the two allowed engines reach it).
 #
 # Check mode (a dry run) runs the checks and the reads (OpenBao, the CA root) and prints what it would send (the node,
 # the address and the root's subject). It writes no known_hosts file and makes no ssh call, since without the pinned
@@ -63,6 +65,13 @@
       |172\.(?:1[6-9]|2[0-9]|3[01])\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])
       )\Z
   tasks:
+    - name: Refuse the inventory-only inputs as extra vars
+      ansible.builtin.assert:
+        that:
+          - "'container_engine' not in ('' | extra_var_names)"
+          - "'o11y_otlp_bind' not in ('' | extra_var_names)"
+        fail_msg: "container_engine and o11y_otlp_bind are declared in inventory only (site-config), never as an extra var."
+
     - name: Require one node of proxmox_nodes, named by the launch
       ansible.builtin.assert:
         that:
@@ -77,6 +86,12 @@
         that:
           - groups.get('step_ca_svc', []) | length == 1
         fail_msg: "Refusing: group step_ca_svc must hold exactly one host."
+
+    - name: Require an allowed container engine on the step-ca host
+      ansible.builtin.assert:
+        that:
+          - "(hostvars[groups['step_ca_svc'][0]].container_engine | default('podman')) in ['podman', 'docker']"
+        fail_msg: "Refusing: container_engine of the step-ca host must be podman or docker."
 
     - name: Require one o11y host with an RFC 1918 receiver address
       ansible.builtin.assert:
@@ -158,9 +173,8 @@
         quiet: true
 
     - name: Read the CA root from the CA on {{ _cnt_ca_host }}
-      ansible.builtin.command: >-
-        {{ hostvars[_cnt_ca_host].container_engine | default('podman') }} exec step-ca
-        cat /home/step/certs/root_ca.crt
+      ansible.builtin.command:
+        argv: ["{{ hostvars[_cnt_ca_host].container_engine | default('podman') }}", exec, step-ca, cat, /home/step/certs/root_ca.crt]
       delegate_to: "{{ _cnt_ca_host }}"
       register: _cnt_root
       changed_when: false

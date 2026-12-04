@@ -19,7 +19,7 @@
 //! `openssl`, and `ssh` is a stub that records its argv, its stdin and a copy of the known_hosts file it was given, and
 //! answers from files in the run's directory. Every key is generated at test time with `ssh-keygen`.
 
-use agent_cloud_tests::{playbook, process, repo, seed, text};
+use agent_cloud_tests::{forgeries, playbook, process, repo, seed, text};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -158,7 +158,7 @@ fn inventory() -> Value {
         "hosts": {"localhost": {"ansible_connection": "local"}},
         "children": {
             "proxmox_nodes": {"hosts": {NODE: {"ansible_connection": "local", "ansible_host": ADDRESS}}},
-            "step_ca_svc": {"hosts": {"ca-test": {"ansible_connection": "local", "container_engine": "fake-engine"}}},
+            "step_ca_svc": {"hosts": {"ca-test": {"ansible_connection": "local"}}},
             "o11y_svc": {"hosts": {"o11y-test": {"ansible_connection": "local", "o11y_otlp_bind": bind()}}},
         },
     }})
@@ -193,6 +193,18 @@ fn converge(
     check: bool,
     answers: &[(&str, &str)],
 ) -> Run {
+    converge_extra(m, data, inv, &extra.to_string(), check, answers)
+}
+
+/// [`converge`] with the `-e` JSON as a string, so a forgery's own rendering can be passed as it is.
+fn converge_extra(
+    m: &Material,
+    data: &Value,
+    inv: &Value,
+    extra: &str,
+    check: bool,
+    answers: &[(&str, &str)],
+) -> Run {
     let tmp = TempDir::new().unwrap();
     let log = tmp.path().join("ssh-log");
     std::fs::create_dir(&log).unwrap();
@@ -213,7 +225,7 @@ exit "$rc"
 "#
     );
     let engine = format!("cat '{}'\n", m.root_pem.display());
-    let path = process::fake_bin(tmp.path(), &[("ssh", &ssh), ("fake-engine", &engine)])
+    let path = process::fake_bin(tmp.path(), &[("ssh", &ssh), ("podman", &engine)])
         .into_string()
         .unwrap();
     let inv = playbook::write(tmp.path(), "inv.json", inv);
@@ -223,7 +235,7 @@ exit "$rc"
         &inv.display().to_string(),
         &play.display().to_string(),
     );
-    cmd.env("PATH", path).arg("-e").arg(extra.to_string());
+    cmd.env("PATH", path).arg("-e").arg(extra);
     if check {
         cmd.arg("--check");
     }
@@ -462,6 +474,65 @@ fn check_mode_makes_no_ssh_call_and_names_the_node_and_address() {
         run.leftover.is_empty(),
         "key directory left: {:?}",
         run.leftover
+    );
+}
+
+#[test]
+fn the_inventory_only_inputs_as_extra_vars_are_refused_before_any_ssh_in_every_spelling() {
+    // Arrange
+    let m = Material::new();
+    let values = [
+        ("container_engine", json!("sh"), json!("podman")),
+        ("o11y_otlp_bind", json!("198.51.100.7"), json!(bind())),
+    ];
+
+    for (name, forged, honest) in values {
+        for forgery in forgeries::templated_forgeries(name, honest, forged) {
+            // Act
+            let dir = TempDir::new().unwrap();
+            let spelling = forgery.spelling.id();
+            let mut extra: Value = serde_json::from_str(&forgery.extra_vars(dir.path())).unwrap();
+            extra["target_node"] = json!(NODE);
+            extra["confirm_converge"] = json!(NODE);
+            let run = converge_extra(
+                &m,
+                &secret(&m, true),
+                &inventory(),
+                &extra.to_string(),
+                false,
+                &[],
+            );
+
+            // Assert
+            assert!(!run.ok, "{name} {spelling}: {}", run.out);
+            assert!(run.calls.is_empty(), "{name} {spelling}: ssh was called");
+            assert!(
+                run.out.contains("declared in inventory only"),
+                "{name} {spelling}: {}",
+                run.out
+            );
+        }
+    }
+}
+
+#[test]
+fn an_inventory_container_engine_other_than_podman_or_docker_is_refused_before_any_ssh() {
+    // Arrange
+    let m = Material::new();
+    let mut inv = inventory();
+    inv["all"]["children"]["step_ca_svc"]["hosts"]["ca-test"]["container_engine"] = json!("sh");
+
+    // Act
+    let run = converge(&m, &secret(&m, true), &inv, &confirmed(), false, &[]);
+
+    // Assert
+    assert!(!run.ok, "{}", run.out);
+    assert!(run.calls.is_empty(), "ssh was called");
+    assert!(
+        run.out
+            .contains("container_engine of the step-ca host must be podman or docker"),
+        "{}",
+        run.out
     );
 }
 
