@@ -25,7 +25,8 @@ templates, never one-off writes.
       accepted, and add an Anthropic guard list that refuses a duplicate name, an `upstream_model` on an
       Anthropic entry, and an empty caller union. A glob character in the name of any entry that is not an
       OpenRouter entry is already refused (`:307-308`), so Anthropic entries need no glob rule of their own.
-      First read `design.md`, "Open for the build": a provider table may replace this copy. `_agw_pool_problems` (`agentgateway.yml:179-212`) already refuses a pool
+      First read `design.md`, "Open for the build": a provider table may replace this copy. Also refuse a
+      glob character in any identity's `allowed_models` (`design.md`, "Open for the build"). `_agw_pool_problems` (`agentgateway.yml:179-212`) already refuses a pool
       identity that is missing from `agw_clients` or listed in `agw_openrouter_identities`; extend it to
       refuse one listed in `agw_anthropic_identities` too.
 - [ ] 2.5 `platform/playbooks/vars/secret-declarations/agentgateway.yml` (the same file as 2.4): declare
@@ -47,6 +48,12 @@ templates, never one-off writes.
 - [ ] 2.11 Run the pinned image's validator on the real render with an Anthropic model declared, as
       `test_the_render_passes_the_pinned_images_validator` does for OpenRouter
       (`platform/tests/test_agw_openrouter.py:771`), skipped where podman or the image is missing.
+- [ ] 2.12 Live test on the pinned image: a streamed Anthropic call whose caller disconnects after the
+      first content chunk, then show how much the per-key budget was charged. If it is charged less than
+      the whole reply's usage, render the streamed-usage transformation on Anthropic entries after all
+      and revise D6.
+- [ ] 2.13 Live test on the pinned image: an identity whose `allowedModels` leaves out the Anthropic
+      models is refused them, and nothing is sent upstream (the wire test proves allowed calls only).
 
 ## 3. Inventory (U4, site-config; not done by this change)
 - [ ] 3.1 Declare `claude-haiku-5-5` and `claude-opus-5-5` in site-config's gateway inventory, each

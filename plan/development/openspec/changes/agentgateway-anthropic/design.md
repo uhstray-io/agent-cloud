@@ -92,7 +92,10 @@ fallback, if the rollout check fails, is to render `https://api.anthropic.com/v1
 `crates/agentgateway/src/types/local.rs:1062-1064` turns into backend TLS.
 
 **D6. No streamed-usage transformation.** Anthropic entries carry no `transformation`. Why: P7 shows
-that the budget already counts streamed usage when the caller opts out.
+that the budget already counts streamed usage when the caller opts out. The vLLM entries' transformation
+also covers a caller who disconnects before the stream ends
+(`platform/services/agentgateway/deployment/templates/config.yaml.j2:158-161`); that case is not proven
+for Anthropic (see "Not proven here"), so this decision holds only after task 2.12 passes.
 
 **D7. No blocking of `/v1/responses` or `/v1/completions` in the render.** Why: P8 is refused by the
 gateway already, and P9 is forwarded to a path Anthropic does not serve, which the documentation
@@ -112,6 +115,8 @@ covers. No Anthropic entry lists `formats`, and a render test checks that.
   `tasks.md` 4.4 covers it. A local-dev gateway cannot verify that host at all, for the reason the
   OpenRouter change records: the local overlay's `SSL_CERT_FILE` replaces the public CA roots
   (`agentgateway-openrouter/design.md`, "Spike result").
+- How much a streamed call is charged when the caller disconnects before the stream ends. P6 and P7
+  prove complete streams only. Task 2.12 tests it before D6 is built.
 - Real token counts and prompt-caching billing on Anthropic's side. P5 shows what the gateway reports
   for one fixture reply, not what Anthropic bills.
 
@@ -125,6 +130,10 @@ covers. No Anthropic entry lists `formats`, and a render test checks that.
   required) read by every one of those places would hold both providers in one rule each. The build
   unit's brief chooses between the two before 2.2 is written. The OpenRouter tests pin some of the guard
   messages word for word, so a table changes those tests too.
+- **A glob in an identity's own allow-list.** The template keeps an identity's declared `allowed_models`
+  and removes only the paid model names from it, so a declared pattern such as `*` would still match
+  them. No guard refuses a glob in `allowed_models` today; OpenRouter has the same gap. Task 2.4 adds
+  that refusal for every identity.
 - **Relation to `llm-gate` in plan 08.** `plan/development/08-erpnext.md:38` says exactly two paths lead
   toward Anthropic, the MCP exposure profile and the `llm-gate` service, and `:97` names `llm-gate` the
   single custodian of the Anthropic key. `llm-gate` is not deployed: no service directory exists under
