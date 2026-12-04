@@ -53,8 +53,9 @@ templates, never one-off writes.
       (`platform/tests/test_agw_openrouter.py:771`), skipped where podman or the image is missing.
 - [ ] 2.12 Live test on the pinned image: a streamed Anthropic call whose caller disconnects after the
       first content chunk, then show how much the per-key budget was charged. If it is charged less than
-      the whole reply's usage, render the streamed-usage transformation on Anthropic entries after all
-      and revise D6.
+      the whole reply's usage, render the streamed-usage transformation on Anthropic entries after all,
+      and revise D6, the spec's requirement that the provider entry carries no `transformation`, and the
+      render test of 2.10. Run this task before 2.10.
 - [ ] 2.13 Live test on the pinned image: an identity whose `allowedModels` leaves out the Anthropic
       models is refused them, and nothing is sent upstream (the wire test proves allowed calls only).
 - [ ] 2.14 Live test on the pinned image, through the pool: what one call is charged on the caller's budget

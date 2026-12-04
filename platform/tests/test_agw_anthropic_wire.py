@@ -38,7 +38,6 @@ POOL_KEY = "anthropic-pool-synthetic-key-4a7e"  # the pool identity's client key
 OPENCODE_KEY = KEYS["opencode"]
 PATH = "/v1/messages"  # observed on the pinned image (test a)
 BUDGET_DB = {"url": "sqlite:///tmp/budget.db"}  # budgets need the gateway's database; sqlite inside the container
-TEXT = "Hi there! How are you doing today? Is there anything I can help you with?"
 
 # crates/llm/src/tests/response/anthropic/basic.json at tag v1.5.0, verbatim.
 BASIC_JSON = r"""{
@@ -106,6 +105,7 @@ data: {"type":"message_stop"            }
 
 """
 )
+TEXT = json.loads(BASIC_JSON)["content"][0]["text"]
 
 
 class Recorder:
@@ -185,11 +185,12 @@ def _config(base_url, budget=None):
 
 
 @contextmanager
-def _running(tmp_path, hint, config, env):
+def _running(tmp_path, config, env):
     """The pinned image running `config` with `env`, on a free loopback port; the container is removed on exit."""
-    path = tmp_path / f"{hint}.yaml"
+    path = tmp_path / "gateway.yaml"  # not config.yaml: test_agw_model_pool._render writes that name in tmp_path
     path.write_text(yaml.safe_dump(config))
-    port, name = _free_port(), f"agw-anthropic-wire-{_free_port()}"
+    port = _free_port()
+    name = f"agw-anthropic-wire-{port}"
     flags = [item for k, v in env.items() for item in ("-e", f"{k}={v}")]
     subprocess.run(
         [
@@ -292,9 +293,9 @@ ENV = {"ANTHROPIC_API_KEY": GW_KEY}
 @live
 def test_the_built_in_provider_posts_to_the_messages_path_under_the_base_url(tmp_path):
     """Claim a: with `params.baseUrl` set to a URL ending in /v1, the gateway posts to the path recorded here.
-    The path is the observed value; the expectation is PATH, and the first run pins it."""
+    PATH is the path observed on the pinned image."""
     rec = Recorder()
-    with serve(rec.handler, host="0.0.0.0") as url, _running(tmp_path, "a", _config(_base(url)), ENV) as port:
+    with serve(rec.handler, host="0.0.0.0") as url, _running(tmp_path, _config(_base(url)), ENV) as port:
         status, _ = _send(port, "/v1/chat/completions", _chat())
     assert status == 200, status
     assert [c["path"] for c in rec.seen] == [PATH], rec.seen
@@ -305,7 +306,7 @@ def test_the_built_in_provider_sends_the_anthropic_version_header_as_observed(tm
     """Claim a2: the gateway sends `anthropic-version` to the upstream with the value pinned here (observed:
     2023-06-01). The header is read from the recorded header pairs, so a missing header would fail the test."""
     rec = Recorder()
-    with serve(rec.handler, host="0.0.0.0") as url, _running(tmp_path, "a2", _config(_base(url)), ENV) as port:
+    with serve(rec.handler, host="0.0.0.0") as url, _running(tmp_path, _config(_base(url)), ENV) as port:
         assert _send(port, "/v1/chat/completions", _chat())[0] == 200
     assert len(rec.seen) == 1, rec.seen
     assert _values(rec.seen[0], "anthropic-version") == ["2023-06-01"], rec.seen[0]["headers"]
@@ -317,7 +318,7 @@ def test_the_gateway_key_goes_in_a_header_and_the_client_key_goes_nowhere_upstre
     upstream in exactly the header named here, and the caller's key is in no header value and not in the body.
     The leak check reads the raw header pairs and the raw body bytes, not a parsed copy."""
     rec = Recorder()
-    with serve(rec.handler, host="0.0.0.0") as url, _running(tmp_path, "b", _config(_base(url)), ENV) as port:
+    with serve(rec.handler, host="0.0.0.0") as url, _running(tmp_path, _config(_base(url)), ENV) as port:
         assert _send(port, "/v1/chat/completions", _chat())[0] == 200
     assert len(rec.seen) == 1, rec.seen
     call = rec.seen[0]
@@ -333,7 +334,7 @@ def test_an_openai_chat_is_translated_to_a_messages_request_and_answered_as_a_ch
     """Claim c: the recorder receives a Messages-shaped body (the system prompt moves to `system`, `max_tokens`
     is present), and the caller receives an OpenAI `chat.completion` whose content is the upstream text."""
     rec = Recorder()
-    with serve(rec.handler, host="0.0.0.0") as url, _running(tmp_path, "c", _config(_base(url)), ENV) as port:
+    with serve(rec.handler, host="0.0.0.0") as url, _running(tmp_path, _config(_base(url)), ENV) as port:
         status, raw = _send(port, "/v1/chat/completions", _chat())
     assert status == 200, raw
     assert len(rec.seen) == 1, rec.seen
@@ -354,7 +355,7 @@ def test_a_non_streamed_call_reports_usage_and_the_budget_blocks_the_second_call
     rec = Recorder()
     with (
         serve(rec.handler, host="0.0.0.0") as url,
-        _running(tmp_path, "d", _config(_base(url), budget=10), ENV) as port,
+        _running(tmp_path, _config(_base(url), budget=10), ENV) as port,
     ):
         status, raw = _send(port, "/v1/chat/completions", _chat())
         assert status == 200, raw
@@ -375,7 +376,7 @@ def test_a_non_streamed_call_charges_the_budget_with_the_cache_tokens_as_observe
     rec = Recorder()
     with (
         serve(rec.handler, host="0.0.0.0") as url,
-        _running(tmp_path, f"d2-{limit}", _config(_base(url), budget=limit), ENV) as port,
+        _running(tmp_path, _config(_base(url), budget=limit), ENV) as port,
     ):
         assert _send(port, "/v1/chat/completions", _chat())[0] == 200
         got = _send(port, "/v1/chat/completions", _chat())[0]
@@ -391,7 +392,7 @@ def test_a_streamed_call_reports_usage_on_a_chunk_and_the_budget_blocks_the_seco
     rec = Recorder()
     with (
         serve(rec.handler, host="0.0.0.0") as url,
-        _running(tmp_path, "e", _config(_base(url), budget=10), ENV) as port,
+        _running(tmp_path, _config(_base(url), budget=10), ENV) as port,
     ):
         status, raw = _send(port, "/v1/chat/completions", _chat(stream=True, stream_options={"include_usage": True}))
         assert status == 200, raw
@@ -415,7 +416,7 @@ def test_a_caller_who_opts_out_of_usage_still_spends_the_budget_as_observed(tmp_
     rec = Recorder()
     with (
         serve(rec.handler, host="0.0.0.0") as url,
-        _running(tmp_path, "e2", _config(_base(url), budget=10), ENV) as port,
+        _running(tmp_path, _config(_base(url), budget=10), ENV) as port,
     ):
         status, raw = _send(port, "/v1/chat/completions", _chat(stream=True, stream_options={"include_usage": False}))
         assert status == 200, raw
@@ -433,7 +434,7 @@ def test_the_responses_and_completions_routes_for_the_anthropic_model_as_observe
     status and the recorder call count after it are pinned. A route answered without a recorder call is refused by
     the gateway; a route with a recorder call is translated or passed through."""
     rec = Recorder()
-    with serve(rec.handler, host="0.0.0.0") as url, _running(tmp_path, "f", _config(_base(url)), ENV) as port:
+    with serve(rec.handler, host="0.0.0.0") as url, _running(tmp_path, _config(_base(url)), ENV) as port:
         r1, r2 = _routes(port)
     assert (r1, r2) == (400, 200), (r1, r2)
     assert [c["path"] for c in rec.seen] == ["/v1/completions"], rec.seen
@@ -465,7 +466,7 @@ def test_a_shared_pool_calls_the_built_in_anthropic_provider_under_the_pool_budg
     rec = Recorder()
     with serve(rec.handler, host="0.0.0.0") as url:
         cfg, env = _pool(tmp_path, url)
-        with _running(tmp_path, "g", cfg, env) as port:
+        with _running(tmp_path, cfg, env) as port:
             status, raw = _first_answer(port, _chat(), OPENCODE_KEY)
             assert status == 200, raw
             second = _send(port, "/v1/chat/completions", _chat(), OPENCODE_KEY)[0]
@@ -486,7 +487,7 @@ def test_the_responses_and_completions_routes_through_the_pool_as_observed(tmp_p
     rec = Recorder()
     with serve(rec.handler, host="0.0.0.0") as url:
         cfg, env = _pool(tmp_path, url)
-        with _running(tmp_path, "g2", cfg, env) as port:
+        with _running(tmp_path, cfg, env) as port:
             r1, r2 = _routes(port, OPENCODE_KEY)
             n = len(rec.seen)
             status, raw = _first_answer(port, _chat(), OPENCODE_KEY)

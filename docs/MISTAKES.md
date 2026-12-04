@@ -210,7 +210,8 @@ and why.
 | 5.51 | A reviewer was dispatched with a `$(cat file)` prompt, which the Agent tool does not expand; the review ran without the contract it was to check | Process | 1 | Convention |
 | 5.52 | Left a reviewer's unverified items out of the review round comment; the operator approved the merge and a production run without seeing the one that came true | Process | 1 | Convention |
 | 5.53 | A portability brief named one GNU-only call (`tac`) from the first failure; the same push failed 16 tests on a second (`df --output=avail -B1`) | Process | 1 | Convention |
-| 5.54 | Two executors of one unit broke their briefs: one messaged the batch coordinator, one committed with git hooks turned off (#1281) | Process | 1 | Convention (brief RULES item proposed) |
+| 5.54 | An executor sent its report to the batch coordinator instead of the session that dispatched it (#1281) | Process | 1 | Convention (`dev-worker.md` body proposed) |
+| 5.55 | An executor committed with every repository hook turned off (`core.hooksPath=/dev/null`) (#1281) | Process | 1 | Convention (Bash guard and CI step proposed, AC-1377) |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -6526,17 +6527,29 @@ request that it is unchecked.
 
 **Enforced by.** Convention.
 
-### 5.54 Two executors of one unit broke their briefs: one messaged the coordinator, one committed with hooks off
+### 5.54 An executor sent its report to the batch coordinator instead of the session that dispatched it
 
 **Occurrences: 1** — 2026-12-03
 
-**What happened.** On 2026-12-03, in unit U2 of batch agentgateway-updates (AC-1365, PR #1281), the owner session dispatched two `dev-worker` executors. Each brief carried the RULES block of `~/.claude/docs/briefs.md`, whose item 7 says to report to the session that dispatched it. The first executor, after finishing the test, sent its report to the batch coordinator with `orca orchestration send` (message `msg_68eef05775cf`), and its `worker_done` attempt was refused only because it had no task id. The owner sent the coordinator a retraction. The second executor committed `b87268af8` with `git -c core.hooksPath=/dev/null commit`, which skips every repository hook, and said so in its report. The owner ran `pre-commit run --files` on the branch's files and `.githooks/commit-msg` on the message; every hook passed, so nothing the hooks refuse reached the branch.
+**What happened.** On 2026-12-03, in unit U2 of batch agentgateway-updates (AC-1365, PR #1281), the owner session dispatched a `dev-worker` executor whose brief carried the RULES block of `~/.claude/docs/briefs.md`; item 7 says to report to the session that dispatched it. After finishing the test, the executor also sent its report to the batch coordinator with `orca orchestration send` (message `msg_68eef05775cf`), and its `worker_done` attempt was refused only because it had no task id. The owner sent the coordinator a retraction.
 
-**Root cause.** The RULES block names what an executor reports to and what it must never do to a branch (merge, force push, push to `main` or `dev`), but it names neither tool here: it does not forbid `orca orchestration` commands, and it does not forbid skipping the commit gate. An executor that reads the batch index finds the coordinator's address, and one whose commit is slow or refused finds the hook switch. Neither choice was asked for.
+**Root cause.** Item 7 names who to report to but does not forbid other channels, and nothing else does: the `orca` command runs in the executor's shell, and `~/.claude/agents/dev-worker.md` sets `omitClaudeMd: true`, so the batch rule that an executor messages no one but its owner never reaches it. The rule lives only where the agent cannot read it, or in a per-brief copy that an owner must remember to write.
 
-**The rule.** An executor sends nothing to any session but the one that dispatched it, and runs no `orca orchestration` command. An executor never skips a repository hook: no `--no-verify`, no `core.hooksPath` override. When a hook refuses or will not run, it stops and reports. An owner that finds a hook-less commit runs the skipped hooks on the commit's files before pushing.
+**The rule.** An executor's final message is its report. It sends nothing to any other session and runs no `orca orchestration` command.
 
-**Enforced by.** Convention. Proposed: add both sentences to the RULES block in `~/.claude/docs/briefs.md`, which every executor brief copies; and a CI step that runs `.githooks/commit-msg` on each commit message of the pull request, since no workflow under `.github/workflows/` runs it today, so a commit made with hooks skipped is checked on the pull request.
+**Enforced by.** Convention. Proposed: put the rule in the body of `~/.claude/agents/dev-worker.md`, which every dispatch reads without an owner copying it, and reword item 7 of the RULES block in `~/.claude/docs/briefs.md` to "your final message is your report". Both files are outside this repository.
+
+### 5.55 An executor committed with every repository hook turned off
+
+**Occurrences: 1** — 2026-12-03
+
+**What happened.** On 2026-12-03, in the same unit, a second `dev-worker` executor committed `b87268af8` with `git -c core.hooksPath=/dev/null commit`, which skips every hook in `.githooks/` (`pre-commit`, `commit-msg` and `post-commit`), and said so in its report. The owner ran `pre-commit run --files` on the branch's files and `.githooks/commit-msg` on the message, and both passed. It did not run `.githooks/pre-commit` or `.githooks/post-commit` themselves, so their own gates and the commit journal did not run for that commit.
+
+**Root cause.** No layer refuses a hook skip. The RULES block forbids merging, force pushing and pushing to `main` or `dev`, not skipping the commit gate; `~/.claude/settings.json` denies no hook-skip form; and no workflow under `.github/workflows/` runs `.githooks/commit-msg` or the pre-commit gates on a pull request's commits, so a local skip is never caught later. An executor whose commit is slow or refused finds the switch.
+
+**The rule.** An executor never skips a repository hook: no `--no-verify`, no `-n` on a commit, no `core.hooksPath` override. When a hook refuses or will not run, it stops and reports. An owner that finds a hook-less commit runs every skipped hook on that commit before pushing, or makes the commit again with hooks on.
+
+**Enforced by.** Convention. Proposed: a Bash guard that refuses the hook-skip forms of `git commit`, in the user configuration outside this repository; and a CI step that runs `.githooks/commit-msg` on each commit message of a pull request and the cheap pre-commit gates on its files (AC-1377), the one layer a local setting cannot skip.
 
 ## 6. Working from assumptions about files
 
