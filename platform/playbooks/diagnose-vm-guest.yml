@@ -98,6 +98,12 @@
     # of that index; a skipped submit or poll has no json, and every read defaults.
     _submit_pid: "{{ ((_exec_submit.results[_cmd_index].json | default({})).data | default({})).pid | default(0) | int }}"
     _cmd_sub_status: "{{ _exec_submit.results[_cmd_index].status | default(0) | int }}"
+    # The submit's Proxmox message: json.message stripped, then json.errors as JSON when it names a
+    # parameter. With neither, the uri result's own msg (a non-JSON reply or a connection failure).
+    _cmd_sub_message_text: "{{ ((_exec_submit.results[_cmd_index].json | default({})).message | default('') | string) | trim }}"
+    _cmd_sub_errors: "{{ (_exec_submit.results[_cmd_index].json | default({})).errors | default({}) }}"
+    _cmd_sub_detail: "{{ ((_cmd_sub_message_text ~ ' ' ~ (_cmd_sub_errors | to_json)) | trim) if (_cmd_sub_errors is mapping and (_cmd_sub_errors | length) > 0) else _cmd_sub_message_text }}"
+    _cmd_sub_message: "{{ ('' if _cmd_sub_status == 200 else (_cmd_sub_detail if (_cmd_sub_detail | length) > 0 else (_exec_submit.results[_cmd_index].msg | default('') | string)))[:300] }}"
     _cmd_started: "{{ (_cmd_sub_status == 200) and (_submit_pid > 0) }}"
     _cmd_pdata: "{{ (_exec_poll.results[_cmd_index].json | default({})).data | default({}) }}"
     _cmd_exited: "{{ _cmd_started and (_cmd_pdata.exited | default(false) | bool) }}"
@@ -305,14 +311,15 @@
       when: _ping_status == 200
 
     # Clean facts only: one entry per command, built from the registers by index. Each entry
-    # holds the argv, whether it started and exited, its exit code, the capped output, and
-    # whether anything was cut.
+    # holds the argv, whether it started and exited, its exit code, the capped output, whether
+    # anything was cut, and the exec submit's HTTP status and Proxmox message.
     - name: Build the clean command results
       ansible.builtin.set_fact:
         _command_results: >-
           {{ _command_results + [{'argv': item, 'started': _cmd_started, 'exited': _cmd_exited,
              'exitcode': _cmd_exitcode, 'stdout': _cmd_stdout, 'stderr': _cmd_stderr,
-             'truncated': _cmd_truncated}] }}
+             'truncated': _cmd_truncated, 'submit_status': _cmd_sub_status,
+             'submit_message': _cmd_sub_message}] }}
       loop: "{{ _commands }}"
       loop_control:
         index_var: _cmd_index
@@ -334,6 +341,7 @@
       ansible.builtin.set_fact:
         _report:
           proxmox_version: "{{ _pve_version }}"
+          ansible_version: "{{ ansible_version.full }}"
           vm_path: "{{ _vm_path }}"
           privileges_held: "{{ _held_privileges }}"
           unrestricted_held: "{{ _unrestricted_held }}"

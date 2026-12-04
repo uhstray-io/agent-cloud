@@ -7,7 +7,7 @@ answers the Proxmox secret from a JSON store and logs each path it reads. All va
 
 import json
 import ssl
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 import forgeries
 import pytest
@@ -52,7 +52,7 @@ def _leaf(directory):
 
 
 def make_proxmox(*, perms=FULL_PERMS, ping_status=200, ping_message="QEMU guest agent is not running",
-                 exec_status=200, perm_status=200):
+                 exec_status=200, exec_reply=None, perm_status=200):
     class Pve(DrainingHandler):
         requests = []
         pids = {}
@@ -77,10 +77,11 @@ def make_proxmox(*, perms=FULL_PERMS, ping_status=200, ping_message="QEMU guest 
                     return self._reply({"data": {}})
                 return self._reply({"message": ping_message}, ping_status)
             if url.path == BASE + "exec":
-                argv = parse_qs(self._body()).get("command", [])
-                cls.requests[-1] = ("POST", url.path, argv)
+                raw = self._body()
+                argv = parse_qs(raw).get("command", [])
+                cls.requests[-1] = ("POST", url.path, argv, raw)
                 if exec_status != 200:
-                    return self._reply({"message": "guest agent refused"}, exec_status)
+                    return self._reply(exec_reply or {"message": "guest agent refused"}, exec_status)
                 pid = 1000 + len(cls.pids)
                 cls.pids[pid] = argv
                 return self._reply({"data": {"pid": pid}})
@@ -113,10 +114,11 @@ def make_proxmox(*, perms=FULL_PERMS, ping_status=200, ping_message="QEMU guest 
     return Pve
 
 
-def run(tmp_path, *, perms=FULL_PERMS, ping_status=200, exec_status=200, perm_status=200,
-        extra=None, forged=None, check=False):
+def run(tmp_path, *, perms=FULL_PERMS, ping_status=200, exec_status=200, exec_reply=None,
+        perm_status=200, extra=None, forged=None, check=False):
     """Run the playbook once. Returns (returncode, output, proxmox requests, OpenBao paths read)."""
-    pve = make_proxmox(perms=perms, ping_status=ping_status, exec_status=exec_status, perm_status=perm_status)
+    pve = make_proxmox(perms=perms, ping_status=ping_status, exec_status=exec_status,
+                       exec_reply=exec_reply, perm_status=perm_status)
     with serve(pve, ssl_context=_leaf(tmp_path)) as pve_url:
         bao_env = _fake_store(tmp_path, {"secret/data/services/proxmox": {
             "url": pve_url, "token_id": TOKEN_ID, "api_token": API_TOKEN}})
@@ -173,6 +175,18 @@ def test_real_run_submits_fixed_commands_in_order_and_prints_exit_codes(tmp_path
     assert "synthetic output for /usr/bin/dmesg" in out
 
 
+def test_each_exec_body_carries_one_command_key_per_element_and_nothing_else(tmp_path):
+    rc, out, pve_requests, _ = run(tmp_path)
+    assert rc == 0, out
+    expected = _localhost_play()["vars"]["_commands"]
+    posts = exec_posts(pve_requests)
+    assert len(posts) == len(expected) == 7
+    for post, argv in zip(posts, expected):
+        assert parse_qsl(post[3], keep_blank_values=True) == [("command", a) for a in argv]
+    assert '"submit_status": 200' in out
+    assert '"ansible_version"' in out
+
+
 def test_check_mode_submits_no_command_but_still_checks_permission_and_ping(tmp_path):
     rc, out, pve_requests, _ = run(tmp_path, check=True)
     assert rc == 0, out
@@ -202,6 +216,8 @@ def test_every_command_element_is_a_plain_string_with_no_jinja():
     for argv in commands:
         assert isinstance(argv, list) and argv, argv
         assert argv[0].startswith("/"), argv
+        # Proxmox reads a form key sent once as a plain string, which its array check refuses (pve-http-server decode_urlencoded).
+        assert len(argv) >= 2, argv
         for element in argv:
             assert isinstance(element, str), element
             assert "{{" not in element and "{%" not in element, element
@@ -230,8 +246,20 @@ def test_a_command_the_agent_refuses_to_start_fails_the_run_after_the_summary(tm
     assert rc != 0, out
     assert len(exec_posts(pve_requests)) == 7
     assert '"started": false' in out
+    assert '"submit_status": 500' in out
+    assert "guest agent refused" in out
     assert "commands not started or not exited" in out
     assert out.index('"started": false') < out.index("commands not started or not exited")
+
+
+def test_a_submit_refused_as_a_parameter_error_reports_proxmox_message_and_errors(tmp_path):
+    reply = {"data": None, "errors": {"command": "type check ('array') failed"},
+             "message": "Parameter verification failed.\n"}
+    rc, out, pve_requests, _ = run(tmp_path, exec_status=400, exec_reply=reply)
+    assert rc != 0, out
+    assert '"submit_status": 400' in out
+    assert "Parameter verification failed" in out
+    assert "type check ('array') failed" in out
 
 
 def test_output_that_ends_in_a_newline_is_not_reported_as_cut(tmp_path):
