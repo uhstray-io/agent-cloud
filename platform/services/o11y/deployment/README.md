@@ -1614,7 +1614,7 @@ Three steps happen outside this deploy, in lane order:
 The Proxmox metric server, which declares this listener as the plugin's destination, is held by
 `platform/playbooks/converge-proxmox-metric-server.yml` (Converge Proxmox Metric Server (Dev), AC-1149). Its
 order is: deploy this listener first; then trust of the internal CA on each Proxmox node and resolution of the
-server name (AC-1151); then the firewall admitting the Proxmox nodes on the port; then the converge, dry run
+server name (Bootstrap Proxmox Node Trust (Dev) and Converge Proxmox Node Trust (Dev)); then the firewall admitting the Proxmox nodes on the port; then the converge, dry run
 first and the real run with the sha256 the dry run printed. Proxmox runs a connection test on every write, so the
 converge fails until the listener answers. Until the converge runs, no storage metrics arrive, and
 `o11y_proxmox_storage_metrics_absent` fires once a declared storage has reported nothing for 30 minutes and that
