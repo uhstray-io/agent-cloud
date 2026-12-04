@@ -108,6 +108,10 @@ covers. No Anthropic entry lists `formats`, and a render test checks that.
 - Whether an OAuth-style key takes another auth path. The constant `OAUTH_TOKEN_PREFIX` is at
   `crates/llm/src/anthropic.rs:20`. The operator's key is an ordinary API key as far as this change
   knows, and no key file was read to confirm it. The rollout check covers it.
+- Whether the production gateway host reaches `api.anthropic.com` over HTTPS. The rollout check in
+  `tasks.md` 4.4 covers it. A local-dev gateway cannot verify that host at all, for the reason the
+  OpenRouter change records: the local overlay's `SSL_CERT_FILE` replaces the public CA roots
+  (`agentgateway-openrouter/design.md`, "Spike result").
 - Real token counts and prompt-caching billing on Anthropic's side. P5 shows what the gateway reports
   for one fixture reply, not what Anthropic bills.
 

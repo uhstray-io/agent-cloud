@@ -24,17 +24,19 @@ templates, never one-off writes.
 - [ ] 2.4 `platform/playbooks/vars/secret-declarations/agentgateway.yml`: extend `_agw_openrouter_problems`
       (`:298-330`, the refusal at `:309-310` currently accepts only `openrouter`) so that `anthropic` is
       accepted, and add an Anthropic guard list that refuses a wildcard, a glob character (`* ? [ ]`), a
-      duplicate name, an `upstream_model` on an Anthropic entry, and an empty caller union.
+      duplicate name, an `upstream_model` on an Anthropic entry, and an empty caller union. `_agw_pool_problems` (`agentgateway.yml:179-212`) already refuses a pool
+      identity that is missing from `agw_clients` or listed in `agw_openrouter_identities`; extend it to
+      refuse one listed in `agw_anthropic_identities` too.
 - [ ] 2.5 `platform/playbooks/vars/secret-declarations/agentgateway.yml` (the same file as 2.4): declare
       `anthropic_api_key` as an `existing` secret at `secret/services/agentgateway`, required and declared
       only while an Anthropic model is declared (D4).
 - [ ] 2.6 `platform/services/agentgateway/deployment/templates/env.j2` (`:35-40` holds the
       `OPENROUTER_API_KEY=` pattern): render `ANTHROPIC_API_KEY=` only while an Anthropic model is
       declared.
-- [ ] 2.7 Deploy verify (`platform/playbooks/deploy-agentgateway.yml`, the assert at `:216-221`): the
-      verify's default completion picks a model that is not an Anthropic model, the same rule the
-      OpenRouter change applies (its "Probes never spend" section in `design.md`), and lists the Anthropic
-      models for the verifying identity only when that identity may use them.
+- [ ] 2.7 Deploy verify (`platform/playbooks/deploy-agentgateway.yml`): the verify's default completion
+      picks a model that is not an Anthropic model, the same rule the OpenRouter change applies (its
+      "Probes never spend" section in `design.md`), and lists the Anthropic models for the verifying
+      identity only when that identity may use them.
 - [ ] 2.8 Render tests in a new file that mirrors `platform/tests/test_agw_openrouter.py`, covering the
       allow-list, the pool, the secret declaration, the env file and the refusals. The file name is chosen
       in this task; no new dependency is added.
@@ -44,9 +46,12 @@ templates, never one-off writes.
 
 ## 3. Inventory (U4, site-config; not done by this change)
 - [ ] 3.1 Declare `claude-haiku-5-5` and `claude-opus-5-5` in site-config's gateway inventory, each
-      with `provider: anthropic`.
+      with `provider: anthropic` and `pool_identity: anthropic-pool`, and add `anthropic-pool` to
+      `agw_clients` after a caller identity (the pool rules in
+      `platform/playbooks/vars/secret-declarations/agentgateway.yml:179-212` require both).
 - [ ] 3.2 Set `agw_anthropic_identities` to the operator's own gateway identity and `agw_anthropic_admins`
-      to `true` or `false` as the operator decides; list no service client unless the operator names it.
+      to `true`: the operator decided on 2026-12-03 that the callers are the same as OpenRouter's, the
+      operator's identity plus every admin-derived identity, with service clients refused.
 - [ ] 3.3 Set `agw_client_policies.anthropic-pool.tokens_per_hour: 50000000`.
 
 ## 4. Rollout (not done by this change)
