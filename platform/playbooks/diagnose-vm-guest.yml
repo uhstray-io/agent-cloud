@@ -131,8 +131,8 @@
           - (target_service | default('')) is match('^[a-z0-9_]+_svc$')
           - _group_hosts | length == 1
         fail_msg: >-
-          Refusing: target_service '{{ target_service | default('') }}' must match
-          <name>_svc and its group must hold exactly one host (it holds {{ _group_hosts | length }}).
+          Refusing: target_service must match <name>_svc and its group must hold exactly one
+          host (it holds {{ _group_hosts | length }}). The value is not echoed: it is a launch input.
         quiet: true
 
     - name: Require the declared VM's vmid and node to be well formed
