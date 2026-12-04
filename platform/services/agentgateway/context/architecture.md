@@ -347,7 +347,7 @@ agw_openrouter_admins: false          # true: also every admin-derived identity 
   `legacy-shared` can never be granted OpenRouter models, and a glob character in any model name is
   refused.
 
-## Reasoning effort map (change `agentgateway-effort-map`, AC-1364)
+## Reasoning effort map (Plane AC-1364)
 
 An `agw_models` entry may carry `effort_map`, a mapping from the reasoning effort a client sends to the
 effort the gateway forwards to vLLM, for example `{ name: qwen, effort_map: { medium: high, max: xhigh } }`.
