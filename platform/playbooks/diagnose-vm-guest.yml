@@ -100,12 +100,12 @@
     _cmd_sub_json: "{{ _cmd_sub.json | default({}) }}"
     _submit_pid: "{{ (_cmd_sub_json.data | default({})).pid | default(0) | int }}"
     _cmd_sub_status: "{{ _cmd_sub.status | default(0) | int }}"
-    # A refused submit's reason: Proxmox's message, then its per-parameter errors; with neither,
-    # the uri result's own msg (a reply that is not JSON, or a connection failure).
+    # A refused submit's reason: Proxmox's message, then its per-parameter errors. Never the uri
+    # result's own msg: on a malformed header it quotes the Authorization value. The status says the rest.
     _cmd_sub_reason: >-
       {{ ((_cmd_sub_json.message | default('') | string | trim)
           ~ ((' ' ~ (_cmd_sub_json.errors | to_json)) if (_cmd_sub_json.errors | default({})) else '')) | trim }}
-    _cmd_sub_message: "{{ ('' if _cmd_sub_status == 200 else (_cmd_sub_reason or (_cmd_sub.msg | default('') | string)))[:300] }}"
+    _cmd_sub_message: "{{ ('' if _cmd_sub_status == 200 else _cmd_sub_reason)[:300] }}"
     _cmd_started: "{{ (_cmd_sub_status == 200) and (_submit_pid > 0) }}"
     _cmd_pdata: "{{ (_exec_poll.results[_cmd_index].json | default({})).data | default({}) }}"
     _cmd_exited: "{{ _cmd_started and (_cmd_pdata.exited | default(false) | bool) }}"
