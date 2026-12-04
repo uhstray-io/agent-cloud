@@ -178,7 +178,9 @@ do_install() {
     chmod 0644 "$tmp_ca"
     mv -f "$tmp_ca" "$CA_FILE"
     tmp_ca=""
-    update-ca-certificates >&2 || fail "update-ca-certificates failed"
+    # Remove the new root on failure: the next install compares it with the CA file and
+    # must see a difference, so it runs update-ca-certificates again.
+    update-ca-certificates >&2 || { rm -f -- "$CA_FILE"; fail "update-ca-certificates failed"; }
     changed=1
   fi
 

@@ -105,9 +105,11 @@ impl Fixture {
         let (pem, fingerprint) = make_cert(&root.join("certs"), "root");
         fs::write(root.join("curl.status"), "200").unwrap();
         fs::write(root.join("curl.exit"), "0").unwrap();
+        fs::write(root.join("ca.exit"), "0").unwrap();
         let ca_body = format!(
-            "printf '%s\\n' \"$*\" >> {}\n",
-            sh_quote(&root.join("ca.log"))
+            "printf '%s\\n' \"$*\" >> {log}\nexit \"$(cat {exit})\"\n",
+            log = sh_quote(&root.join("ca.log")),
+            exit = sh_quote(&root.join("ca.exit")),
         );
         let curl_body = format!(
             "printf '%s\\n' \"$*\" >> {log}\nprintf '%s' \"$(cat {status})\"\nexit \"$(cat {exit})\"\n",
@@ -252,6 +254,38 @@ fn install_accepts_the_pinned_root_and_prints_changed() {
     assert!(
         hosts.ends_with(&format!("{addr} {RECEIVER}{MARK}\n")),
         "hosts: {hosts}"
+    );
+}
+
+#[test]
+fn install_runs_update_ca_again_after_it_failed() {
+    let fx = Fixture::new(DEFAULT_HOSTS);
+    let input = fx.install_input(&private_addr());
+    fs::write(fx.root().join("ca.exit"), "1").unwrap();
+    let failed = fx.run(Some("install"), &input);
+    assert!(
+        !failed.status.success(),
+        "{}",
+        process::output_text(&failed)
+    );
+    let err = String::from_utf8_lossy(&failed.stderr).into_owned();
+    assert!(
+        err.contains("update-ca-certificates failed"),
+        "stderr: {err}"
+    );
+
+    fs::write(fx.root().join("ca.exit"), "0").unwrap();
+    let retried = fx.run(Some("install"), &input);
+    assert!(
+        retried.status.success(),
+        "{}",
+        process::output_text(&retried)
+    );
+    assert_eq!(String::from_utf8_lossy(&retried.stdout), "changed\n");
+    assert_eq!(
+        lines_in(&fx.ca_log()),
+        2,
+        "update-ca-certificates runs on the failed install and on the retry"
     );
 }
 
