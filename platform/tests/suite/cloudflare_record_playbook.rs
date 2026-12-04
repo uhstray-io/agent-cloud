@@ -1,35 +1,21 @@
 //! The playbook tier of the Cloudflare record task (AC-1137).
 //!
-//! `platform/playbooks/manage-cloudflare-records.yml` converges one DNS record through
-//! `platform/playbooks/tasks/manage-cloudflare-record.yml`. Until this test, nothing ran that task:
-//! the static tier reads its task order and URLs only. The task never ran over a record, and the
-//! v0.17.1 check-mode run read zero records, so no run had shown what a real create or update sends.
+//! The static tier reads the task's order and URLs only, so until this module nothing ran
+//! `platform/playbooks/tasks/manage-cloudflare-record.yml` over a record. The v0.17.1 check-mode run
+//! read zero records, so no run had shown what a real create or update sends. Each case runs the
+//! wrapper `platform/playbooks/manage-cloudflare-records.yml` through ansible-playbook on localhost
+//! against one fake HTTP server (`http::Server`) that stands in for OpenBao (`/v1/...`) and the
+//! Cloudflare API (`/client/v4/...`), and then checks the requests the server recorded.
 //!
-//! The wrapper runs through ansible-playbook on localhost against one fake HTTP server (`http::Server`)
-//! that stands in for both OpenBao (`/v1/...`) and the Cloudflare API (`/client/v4/...`). The fake
-//! answers a read with the zone or the record the case declares, and it records every request.
+//! Check-mode safety comes from ansible's uri action plugin, which skips the call under `--check`
+//! (plan/architecture/08-ansible-automation-standards.md:20-22; ansible-core 2.20.8
+//! `plugins/action/uri.py:23`, `_supports_check_mode = False`). The task's `not ansible_check_mode`
+//! guard is a second layer.
 //!
-//! - Check mode with no record: only reads reach the Cloudflare API, and no record is created or
-//!   changed. The AppRole login is the one POST the run makes, and it is not a record write.
-//! - A real run with no record: exactly one POST to the zone's `dns_records`, whose JSON body holds
-//!   type, name and content, with `ttl` a JSON number 1 and `proxied` a JSON `false`, and whose
-//!   `Authorization` header is the bearer token the fake OpenBao served. No PUT.
-//! - A real run with a drifted record (other content): exactly one PUT to the record's own path
-//!   with the declared content, and no POST.
-//! - A real run with a matching record: no POST and no PUT.
-//! - Check mode with a drifted record: no PUT.
-//!
-//! Check-mode safety comes from ansible's uri action plugin, which skips the call in check mode
-//! (ansible-core 2.20.8 `plugins/action/uri.py:23`, `_supports_check_mode = False`); the task's
-//! `not ansible_check_mode` guard is a second layer.
-//!
-//! Every case also checks that the AppRole login body carried the `BAO_ROLE_ID` and `BAO_SECRET_ID`
-//! of the environment, and that neither the fake secret id nor either fake token appears in the
-//! output. Every passing case checks a positive control: the run reached the last task, "Report the
-//! converged record". The values are synthetic: the zone is `example.test`, the record is
-//! `app.example.test` at 192.0.2.10 (TEST-NET-1), and every credential is a sentinel.
+//! The values are synthetic: the zone is `example.test`, the record is `app.example.test` at
+//! 192.0.2.10 (TEST-NET-1), and every credential is a sentinel.
 
-use agent_cloud_tests::http::{Mock, Server, matchers};
+use agent_cloud_tests::http::{Mock, Request, Server, matchers};
 use agent_cloud_tests::{playbook, process, seed};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -129,78 +115,58 @@ fn mount(server: &Server, existing: Value) {
     );
 }
 
-struct Run {
-    ok: bool,
-    out: String,
+/// The requests the server received whose method and path (no query) match `keep`, in arrival order.
+fn requests_where(server: &Server, keep: impl Fn(&str, &str) -> bool) -> Vec<Request> {
+    server
+        .requests()
+        .into_iter()
+        .filter(|req| keep(req.method.as_str(), req.url.path()))
+        .collect()
+}
+
+/// The POSTs and PUTs to a `dns_records` path: the writes a record change makes.
+fn record_writes(server: &Server) -> Vec<Request> {
+    requests_where(server, |m, p| {
+        (m == "POST" || m == "PUT") && p.contains("/dns_records")
+    })
 }
 
 /// Runs the wrapper playbook on localhost against `server`, with the AppRole credentials in the
-/// environment. `check` adds `--check`.
-fn run(server: &Server, check: bool) -> Run {
+/// environment. `check` adds `--check`. Returns the output for the case's own checks.
+///
+/// Every case gets the same checks here, in this order: no secret is printed (checked before the
+/// exit status, so a failed run shows nothing secret either), the run succeeded and reached the
+/// positive control, the AppRole login ran once with the environment's role_id and secret_id, and
+/// every Cloudflare request carried the bearer token the fake OpenBao served.
+fn run_ok(server: &Server, check: bool) -> String {
     let tmp = TempDir::new().expect("a temp dir");
     let inv = playbook::write(tmp.path(), "inventory.json", &inventory(server));
     let mut cmd = process::ansible_playbook(tmp.path(), &inv.display().to_string(), PLAYBOOK);
-    cmd.env("BAO_ROLE_ID", ROLE_ID)
+    // The stock callback on purpose: stricter than production's redact_requests (MISTAKES 4.6).
+    cmd.env("ANSIBLE_STDOUT_CALLBACK", "default")
+        .env("BAO_ROLE_ID", ROLE_ID)
         .env("BAO_SECRET_ID", SECRET_ID);
     if check {
         cmd.arg("--check");
     }
     let output = process::run(&mut cmd);
-    Run {
-        ok: output.status.success(),
-        out: process::output_text(&output),
-    }
-}
+    let out = process::output_text(&output);
 
-/// The requests with `method` to `path` (the query is not part of the path), in arrival order.
-fn calls(server: &Server, method: &str, path: &str) -> Vec<agent_cloud_tests::http::Request> {
-    server
-        .requests()
-        .into_iter()
-        .filter(|req| {
-            let (m, p) = seed::record(req);
-            m == method && p.split('?').next() == Some(path)
-        })
-        .collect()
-}
-
-/// The method and path of every request the server received (the query is not part of the path).
-fn sent(server: &Server) -> Vec<(String, String)> {
-    seed::recorded(server)
-        .into_iter()
-        .map(|(m, p)| (m, p.split('?').next().unwrap_or_default().to_owned()))
-        .collect()
-}
-
-/// The writes a record change makes: a POST or a PUT to a `dns_records` path.
-fn record_writes(server: &Server) -> Vec<(String, String)> {
-    sent(server)
-        .into_iter()
-        .filter(|(m, p)| (m == "POST" || m == "PUT") && p.contains("/dns_records"))
-        .collect()
-}
-
-/// The output must hold no secret, and a run that failed shows its output only after that check.
-fn finished(run: &Run) {
     seed::assert_never_printed(
-        &run.out,
+        &out,
         &[
             ("SECRET_ID", SECRET_ID),
             ("BAO_TOKEN", BAO_TOKEN),
             ("CF_TOKEN", CF_TOKEN),
         ],
     );
-    assert!(run.ok, "the playbook run failed:\n{}", run.out);
+    assert!(output.status.success(), "the playbook run failed:\n{out}");
     assert!(
-        run.out.contains(REACHED),
-        "the run did not reach the last task ({REACHED:?}):\n{}",
-        run.out
+        out.contains(REACHED),
+        "the run did not reach the last task ({REACHED:?}):\n{out}"
     );
-}
 
-/// The AppRole login ran once and its body carried the environment's role_id and secret_id.
-fn assert_login(server: &Server) {
-    let login = calls(server, "POST", LOGIN);
+    let login = requests_where(server, |m, p| m == "POST" && p == LOGIN);
     assert_eq!(login.len(), 1, "expected one AppRole login");
     let body = seed::json_body(&login[0]);
     assert!(
@@ -211,19 +177,19 @@ fn assert_login(server: &Server) {
         body["secret_id"] == SECRET_ID,
         "the login body did not carry BAO_SECRET_ID"
     );
-}
 
-/// Every Cloudflare request carries `Authorization: Bearer <token>`, with the token the fake OpenBao served.
-fn assert_bearer(req: &agent_cloud_tests::http::Request) {
     let expected = format!("Bearer {CF_TOKEN}");
-    let header = req
-        .headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok());
-    assert!(
-        header == Some(expected.as_str()),
-        "the Cloudflare request did not carry the bearer token from OpenBao"
-    );
+    for req in requests_where(server, |_, p| p.starts_with("/client/v4")) {
+        let header = req
+            .headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok());
+        assert!(
+            header == Some(expected.as_str()),
+            "a Cloudflare request did not carry the bearer token from OpenBao"
+        );
+    }
+    out
 }
 
 #[test]
@@ -233,23 +199,21 @@ fn check_mode_with_no_record_sends_only_reads_and_the_login() {
     mount(&server, existing(None));
 
     // Act
-    let run = run(&server, true);
+    let out = run_ok(&server, true);
 
     // Assert
-    finished(&run);
     assert!(
-        run.out.contains("created"),
+        out.contains("created"),
         "check mode did not report the record as created"
     );
-    assert_login(&server);
     assert!(
-        record_writes(&server).is_empty(),
-        "check mode sent a record write"
+        !requests_where(&server, |m, p| m == "GET" && p == RECORDS).is_empty(),
+        "check mode did not read the record"
     );
-    let reads = calls(&server, "GET", RECORDS);
-    assert!(!reads.is_empty(), "check mode did not read the record");
     assert!(
-        sent(&server).iter().all(|(m, p)| m == "GET" || p == LOGIN),
+        seed::recorded(&server)
+            .iter()
+            .all(|(m, p)| m == "GET" || p == LOGIN),
         "check mode sent a non-GET request other than the AppRole login"
     );
 }
@@ -261,18 +225,15 @@ fn real_run_with_no_record_posts_one_record_with_the_declared_body() {
     mount(&server, existing(None));
 
     // Act
-    let run = run(&server, false);
+    let out = run_ok(&server, false);
 
     // Assert
-    finished(&run);
     assert!(
-        run.out.contains("created"),
+        out.contains("created"),
         "the record was not reported as created"
     );
-    assert_login(&server);
-    let posts = calls(&server, "POST", RECORDS);
+    let posts = requests_where(&server, |m, p| m == "POST" && p == RECORDS);
     assert_eq!(posts.len(), 1, "expected exactly one POST to dns_records");
-    assert_bearer(&posts[0]);
     let body = seed::json_body(&posts[0]);
     assert!(body["type"] == "A", "the POST body type is not A");
     assert!(
@@ -293,8 +254,9 @@ fn real_run_with_no_record_posts_one_record_with_the_declared_body() {
         Some(false),
         "proxied is not the JSON false"
     );
-    assert!(
-        record_writes(&server).len() == 1,
+    assert_eq!(
+        record_writes(&server).len(),
+        1,
         "expected no PUT beside the POST"
     );
 }
@@ -306,21 +268,18 @@ fn real_run_with_a_drifted_record_puts_the_declared_content_only() {
     mount(&server, existing(Some(OTHER_CONTENT)));
 
     // Act
-    let run = run(&server, false);
+    run_ok(&server, false);
 
     // Assert
-    finished(&run);
-    assert_login(&server);
-    let puts = calls(&server, "PUT", RECORD);
+    let puts = requests_where(&server, |m, p| m == "PUT" && p == RECORD);
     assert_eq!(puts.len(), 1, "expected exactly one PUT to the record");
-    assert_bearer(&puts[0]);
     let body = seed::json_body(&puts[0]);
     assert!(
         body["content"] == CONTENT,
         "the PUT body content is not the declared content"
     );
     assert!(
-        calls(&server, "POST", RECORDS).is_empty(),
+        requests_where(&server, |m, p| m == "POST" && p == RECORDS).is_empty(),
         "a drifted record was POSTed as a new record"
     );
 }
@@ -332,15 +291,13 @@ fn real_run_with_a_matching_record_writes_nothing() {
     mount(&server, existing(Some(CONTENT)));
 
     // Act
-    let run = run(&server, false);
+    let out = run_ok(&server, false);
 
     // Assert
-    finished(&run);
     assert!(
-        run.out.contains("converged"),
+        out.contains("converged"),
         "the record was not reported as converged"
     );
-    assert_login(&server);
     assert!(
         record_writes(&server).is_empty(),
         "a converged record was written"
@@ -354,15 +311,9 @@ fn check_mode_with_a_drifted_record_sends_no_put() {
     mount(&server, existing(Some(OTHER_CONTENT)));
 
     // Act
-    let run = run(&server, true);
+    run_ok(&server, true);
 
     // Assert
-    finished(&run);
-    assert_login(&server);
-    assert!(
-        calls(&server, "PUT", RECORD).is_empty(),
-        "check mode sent a PUT to the drifted record"
-    );
     assert!(
         record_writes(&server).is_empty(),
         "check mode sent a record write"
