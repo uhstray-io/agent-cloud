@@ -456,6 +456,17 @@ llm:
     # charged with this, and not without it (platform/tests/test_agw_stream_usage.py).
     transformation:
       stream_options: 'has(llmRequest.messages) && has(llmRequest.stream) && llmRequest.stream == true ? (has(llmRequest.stream_options) && type(llmRequest.stream_options) == map ? llmRequest.stream_options : {}).merge({"include_usage": true, "continuous_usage_stats": true}) : llmRequest.stream_options'
+{% if m.effort_map is defined %}
+{% set _em = m.effort_map | to_json %}
+      # Effort map (AC-1364): the client's reasoning effort is rewritten, per model, to the value the
+      # upstream accepts (the inventory `effort_map`, data only; the template holds no default). Only this
+      # vLLM branch renders it: the pooled loopback relay forwards the value raw and the inner pool/<name>
+      # entry maps it once, and an OpenRouter entry is refused by deploy-agentgateway.yml. A request
+      # without the field keeps it absent. agentgateway v1.5.0 does NOT rewrite legacy /v1/completions
+      # (tracked as AC-1366).
+      reasoning_effort: 'has(llmRequest.reasoning_effort) && llmRequest.reasoning_effort in {{ _em }} ? {{ _em }}[llmRequest.reasoning_effort] : llmRequest.reasoning_effort'
+      reasoning: 'has(llmRequest.reasoning) && type(llmRequest.reasoning) == map && has(llmRequest.reasoning.effort) && llmRequest.reasoning.effort in {{ _em }} ? llmRequest.reasoning.merge({"effort": {{ _em }}[llmRequest.reasoning.effort]}) : llmRequest.reasoning'
+{% endif %}
 {% endif %}
 {% endfor %}
 {% if _mcp %}

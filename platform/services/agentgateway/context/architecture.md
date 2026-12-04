@@ -347,6 +347,23 @@ agw_openrouter_admins: false          # true: also every admin-derived identity 
   `legacy-shared` can never be granted OpenRouter models, and a glob character in any model name is
   refused.
 
+## Reasoning effort map (change `agentgateway-effort-map`, AC-1364)
+
+An `agw_models` entry may carry `effort_map`, a mapping from the reasoning effort a client sends to the
+effort the gateway forwards to vLLM, for example `{ name: qwen, effort_map: { medium: high, max: xhigh } }`.
+The template rewrites two places per request, both on the vLLM branch only: `reasoning_effort` (chat
+and Responses) and `reasoning.effort` (Responses), where `reasoning` is a map. A value outside the map is
+left as sent, and a request without the field gets no new field. An entry without `effort_map` renders
+byte-for-byte as before. The pooled relay entry and OpenRouter entries get nothing.
+
+- **Refused.** The deploy refuses `effort_map` on `provider: openrouter`, a value that is not a mapping,
+  an empty mapping, and any key or value outside `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
+  `max`, `off`. The refusal names the entry.
+- **Quote `off`.** YAML 1.1 loads an unquoted `off` as boolean `false`, so write `'off'` in the inventory.
+- **Legacy route not rewritten.** agentgateway v1.5.0 does not transform `/v1/completions`, and the
+  recording test shows the upstream sees `/v1/v1/completions` with the field unchanged. This is tracked as
+  AC-1366.
+
 ## skynet orchestration route (workflow task 3.3, render half)
 
 With `agw_skynet_route_enabled`, the gateway serves skynet's orchestration API at `/skynet/...` on the

@@ -308,6 +308,25 @@ _agw_openrouter_problems: >-
            and out.append(who ~ ': a model name must not contain a glob character (* ? [ ])') -%}{%- endif -%}
     {%- if p not in ['', 'openrouter']
            and out.append(who ~ ': provider "' ~ p ~ '" is not supported; the only value is openrouter, omit it for the vLLM upstream') -%}{%- endif -%}
+    {#- effort_map (AC-1364) rewrites reasoning_effort per model on the vLLM branch only. Each bad input
+        gets exactly one sentence: the OpenRouter check excludes the map checks, and the map checks are
+        skipped for a value that is not a mapping, so a non-mapping never reaches the iteration. -#}
+    {%- set _efforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'off'] -%}
+    {%- if m['effort_map'] is defined and p == 'openrouter'
+           and out.append(who ~ ': effort_map is refused on an OpenRouter model (OpenRouter is billed per token, and no one asked to change those requests); remove effort_map') -%}{%- endif -%}
+    {%- if m['effort_map'] is defined and p != 'openrouter' and m['effort_map'] is not mapping
+           and out.append(who ~ ': effort_map must be a mapping from the client value to the value sent') -%}{%- endif -%}
+    {%- if m['effort_map'] is defined and p != 'openrouter' and m['effort_map'] is mapping and m['effort_map'] | length == 0
+           and out.append(who ~ ': effort_map must not be empty') -%}{%- endif -%}
+    {%- if m['effort_map'] is defined and p != 'openrouter' and m['effort_map'] is mapping and m['effort_map'] | length > 0 -%}
+      {%- set _bad = [] -%}
+      {%- for k, v in m['effort_map'].items() -%}
+        {%- if (k | string) not in _efforts and _bad.append(k | string) -%}{%- endif -%}
+        {%- if (v | string) not in _efforts and _bad.append(v | string) -%}{%- endif -%}
+      {%- endfor -%}
+      {%- if _bad | length > 0
+             and out.append(who ~ ': effort_map has values that are not one of none, minimal, low, medium, high, xhigh, max, off (' ~ (_bad | unique | join(', ')) ~ '); a YAML 1.1 off must be quoted as the string ' ~ "'off'" ~ ' in inventory, since an unquoted off loads as false') -%}{%- endif -%}
+    {%- endif -%}
     {%- if p == 'openrouter' -%}
       {%- if ('*' in n or '*' in u)
              and out.append(who ~ ': an OpenRouter model must be named explicitly, never a wildcard (it is billed per token)') -%}{%- endif -%}

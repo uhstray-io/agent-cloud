@@ -25,10 +25,12 @@
 # Inventory (agentgateway_svc host):
 #   agw_upstream_base_url  e.g. http://<head>:8000/v1 (prod) or, local-dev off the LAN,
 #                          https://inference.uhstray.io/v1 (the public edge, as identity local-gateway)
-#   agw_models             [{name, upstream_model?, provider?}] one entry per served name
+#   agw_models             [{name, upstream_model?, provider?, effort_map?}] one entry per served name
 #                          `provider: openrouter` (agentgateway-openrouter) serves the entry from OpenRouter
 #                          instead of the vLLM upstream: `upstream_model` (vendor/model) is then required,
 #                          a wildcard name is refused, and someone must be allowed to call it (below)
+#                          `effort_map` (vLLM entries only) maps the client's reasoning_effort value to the value
+#                          sent upstream, e.g. {medium: high}; OpenRouter entries refuse it (see architecture.md)
 #   agw_openrouter_identities / agw_openrouter_admins  who may call OpenRouter models, as a union: the
 #                          explicit identity list, plus (agw_openrouter_admins: true, default false) every
 #                          admin-derived identity. The union must not be empty while any entry has
