@@ -85,9 +85,13 @@
           - groups.get('step_ca_svc', []) | length == 1
         fail_msg: "Refusing: group step_ca_svc must hold exactly one host."
 
+    - name: Name the step-ca host
+      ansible.builtin.set_fact:
+        _cnt_ca_host: "{{ groups['step_ca_svc'][0] }}"
+
     - name: Keep the step-ca host's container engine
       ansible.builtin.set_fact:
-        _cnt_ca_engine: "{{ hostvars[groups['step_ca_svc'][0]].container_engine | default('podman') }}"
+        _cnt_ca_engine: "{{ hostvars[_cnt_ca_host].container_engine | default('podman') }}"
 
     - name: Require an allowed container engine on the step-ca host
       ansible.builtin.assert:
@@ -123,7 +127,6 @@
         _cnt_bao_url: "{{ openbao_addr | default(lookup('env', 'OPENBAO_ADDR'), true) | default('', true) }}"
         _cnt_address: "{{ hostvars[target_node].ansible_host }}"
         _cnt_bind: "{{ hostvars[groups['o11y_svc'][0]].o11y_otlp_bind }}"
-        _cnt_ca_host: "{{ groups['step_ca_svc'][0] }}"
 
     - name: Refuse a cleartext OpenBao endpoint
       ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
@@ -238,37 +241,37 @@
             ssh_key_content: "{{ _cnt_private_key }}"
             ssh_key_result_var: _cnt_key
 
-        - name: Pin the recorded host key
-          ansible.builtin.copy:
-            dest: "{{ _cnt_key.known_hosts }}"
-            content: "{{ _cnt_address }} {{ _cnt_host_key }}\n"
-            mode: "0600"
+        # The four tasks below change the node or check it, so check mode skips them as one unit.
+        - name: Run the node changes and their checks (skipped in check mode)
           when: not ansible_check_mode
+          block:
+            - name: Pin the recorded host key
+              ansible.builtin.copy:
+                dest: "{{ _cnt_key.known_hosts }}"
+                content: "{{ _cnt_address }} {{ _cnt_host_key }}\n"
+                mode: "0600"
 
-        - name: Send the CA root and the receiver address to the node (install)
-          ansible.builtin.command:
-            argv: "{{ _cnt_ssh + ['install'] }}"
-            stdin: "address={{ _cnt_bind }}\n{{ _cnt_root.stdout }}"
-          register: _cnt_install
-          changed_when: _cnt_install.stdout == 'changed'
-          failed_when: _cnt_install.rc != 0 or _cnt_install.stdout not in ['changed', 'unchanged']
-          when: not ansible_check_mode
+            - name: Send the CA root and the receiver address to the node (install)
+              ansible.builtin.command:
+                argv: "{{ _cnt_ssh + ['install'] }}"
+                stdin: "address={{ _cnt_bind }}\n{{ _cnt_root.stdout }}"
+              register: _cnt_install
+              changed_when: _cnt_install.stdout == 'changed'
+              failed_when: _cnt_install.rc != 0 or _cnt_install.stdout not in ['changed', 'unchanged']
 
-        - name: Verify the node (verify)
-          ansible.builtin.command:
-            argv: "{{ _cnt_ssh + ['verify'] }}"
-          register: _cnt_verify
-          changed_when: false
-          failed_when: false
-          when: not ansible_check_mode
+            - name: Verify the node (verify)
+              ansible.builtin.command:
+                argv: "{{ _cnt_ssh + ['verify'] }}"
+              register: _cnt_verify
+              changed_when: false
+              failed_when: false
 
-        - name: Require a passing verify
-          ansible.builtin.assert:
-            that: _cnt_verify.rc == 0
-            fail_msg: >-
-              verify failed on {{ target_node }} (exit {{ _cnt_verify.rc }}):
-              {{ (_cnt_verify.stderr | default('')).splitlines() | last | default('') }}
-          when: not ansible_check_mode
+            - name: Require a passing verify
+              ansible.builtin.assert:
+                that: _cnt_verify.rc == 0
+                fail_msg: >-
+                  verify failed on {{ target_node }} (exit {{ _cnt_verify.rc }}):
+                  {{ (_cnt_verify.stderr | default('')).splitlines() | last | default('') }}
       always:
         - name: Remove the controller key from the runner
           ansible.builtin.include_tasks: tasks/remove-ssh-key.yml

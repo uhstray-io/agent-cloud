@@ -119,7 +119,8 @@
       ansible.builtin.assert:
         that:
           - (proxmox_metric_server | default(none)) is mapping
-        fail_msg: "Refusing: proxmox_metric_server must be a mapping with server and port."
+          - proxmox_metric_server.keys() | list | sort == ['id', 'port', 'server']
+        fail_msg: "Refusing: proxmox_metric_server must be a mapping with exactly the keys id, server and port."
 
     # The same rules as converge-proxmox-metric-server.yml (_metric_field_rules and the port check there).
     - name: Require the metric receiver server name

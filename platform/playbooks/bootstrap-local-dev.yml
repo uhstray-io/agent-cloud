@@ -1008,10 +1008,11 @@
     # `set -e`: with two `||` guards joined by `;` the exit status would be the openssl half's alone, so a failed
     # podman install would pass silently. With it, a failed `apk add` of either fails the task.
     # sshpass is there for the Proxmox node bootstrap's password login (Bootstrap Proxmox Node Trust).
-    - name: "Install podman, openssl and sshpass inside Semaphore (root; podman drives the mounted socket)"
+    # The loop's `set -e` fails the task on the first failed install.
+    - name: "Install the runner tools inside Semaphore (root; podman drives the mounted socket)"
       ansible.builtin.command: >-
         podman exec --user root {{ _sem_name }} sh -c
-        "set -e; command -v podman >/dev/null || apk add --no-cache podman; command -v openssl >/dev/null || apk add --no-cache openssl; command -v sshpass >/dev/null || apk add --no-cache sshpass"
+        "set -e; for t in podman openssl sshpass; do command -v $t >/dev/null || apk add --no-cache $t; done"
       register: _sem_podman
       changed_when: "'OK' in _sem_podman.stdout or 'Installing' in _sem_podman.stdout"
       when: not ansible_check_mode

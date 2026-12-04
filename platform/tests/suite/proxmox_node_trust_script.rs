@@ -34,10 +34,6 @@ fn script() -> PathBuf {
     repo::path(SCRIPT)
 }
 
-fn sh_quote(path: &Path) -> String {
-    format!("'{}'", path.display())
-}
-
 fn lines_in(path: &Path) -> usize {
     fs::read_to_string(path)
         .map(|s| s.lines().count())
@@ -108,14 +104,14 @@ impl Fixture {
         fs::write(root.join("ca.exit"), "0").unwrap();
         let ca_body = format!(
             "printf '%s\\n' \"$*\" >> {log}\nexit \"$(cat {exit})\"\n",
-            log = sh_quote(&root.join("ca.log")),
-            exit = sh_quote(&root.join("ca.exit")),
+            log = process::shell_quote(&root.join("ca.log").display().to_string()),
+            exit = process::shell_quote(&root.join("ca.exit").display().to_string()),
         );
         let curl_body = format!(
             "printf '%s\\n' \"$*\" >> {log}\nprintf '%s' \"$(cat {status})\"\nexit \"$(cat {exit})\"\n",
-            log = sh_quote(&root.join("curl.log")),
-            status = sh_quote(&root.join("curl.status")),
-            exit = sh_quote(&root.join("curl.exit")),
+            log = process::shell_quote(&root.join("curl.log").display().to_string()),
+            status = process::shell_quote(&root.join("curl.status").display().to_string()),
+            exit = process::shell_quote(&root.join("curl.exit").display().to_string()),
         );
         let path_var = fake_bin(
             &root,
