@@ -252,7 +252,13 @@ Superseded by L-033
 - **DERIVED:** On agentgateway v1.5.0 a per-model `transformation` in `config.yaml.j2` changes only requests on the routes the gateway parses as an LLM format: `/v1/chat/completions` and `/v1/responses` are transformed, while legacy `/v1/completions` is passed through with its body untouched and its path appended to the model's `baseUrl`, so a `baseUrl` ending in `/v1` sends it to `/v1/v1/completions` (`platform/tests/test_agw_effort_map.py`, `test_legacy_completions_is_not_rewritten_by_v1_5_0`; tracked as AC-1366). So a change that relies on rewriting a request body, or on forcing a field such as `stream_options`, names the routes it covers and proves each one live on the pinned image; it never assumes the legacy completions route is covered.
 - **APPLIES TO:** `platform/services/agentgateway/deployment/templates/config.yaml.j2` model `transformation` keys, and any plan that rewrites or forces a request field at the gateway.
 
-### L-042 · 2026-12-04 · playbooks
+### L-042 · 2026-12-04 · process
+
+- **ACCEPTED:** #1284 (AC-1380, batch agentgateway-updates, unit U8).
+- **DERIVED:** When a pull request into `dev` merges after one review round that asked for changes and one correction, `scripts/merge-when-green.py` accepts the corrected head without a new approving review only through an owner-check receipt (`"verdict": "OWNER_CHECK"`), and it reads the evidence for that receipt from the pull request's comments by the exact forms in `plan/development/dev-merge-guard.md`, Owner-check receipt. So a plan or brief that ends in a correction and an owner check has the round's result posted as a pull request conversation comment in its form, by any account, and the owner check posted after it, in its form, from the pull request author's account and naming the final head; a result kept only as a GitHub review, a reworded first line or a short SHA leaves the guard nothing to accept.
+- **APPLIES TO:** owner sessions and briefs that close a pull request into `dev` after one review round and one correction; the review-round and owner-check comments they post.
+
+### L-043 · 2026-12-04 · playbooks
 
 - **ACCEPTED:** the pull request titled with AC-1151 (batch v0.18.0, unit U16e, row 18).
 - **DERIVED:** A play that pins an SSH host key for an Ansible connection sets `ansible_host_key_checking: true` on that host as well as `ansible_ssh_common_args` with `-o StrictHostKeyChecking=yes -o UserKnownHostsFile=<file>`. Semaphore runs Ansible with host-key checking off, and then the ssh connection plugin puts `-o StrictHostKeyChecking=no` before the common arguments (ansible-core 2.20.8 `plugins/connection/ssh.py:877-879`, common arguments at `:925`), and ssh keeps the first value of an option. A host variable outranks the environment setting (`config/manager.py:587-590` before `:620-624`). Without the host variable the pin is silently ignored (`platform/playbooks/bootstrap-proxmox-node-trust.yml`).

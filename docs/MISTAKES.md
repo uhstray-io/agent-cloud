@@ -195,7 +195,7 @@ and why.
 | 5.36 | One batch unit bundled eleven guard-test fixes across five test modules, a BATS test deletion and a plan cell; it went back nine times and was closed and cut into three — **x4** (2026-11-26: #535 bundled the Windows and macOS runner plans; a fourth correction round was dispatched after the third return) | Process | 4 | Convention (three-returns rule; split past about three files); guard proposed (count 3, AC-1086) |
 | 5.37 | Ran two rounds of four-agent `/simplify` plus security passes on S9 without totalling agent tokens, against a 450k stop never sized from a measured round; spend reached about six times the stop | Process | 7 | Convention (stop set per model class from a measured round; running total before each wave); dispatch check refusing a brief without an ESTIMATE line proposed (count 3, AC-1051) |
 | 5.38 | Three returns on S9's `ansible.cfg` check: a grammar reader, then a pin with a second unchecked list; no plan said where the fact "this setting loads a directory" was declared | Process | 1 | Test: `lanes` suite (`cfg_dirs_classifies_every_pinned_key_and_refuses_the_rest`) |
-| 5.39 | The pre-push hook tested one commit; a commit made during the hook was pushed untested | Process | 1 | Convention (hook check for a ref that moved during the run proposed, AC-929) |
+| 5.39 | The pre-push hook tested one commit; a commit made during the hook was pushed untested — **x2** (2026-12-04: #1284, two commits made during a push reached GitHub) | Process | 2 | Convention (hook check for a ref that moved during the run proposed, AC-929) |
 | 5.40 | A destructive playbook (#1206) was briefed without an identity for its targets or the reads its decision depends on; three returns | Process | 1 | Convention |
 | 5.41 | The coordinator's question dialog left owner mail unread and the monitor still while it was open | Process | 9 | Convention; pre-dialog step and a dialog time limit proposed (count 3, AC-1052) |
 | 5.42 | Asked the operator to approve a way past a review from the guard's first refusal, without walking every gate | Process | 2 | Convention |
@@ -6315,7 +6315,7 @@ batch's later briefs; that is a brief convention, not a check.
 
 ### 5.39 The pre-push hook tested one commit and the push delivered a newer one
 
-**Occurrences: 1** — 2026-11-17
+**Occurrences: 2** — 2026-11-17, 2026-12-04
 
 **What happened.** On #1172 a push was started for `e3f6b1b6`. The pre-push hook ran for about six and a half minutes, and commit `5267080e` was made on the same branch meanwhile. GitHub's branch activity shows one push, `2ba50506` to `5267080e`, at 2026-11-17T07:55:03Z; the hook's log names `e3f6b1b6`. So `5267080e` reached GitHub without the hook having tested it (AC-929).
 
@@ -6324,6 +6324,8 @@ batch's later briefs; that is a brief convention, not a check.
 **The rule.** A gate's pass covers only the commit it ran on, so the commit pushed must be that commit. Make no commit on a branch while its push is inside the pre-push hook. The hook should compare each pushed local ref with the commit it was given and fail the push on a mismatch, beside the same hook's per-branch lock (5.11).
 
 **Enforced by.** Convention (a v0.17.0 batch rule of 2026-11-17, quoted in AC-929); the hook check above is proposed in AC-929. Related: 5.20 (a merge binds to the head its review covered).
+
+**Occurrence 2 — 2026-12-04.** On #1284 (AC-1380) a push was started for `0cb6ec155`, a merge of `dev` plus a lessons entry. While its pre-push hook ran, the owner committed the review round's correction (`cbd595656`) and a lessons fix (`2009e5916`) on the same branch. The push printed `3f68da154..0cb6ec155` and updated the local tracking ref to `0cb6ec155`, yet `gh pr view 1284` read the head as `2009e5916`, so two commits reached GitHub untested by the hook. The rule did not fire because it lives only in a batch rule of v0.17.0 that the owner did not recall while work went on in parallel with a long push; the hook check proposed in AC-929 is still not built. CI ran on the pushed head, so the merge gate was not bypassed.
 
 ### 5.40 A destructive playbook was briefed without an identity for its targets or a list of the reads its decision depends on
 
