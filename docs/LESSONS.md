@@ -264,8 +264,14 @@ Superseded by L-033
 - **DERIVED:** On the pinned Authentik image (2024.12.3), flow mail is sent by the worker, and `ak test_email` sends from whichever container runs it; both were read in the running local Authentik on 2026-11-28 for this unit. So a mail proof runs `ak test_email` in `authentik-worker` (`platform/playbooks/deploy-authentik.yml:678`), and the local overlay joins the worker to the network the catcher is on (`platform/services/authentik/deployment/compose.local.yml:31`). A send from `authentik-server` would pass while the worker that sends enrollment and recovery mail cannot reach the catcher.
 - **APPLIES TO:** Authentik's mail settings, its local compose overlay and any check that proves Authentik mail, such as the enrollment and recovery flows of plan 29 unit S5.
 
-### L-044 · 2026-12-04 · docs
+### L-044 · 2026-12-04 · playbooks
 
-- **ACCEPTED:** the pull request titled with AC-1365 (#1281, batch agentgateway-updates, unit U2).
+- **ACCEPTED:** the pull request titled with AC-1151 (batch v0.18.0, unit U16e, row 18).
+- **DERIVED:** A play that pins an SSH host key for an Ansible connection sets `ansible_host_key_checking: true` on that host as well as `ansible_ssh_common_args` with `-o StrictHostKeyChecking=yes -o UserKnownHostsFile=<file>`. Semaphore runs Ansible with host-key checking off, and then the ssh connection plugin puts `-o StrictHostKeyChecking=no` before the common arguments (ansible-core 2.20.8 `plugins/connection/ssh.py:877-879`, common arguments at `:925`), and ssh keeps the first value of an option. A host variable outranks the environment setting (`config/manager.py:587-590` before `:620-624`). Without the host variable the pin is silently ignored (`platform/playbooks/bootstrap-proxmox-node-trust.yml`).
+- **APPLIES TO:** any playbook that connects as an Ansible host with a pinned host key or with a password, under Semaphore.
+
+### L-045 · 2026-12-04 · docs
+
+- **ACCEPTED:** #1281 (AC-1365).
 - **DERIVED:** `openspec validate <change>` checks a change in a worktree only when it runs from that worktree's `plan/development` directory. From the repository root it stops with "No OpenSpec root found", and `--store agent-cloud` reads the registered store, which is another checkout's `plan/development` at whatever branch that checkout is on: on 2026-12-03 it answered "Unknown item 'agentgateway-openrouter'" for a change this worktree holds. A brief or a check that validates a new or changed OpenSpec change runs `cd plan/development && openspec validate <change> --strict`.
 - **APPLIES TO:** every new or changed change under `plan/development/openspec/changes/`, and any brief, hook or CI step that validates one.
