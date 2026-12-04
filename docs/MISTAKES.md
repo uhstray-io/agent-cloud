@@ -5343,9 +5343,9 @@ floating scanner references in workflow files.
 at tag `2.0.0`). shellcheck v0.12.0, published 2026-12-03T04:47:02Z, reports SC2337 at 16 places in 7 scripts, and
 `Static Analysis` failed on pull request #1276, which changes no shell file (job 144534308903). Why the rule did not fire:
 it says "required scanners", its enforcement covers TruffleHog only, and nothing checks a workflow for a tool installed
-at a floating version. The fix pins `version: v0.11.0`, a version without a digest: whether the action checks a
-checksum of the archive it downloads is unverified. AC-1354 holds pinning the other floating tools in the workflow and a
-test that rejects a floating version.
+at a floating version. The fix pins `version: v0.11.0`, a version without a digest: the action downloads the archive
+with `curl` and unpacks it with `tar`, checking no checksum (`action.yaml:73-76` at tag `2.0.0`). AC-1354 holds pinning
+the other floating tools in the workflow, a checksum for the shellcheck archive, and a test that rejects a floating version.
 
 ### 5.11 A second push started while the first was still running
 
