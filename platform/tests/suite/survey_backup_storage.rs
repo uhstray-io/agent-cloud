@@ -830,6 +830,42 @@ fn an_osd_whose_usage_is_json_nan_reads_that_field_as_null_and_the_survey_comple
 }
 
 #[test]
+fn an_osd_whose_usage_is_a_numeric_string_or_json_infinity_reads_the_number_or_null() {
+    // Arrange: osd.0's total_space and bytes_used are the JSON strings "107374182400" and "53687091200", which
+    // must read as numbers. osd.2's percent_used is written as the placeholder 5151, which occurs once in the
+    // text, then replaced by the JSON token Infinity, which must read as absent.
+    let mut tree = ceph_tree();
+    tree["root"]["children"][0]["children"][0]["total_space"] = json!("107374182400");
+    tree["root"]["children"][0]["children"][0]["bytes_used"] = json!("53687091200");
+    tree["root"]["children"][1]["children"][0]["percent_used"] = json!(5151);
+    let payload = capacity_payload(osd_read(200, tree), status_read(200, ceph_status()));
+    let text = payload.to_string();
+    assert_eq!(text.matches("\"percent_used\":5151").count(), 1, "{text}");
+    let text = text.replace("\"percent_used\":5151", "\"percent_used\":Infinity");
+
+    // Act
+    let out: Value = serde_json::from_str(&summarize(&text)).expect("the output is JSON");
+
+    // Assert: the survey completes; osd.0 reads its numeric-string fields as numbers, and osd.2's Infinity reads
+    // as null. The rows are found by name, not by index.
+    assert_eq!(out["ceph_capacity"]["status"], json!("read"), "{out}");
+    let osds = out["ceph_capacity"]["osds"]
+        .as_array()
+        .expect("osds is a list");
+    let osd0 = osds
+        .iter()
+        .find(|row| row["name"] == "osd.0")
+        .expect("osd.0 is listed");
+    assert_eq!(osd0["total_gib"], json!(100.0), "{out}");
+    assert_eq!(osd0["used_gib"], json!(50.0), "{out}");
+    let osd2 = osds
+        .iter()
+        .find(|row| row["name"] == "osd.2")
+        .expect("osd.2 is listed");
+    assert_eq!(osd2["percent_used"], json!(null), "{out}");
+}
+
+#[test]
 fn a_403_on_the_osd_tree_is_unavailable_with_its_privilege_and_the_health_still_reads() {
     // Arrange: the OSD tree answers 403; the cluster status answers 200.
     let payload = capacity_payload(osd_read(403, Value::Null), status_read(200, ceph_status()));
