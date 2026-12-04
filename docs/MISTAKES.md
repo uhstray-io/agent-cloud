@@ -215,7 +215,7 @@ and why.
 | 5.55 | A plan let a since-time alone identify a proof's own message in a shared mail catcher; the subject was fixed, and three review rounds on #1247 each found a way past it (returns 1 and 3: an older message passed) | Process | 1 | Instance: Test (`a_message_to_another_recipient_that_the_since_time_lets_through_does_not_count`); rule Convention |
 | 5.56 | An approved launch's run or its result write fell across a compaction | Process | 4 | Convention; guard proposed as Plane AC-1404 |
 | 5.57 | An approval named a head or `dev` commit while other pull requests were merging into `dev` | Process | 2 | Convention |
-| 5.58 | One owner session was relaunched three times in one batch | Process | 3 | Convention; guard proposed as Plane AC-1405 |
+| 5.58 | One owner session stopped on compaction thrashing twice in one batch and was relaunched each time | Process | 2 | Convention (5.36's proposed guard AC-1086) |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -330,7 +330,7 @@ confirmed you searched the right artifact. When two files could plausibly be
 
 **Enforced by.** Convention; guard proposed as Plane AC-1411.
 
-**Occurrences: 14** — (first undated), 2026-09-05, 2026-09-25, 2026-09-25, 2026-10-07, 2026-11-03, 2026-11-07, 2026-11-12, 2026-11-18, 2026-11-17 (recorded late), 2026-11-18, 2026-11-28, 2026-12-02, 2026-11-28
+**Occurrences: 14** — (first undated), 2026-09-05, 2026-09-25, 2026-09-25, 2026-10-07, 2026-11-03, 2026-11-07, 2026-11-12, 2026-11-18, 2026-11-17 (recorded late), 2026-11-18, 2026-11-28, 2026-12-02, 2026-11-28 (recorded late)
 
 **Repeat (2026-09-05).** Stale Postiz agent notes said the container sourced its
 configuration. Without checking the actual compose command, a change added shell
@@ -446,7 +446,7 @@ reading it (1.28). A claim about a deleted file is checked with `git show <paren
 
 **Occurrence 13 — 2026-12-02.** A coordinator session of the proton-smtp batch stated, without reading Authentik's code, that Authentik never re-applies the SSO bindings blueprint once it has failed, and the claim reached the batch index and the Plane item AC-1346. It is retried: the worker's discovery task is scheduled every hour (`/authentik/blueprints/settings.py:9-10` in the `goauthentik/server` container, `blueprints_discovery` on `crontab(minute=fqdn_rand(...), hour="*")`). The fix it led to still holds, because an hourly retry is far longer than the outpost probe's 20 x 6 s wait, but the recorded cause was wrong. The AC-1346 owner session read the schedule before briefing the fix. Why the rule did not fire: the claim was about an upstream product's behaviour, whose source is in the container image and not in this repository, so nothing in the repository could have been read to check it, and the absence of a retry was taken from the stalled deploy. A claim that an upstream service never retries is checked by reading its schedule inside the running image.
 
-**Occurrence 14 — 2026-11-28.** Decision 47 of the v0.18.0 batch's decision index (the batch is the set of pull requests that make up release v0.18.0; the index is the numbered log of its decisions; the coordinator is the Claude session that sequences the batch's owner sessions) records that the coordinator worked from a copy of the operator's global instructions that lacked the rule *One review, one correction*, and did not re-read the file. Decision 47 records the file's change on disk at 2026-11-28 19:44 EST. Decisions 24, 34, 36, 38, 39, 40 and 43 followed the older three-returns rule, and decisions 36 and 39 asked the operator for further rounds. This is the same class as occurrence 10 (2026-11-17). Why the rule did not fire, as decision 47 records it: the copy the session worked from did not hold the rule, and the coordinator did not re-read the file.
+**Occurrence 14 — 2026-11-28.** Decision 47 of the v0.18.0 batch's decision index (the batch is the set of pull requests that make up release v0.18.0; the index is the numbered log of its decisions; the coordinator is the Claude session that sequences the batch's owner sessions) records that the coordinator worked from a copy of the operator's global instructions that lacked the rule *One review, one correction*, and did not re-read the file. Decision 47 records the file's change on disk at 2026-11-28 19:44 EST. Decisions 24, 34, 36, 38, 39, 40 and 43 followed the older three-returns rule, and decisions 36 and 39 asked the operator for further rounds. This is the same class as occurrence 10 (2026-11-17). Why the rule did not fire: the file had changed after the session loaded it, and nothing prompted a re-read.
 
 ### 1.3 A masked exit code reported as success
 
@@ -2225,7 +2225,7 @@ The proposal is AC-1336.
 
 **What happened.** On 2026-11-29 the coordinator of the v0.18.0 batch wrote decision 89 of the batch's decision index. The batch is the set of pull requests that make up release v0.18.0. The coordinator is the Claude session that sequences the batch's owner sessions and puts questions to the operator, the person who answers them. Decision 89 records a merge and gives a reason for it. That reason was the coordinator's own inference, written before it was checked. According to the coordinator's own record, the reason was first attributed to owner 01, the owner session for the batch's backup-recovery units. Owner 01 later confirmed the reason, and decision 89 now marks it as the coordinator's inference.
 
-**Root cause.** Each fact went into a question or a decision record from memory, a relayed report or an earlier read, and was written without being read again at its source in the turn that wrote it.
+**Root cause.** Facts were written from memory, a relayed report or an earlier read, not read at their source in the turn that wrote them.
 
 **The rule.** Before a fact goes into a question or a decision record for the operator, read it at its source in that turn. A fact not read is written as unverified or left out. This widens 1.35, which covered an option offered from a truncated read.
 
@@ -2233,7 +2233,7 @@ The proposal is AC-1336.
 
 **Occurrence 2 — 2026-11-30.** A question to the operator, answered at 2026-11-30T16:19:04Z and recorded as decision 104, said that three playbooks (`distribute-ssh-keys`, `harden-ssh` and `verify-host-access`, the subject of AC-1338) were "on main and launched by hand". The coordinator wrote that before checking it. A read afterwards found all three on `origin/main`, and their entries on `origin/dev` carry no schedule. The claim turned out right, but it was unread when it was asked. Why the rule did not fire: the coordinator's record gives no reason beyond the missing read.
 
-**Occurrence 3 — date not recorded.** The coordinator's own record names false option text in the first inventory-sync dialog, a dialog that asks the operator to approve syncing the production inventory. The record gives no date and no decision number. Decision 94 of the batch index (dated 2026-11-30) records false "Do not approve" option text on a sync, but decisions 67 and 70 (both 2026-11-29) were earlier sync dialogs, so the index does not show which dialog the record means. Why the rule did not fire: the coordinator's own record gives no reason.
+**Occurrence 3 — date not recorded.** The coordinator's own record names false option text in the first inventory-sync dialog, a dialog that asks the operator to approve syncing the production inventory. Decision 94 of the batch index (2026-11-30) records false "Do not approve" option text on a sync and may be that dialog, but decisions 67 and 70 (2026-11-29) were earlier sync dialogs, and the record does not say which. Cause not recorded.
 
 **Occurrence 4 — 2026-12-02.** Decisions 109 and 110 asked the operator to approve a one-run survey of backup storage. Decision 109 named dispatch `ctx_71ad1fb789c0`, which is owner 01's session, as the runner. That session had stopped on a compaction error at 2026-12-02T01:41:57Z, before the answer, and it stopped again at 02:11:11Z, before decision 110. Neither launch ran. The record does not show that the runner's state was read before the question. Why the rule did not fire: the question was put and answered without that read.
 
@@ -6647,11 +6647,11 @@ request that it is unchecked.
 
 **Enforced by.** Convention; guard proposed as Plane AC-1404.
 
-**Occurrence 2 — 2026-12-02.** According to the coordinator's own record, decision 116 was written at the end of a turn. A compaction fell before the launch, and a read at 2026-12-02T02:40:00Z showed the template's last task unchanged. Decision 117 repeated the same command and replaced 116. Why the rule did not fire: no ledger rule covered this sequence on 2026-12-02.
+**Occurrence 2 — 2026-12-02.** According to the coordinator's own record, decision 116 was written at the end of a turn. A compaction fell before the launch, and a read at 2026-12-02T02:40:00Z showed the template's last task unchanged. Decision 117 repeated the same command and replaced 116. The batch rule that no decision runs after a compaction while its result is unreported held: nothing ran twice. The cost was a voided approval, because the decision was written in a turn too late to also launch it.
 
-**Occurrence 3 — 2026-12-02.** Decision 124 ran once at 2026-12-02T03:19:02Z (template task 24190, success). A compaction fell after the launch and before its result line was written. A read at 03:21:41Z confirmed the run, and the run was not repeated. Why the rule did not fire: no ledger rule covered this sequence on 2026-12-02.
+**Occurrence 3 — 2026-12-02.** Decision 124 ran once at 2026-12-02T03:19:02Z (template task 24190, success). A compaction fell after the launch and before its result line was written. A read at 03:21:41Z confirmed the run, and the run was not repeated. The has-run read the batch rule requires caught it; the gap was writing the result in a later turn than the launch.
 
-**Occurrence 4 — 2026-12-02.** Decision 131 ran once at 2026-12-02T13:52:00Z (task 24441, success). Its result was written after a compaction, and a read of the template's last task confirmed the run. Why the rule did not fire: no ledger rule covered this sequence on 2026-12-02.
+**Occurrence 4 — 2026-12-02.** Decision 131 ran once at 2026-12-02T13:52:00Z (task 24441, success). Its result was written after a compaction, and a read of the template's last task confirmed the run. Same gap as occurrence 3: the launch and its result write were not in one turn.
 
 ### 5.57 An approval named a head or `dev` commit while other pull requests were merging into `dev`
 
@@ -6663,25 +6663,23 @@ request that it is unchecked.
 
 **The rule.** Before asking, read whether another batch has a pull request into `dev` about to merge. Ask right after that pull request lands, or name the condition in the question.
 
-**Enforced by.** Convention.
+**Enforced by.** Convention. The merge guard's `dev` drift check (5.23) refuses the merge itself; this rule is about when to ask.
 
 **Occurrence 2 — 2026-12-04.** Decision 163 of the batch index records the operator's approval, at 2026-12-04T22:18:50Z, of pull request #1288 (AC-1137, row 19 of the batch, a numbered unit) at head `22c35ee4`, whose base on `dev` was `e53df5a7`. Pull request #1286, from another batch, then merged into `dev` as `70971fed1`, which git log dates 2026-12-04 17:19 EST. Owner 03, the owner session that closes the batch, ran `scripts/merge-when-green.py`, which refused the head for `dev` drift, so a new head needs a new answer. Decision 163 does not record that refusal. Why the rule did not fire: decision 163 records reads of the head's checks and of `dev`'s ancestry, but no read of other pull requests into `dev`.
 
-### 5.58 One owner session was relaunched three times in one batch
+### 5.58 One owner session stopped on compaction thrashing twice in one batch and was relaunched each time
 
-**Occurrences: 3** — 2026-12-02, 2026-12-02, 2026-12-04
+**Occurrences: 2** — 2026-12-02, 2026-12-02
 
-**What happened.** By 21:15 EST on 2026-12-01, owner 01, the owner session for the backup-recovery units of the v0.18.0 batch (the set of pull requests that make up release v0.18.0), had stopped on the message "Autocompact is thrashing" three times, and owner 02, the owner session for the leaf-build units, had stopped twice. The message names automatic context compaction, the summary that replaces older context. The operator (the person who answers the batch's questions) approved relaunching both at 2026-12-02T02:15:38Z, and the coordinator (the Claude session that sequences the owner sessions) started a fresh session for each (decision 112 of the batch's decision index). At 2026-12-02T14:11Z owner 01 stopped the same way again, and it was relaunched (decision 133). Its executor for row 16 of the batch (a numbered unit of work) stopped the same way with no commit. On 2026-12-03 at 15:47 EST Orca, the tool that runs the sessions as terminals, closed both owner 01 worker terminals. Owner 01 was relaunched a third time on 2026-12-04 (decision 147).
+**What happened.** By 21:15 EST on 2026-12-01, owner 01, the owner session for the backup-recovery units of the v0.18.0 batch (the set of pull requests that make up release v0.18.0), had stopped on the message "Autocompact is thrashing" three times, and owner 02, the owner session for the leaf-build units, had stopped twice. The message names automatic context compaction, the summary that replaces older context. The operator (the person who answers the batch's questions) approved relaunching both at 2026-12-02T02:15:38Z, and the coordinator (the Claude session that sequences the owner sessions) started a fresh session for each (decision 112 of the batch's decision index). At 2026-12-02T14:11Z owner 01 stopped the same way again, and it was relaunched (decision 133). Its executor for row 16 of the batch (a numbered unit of work) stopped the same way with no commit. A third relaunch on 2026-12-04 (decision 147) had another cause, Orca closing owner 01's terminals, and is not counted here.
 
-**Root cause.** Two causes: context thrashing, in which the session stopped on the compaction message (decisions 112 and 133), and terminals closed by Orca (decision 147).
+**Root cause.** The owner's units held more work than one session's context could carry, so it stopped on the compaction message, and each relaunch carried the same remaining brief.
 
-**The rule.** Size an owner's units so one session finishes them, and split the remaining brief before a second relaunch.
+**The rule.** Size an owner's units so one session finishes them, and split the remaining brief before a second relaunch. This applies 5.36's split-before-dispatch rule to an owner session.
 
-**Enforced by.** Convention; guard proposed as Plane AC-1405.
+**Enforced by.** Convention (5.36's proposed guard, AC-1086, covers unit size).
 
-**Occurrence 2 — 2026-12-02.** Decision 133 records owner 01's third stop on the same message, at 2026-12-02T14:11Z. The coordinator started one fresh owner session with a relaunch spec (the brief the new session starts from), and the decision records no split of the remaining brief. Why the rule did not fire: no ledger rule on sizing an owner's units existed before this entry.
-
-**Occurrence 3 — 2026-12-04.** Orca closed both owner 01 worker terminals on 2026-12-03 at 15:47 EST (decision 147 names the two escalations). The continued session had stood down at 2026-12-03T20:12Z and was not running, so the coordinator relaunched owner 01 a third time at 2026-12-04T02:56:09Z. Why the rule did not fire: no ledger rule covered a relaunch after terminals were closed.
+**Occurrence 2 — 2026-12-02.** Decision 133 records owner 01's third stop on the same message, at 2026-12-02T14:11Z. The coordinator started one fresh owner session with a relaunch spec (the brief the new session starts from), and the decision records no split of the remaining brief. Why the rule did not fire: 5.36's rule is written for an executor's unit, not an owner's.
 
 ## 6. Working from assumptions about files
 
@@ -6702,7 +6700,6 @@ eventually fail silently.
 
 **Enforced by.** Convention. The practice that saved it — `assert
 s.count(anchor)==1` before every write — is the thing to keep.
-
 
 ### 6.2 Built an interface the consumer never calls, without reading the consumer
 
@@ -6733,7 +6730,6 @@ which is entry 8.2's mistake applied to a citation rather than an identifier. Th
 was written to make the claim true rather than the claim weakened to match.
 
 **Enforcement moved — 2026-11-13.** The BATS file was ported to the Rust suite (plan 24) and deleted: `platform/tests/suite/install_podman.rs::configures_no_podman_api_socket` and `platform/tests/suite/install_podman.rs::does_not_depend_on_systemctl_machine` are its two replacements.
-
 
 ### 6.3 §6.2 repeated — assumed a dependency was present on the host that runs it
 
@@ -7289,11 +7285,11 @@ keeping such payloads short enough to proofread.
 
 ### 9.3 A decision's condition text held the literal result marker
 
-**What happened.** According to the coordinator's own record (the coordinator is the Claude session that sequences a release batch's owner sessions, and a batch is the set of pull requests that make up one release), decision 138 of the batch's decision index, a probe launch the operator (the person who answers the batch's questions) approved on 2026-12-02, held in its condition text the literal result line that the check counting decisions with an unreported result looks for. The batch-orchestration skill file, which tells the coordinator how to run a batch, names that line at `~/.claude/skills/batch-orchestration/SKILL.md:578`, and this entry paraphrases it. The current text of decision 138 does not hold that line; it says "no decision with an unreported result". Whether the line was ever in decision 138 rests on the coordinator's record alone.
+**What happened.** According to the coordinator's own record (the coordinator is the Claude session that sequences a release batch's owner sessions, and a batch is the set of pull requests that make up one release), decision 138 of the batch's decision index, a probe launch the operator (the person who answers the batch's questions) approved on 2026-12-02, held in its condition text the literal result line that the check counting decisions with an unreported result looks for. The batch-orchestration skill, the operator's instructions for running a batch, names that line, and this entry paraphrases it. The current text of decision 138 does not hold that line; it says "no decision with an unreported result". Whether the line was ever in decision 138 rests on the coordinator's record alone.
 
-**Root cause.** The literal line sat in a condition's text, where the check that counts decisions with an unreported result took it for a real result line.
+**Root cause.** Per the coordinator's record, a condition held the literal line, and the check counted it as a real result line. The check is a read the skill describes, not code, so nothing limits it to a decision's own last line.
 
-**The rule.** Never write a gate's marker inside other text; paraphrase it. Name the gate as "the check that counts decisions with an unreported result".
+**The rule.** A gate that counts a marker reads it only as a decision's own last line. Until the gate works that way, never write the marker inside other text; paraphrase it.
 
 **Enforced by.** Convention.
 
@@ -7301,7 +7297,7 @@ keeping such payloads short enough to proofread.
 
 **What happened.** The coordinator (the Claude session that sequences a release batch's owner sessions; a batch is the set of pull requests that make up one release) sent orchestration messages without `--subject`. The batch coordinator's own record, the list it kept of its mistakes for this ledger, says so and gives no date. Orchestration messages are the messages that pass work between sessions through `orca orchestration send`.
 
-**Root cause.** The record gives no cause. The usage line of the send command shows `--subject <text>` without brackets, the only option so shown. Running `orca orchestration send --help` on 2026-12-04 printed that line.
+**Root cause.** Not recorded. Whether the command refuses a send without `--subject` is untested; its usage line (`orca orchestration send --help`, run 2026-12-04) shows `--subject <text>` as the only option without brackets.
 
 **The rule.** Every `orca orchestration send` carries `--subject`.
 
