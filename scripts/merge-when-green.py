@@ -35,8 +35,11 @@ BATS_PINNED_WORKFLOW_BLOB_SHA = "87c6b28357f59a84ae8d98f6f193c246ef4ac882"
 RETIRED_WORKFLOW_BLOB_SHA = "fea12801a1909ba4707d5e50c32ddeb30b164b27"
 # The retired workflow plus the Rust (tests) job (plan 24); dev held it until the job's Python setup.
 RUST_TESTS_WORKFLOW_BLOB_SHA = "fec0139560a9b9e845e1e7cc524b59489a980fff"
-# Rust (tests) plus the locked Python environment and Ansible collections (plan 24); dev holds it after this merge.
+# Rust (tests) plus the locked Python environment and Ansible collections (plan 24);
+# dev held it until the shellcheck pin.
 RUST_ANSIBLE_WORKFLOW_BLOB_SHA = "bc97004798ad7e65c9b1b394fc39410068985547"
+# Rust (ansible) plus the shellcheck action pinned to v0.11.0 (AC-1350); dev holds it after this merge.
+SHELLCHECK_PINNED_WORKFLOW_BLOB_SHA = "e8184eeb0eabfc82d1669f9240e4bc5bb84cd816"
 # The eight legs of the one `python` matrix job; each is its own check run under this name.
 PYTHON_SHARDS = tuple(f"Python ({shard}/8)" for shard in range(1, 9))
 EXPECTED = {
@@ -638,11 +641,27 @@ def check_workflow_change(api, base_sha, head_sha, files):
             raise Refusal("Rust-tests workflow may only remain byte-identical on subsequent PRs")
         return
     if base_blob_sha == RUST_ANSIBLE_WORKFLOW_BLOB_SHA:
+        if candidate_blob_sha == SHELLCHECK_PINNED_WORKFLOW_BLOB_SHA:
+            # Same jobs as Rust (ansible); the lint step gains the shellcheck version pin.
+            check_workflow_policy(base, sharded=True, retired=True, rust_tests=True)
+            check_workflow_policy(candidate, sharded=True, retired=True, rust_tests=True)
+            if (len(workflow_records) != 1 or workflow_records[0].get("status") != "modified"
+                    or workflow_records[0]["filename"] != WORKFLOW
+                    or workflow_records[0].get("previous_filename") is not None):
+                raise Refusal("Workflow transition requires one modified record at the protected path")
+            return
         if candidate_blob_sha != RUST_ANSIBLE_WORKFLOW_BLOB_SHA:
             raise Refusal("Workflow head is not the exact reviewed Rust-ansible workflow")
         check_workflow_policy(base, sharded=True, retired=True, rust_tests=True)
         if base != candidate or workflow_records:
             raise Refusal("Rust-ansible workflow may only remain byte-identical on subsequent PRs")
+        return
+    if base_blob_sha == SHELLCHECK_PINNED_WORKFLOW_BLOB_SHA:
+        if candidate_blob_sha != SHELLCHECK_PINNED_WORKFLOW_BLOB_SHA:
+            raise Refusal("Workflow head is not the exact reviewed shellcheck-pinned workflow")
+        check_workflow_policy(base, sharded=True, retired=True, rust_tests=True)
+        if base != candidate or workflow_records:
+            raise Refusal("Shellcheck-pinned workflow may only remain byte-identical on subsequent PRs")
         return
     raise Refusal("Workflow base is outside the exact pre-partition or reviewed partition states")
 

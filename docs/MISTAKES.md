@@ -31,7 +31,7 @@ and why.
 | # | Mistake | Class | Count | Enforced by |
 |---|---------|-------|-------|-------------|
 | 1.1 | Claimed a value was copied verbatim when it had been retyped through a string literal | Unverified claim | 1 | Convention + test |
-| 1.2 | Asserted a config gap that did not exist, without reading the file — **x12** (2026-11-28: called two CA bundle writes different files without reading the shared task; 2026-11-18: called two modified test files deleted from a name-only diff; 2026-11-18: called a port's weakened comparisons copied from deleted originals, unread; 2026-11-17, recorded late: said a rule was absent after searching only the repository) | Unverified claim | 12 | Convention + loader test; hook proposed (count ≥ 3) |
+| 1.2 | Asserted a config gap that did not exist, without reading the file — **x13** (2026-12-02: a coordinator recorded that Authentik never retries a failed blueprint, unread; discovery retries it hourly; 2026-11-28: called two CA bundle writes different files without reading the shared task; 2026-11-18: called two modified test files deleted from a name-only diff; 2026-11-18: called a port's weakened comparisons copied from deleted originals, unread; 2026-11-17, recorded late: said a rule was absent after searching only the repository) | Unverified claim | 13 | Convention + loader test; hook proposed (count ≥ 3) |
 | 1.3 | Reported a background job as successful when its exit code had been masked by a pipe — **x5** | Unverified claim | 5 | Test for committed scripts (`test_scripts_set_pipefail.bats` + ratchet); agent side Convention (operator PreToolUse hook outside repo) |
 | 1.4 | **x2** — Guessed a resource id instead of reading the one the create call returned (x2: reported Semaphore task ids from memory, one guessed, one mistyped) | Unverified claim | 2 | Convention |
 | 1.5 | **x2** — Claimed per-job containerisation as an enforced control; a job that asked for nothing ran on the host | Unverified claim | 2 | Test (runner containerisation); Convention (occurrence 2, launch containment) |
@@ -164,13 +164,13 @@ and why.
 | 5.5 | Repeated 5.2 — committed with a failing test; hooks do not gate the suite | Process | 1 | Pre-push hook |
 | 5.6 | Repeated 5.2 twice more — committed with a failing suite; hooks did not gate it | Process | 2 | Pre-push hook |
 | 5.7 | Pushed, opened and merged a PR without the per-action authorization | Process | 1 | Superseded by 5.26 |
-| 5.8 | A required CI gate installed whatever upstream published last | Reproducibility | 1 | Pinned binary and SHA256 in CI |
+| 5.8 | **x2** — A required CI gate installed whatever upstream published last (x2: the shellcheck step of Static Analysis installed `stable`, 2026-12-03) | Reproducibility | 2 | Pinned binary and SHA256 in CI (TruffleHog); shellcheck pinned by version; a test rejecting floating tool versions is AC-1354 |
 | 5.9 | **x2** — Added AI attribution to commits against the repo rule (six commits, one pushed); then to a PR body, which no hook reads (widened by 5.15) | Process | 2 | commit-msg hook |
 | 5.10 | **x2** — Switched branches inside a checkout another task was using; the rule is one worktree per work item (widened by 5.14) | Process | 2 | Convention (hook proposed) |
 | 5.11 | Started a second push of a branch whose first push was still running, from buffered output read as finished | Process | 1 | Pre-push branch lock + test (`test_pre_push_branch_lock.bats`) |
 | 5.12 | A bulk check-mode retrofit trusted `changed_when: false`; a dry run stopped and removed the local orb agent | Process | 1 | Test |
 | 5.13 | A broad stage commits whatever a tool generated in the tree (widens 6.6; 3 occurrences) | Process | 3 | Convention (pre-commit hook proposed) |
-| 5.14 | Wrote a file into a checkout another task owns with a path checkout; widens 5.10 past branch switches | Process | 1 | Convention (hook proposed) |
+| 5.14 | **x2** — Wrote a file into a checkout another task owns with a path checkout; widens 5.10 past branch switches (x2: another session's worker wrote a fixture into a batch row's worktree, 2026-12-03) | Process | 2 | Convention (hook proposed) |
 | 5.15 | Published AI attribution in a PR body; widens 5.9 from commits to every GitHub artifact | Process | 1 | Convention (`gh` wrapper proposed) |
 | 5.16 | Merged on a PR status rollup that still showed the previous head's checks; CI on the merged head was running | Process | 1 | Convention (operator-side script; `dev` has no required checks) |
 | 5.17 | Upgraded production's ansible-core before CI ran the playbooks on the new version; 2.20 templates `delegate_to` strictly, a probe drill dry run failed | Process | 1 | Test (`test_delegate_to_strict_undefined.py`) + CI pin + Convention (upgrade ordering) |
@@ -321,7 +321,7 @@ confirmed you searched the right artifact. When two files could plausibly be
 
 **Enforced by.** Convention.
 
-**Occurrences: 12** — (first undated), 2026-09-05, 2026-09-25, 2026-09-25, 2026-10-07, 2026-11-03, 2026-11-07, 2026-11-12, 2026-11-18, 2026-11-17 (recorded late), 2026-11-18, 2026-11-28
+**Occurrences: 13** — (first undated), 2026-09-05, 2026-09-25, 2026-09-25, 2026-10-07, 2026-11-03, 2026-11-07, 2026-11-12, 2026-11-18, 2026-11-17 (recorded late), 2026-11-18, 2026-11-28, 2026-12-02
 
 **Repeat (2026-09-05).** Stale Postiz agent notes said the container sourced its
 configuration. Without checking the actual compose command, a change added shell
@@ -434,6 +434,8 @@ reading it (1.28). A claim about a deleted file is checked with `git show <paren
 **Occurrence 11 — 2026-11-18.** Brief 28 (the v0.17.0 batch's review-pass remediation, written by the coordinator) called two pytest files, the ufw rules filter tests and the backup storage survey tests, deleted in its DEV range (the range ending at `ec2f3e2d`). Both are modified in that range: `git diff --name-status v0.16.1...ec2f3e2d` lists each as `M`. Both chunk executors caught it before it misled a result. Why the rule did not fire: the status was inferred from a `git diff --name-only` list, which names a file without saying what happened to it, and the list read as the evidence. A file's status in a range is read from `--name-status`.
 
 **Occurrence 12 — 2026-11-28.** On pull request #1245 (AC-1147) I answered a `/simplify` finding in a pull request comment by saying the listener's CA bundle write (`tasks/assert-o11y-otlp-http-tls.yml:79` (at `1bef78b00`)) and the availability bundle write (`deploy-o11y.yml:759-765`) are two different files. I had read both callers and not the task they include: `tasks/distribute-ca-root.yml:44-45` resolves `_ca_root_dest_dir` to `<dir>/certs/step-ca-bundle.crt`, so both write `_deploy_dir/certs/step-ca-bundle.crt`. The pull-request reviewer caught it, and the comment was corrected in place. Why the rule did not fire: the claim was about where a path ends up, and the callers' arguments looked different, so the shared task that turns those arguments into a path was never opened. A claim that two calls write different files is checked by reading the task that builds the path.
+
+**Occurrence 13 — 2026-12-02.** A coordinator session of the proton-smtp batch stated, without reading Authentik's code, that Authentik never re-applies the SSO bindings blueprint once it has failed, and the claim reached the batch index and the Plane item AC-1346. It is retried: the worker's discovery task is scheduled every hour (`/authentik/blueprints/settings.py:9-10` in the `goauthentik/server` container, `blueprints_discovery` on `crontab(minute=fqdn_rand(...), hour="*")`). The fix it led to still holds, because an hourly retry is far longer than the outpost probe's 20 x 6 s wait, but the recorded cause was wrong. The AC-1346 owner session read the schedule before briefing the fix. Why the rule did not fire: the claim was about an upstream product's behaviour, whose source is in the container image and not in this repository, so nothing in the repository could have been read to check it, and the absence of a retry was taken from the stalled deploy. A claim that an upstream service never retries is checked by reading its schedule inside the running image.
 
 ### 1.3 A masked exit code reported as success
 
@@ -5321,6 +5323,8 @@ principle above, an approval covers exactly the action it names, stays for the a
 
 ### 5.8 A required CI gate installed whatever upstream published last
 
+**Occurrences: 2** — 2026-09-23, 2026-12-03
+
 **What happened.** On 2026-09-23, the required TruffleHog scan selected v3.97.7
 before its Linux release asset was available. The installer returned HTTP 404,
 blocking unrelated PRs before a scan ran. The verified scan also used an action
@@ -5335,6 +5339,15 @@ Update the version and digest together in a reviewed commit.
 **Enforced by.** Both scans run one v3.97.6 binary whose release archive is checked
 against its published SHA256 before execution. A future CI rule could reject
 floating scanner references in workflow files.
+
+**Occurrence 2 — 2026-12-03.** The `Shell lint (shellcheck)` step of the `lint` job (`Static Analysis`) ran
+`ludeeus/action-shellcheck@2.0.0` with no `version` input, so it installed the input's default, `stable` (`action.yaml:43-46`
+at tag `2.0.0`). shellcheck v0.12.0, published 2026-12-03T04:47:02Z, reports SC2337 at 16 places in 7 scripts, and
+`Static Analysis` failed on pull request #1276, which changes no shell file (job 144534308903). Why the rule did not fire:
+it says "required scanners", its enforcement covers TruffleHog only, and nothing checks a workflow for a tool installed
+at a floating version. The fix pins `version: v0.11.0`, a version without a digest: the action downloads the archive
+with `curl` and unpacks it with `tar`, checking no checksum (`action.yaml:73-76` at tag `2.0.0`). AC-1354 holds pinning
+the other floating tools in the workflow, a checksum for the shellcheck archive, and a test that rejects a floating version.
 
 ### 5.11 A second push started while the first was still running
 
@@ -5489,6 +5502,8 @@ unless the commit message names it. The graph pair is already gated by
 
 ### 5.14 Wrote a file into a checkout another task owns (widens 5.10)
 
+**Occurrences: 2** — 2026-09-28, 2026-12-03
+
 **What happened.** See 5.10 occurrence 2: `git checkout origin/main -- inventory/production.yml`
 ran in the main site-config checkout, which belongs to another task, because the command
 started with the wrong `cd`. It overwrote the file in both the index and the working tree.
@@ -5509,6 +5524,16 @@ verb whose working directory is a checkout a different live session holds.
 
 **Note 2026-09-29.** 5.10's hook is itself only proposed (index row 5.10), so this proposal
 depends on building that hook first.
+
+**Occurrence 2 — 2026-12-03.** A dev-worker that session a4924d02 dispatched (an interactive session started in the
+`v018-backup-recovery` checkout; what launched it is unverified) wrote `platform/tests/fixtures/lint-and-test-rust-ansible.txt`
+into the `v018-shellcheck-pin` worktree between 15:09 and 15:10 EST. That worktree belonged to row 25 of batch v0.18.0, whose
+owner session had already dispatched its own executor there. By that session's own report, its edit of
+`platform/tests/test_merge_when_green.py` failed on its first match and wrote nothing else. It then stood down and told the
+owner. The owner compared the file with `cmp` against `git show 1ea78d843:.github/workflows/lint-and-test.yml`: identical,
+`git hash-object` `bc97004798ad7e65c9b1b394fc39410068985547`, the exact fixture the row's brief names, so it was kept. Why the
+rule did not fire: by its own message, the other session stood down only once it learned Joseph had chosen this owner
+session for row 25, and nothing checks, before a write, which live session holds a worktree. The hook proposed above would have refused the write.
 
 ### 5.15 AI attribution in a PR body, which no hook reads (widens 5.9)
 
