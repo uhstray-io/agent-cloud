@@ -24,15 +24,16 @@ setup() {
 
 # ── bootstrap: the local Semaphore has openssl (decision 1) ───────────────────────────────────────────────────────
 
-@test "launch-gate local: the local Semaphore install step adds openssl beside podman, each guarded so a warm re-run adds nothing" {
+@test "launch-gate local: the local Semaphore install step adds openssl and sshpass beside podman, each guarded so a warm re-run adds nothing" {
   python3 - "$BOOTSTRAP" <<'PY'
 import sys, yaml
 tasks = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))[0]["tasks"]
-[task] = [t for t in tasks if isinstance(t, dict) and str(t.get("name", "")).startswith("Install podman and openssl inside Semaphore")]
+[task] = [t for t in tasks if isinstance(t, dict) and str(t.get("name", "")).startswith("Install podman, openssl and sshpass inside Semaphore")]
 cmd = task["ansible.builtin.command"]
 assert "--user root" in cmd, cmd
 assert "command -v podman >/dev/null || apk add --no-cache podman" in cmd, cmd
 assert "command -v openssl >/dev/null || apk add --no-cache openssl" in cmd, cmd
+assert "command -v sshpass >/dev/null || apk add --no-cache sshpass" in cmd, cmd
 PY
 }
 
@@ -43,7 +44,7 @@ PY
   inner="$(python3 - "$BOOTSTRAP" <<'PY'
 import re, sys, yaml
 tasks = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))[0]["tasks"]
-[task] = [t for t in tasks if isinstance(t, dict) and str(t.get("name", "")).startswith("Install podman and openssl inside Semaphore")]
+[task] = [t for t in tasks if isinstance(t, dict) and str(t.get("name", "")).startswith("Install podman, openssl and sshpass inside Semaphore")]
 print(re.search(r'sh -c\s+"(.*)"\s*$', task["ansible.builtin.command"], re.S).group(1))
 PY
 )"
@@ -51,6 +52,26 @@ PY
   printf '#!/bin/sh\ncase "$*" in *podman*) exit 1;; esac\nexit 0\n' > "$stub/apk"
   printf '#!/bin/sh\nexit 0\n' > "$stub/openssl"
   chmod +x "$stub/apk" "$stub/openssl"
+  run env PATH="$stub" /bin/sh -c "$inner"
+  [ "$status" -ne 0 ]
+}
+
+@test "launch-gate local: a failed sshpass install fails the step even when podman and openssl are present" {
+  # Run the step's own shell script against a PATH holding a stub apk that fails for sshpass and stubs of podman
+  # and openssl that are "present": the sshpass clause must be the one that fails the step.
+  local inner stub="$BATS_TEST_TMPDIR/bin"
+  inner="$(python3 - "$BOOTSTRAP" <<'PY'
+import re, sys, yaml
+tasks = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))[0]["tasks"]
+[task] = [t for t in tasks if isinstance(t, dict) and str(t.get("name", "")).startswith("Install podman, openssl and sshpass inside Semaphore")]
+print(re.search(r'sh -c\s+"(.*)"\s*$', task["ansible.builtin.command"], re.S).group(1))
+PY
+)"
+  mkdir -p "$stub"
+  printf '#!/bin/sh\ncase "$*" in *sshpass*) exit 1;; esac\nexit 0\n' > "$stub/apk"
+  printf '#!/bin/sh\nexit 0\n' > "$stub/podman"
+  printf '#!/bin/sh\nexit 0\n' > "$stub/openssl"
+  chmod +x "$stub/apk" "$stub/podman" "$stub/openssl"
   run env PATH="$stub" /bin/sh -c "$inner"
   [ "$status" -ne 0 ]
 }

@@ -1007,10 +1007,11 @@
     # throwaway --rm container on docker.io/semaphoreui/semaphore:v2.19.11, uid 1001 gid 0, Alpine 3.21.7).
     # `set -e`: with two `||` guards joined by `;` the exit status would be the openssl half's alone, so a failed
     # podman install would pass silently. With it, a failed `apk add` of either fails the task.
-    - name: "Install podman and openssl inside Semaphore (root; podman drives the mounted socket)"
+    # sshpass is there for the Proxmox node bootstrap's password login (Bootstrap Proxmox Node Trust).
+    - name: "Install podman, openssl and sshpass inside Semaphore (root; podman drives the mounted socket)"
       ansible.builtin.command: >-
         podman exec --user root {{ _sem_name }} sh -c
-        "set -e; command -v podman >/dev/null || apk add --no-cache podman; command -v openssl >/dev/null || apk add --no-cache openssl"
+        "set -e; command -v podman >/dev/null || apk add --no-cache podman; command -v openssl >/dev/null || apk add --no-cache openssl; command -v sshpass >/dev/null || apk add --no-cache sshpass"
       register: _sem_podman
       changed_when: "'OK' in _sem_podman.stdout or 'Installing' in _sem_podman.stdout"
       when: not ansible_check_mode
