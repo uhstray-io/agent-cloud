@@ -12,8 +12,8 @@ The recorder answers with the Messages replies at tag v1.5.0 in crates/llm/src/t
 One test per claim: the path the gateway posts to; the anthropic-version header; the header that carries the
 gateway's Anthropic key, and whether the client's key leaks; the OpenAI chat to Messages translation; usage
 numbers and the per-key budget charge, streamed and not, and what one call is charged; the usage opt-out; the
-other OpenAI routes, direct and through a shared pool; and a shared pool. A refusal or an unexpected answer is
-a result: each negative check asserts the exact status and the exact recorder call count.
+other OpenAI routes, direct and through a shared pool; and a shared pool's budget. A refusal or an unexpected
+answer is a result: each negative check asserts the exact status and the exact recorder call count.
 """
 
 import json
@@ -268,6 +268,24 @@ def _values(call, name):
     return [v for k, v in call["headers"] if k.lower() == name]
 
 
+def _sse(raw):
+    """The `data:` payloads of a streamed reply, in order."""
+    return [ln[len("data: ") :] for ln in raw.decode().splitlines() if ln.startswith("data: ")]
+
+
+def _counts(usage):
+    """(prompt, completion, total) of one usage object."""
+    return usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"]
+
+
+def _routes(port, key=CLIENT_KEY):
+    """The statuses of one `/v1/responses` and one `/v1/completions` call for MODEL."""
+    return (
+        _send(port, "/v1/responses", {"model": MODEL, "input": "x"}, key)[0],
+        _send(port, "/v1/completions", {"model": MODEL, "prompt": "x"}, key)[0],
+    )
+
+
 ENV = {"ANTHROPIC_API_KEY": GW_KEY}
 
 
@@ -341,7 +359,7 @@ def test_a_non_streamed_call_reports_usage_and_the_budget_blocks_the_second_call
         status, raw = _send(port, "/v1/chat/completions", _chat())
         assert status == 200, raw
         usage = json.loads(raw)["usage"]
-        assert (usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"]) == (15, 21, 36), usage
+        assert _counts(usage) == (15, 21, 36), usage
         assert usage["prompt_tokens_details"] == {"cached_tokens": 12, "cache_write_tokens": 13}, usage
         second = _send(port, "/v1/chat/completions", _chat())[0]
     assert second == 429, second
@@ -349,11 +367,11 @@ def test_a_non_streamed_call_reports_usage_and_the_budget_blocks_the_second_call
 
 
 @live
-@pytest.mark.parametrize(("limit", "second"), [(60, 429), (62, 200)])
-def test_a_non_streamed_call_charges_the_budget_with_the_cache_tokens_as_observed(tmp_path, limit, second):
-    """Claim d2: the budget charge of one non-streamed call, bracketed by two limits. The caller's usage says 36
-    (15 in, 21 out), but a 60-token budget blocks the second call and a 62-token budget lets it through: the call
-    is charged 61, the input, output, cache read (12) and cache write (13) counts together."""
+@pytest.mark.parametrize(("limit", "second", "calls"), [(60, 429, 1), (62, 200, 2)])
+def test_a_non_streamed_call_charges_the_budget_with_the_cache_tokens_as_observed(tmp_path, limit, second, calls):
+    """Claim d2: the budget charge of one non-streamed call, bracketed by two limits. The caller's usage says 36,
+    but a 60-token budget blocks the second call and a 62-token budget lets it through, so the charge is about 61:
+    the input, output, cache read and cache write counts together (design.md, P5)."""
     rec = Recorder()
     with (
         serve(rec.handler, host="0.0.0.0") as url,
@@ -362,7 +380,7 @@ def test_a_non_streamed_call_charges_the_budget_with_the_cache_tokens_as_observe
         assert _send(port, "/v1/chat/completions", _chat())[0] == 200
         got = _send(port, "/v1/chat/completions", _chat())[0]
     assert got == second, got
-    assert len(rec.seen) == (1 if second == 429 else 2), rec.seen
+    assert len(rec.seen) == calls, rec.seen
 
 
 @live
@@ -377,12 +395,12 @@ def test_a_streamed_call_reports_usage_on_a_chunk_and_the_budget_blocks_the_seco
     ):
         status, raw = _send(port, "/v1/chat/completions", _chat(stream=True, stream_options={"include_usage": True}))
         assert status == 200, raw
-        events = [ln[len("data: ") :] for ln in raw.decode().splitlines() if ln.startswith("data: ")]
+        events = _sse(raw)
         assert events[-1] == "[DONE]", events
         chunks = [json.loads(e) for e in events[:-1]]
         assert all(c["object"] == "chat.completion.chunk" for c in chunks), chunks
-        usage = [c["usage"] for c in chunks if c.get("usage")]
-        assert [(u["prompt_tokens"], u["completion_tokens"], u["total_tokens"]) for u in usage] == [(15, 21, 36)], usage
+        usage = [_counts(c["usage"]) for c in chunks if c.get("usage")]
+        assert usage == [(15, 21, 36)], chunks
         second = _send(port, "/v1/chat/completions", _chat(stream=True, stream_options={"include_usage": True}))[0]
     assert rec.seen[0]["body"]["stream"] is True, rec.seen[0]["body"]
     assert second == 429, second
@@ -401,10 +419,9 @@ def test_a_caller_who_opts_out_of_usage_still_spends_the_budget_as_observed(tmp_
     ):
         status, raw = _send(port, "/v1/chat/completions", _chat(stream=True, stream_options={"include_usage": False}))
         assert status == 200, raw
-        events = [ln[len("data: ") :] for ln in raw.decode().splitlines() if ln.startswith("data: ")]
-        usage = [c["usage"] for c in map(json.loads, events[:-1]) if c.get("usage")]
+        chunks = [json.loads(e) for e in _sse(raw)[:-1]]
         # observed: one chunk carries usage despite the opt-out; the others carry "usage": null
-        assert [(u["prompt_tokens"], u["completion_tokens"], u["total_tokens"]) for u in usage] == [(15, 21, 36)], usage
+        assert [_counts(c["usage"]) for c in chunks if c.get("usage")] == [(15, 21, 36)], chunks
         second = _send(port, "/v1/chat/completions", _chat(stream=True, stream_options={"include_usage": False}))[0]
     assert second == 429, second
     assert len(rec.seen) == 1, rec.seen
@@ -417,11 +434,8 @@ def test_the_responses_and_completions_routes_for_the_anthropic_model_as_observe
     the gateway; a route with a recorder call is translated or passed through."""
     rec = Recorder()
     with serve(rec.handler, host="0.0.0.0") as url, _running(tmp_path, "f", _config(_base(url)), ENV) as port:
-        r1 = _send(port, "/v1/responses", {"model": MODEL, "input": "x"})[0]
-        n1 = len(rec.seen)
-        r2 = _send(port, "/v1/completions", {"model": MODEL, "prompt": "x"})[0]
-        n2 = len(rec.seen)
-    assert (r1, n1, r2, n2) == (400, 0, 200, 1), (r1, n1, r2, n2, [c["path"] for c in rec.seen])
+        r1, r2 = _routes(port)
+    assert (r1, r2) == (400, 200), (r1, r2)
     assert [c["path"] for c in rec.seen] == ["/v1/completions"], rec.seen
 
 
@@ -467,13 +481,13 @@ def test_a_shared_pool_calls_the_built_in_anthropic_provider_under_the_pool_budg
 def test_the_responses_and_completions_routes_through_the_pool_as_observed(tmp_path):
     """Claim g2: claim f's two routes through the pool, whose client-facing entry is the template's relay (a
     custom provider that lists the completions and responses formats). Each route's status and the recorder call
-    count are pinned; a chat call first proves the pool answers."""
+    count are pinned; a chat call after them proves the pool answers. The chat call comes last, because its charge
+    would exhaust the pool's 10-token budget."""
     rec = Recorder()
     with serve(rec.handler, host="0.0.0.0") as url:
         cfg, env = _pool(tmp_path, url)
         with _running(tmp_path, "g2", cfg, env) as port:
-            r1 = _send(port, "/v1/responses", {"model": MODEL, "input": "x"}, OPENCODE_KEY)[0]
-            r2 = _send(port, "/v1/completions", {"model": MODEL, "prompt": "x"}, OPENCODE_KEY)[0]
+            r1, r2 = _routes(port, OPENCODE_KEY)
             n = len(rec.seen)
             status, raw = _first_answer(port, _chat(), OPENCODE_KEY)
     assert (r1, r2, n) == (400, 403, 0), (r1, r2, n, [c["path"] for c in rec.seen])

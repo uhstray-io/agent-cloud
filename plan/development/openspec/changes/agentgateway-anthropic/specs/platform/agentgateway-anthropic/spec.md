@@ -54,8 +54,8 @@ a pool's client-facing relay keeps its own.
 
 #### Scenario: A caller who opts out of usage is still charged
 - WHEN a caller streams a request to an Anthropic model with `stream_options.include_usage` set to false
-- THEN the caller still receives usage on exactly one chunk, and a second call that exceeds the budget is
-  refused with HTTP 429
+- THEN the caller still receives usage on a chunk, and a second call that exceeds the budget is refused
+  with HTTP 429
 
 #### Scenario: Cache tokens count against the budget
 - WHEN a non-streamed reply reports input, output, cache read and cache write token counts

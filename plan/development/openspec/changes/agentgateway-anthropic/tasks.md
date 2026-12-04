@@ -57,6 +57,11 @@ templates, never one-off writes.
       and revise D6.
 - [ ] 2.13 Live test on the pinned image: an identity whose `allowedModels` leaves out the Anthropic
       models is refused them, and nothing is sent upstream (the wire test proves allowed calls only).
+- [ ] 2.14 Live test on the pinned image, through the pool: what one call is charged on the caller's budget
+      and on the pool's, non-streamed and streamed, with a stream reply whose cache counts are not zero
+      (`design.md`, "Not proven here").
+- [ ] 2.15 Replace the hand-written Anthropic entries in `platform/tests/test_agw_anthropic_wire.py`
+      (`_anthropic_model` and the swap in `_pool`) with the template's render once 2.1 lands.
 
 ## 3. Inventory (U4, site-config; not done by this change)
 - [ ] 3.1 Declare `claude-haiku-5-5` and `claude-opus-5-5` in site-config's gateway inventory, each
@@ -66,15 +71,17 @@ templates, never one-off writes.
 - [ ] 3.2 Set `agw_anthropic_identities` to the operator's own gateway identity and `agw_anthropic_admins`
       to `true`: the operator decided on 2026-12-03 that the callers are the same as OpenRouter's, the
       operator's identity plus every admin-derived identity, with service clients refused.
-- [ ] 3.3 Set `agw_client_policies.anthropic-pool.tokens_per_hour: 50000000`.
+- [ ] 3.3 Set `agw_client_policies.anthropic-pool.tokens_per_hour: 50000000`, once the operator has
+      confirmed the number in the gateway's unit (`design.md`, "Open for the build").
 
 ## 4. Rollout (not done by this change)
 - [ ] 4.1 Seed `secret/services/agentgateway:anthropic_api_key` with the `Seed OpenBao Key` template.
 - [ ] 4.2 Back up credentials with the `Back Up Credentials to site-config` template.
 - [ ] 4.3 Deploy through the Semaphore `(Dev)` template first, then production, never by a one-off write.
 - [ ] 4.4 Send one real chat request per model through the gateway with an allowed identity's key, and
-      check that the `anthropic-pool` budget is charged for it. This is the check of the default host
-      with `params.baseUrl` omitted (D5); if it fails, render `https://api.anthropic.com/v1` explicitly
-      as the fallback.
+      check that the `anthropic-pool` budget is charged the reply's input, output, cache read and cache
+      write counts together. This is the check of the default host with `params.baseUrl` omitted (D5); if
+      it fails, render `https://api.anthropic.com/v1` explicitly on the provider entry (`pool/<name>`),
+      never on the pool's relay, as the fallback.
 - [ ] 4.5 Check the items under "Not proven here" in `design.md`: that Anthropic accepts both model ids,
       and the billing of cache tokens.

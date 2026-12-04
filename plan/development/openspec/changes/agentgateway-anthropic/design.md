@@ -13,7 +13,8 @@ was sent to Anthropic.
 - P1, pointing, PROVEN. `provider: anthropic` with `params.baseUrl` set to `http://<host>:<port>/v1`
   is accepted, and a chat request posts to `/v1/messages`, the base path counted once (test
   `test_the_built_in_provider_posts_to_the_messages_path_under_the_base_url`). For U3 this means the
-  base URL is the only thing a test can redirect; production renders no `baseUrl`, so the provider
+  base URL is the only thing a test can redirect; production renders no `baseUrl` on the Anthropic provider
+  entry, so the provider
   default host `api.anthropic.com` with base path `/v1` applies (`crates/llm/src/anthropic.rs:17`
   and `:22`, `crates/agentgateway/src/types/local.rs:1026-1064`).
 - P2, version header, PROVEN. The gateway sends `anthropic-version: 2023-06-01` (test
@@ -36,11 +37,11 @@ was sent to Anthropic.
   refuses the second call with HTTP 429 before any upstream call (test
   `test_a_non_streamed_call_reports_usage_and_the_budget_blocks_the_second_call`). The budget is charged
   more than the caller's total: a 60-token budget refuses the second call and a 62-token budget lets it
-  through, so the call is charged 61, the input, output, cache read and cache write counts together (test
-  `test_a_non_streamed_call_charges_the_budget_with_the_cache_tokens_as_observed`). For U3 this means the
-  per-identity and pool budgets count cache tokens, so a budget runs out sooner than the usage a caller sees
-  adds up to. The fixture's stream carries zero cache counts, so the charge of streamed cache tokens is not
-  proven, and neither is Anthropic's billing of them (see "Not proven here").
+  through, so the call is charged about 61, which matches the input, output, cache read and cache write
+  counts together (test `test_a_non_streamed_call_charges_the_budget_with_the_cache_tokens_as_observed`).
+  This was measured on a per-key budget with the model not pooled. For U3 this means a budget runs out
+  sooner than the usage a caller sees adds up to. The charge through the pool, the charge of streamed cache
+  tokens and Anthropic's billing of them are not proven (see "Not proven here").
 - P6, usage with streaming, PROVEN. The streamed reply is `chat.completion.chunk` lines ending with
   `[DONE]`, and one chunk carries usage (15, 21, 36). The second call is refused with HTTP 429 (test
   `test_a_streamed_call_reports_usage_on_a_chunk_and_the_budget_blocks_the_second_call`). For U3 this
@@ -101,7 +102,9 @@ is declared as `existing`, and it is declared and required only while an Anthrop
 unconditional declaration would create an empty field on every gateway that never uses Anthropic; the
 same reasoning is recorded for the OpenRouter key.
 
-**D5. Production omits `params.baseUrl`.** The production render leaves out `params.baseUrl`, so the
+**D5. Production omits `params.baseUrl` on the provider entry.** The production render leaves out
+`params.baseUrl` on the Anthropic provider entry (the hidden `pool/<name>` entry when the model is pooled;
+the pool's relay keeps its loopback `baseUrl`), so the
 provider default host `api.anthropic.com` and base path `/v1` apply. Why: one source for the host. The
 fallback, if the rollout check fails, is to render `https://api.anthropic.com/v1` explicitly, which
 `crates/agentgateway/src/types/local.rs:1062-1064` turns into backend TLS.
@@ -139,9 +142,20 @@ template's `formats`.
 - Real token counts and prompt-caching billing on Anthropic's side. P5 shows what the gateway reports
   and charges for one fixture reply, not what Anthropic bills.
 - What a streamed call with cache tokens is charged. The stream fixture's cache counts are zero, so P6 and
-  P7 show a charge from input and output only.
+  P7 show a charge from input and output only. Task 2.14 tests it.
+- What the per-identity and pool budgets are charged when the model is pooled. P5's bracket was measured on
+  a model that is not pooled, and P10 shows only that the pool's budget is charged. Task 2.14 tests it.
 
 ## Open for the build
+
+- **The pool cap's unit.** The operator approved 50,000,000 tokens an hour for `anthropic-pool` (batch index
+  decision 5) before P5 showed that the gateway charges cache read and cache write tokens as well. The
+  operator confirms whether that number stands in this unit before task 3.3 is done.
+- **Every Anthropic model behind the pool.** D3 puts both models behind `anthropic-pool`, but no task
+  refuses an Anthropic entry without `pool_identity`; such an entry would be capped only by the per-identity
+  budgets. The build unit's brief decides whether task 2.4 adds that refusal.
+- **A spec for the pool itself.** The pool's two-entry shape (P10) is written down only in a comment in
+  `config.yaml.j2`, and no spec states it. This change's spec names it for the Anthropic models alone.
 
 - **One provider table or a second copy.** The OpenRouter rules are written for `openrouter` alone: the
   guard list `_agw_openrouter_problems` (`platform/playbooks/vars/secret-declarations/agentgateway.yml:298-337`),
