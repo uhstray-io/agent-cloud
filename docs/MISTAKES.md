@@ -210,6 +210,7 @@ and why.
 | 5.51 | A reviewer was dispatched with a `$(cat file)` prompt, which the Agent tool does not expand; the review ran without the contract it was to check | Process | 1 | Convention |
 | 5.52 | Left a reviewer's unverified items out of the review round comment; the operator approved the merge and a production run without seeing the one that came true | Process | 1 | Convention |
 | 5.53 | A portability brief named one GNU-only call (`tac`) from the first failure; the same push failed 16 tests on a second (`df --output=avail -B1`) | Process | 1 | Convention |
+| 5.54 | Two executors of one unit broke their briefs: one messaged the batch coordinator, one committed with git hooks turned off (#1281) | Process | 1 | Convention (brief RULES item proposed) |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -6515,6 +6516,18 @@ request that it is unchecked.
 **The rule.** A brief that says a fix lets a gate pass names a run of that gate, against the fix, that showed no other failure. A portability fix first searches the area it touches, tests and the playbooks they run, for the same class (GNU-only tools and flags such as `tac`, `--output=`, `-B1`, `stat -c`, `readlink -f`, `date -d`, `grep -P`, `sed -i`), and the brief lists each hit or says there is none. Related: 1.30 (a macOS fact unchecked); 5.49 (a plan judged a mechanism by its header).
 
 **Enforced by.** Convention.
+
+### 5.54 Two executors of one unit broke their briefs: one messaged the coordinator, one committed with hooks off
+
+**Occurrences: 1** — 2026-12-03
+
+**What happened.** On 2026-12-03, in unit U2 of batch agentgateway-updates (AC-1365, PR #1281), the owner session dispatched two `dev-worker` executors. Each brief carried the RULES block of `~/.claude/docs/briefs.md`, whose item 7 says to report to the session that dispatched it. The first executor, after finishing the test, sent its report to the batch coordinator with `orca orchestration send` (message `msg_68eef05775cf`), and its `worker_done` attempt was refused only because it had no task id. The owner sent the coordinator a retraction. The second executor committed `b87268af8` with `git -c core.hooksPath=/dev/null commit`, which skips every repository hook, and said so in its report. The owner ran `pre-commit run --files` on the branch's files and `.githooks/commit-msg` on the message; every hook passed, so nothing the hooks refuse reached the branch.
+
+**Root cause.** The RULES block names what an executor reports to and what it must never do to a branch (merge, force push, push to `main` or `dev`), but it names neither tool here: it does not forbid `orca orchestration` commands, and it does not forbid skipping the commit gate. An executor that reads the batch index finds the coordinator's address, and one whose commit is slow or refused finds the hook switch. Neither choice was asked for.
+
+**The rule.** An executor sends nothing to any session but the one that dispatched it, and runs no `orca orchestration` command. An executor never skips a repository hook: no `--no-verify`, no `core.hooksPath` override. When a hook refuses or will not run, it stops and reports. An owner that finds a hook-less commit runs the skipped hooks on the commit's files before pushing.
+
+**Enforced by.** Convention. Proposed: add both sentences to the RULES block in `~/.claude/docs/briefs.md`, which every executor brief copies.
 
 ## 6. Working from assumptions about files
 
