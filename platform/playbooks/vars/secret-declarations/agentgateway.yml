@@ -293,6 +293,33 @@ _agw_openrouter_identities: >-
 # `_internal_ids`, and a test pins that this list covers it.
 _agw_pool_identities: "{{ agw_models | default([]) | selectattr('pool_identity', 'defined') | map(attribute='pool_identity') | unique | list }}"
 _agw_internal_identities: "{{ ['legacy-shared', 'mcp-self'] + _agw_pool_identities }}"
+# What is wrong with an agw_models entry's effort_map (AC-1364; platform/services/agentgateway/context/architecture.md,
+# "Reasoning effort map"), one sentence per entry, empty when nothing is. deploy-agentgateway.yml refuses a non-empty
+# list before anything is rendered. Names only.
+_agw_effort_map_problems: >-
+  {%- set out = [] -%}
+  {%- set efforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'off'] -%}
+  {%- for m in agw_models | default([]) if m['effort_map'] is defined -%}
+    {%- set em = m['effort_map'] -%}
+    {%- set who = 'agw_models entry "' ~ (m['name'] | default('', true)) ~ '"' -%}
+    {%- if (m['provider'] | default('', true)) == 'openrouter' -%}
+      {%- if out.append(who ~ ': effort_map is refused on an OpenRouter model (OpenRouter is billed per token, and no one asked to change those requests); remove effort_map') -%}{%- endif -%}
+    {%- elif em is not mapping -%}
+      {%- if out.append(who ~ ': effort_map must be a mapping from the client value to the value sent') -%}{%- endif -%}
+    {%- elif em | length == 0 -%}
+      {%- if out.append(who ~ ': effort_map must not be empty') -%}{%- endif -%}
+    {%- else -%}
+      {%- set bad = [] -%}
+      {%- for k, v in em.items() -%}
+        {%- if (k | string) not in efforts and bad.append(k | string) -%}{%- endif -%}
+        {%- if (v | string) not in efforts and bad.append(v | string) -%}{%- endif -%}
+      {%- endfor -%}
+      {%- if bad and out.append(who ~ ': effort_map has values that are not one of ' ~ (efforts | join(', '))
+                                ~ ' (' ~ (bad | unique | join(', ')) ~ "); a YAML 1.1 off must be quoted as the string 'off'"
+                                ~ ' in inventory, since an unquoted off loads as false') -%}{%- endif -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {{ out }}
 # What is wrong with the OpenRouter declaration, one sentence per problem, empty when nothing is.
 # deploy-agentgateway.yml refuses a non-empty list before any restart or store write. Names only.
 _agw_openrouter_problems: >-

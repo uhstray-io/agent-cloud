@@ -510,6 +510,7 @@ otelcol.receiver.otlp "proxmox" {
   }
   output {
     metrics = [otelcol.processor.memory_limiter.proxmox.input]
+    logs = [otelcol.processor.memory_limiter.proxmox.input]
   }
 }
 
@@ -523,7 +524,32 @@ otelcol.processor.memory_limiter "proxmox" {
 
   output {
     metrics = [otelcol.exporter.prometheus.proxmox.input]
+    logs = [otelcol.processor.attributes.proxmox_logs.input]
   }
+}
+
+// Proxmox backup notifications arrive as OTLP logs from the notification webhook.
+// The service label is upserted to a fixed value so a sender cannot pick its own
+// service label. As for the metrics, the host firewall's admit-list (Apply Firewall)
+// is the only sender control on this listener.
+otelcol.processor.attributes "proxmox_logs" {
+  action {
+    key    = "service"
+    action = "upsert"
+    value  = "proxmox/backup-jobs"
+  }
+  action {
+    key    = "loki.attribute.labels"
+    action = "upsert"
+    value  = "service,proxmox_severity,proxmox_hostname,proxmox_job_id"
+  }
+  output {
+    logs = [otelcol.exporter.loki.proxmox.input]
+  }
+}
+
+otelcol.exporter.loki "proxmox" {
+  forward_to = [loki.write.default.receiver]
 }
 
 // Exact Prometheus names: suffixes and target_info would rename
