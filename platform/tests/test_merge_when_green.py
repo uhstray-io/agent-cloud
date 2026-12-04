@@ -2475,6 +2475,28 @@ class OwnerCheckReceiptTests(unittest.TestCase):
                             "commit_id": HEAD, "submitted_at": "2026-10-10T13:00:00Z"})
         self.assert_refused(api, "changes-requested")
 
+    def test_owner_check_without_its_exact_prefix_refuses(self):
+        # Case-folded, so a reader that lowercases or strips the first line would also accept it.
+        check = conversation_comment(11, f"Owner check: head `{HEAD}` answers the review round above.", "author")
+        self.assert_refused(self.owner_api(RETURN_COMMENT, check))
+
+    def test_a_failing_owner_check_refuses_beside_an_exact_head_github_approval(self):
+        api = self.owner_api(RETURN_COMMENT)
+        api.reviews = FakeGitHub().reviews
+        self.assertEqual(api.reviews[0]["state"], "APPROVED")
+        self.assertEqual(api.reviews[0]["commit_id"], HEAD)
+        self.assert_refused(api)
+
+    def test_the_owner_check_sha_counts_only_on_the_first_line(self):
+        check = conversation_comment(11, f"owner check: head answers the review round above.\n`{HEAD}`", "author")
+        self.assert_refused(self.owner_api(RETURN_COMMENT, check))
+
+    def test_the_return_counts_only_as_the_exact_first_line(self):
+        for body in ("Round 1 notes.\nreview: changes requested", " review: changes requested"):
+            with self.subTest(body=body):
+                self.assert_refused(self.owner_api(conversation_comment(10, body, "reviewer"), owner_check("author")),
+                                    'Owner-check receipt: no "review: changes requested" comment on the PR')
+
 
 if __name__ == "__main__":
     unittest.main()
