@@ -708,6 +708,79 @@ fn the_fullest_osd_is_chosen_by_its_unrounded_fill() {
 }
 
 #[test]
+fn an_osd_tree_whose_ids_are_json_strings_reads_as_integer_ids_and_the_same_fullest_osd() {
+    // Arrange: Proxmox sent each OSD id as a JSON string, as pve-manager does when an id was last used as a hash key.
+    let mut tree = ceph_tree();
+    tree["root"]["children"][0]["children"][0]["id"] = json!("0");
+    tree["root"]["children"][0]["children"][1]["id"] = json!("1");
+    tree["root"]["children"][1]["children"][0]["id"] = json!("2");
+    let payload = capacity_payload(osd_read(200, tree), status_read(200, ceph_status()));
+
+    // Act
+    let out = receipt(&payload);
+
+    // Assert: the survey completes, each OSD id is an integer, and the fullest OSD is osd.1 as with integer ids.
+    assert_eq!(out["ceph_capacity"]["status"], json!("read"), "{out}");
+    assert_eq!(
+        out["ceph_capacity"]["osds"]
+            .as_array()
+            .expect("an OSD list")
+            .iter()
+            .map(|row| row["osd"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!(0), json!(1), json!(2)],
+        "{out}"
+    );
+    assert_eq!(
+        out["ceph_capacity"]["fullest_osd"],
+        json!({"osd": 1, "host": "pve1", "percent_used": 75.0}),
+        "{out}"
+    );
+}
+
+#[test]
+fn an_osd_with_a_non_numeric_id_and_a_non_numeric_usage_field_is_read_as_null_and_the_rest_is_read()
+{
+    // Arrange: osd.2's id is "x" (not a number), and osd.0's total_space is "lots" (not a number).
+    let mut tree = ceph_tree();
+    tree["root"]["children"][1]["children"][0]["id"] = json!("x");
+    tree["root"]["children"][0]["children"][0]["total_space"] = json!("lots");
+    let payload = capacity_payload(osd_read(200, tree), status_read(200, ceph_status()));
+
+    // Act
+    let out = receipt(&payload);
+
+    // Assert: the survey completes. osd.2's id is null and sorts last; osd.0's total is null while its used and
+    // percent are read; pve1's totals are null because one of its OSDs has no readable total; pve2 is read.
+    assert_eq!(out["ceph_capacity"]["status"], json!("read"), "{out}");
+    assert_eq!(
+        out["ceph_capacity"]["osds"][0],
+        json!({"osd": 0, "name": "osd.0", "host": "pve1", "device_class": "hdd", "status": "up", "in": 1,
+               "total_gib": null, "used_gib": 50.0, "percent_used": 50.0, "version": "18.2"}),
+        "{out}"
+    );
+    assert_eq!(
+        out["ceph_capacity"]["osds"][2],
+        json!({"osd": null, "name": "osd.2", "host": "pve2", "device_class": "ssd", "status": "up", "in": 1,
+               "total_gib": 100.0, "used_gib": 20.0, "percent_used": 20.0, "version": "18.2"}),
+        "{out}"
+    );
+    assert_eq!(
+        out["ceph_capacity"]["hosts"],
+        json!([
+            {"host": "pve1", "osds": 2, "total_gib": null, "used_gib": null, "percent_used": null},
+            {"host": "pve2", "osds": 1, "total_gib": 100.0, "used_gib": 20.0, "percent_used": 20.0}
+        ]),
+        "{out}"
+    );
+    assert_eq!(
+        out["ceph_capacity"]["fullest_osd"],
+        json!({"osd": 1, "host": "pve1", "percent_used": 75.0}),
+        "{out}"
+    );
+}
+
+#[test]
 fn osds_with_the_same_unrounded_fill_give_the_fullest_to_the_lower_id() {
     // Arrange: osd.0 and osd.1 both at exactly 75.04.
     let mut tree = ceph_tree();
@@ -925,8 +998,8 @@ fn a_refusal_for_unexpected_data_names_the_step_that_failed_and_its_error_class(
     let mut osd_row = base_payload();
     osd_row["ceph_capacity_reads"][0] = osd_read(
         200,
-        json!({"root": {"type": "osd", "id": 1, "name": "osd.1", "total_space": 1, "bytes_used": 1,
-                        "percent_used": "x"}}),
+        json!({"root": {"type": "osd", "id": 1, "name": "osd.1", "host": ["x"], "total_space": 1, "bytes_used": 1,
+                        "percent_used": 1}}),
     );
     let mut health_row = base_payload();
     health_row["ceph_capacity_reads"][1] =
@@ -985,7 +1058,7 @@ fn a_refusal_for_unexpected_data_names_the_step_that_failed_and_its_error_class(
             capacity_row.to_string(),
             "ceph-capacity: AttributeError",
         ),
-        ("osd", "summarize", osd_row.to_string(), "osd: ValueError"),
+        ("osd", "summarize", osd_row.to_string(), "osd: TypeError"),
         (
             "health",
             "summarize",
