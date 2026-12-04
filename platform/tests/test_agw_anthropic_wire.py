@@ -35,7 +35,7 @@ GW_KEY = "anthropic-synthetic-gw-key-7c1a"  # the gateway's own Anthropic key; a
 CLIENT_KEY = "client-synthetic-key-3b9e"  # the caller's key, checked against the gateway's apiKey policy
 POOL_KEY = "anthropic-pool-synthetic-key-4a7e"  # the pool identity's client key
 OPENCODE_KEY = KEYS["opencode"]
-PATH = "/v1/messages"  # hypothesis, pinned by the first run
+PATH = "/v1/messages"  # observed on the pinned image (test a)
 TEXT = "Hi there! How are you doing today? Is there anything I can help you with?"
 
 # crates/llm/src/tests/response/anthropic/basic.json at tag v1.5.0, verbatim.
