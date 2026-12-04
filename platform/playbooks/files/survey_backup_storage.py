@@ -546,30 +546,19 @@ def _osd_leaves(bucket, host, out):
 
 def _osd_id(value):
     """An OSD id as an int, or None: Proxmox may send it as a string of digits (pve-manager OSD.pm hash-key use)."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
     if isinstance(value, str) and _is_vmid(value):
         return int(value)
-    return None
+    return value if type(value) is int else None
 
 
 def _osd_number(value):
     """A usage field as a number, or None: a string that parses as a finite number is read as one, else absent."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
     if isinstance(value, str):
         try:
-            number = float(value)
+            value = float(value)
         except ValueError:
             return None
-        return number if math.isfinite(number) else None
-    return None
+    return value if type(value) is int or (type(value) is float and math.isfinite(value)) else None
 
 
 def _osd_row(leaf, host):
@@ -657,10 +646,8 @@ def _ceph_capacity(config, reads):
                           "percent_used": round(100 * entry["used"] / entry["total"], 1) if full else None})
         # Chosen on the unrounded fill, so two OSDs that both print as 75.0 still pick the fuller one.
         # On a tie the lower id wins, and an OSD with no readable id loses every tie to an OSD with one.
-        known = []
-        for leaf, host in leaves:
-            if leaf["percent_used"] is not None:
-                known.append((float(leaf["percent_used"]), leaf["id"], host))
+        known = [(float(leaf["percent_used"]), leaf["id"], host)
+                 for leaf, host in leaves if leaf["percent_used"] is not None]
         if known:
             percent, osd, host = max(known, key=lambda k: (k[0], k[1] is not None, -(k[1] or 0)))
             fullest_osd = {"osd": osd, "host": host, "percent_used": round(percent, 1)}

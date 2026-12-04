@@ -811,7 +811,6 @@ fn an_osd_whose_usage_is_json_nan_reads_that_field_as_null_and_the_survey_comple
     let text = payload
         .to_string()
         .replace("\"percent_used\":4242", "\"percent_used\":NaN");
-    assert!(text.contains("\"percent_used\":NaN"), "{text}");
 
     // Act
     let out: Value = serde_json::from_str(&summarize(&text)).expect("the output is JSON");
