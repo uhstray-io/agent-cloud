@@ -6,7 +6,7 @@ one ansible-playbook run covers the matrix. The playbook is read as YAML, and ea
 is pinned by a static check that names the line it reads (L-021).
 
 What is pinned:
-- env.j2 renders the six GF_SMTP_ lines on the mail-on gate of tasks/assert-smtp-settings.yml, and only then, whatever
+- env.j2 renders the GF_SMTP_ lines (the login only with STARTTLS) on the mail-on gate of tasks/assert-smtp-settings.yml, and only then, whatever
   o11y_alerts_enabled is.
 - alert-contact.yml.j2 renders each known receiver on its own gate and names every other known uid in
   deleteContactPoints, so every known uid sits in exactly one of the two lists.
@@ -142,15 +142,16 @@ def _env_cases():
     for name, (value, policy) in policies.items():
         host = dict(SMTP_ON, **({} if value is ABSENT else {"smtp_starttls": value}))
         cases.append((f"mail-on|starttls-{name}", host, _smtp_lines(policy)))
-    # The alerts switch does not gate the SMTP block: the same six lines render with alerts on.
+    # The alerts switch does not gate the SMTP block: the same lines render with alerts on.
     cases.append(("mail-on|alerts-on", {**SMTP_ON, "o11y_alerts_enabled": True}, _smtp_lines("MandatoryStartTLS")))
     return cases
 
 
 def _smtp_lines(policy):
-    return ["GF_SMTP_ENABLED=true", "GF_SMTP_HOST=mailpit:1025", "GF_SMTP_USER=local-dev",
-            f"GF_SMTP_PASSWORD={TOKEN}", "GF_SMTP_FROM_ADDRESS=agent-cloud@agent-cloud.test",
-            f"GF_SMTP_STARTTLS_POLICY={policy}"]
+    # Grafana sends no login over a connection without STARTTLS: its client refuses it.
+    login = ["GF_SMTP_USER=local-dev", f"GF_SMTP_PASSWORD={TOKEN}"] if policy == "MandatoryStartTLS" else []
+    return ["GF_SMTP_ENABLED=true", "GF_SMTP_HOST=mailpit:1025", *login,
+            "GF_SMTP_FROM_ADDRESS=agent-cloud@agent-cloud.test", f"GF_SMTP_STARTTLS_POLICY={policy}"]
 
 
 def _run_plays(tmp_path, plays, inventory="localhost,"):
@@ -259,11 +260,11 @@ def test_env_renders_no_smtp_line_while_mail_is_off(renders, name):
 
 @needs_ansible
 @pytest.mark.parametrize("name", [name for name, *_ in _env_cases() if name.startswith("mail-on")])
-def test_env_renders_the_six_smtp_lines_while_mail_is_on(renders, name):
+def test_env_renders_the_smtp_lines_while_mail_is_on_and_the_login_only_with_starttls(renders, name):
     text, kind, expected, _ = renders[name]
     assert kind == "env"
     assert [line for line in text.splitlines() if line.startswith("GF_SMTP_")] == expected
-    assert len(expected) == 6
+    assert len(expected) == (4 if "GF_SMTP_STARTTLS_POLICY=NoStartTLS" in expected else 6)
     assert "GF_SECURITY_ADMIN_PASSWORD=FAKE-admin-password-for-tests" in text
 
 

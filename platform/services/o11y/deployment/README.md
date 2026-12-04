@@ -922,7 +922,11 @@ it.
 `tasks/assert-smtp-settings.yml` uses. While mail is on, `env.j2` renders six lines:
 `GF_SMTP_ENABLED=true`, `GF_SMTP_HOST` (the host and port), `GF_SMTP_USER`,
 `GF_SMTP_PASSWORD` (the token), `GF_SMTP_FROM_ADDRESS` and `GF_SMTP_STARTTLS_POLICY`. The
-policy is `MandatoryStartTLS`, or `NoStartTLS` when `smtp_starttls` is false. The block does
+policy is `MandatoryStartTLS`, or `NoStartTLS` when `smtp_starttls` is false.
+With `NoStartTLS`, which the guard allows only on a local-dev inventory, `GF_SMTP_USER` and
+`GF_SMTP_PASSWORD` are left out. Grafana 11.4.0 refuses to send a login over an unencrypted
+connection ("failed to send email: unencrypted connection"), so it sends without one; the
+local Mailpit accepts that. The block does
 not depend on `o11y_alerts_enabled`. Phase 1 reads `grafana_smtp_token` through
 `_shared_reads` only while mail is on, so a mail-off deploy never reads the token.
 
