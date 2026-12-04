@@ -856,27 +856,27 @@ def first_line(comment):
     return lines[0] if lines else ""
 
 
-def owner_check_comments(comments, sha, author):
+def owner_check_urls(comments, sha, author):
     # The closed list of recognised forms is in the "Owner-check receipt" section of
     # plan/development/dev-merge-guard.md. The guard reads these comments from GitHub; the receipt's own text is
-    # never read for them.
+    # never read for them. Returns the URLs of the last return and of the owner check that answers it.
     for comment in comments:
         user = comment.get("user")
         if not isinstance(user, dict) or not isinstance(user.get("login"), str):
             raise Refusal("Conversation comments are incomplete")
-    returns = [index for index, comment in enumerate(comments) if first_line(comment).startswith(OWNER_CHECK_RETURN)]
+    heads = [first_line(comment) for comment in comments]
+    returns = [index for index, line in enumerate(heads) if line.startswith(OWNER_CHECK_RETURN)]
     if not returns:
-        raise Refusal('Owner-check receipt: no "review: changes requested" comment on the PR')
+        raise Refusal(f'Owner-check receipt: no "{OWNER_CHECK_RETURN}" comment on the PR')
     last_return = returns[-1]
     # The sha is matched as a whole token: a longer hex string that starts or ends with it does not name the head.
     named = re.compile(rf"(?<![0-9a-f]){re.escape(sha)}(?![0-9a-f])")
-    for comment in comments[last_return + 1:]:
-        line = first_line(comment)
-        if (comment["user"]["login"] == author and line.startswith(OWNER_CHECK_PREFIX)
-                and named.search(line)):
-            return comments[last_return], comment
-    raise Refusal('Owner-check receipt: no "owner check:" comment by the PR author naming --head after the last '
-                  "review return")
+    for index in range(last_return + 1, len(comments)):
+        if (comments[index]["user"]["login"] == author and heads[index].startswith(OWNER_CHECK_PREFIX)
+                and named.search(heads[index])):
+            return [comments[last_return].get("html_url", ""), comments[index].get("html_url", "")]
+    raise Refusal(f'Owner-check receipt: no "{OWNER_CHECK_PREFIX}" comment by the PR author naming --head after '
+                  "the last review return")
 
 
 def review_evidence(api, number, sha, author, receipt_path, comments):
@@ -903,12 +903,12 @@ def review_evidence(api, number, sha, author, receipt_path, comments):
         raise Refusal("An outstanding changes-requested review remains")
     approvals = [r for r in latest.values() if r.get("state") == "APPROVED" and r.get("commit_id") == sha]
     receipt = valid_receipt(receipt_path, number, sha)
-    approval_urls = [r.get("html_url", "") for r in approvals]
     if receipt and receipt["verdict"] == "OWNER_CHECK":
         # An owner-check receipt replaces the approval requirement; it never waives the other gates below.
-        return_comment, check_comment = owner_check_comments(comments, sha, author)
-        approval_urls = [return_comment.get("html_url", ""), check_comment.get("html_url", "")]
-    elif not approvals and not receipt:
+        kind, approval_urls = "owner-check", owner_check_urls(comments, sha, author)
+    elif approvals or receipt:
+        kind, approval_urls = "receipt" if receipt else "GitHub", [r.get("html_url", "") for r in approvals]
+    else:
         raise Refusal("No independent approval is bound to --head")
     query = ("query($owner:String!, $name:String!, $number:Int!, $endCursor:String) {"
              "repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){"
@@ -942,7 +942,7 @@ def review_evidence(api, number, sha, author, receipt_path, comments):
         raise Refusal("Review-thread pagination limit reached")
     if unresolved:
         raise Refusal(f"{len(unresolved)} unresolved review thread(s) remain")
-    return approval_urls, receipt
+    return kind, approval_urls, receipt
 
 
 def live_dev_sha(api):
@@ -1032,13 +1032,14 @@ def validate(api, number, sha, receipt_path, *, dev_drift_acknowledged=False, bu
     if any(not isinstance(comment, dict) or not isinstance(comment.get("body"), str) for comment in comments):
         raise Refusal("Conversation comments are incomplete")
     checks = check_job_evidence(api, number, sha, files)
-    approvals, receipt = review_evidence(api, number, sha, pr["user"]["login"], receipt_path, comments)
+    approval, approvals, receipt = review_evidence(api, number, sha, pr["user"]["login"], receipt_path, comments)
     current_pr = get_pr(api, number)
     current_base_sha = check_pr(current_pr, number, sha)
     if current_base_sha != base_sha or current_pr["head"]["sha"] != pr["head"]["sha"]:
         raise Refusal("PR base or head moved while collecting merge evidence")
-    return {"checks": checks, "approvals": approvals, "receipt": receipt, "comments": len(comments),
-            "base_sha": base_sha, "head_sha": sha, "title": current_pr["title"], "budget": budget}
+    return {"checks": checks, "approval": approval, "approvals": approvals, "receipt": receipt,
+            "comments": len(comments), "base_sha": base_sha, "head_sha": sha, "title": current_pr["title"],
+            "budget": budget}
 
 
 def main(argv=None, api=None):
@@ -1064,11 +1065,8 @@ def main(argv=None, api=None):
         evidence = validate(api, args.pr, args.head, args.review_receipt,
                             dev_drift_acknowledged=args.dev_drift_acknowledged,
                             budget_acknowledged=args.budget_acknowledged)
-        approval = "GitHub"
-        if evidence["receipt"]:
-            approval = "owner-check" if evidence["receipt"]["verdict"] == "OWNER_CHECK" else "receipt"
         print(f"PASS: PR {args.pr} head {args.head}; {len(evidence['checks'])} expected checks; "
-              f"approval={approval}; "
+              f"approval={evidence['approval']}; "
               f"{evidence['comments']} conversation comments read")
         if not args.merge:
             print("Read-only validation only; no feedback attestation supplied and no merge attempted.")

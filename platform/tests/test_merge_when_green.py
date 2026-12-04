@@ -394,6 +394,16 @@ def run_refusal(test, api, expected="", *extra):
         test.assertIn(expected, stderr.getvalue())
 
 
+@contextlib.contextmanager
+def receipt_file(verdict, reviewer):
+    receipt = {"repository": guard.REPO, "pr": PR, "head_sha": HEAD, "reviewer": reviewer,
+               "session": "review-session-1", "verdict": verdict, "evidence": "review-notes.md"}
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as source:
+        json.dump(receipt, source)
+        source.flush()
+        yield source.name
+
+
 class MergeGuardTests(unittest.TestCase):
     def test_read_only_validation_passes_without_merging(self):
         api = FakeGitHub()
@@ -1827,13 +1837,10 @@ class MergeGuardTests(unittest.TestCase):
     def test_structured_sol_receipt_can_supply_final_head_approval(self):
         api = FakeGitHub()
         api.reviews = []
-        receipt = {"repository": guard.REPO, "pr": PR, "head_sha": HEAD,
-                   "reviewer": "GPT-6.1 Sol", "session": "review-session-1",
-                   "verdict": "APPROVED", "evidence": "review-notes.md"}
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as source:
-            json.dump(receipt, source)
-            source.flush()
-            self.assertTrue(guard.validate(api, PR, HEAD, source.name)["receipt"])
+        with receipt_file("APPROVED", "GPT-6.1 Sol") as path:
+            evidence = guard.validate(api, PR, HEAD, path)
+        self.assertTrue(evidence["receipt"])
+        self.assertEqual(evidence["approval"], "receipt")
         self.assertEqual(api.merge_calls, [])
 
     def test_changes_requested_review_and_unresolved_outdated_threads_refuse(self):
@@ -2396,46 +2403,41 @@ class DevDriftGitTests(GitOriginFixture, unittest.TestCase):
             github.dev_drift(7, "a" * 40, "b" * 40)
 
 
-def conversation_comment(comment_id, body, login=None):
-    comment = {"id": comment_id, "body": body,
-               "html_url": f"https://github.com/uhstray-io/agent-cloud/pull/{PR}#issuecomment-{comment_id}"}
-    if login is not None:
-        comment["user"] = {"login": login}
-    return comment
+def conversation_comment(comment_id, body, login):
+    return {"id": comment_id, "body": body, "user": {"login": login},
+            "html_url": f"https://github.com/uhstray-io/agent-cloud/pull/{PR}#issuecomment-{comment_id}"}
 
 
-RETURN_BODY = "review: changes requested\n\nOne finding remains open."
-OWNER_CHECK_BODY = f"owner check: head `{HEAD}` answers the review round above.\n\nChecked the fix."
-NO_RETURN_MESSAGE = 'Owner-check receipt: no "review: changes requested" comment on the PR'
+def owner_check(login, sha=HEAD):
+    return conversation_comment(11, f"owner check: head `{sha}` answers the review round above.\n\nChecked the fix.",
+                                login)
+
+
+RETURN_COMMENT = conversation_comment(10, "review: changes requested\n\nOne finding remains open.", "reviewer")
 NO_OWNER_CHECK_MESSAGE = ('Owner-check receipt: no "owner check:" comment by the PR author naming --head after the '
                           "last review return")
 
 
 class OwnerCheckReceiptTests(unittest.TestCase):
-    @contextlib.contextmanager
-    def owner_receipt(self):
-        receipt = {"repository": guard.REPO, "pr": PR, "head_sha": HEAD,
-                   "reviewer": "Claude Opus 5.5 owner", "session": "owner-session-1",
-                   "verdict": "OWNER_CHECK", "evidence": "owner-check-notes.md"}
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as source:
-            json.dump(receipt, source)
-            source.flush()
-            yield source.name
+    """The forms of the "Owner-check receipt" section of plan/development/dev-merge-guard.md, one test each."""
 
-    def owner_api(self, comments):
+    def owner_api(self, *comments):
         api = FakeGitHub()
         api.reviews = []
-        api.comments = comments
+        api.comments = list(comments)
         return api
 
+    def assert_refused(self, api, message=NO_OWNER_CHECK_MESSAGE):
+        with receipt_file("OWNER_CHECK", "Claude Opus 5.5 owner") as path:
+            run_refusal(self, api, message, "--review-receipt", path)
+
     def test_owner_check_after_return_supplies_final_head_approval(self):
-        return_comment = conversation_comment(10, RETURN_BODY, "reviewer")
-        check_comment = conversation_comment(11, OWNER_CHECK_BODY, "author")
-        api = self.owner_api([return_comment, check_comment])
-        with self.owner_receipt() as path:
+        check_comment = owner_check("author")
+        api = self.owner_api(RETURN_COMMENT, check_comment)
+        with receipt_file("OWNER_CHECK", "Claude Opus 5.5 owner") as path:
             evidence = guard.validate(api, PR, HEAD, path)
-            self.assertEqual(evidence["receipt"]["verdict"], "OWNER_CHECK")
-            self.assertEqual(evidence["approvals"], [return_comment["html_url"], check_comment["html_url"]])
+            self.assertEqual(evidence["approval"], "owner-check")
+            self.assertEqual(evidence["approvals"], [RETURN_COMMENT["html_url"], check_comment["html_url"]])
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 self.assertEqual(guard.main(["--pr", str(PR), "--head", HEAD, "--review-receipt", path], api), 0)
@@ -2443,56 +2445,35 @@ class OwnerCheckReceiptTests(unittest.TestCase):
         self.assertEqual(api.merge_calls, [])
 
     def test_owner_check_without_return_comment_refuses(self):
-        api = self.owner_api([conversation_comment(11, OWNER_CHECK_BODY, "author")])
-        with self.owner_receipt() as path:
-            run_refusal(self, api, NO_RETURN_MESSAGE, "--review-receipt", path)
+        self.assert_refused(self.owner_api(owner_check("author")),
+                            'Owner-check receipt: no "review: changes requested" comment on the PR')
 
     def test_return_comment_without_owner_check_refuses(self):
-        api = self.owner_api([conversation_comment(10, RETURN_BODY, "reviewer")])
-        with self.owner_receipt() as path:
-            run_refusal(self, api, NO_OWNER_CHECK_MESSAGE, "--review-receipt", path)
+        self.assert_refused(self.owner_api(RETURN_COMMENT))
 
     def test_owner_check_naming_another_sha_refuses(self):
-        other = "c" * 40
-        body = f"owner check: head `{other}` answers the review round above.\n\nChecked the fix."
-        api = self.owner_api([conversation_comment(10, RETURN_BODY, "reviewer"),
-                              conversation_comment(11, body, "author")])
-        with self.owner_receipt() as path:
-            run_refusal(self, api, NO_OWNER_CHECK_MESSAGE, "--review-receipt", path)
+        self.assert_refused(self.owner_api(RETURN_COMMENT, owner_check("author", "c" * 40)))
 
     def test_owner_check_by_someone_other_than_the_author_refuses(self):
-        api = self.owner_api([conversation_comment(10, RETURN_BODY, "reviewer"),
-                              conversation_comment(11, OWNER_CHECK_BODY, "someone-else")])
-        with self.owner_receipt() as path:
-            run_refusal(self, api, NO_OWNER_CHECK_MESSAGE, "--review-receipt", path)
+        self.assert_refused(self.owner_api(RETURN_COMMENT, owner_check("someone-else")))
 
     def test_owner_check_before_the_last_return_refuses(self):
-        api = self.owner_api([conversation_comment(10, RETURN_BODY, "reviewer"),
-                              conversation_comment(11, OWNER_CHECK_BODY, "author"),
-                              conversation_comment(12, RETURN_BODY, "reviewer")])
-        with self.owner_receipt() as path:
-            run_refusal(self, api, NO_OWNER_CHECK_MESSAGE, "--review-receipt", path)
+        self.assert_refused(self.owner_api(RETURN_COMMENT, owner_check("author"),
+                                           conversation_comment(12, RETURN_COMMENT["body"], "reviewer")))
 
     def test_owner_check_sha_extended_by_one_hex_character_refuses(self):
-        body = f"owner check: head `{HEAD}0` answers the review round above.\n\nChecked the fix."
-        api = self.owner_api([conversation_comment(10, RETURN_BODY, "reviewer"),
-                              conversation_comment(11, body, "author")])
-        with self.owner_receipt() as path:
-            run_refusal(self, api, NO_OWNER_CHECK_MESSAGE, "--review-receipt", path)
+        self.assert_refused(self.owner_api(RETURN_COMMENT, owner_check("author", HEAD + "0")))
 
     def test_owner_check_with_a_comment_lacking_a_login_refuses(self):
-        api = self.owner_api([conversation_comment(10, RETURN_BODY, "reviewer"),
-                              conversation_comment(11, OWNER_CHECK_BODY)])
-        with self.owner_receipt() as path:
-            run_refusal(self, api, "Conversation comments are incomplete", "--review-receipt", path)
+        check_comment = owner_check("author")
+        del check_comment["user"]
+        self.assert_refused(self.owner_api(RETURN_COMMENT, check_comment), "Conversation comments are incomplete")
 
     def test_owner_check_is_still_refused_by_an_outstanding_changes_request(self):
-        api = self.owner_api([conversation_comment(10, RETURN_BODY, "reviewer"),
-                              conversation_comment(11, OWNER_CHECK_BODY, "author")])
+        api = self.owner_api(RETURN_COMMENT, owner_check("author"))
         api.reviews.append({"user": {"login": "reviewer"}, "state": "CHANGES_REQUESTED",
                             "commit_id": HEAD, "submitted_at": "2026-10-10T13:00:00Z"})
-        with self.owner_receipt() as path:
-            run_refusal(self, api, "changes-requested", "--review-receipt", path)
+        self.assert_refused(api, "changes-requested")
 
 
 if __name__ == "__main__":
