@@ -244,7 +244,8 @@ def test_a_failed_permissions_read_is_reported_as_unknown_not_as_missing(tmp_pat
 
 
 @pytest.mark.parametrize(("status", "reply", "reasons"), [
-    (500, None, ["guest agent refused"]),
+    # A long message proves the 300-character cut: the reason ends at the cut, before the marker.
+    (500, {"message": "guest agent refused " + "x" * 400 + "END-OF-LONG-MESSAGE"}, ["guest agent refused"]),
     (400, ARRAY_REFUSAL, ["Parameter verification failed", "type check ('array') failed"]),
 ])
 def test_a_command_the_agent_refuses_to_start_fails_the_run_after_the_summary(tmp_path, status, reply, reasons):
@@ -255,5 +256,9 @@ def test_a_command_the_agent_refuses_to_start_fails_the_run_after_the_summary(tm
     assert f'"submit_status": {status}' in out
     for reason in reasons:
         assert reason in out
+    assert "END-OF-LONG-MESSAGE" not in out
+    messages = re.findall(r'"submit_message": "((?:[^"\\]|\\.)*)"', out)
+    assert messages, out
+    assert all(len(json.loads(f'"{m}"')) <= 300 for m in messages)
     assert "commands not started or not exited" in out
     assert out.index('"started": false') < out.index("commands not started or not exited")
