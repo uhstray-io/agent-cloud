@@ -248,6 +248,14 @@
         fail_msg: "The shared model pools cannot be rendered: {{ _agw_pool_problems | join('; ') }}."
         quiet: true
 
+    # Reasoning effort maps (AC-1364): each effort_map must be a non-empty mapping of known effort names, on a
+    # vLLM entry (vars/secret-declarations/agentgateway.yml, _agw_effort_map_problems), refused before anything is rendered.
+    - name: "Refuse a malformed reasoning effort map"
+      ansible.builtin.assert:
+        that: _agw_effort_map_problems | length == 0
+        fail_msg: "The reasoning effort maps cannot be rendered: {{ _agw_effort_map_problems | join('; ') }}."
+        quiet: true
+
     # The skynet route (agentgateway task 3.3): its backend, identities and reserved names are checked before
     # anything is rendered, so a bad declaration stops the deploy before the gateway is restarted.
     - name: "Refuse a malformed skynet route declaration"

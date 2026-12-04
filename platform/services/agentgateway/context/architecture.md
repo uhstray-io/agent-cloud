@@ -354,11 +354,13 @@ effort the gateway forwards to vLLM, for example `{ name: qwen, effort_map: { me
 The template rewrites two places per request, both on the vLLM branch only: `reasoning_effort` (chat
 and Responses) and `reasoning.effort` (Responses), where `reasoning` is a map. A value outside the map is
 left as sent, and a request without the field gets no new field. An entry without `effort_map` renders
-byte-for-byte as before. The pooled relay entry and OpenRouter entries get nothing.
+byte-for-byte as before. The pooled relay entry and OpenRouter entries get nothing: a pooled entry's relay
+forwards the value as sent, and its inner `pool/<name>` entry maps it once.
 
 - **Refused.** The deploy refuses `effort_map` on `provider: openrouter`, a value that is not a mapping,
   an empty mapping, and any key or value outside `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
-  `max`, `off`. The refusal names the entry.
+  `max`, `off`. The refusal names the entry (task "Refuse a malformed reasoning effort map", list
+  `_agw_effort_map_problems`), before anything is rendered.
 - **Quote `off`.** YAML 1.1 loads an unquoted `off` as boolean `false`, so write `'off'` in the inventory.
 - **Legacy route not rewritten.** agentgateway v1.5.0 does not transform `/v1/completions`, and the
   recording test shows the upstream sees `/v1/v1/completions` with the field unchanged. This is tracked as
