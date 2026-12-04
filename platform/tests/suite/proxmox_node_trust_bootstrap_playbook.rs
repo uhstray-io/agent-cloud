@@ -1,0 +1,721 @@
+//! The playbook tier of `platform/playbooks/bootstrap-proxmox-node-trust.yml` (AC-1151).
+//!
+//! - A first run places the forced-command script with mode 0755, byte-identical to
+//!   `platform/playbooks/files/agent-cloud-node-trust.sh`; writes the config with exactly three lines, the root
+//!   fingerprint upper-cased in colon-separated pairs; appends the restricted key line to the file that
+//!   `root/.ssh/authorized_keys` links to, keeping its old lines byte-identical and the symlink a symlink; and records
+//!   the node's host key in OpenBao through a version-guarded write that refuses a present key.
+//! - A second run with that host key recorded writes nothing to OpenBao, changes nothing on the node and reports
+//!   changed=0.
+//! - A recorded host key that differs from the live one is refused before any node write or OpenBao write.
+//! - Another `agent-cloud-node-trust` key line already in authorized_keys is refused, the file left byte-identical.
+//! - Each input refusal of the first play (confirm, target, sshpass, fingerprint, metric receiver, controller CIDR,
+//!   with a trailing newline refused in each pattern) stops the run before any OpenBao request and any node change.
+//! - `node_trust_prefix`, `proxmox_metric_server` and `firewall_controller_cidr` sent as extra vars are refused in every
+//!   templated spelling; the same values from inventory pass.
+//! - Check mode changes no node file and sends no OpenBao request.
+//! - The root password never appears in any run's output.
+//! - The playbook imports the extra-var guard first and the reviewed-checkout gate second, pinning itself and the
+//!   script.
+//!
+//! Each run executes the playbook's two plays through ansible-playbook on this machine. The OpenBao AppRole login and
+//! the secret read are replaced by `set_fact` of synthetic values; the transport guard runs for real and passes for
+//! the fake OpenBao on 127.0.0.1 (`http::Server`), which answers the merge of `tasks/bao-merge-keys.yml`. The node is
+//! a host with `ansible_connection: local` and `node_trust_prefix` set to a temporary directory laid out as a Proxmox
+//! node, `root/.ssh/authorized_keys` a symlink to `etc/pve/priv/authorized_keys`. A stub run proves the Jinja, the
+//! file writes and the requests, not the SSH connection: the password-login probe cannot fail on a local connection,
+//! and the password is never used. Every key is generated at test time with `ssh-keygen`; the password is a sentinel.
+
+use agent_cloud_tests::http::{Mock, Server, matchers};
+use agent_cloud_tests::{forgeries, playbook, process, repo, seed, text};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use tempfile::TempDir;
+
+const PLAYBOOK: &str = "platform/playbooks/bootstrap-proxmox-node-trust.yml";
+const SCRIPT: &str = "platform/playbooks/files/agent-cloud-node-trust.sh";
+const CHECK_PLAY: &str = "Check the node trust bootstrap inputs and read its credentials";
+const NODE_PLAY: &str = "Bootstrap CA trust on the Proxmox node";
+const REFUSAL_TASK: &str = "Refuse the inventory-only inputs as extra vars";
+const READ_TASK: &str = "Read the Proxmox node SSH secret";
+const NODE: &str = "pve-test-a";
+const PASSWORD: &str = "SENTINEL-ROOT-PASSWORD";
+const TOKEN: &str = "SENTINEL-BAO-TOKEN";
+const FINGERPRINT: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const RECEIVER: &str = "o11y-otlp-http.example.internal";
+const PORT: i64 = 4319;
+const CIDR: &str = "192.0.2.10/32";
+const SECRET_PATH: &str = "/v1/secret/data/services/ssh/proxmox-nodes";
+const OLD_LINES: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOldKeyOne old-one\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOldKeyTwo old-two\n";
+
+/// `ssh-keygen` writes an ed25519 pair at `file`; returns the public key file's text.
+fn keygen(file: &Path) -> String {
+    let status = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+        .arg(file)
+        .status()
+        .expect("ssh-keygen runs");
+    assert!(status.success());
+    std::fs::read_to_string(file.with_extension("pub")).unwrap()
+}
+
+fn two_fields(key: &str) -> String {
+    key.split_whitespace().take(2).collect::<Vec<_>>().join(" ")
+}
+
+/// A node laid out under `prefix`, and the controller's public key.
+struct Node {
+    _tmp: TempDir,
+    prefix: PathBuf,
+    public_key: String,
+}
+
+impl Node {
+    fn new() -> Node {
+        let tmp = TempDir::new().unwrap();
+        let prefix = tmp.path().join("node");
+        for dir in ["etc/ssh", "etc/pve/priv", "usr/local/sbin", "root/.ssh"] {
+            std::fs::create_dir_all(prefix.join(dir)).unwrap();
+        }
+        keygen(&prefix.join("etc/ssh/ssh_host_ed25519_key"));
+        let target = prefix.join("etc/pve/priv/authorized_keys");
+        std::fs::write(&target, OLD_LINES).unwrap();
+        std::os::unix::fs::symlink(&target, prefix.join("root/.ssh/authorized_keys")).unwrap();
+        std::fs::create_dir(tmp.path().join("ctl")).unwrap();
+        let public_key = keygen(&tmp.path().join("ctl/id"));
+        Node {
+            _tmp: tmp,
+            prefix,
+            public_key,
+        }
+    }
+
+    fn live_host_key(&self) -> String {
+        two_fields(
+            &std::fs::read_to_string(self.prefix.join("etc/ssh/ssh_host_ed25519_key.pub")).unwrap(),
+        )
+    }
+
+    fn key_line(&self) -> String {
+        format!(
+            "from=\"{CIDR}\",restrict,command=\"/usr/local/sbin/agent-cloud-node-trust\" {} agent-cloud-node-trust",
+            two_fields(&self.public_key)
+        )
+    }
+
+    fn authorized(&self) -> String {
+        std::fs::read_to_string(self.prefix.join("etc/pve/priv/authorized_keys")).unwrap()
+    }
+
+    /// Every entry under the prefix: a symlink as its target, a file as its mode and bytes.
+    fn snapshot(&self) -> BTreeMap<String, String> {
+        fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let rel = path.strip_prefix(root).unwrap().display().to_string();
+                let meta = std::fs::symlink_metadata(&path).unwrap();
+                if meta.file_type().is_symlink() {
+                    out.insert(
+                        rel,
+                        format!("-> {}", std::fs::read_link(&path).unwrap().display()),
+                    );
+                } else if meta.is_dir() {
+                    walk(root, &path, out);
+                } else {
+                    let bytes =
+                        String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+                    out.insert(
+                        rel,
+                        format!("{:o} {bytes}", meta.permissions().mode() & 0o7777),
+                    );
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(&self.prefix, &self.prefix, &mut out);
+        out
+    }
+}
+
+/// The playbook's two plays, lifted by name, with the credentials read swapped for synthetic values and every
+/// relative file the playbook names made absolute (the harness runs from a temporary directory).
+fn plays(node: &Node, recorded: Option<&str>) -> Value {
+    let all = playbook::plays(PLAYBOOK);
+    let by_name = |name: &str| {
+        all.iter()
+            .find(|p| p["name"] == name)
+            .unwrap_or_else(|| panic!("no play named {name:?}"))
+            .clone()
+    };
+    let mut data = json!({"root_password": PASSWORD, "public_key": node.public_key.trim_end()});
+    if let Some(key) = recorded {
+        data[format!("host_key_{NODE}")] = json!(key);
+    }
+    let mut out = vec![by_name(CHECK_PLAY), by_name(NODE_PLAY)];
+    for play in &mut out {
+        for task in play["tasks"].as_array_mut().expect("tasks") {
+            let name = task["name"].as_str().unwrap_or_default().to_owned();
+            match name.as_str() {
+                "Authenticate to OpenBao (AppRole)" => {
+                    *task = json!({"name": name, "no_log": true, "ansible.builtin.set_fact": {
+                        "_bnt_auth": {"json": {"auth": {"client_token": TOKEN}}}}});
+                }
+                READ_TASK => {
+                    *task = json!({"name": name, "no_log": true, "ansible.builtin.set_fact": {
+                        "_bnt_secret": {"json": {"data": {"data": data.clone()}}}}});
+                }
+                _ => {}
+            }
+            if let Some(include) = task.get_mut("ansible.builtin.include_tasks") {
+                let rel = include.as_str().unwrap().to_owned();
+                *include = json!(
+                    repo::path(&format!("platform/playbooks/{rel}"))
+                        .display()
+                        .to_string()
+                );
+            }
+            if let Some(src) = task.pointer_mut("/ansible.builtin.copy/src") {
+                let rel = src.as_str().unwrap().to_owned();
+                *src = json!(
+                    repo::path(&format!("platform/playbooks/{rel}"))
+                        .display()
+                        .to_string()
+                );
+            }
+        }
+    }
+    Value::Array(out)
+}
+
+fn inventory(node: &Node, bao: &str) -> Value {
+    json!({"all": {
+        "vars": {"openbao_addr": bao, "proxmox_metric_server": {"id": "pve-metrics", "server": RECEIVER, "port": PORT}},
+        "hosts": {"localhost": {"ansible_connection": "local"}},
+        "children": {
+            "proxmox_nodes": {"hosts": {NODE: {
+                "ansible_connection": "local",
+                "node_trust_prefix": node.prefix.display().to_string(),
+                "firewall_controller_cidr": CIDR}}},
+            "step_ca_svc": {"hosts": {"ca-test": {"ansible_connection": "local", "stepca_root_fingerprint": FINGERPRINT}}},
+        },
+    }})
+}
+
+struct Run {
+    ok: bool,
+    out: String,
+}
+
+/// Runs `plays` with `inv` and `extra` (a JSON object or `@file`), `--check` when `check`. `path` is the PATH the
+/// run gets; `None` gives a stub `sshpass` first. The password must never be printed.
+fn ansible(plays: &Value, inv: &Value, extra: &str, check: bool, path: Option<String>) -> Run {
+    let tmp = TempDir::new().unwrap();
+    let inv = playbook::write(tmp.path(), "inv.json", inv);
+    let play = playbook::write(tmp.path(), "play.json", plays);
+    let path = path.unwrap_or_else(|| {
+        process::fake_bin(tmp.path(), &[("sshpass", "exit 0\n")])
+            .into_string()
+            .unwrap()
+    });
+    let mut cmd = process::ansible_playbook(
+        tmp.path(),
+        &inv.display().to_string(),
+        &play.display().to_string(),
+    );
+    cmd.env("PATH", path).arg("-e").arg(extra);
+    if check {
+        cmd.arg("--check");
+    }
+    let output = process::run(&mut cmd);
+    let out = process::output_text(&output);
+    seed::assert_never_printed(&out, &[("root_password", PASSWORD), ("token", TOKEN)]);
+    Run {
+        ok: output.status.success(),
+        out,
+    }
+}
+
+fn confirmed() -> String {
+    json!({"target_node": NODE, "confirm_bootstrap": NODE}).to_string()
+}
+
+/// A fake OpenBao holding `data` at version 3, answering the merge's GET, guarded POST and read-back GET in order.
+fn bao(data: Value, merged: Value) -> Server {
+    let server = Server::start();
+    let reply = |method: &str, body: Value| {
+        Mock::given(matchers::method(method))
+            .and(matchers::path(SECRET_PATH))
+            .respond_with(seed::reply(200, &body))
+    };
+    server.mount(
+        reply(
+            "GET",
+            json!({"data": {"data": data, "metadata": {"version": 3}}}),
+        )
+        .up_to_n_times(1)
+        .with_priority(1),
+    );
+    server.mount(reply(
+        "GET",
+        json!({"data": {"data": merged, "metadata": {"version": 4}}}),
+    ));
+    server.mount(reply("POST", json!({"data": {"version": 4}})));
+    server
+}
+
+fn stored(node: &Node, recorded: Option<&str>) -> Value {
+    let mut data = json!({"root_password": PASSWORD, "public_key": node.public_key.trim_end()});
+    if let Some(key) = recorded {
+        data[format!("host_key_{NODE}")] = json!(key);
+    }
+    data
+}
+
+/// One full run of the playbook for `node`, OpenBao holding `recorded` as the node's host key.
+fn bootstrap(node: &Node, recorded: Option<&str>, check: bool) -> (Server, Run) {
+    let server = bao(
+        stored(node, recorded),
+        stored(node, Some(&node.live_host_key())),
+    );
+    let out = ansible(
+        &plays(node, recorded),
+        &inventory(node, &server.url()),
+        &confirmed(),
+        check,
+        None,
+    );
+    (server, out)
+}
+
+fn sent(server: &Server) -> Vec<String> {
+    seed::recorded(server)
+        .into_iter()
+        .map(|(m, p)| format!("{m} {p}"))
+        .collect()
+}
+
+fn recap_changed(out: &str, host: &str) -> String {
+    out.lines()
+        .find(|l| l.starts_with(host) && l.contains("changed="))
+        .unwrap_or_else(|| panic!("no recap for {host}: {out}"))
+        .split_whitespace()
+        .find(|w| w.starts_with("changed="))
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn a_first_run_places_the_script_config_and_key_line_and_records_the_host_key() {
+    // Arrange
+    let node = Node::new();
+
+    // Act
+    let (server, run) = bootstrap(&node, None, false);
+
+    // Assert: the script.
+    assert!(run.ok, "{}", run.out);
+    let script = node.prefix.join("usr/local/sbin/agent-cloud-node-trust");
+    assert_eq!(
+        std::fs::read(&script).unwrap(),
+        std::fs::read(repo::path(SCRIPT)).unwrap()
+    );
+    assert_eq!(
+        std::fs::metadata(&script).unwrap().permissions().mode() & 0o7777,
+        0o755
+    );
+    // The config, three lines.
+    let pairs: Vec<String> = FINGERPRINT
+        .to_uppercase()
+        .as_bytes()
+        .chunks(2)
+        .map(|c| String::from_utf8(c.to_vec()).unwrap())
+        .collect();
+    assert_eq!(
+        std::fs::read_to_string(node.prefix.join("etc/agent-cloud-node-trust.conf")).unwrap(),
+        format!(
+            "ROOT_FINGERPRINT={}\nRECEIVER_NAME={RECEIVER}\nRECEIVER_PORT={PORT}\n",
+            pairs.join(":")
+        )
+    );
+    // The symlink stays, its target gains exactly the key line.
+    let link = node.prefix.join("root/.ssh/authorized_keys");
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        node.authorized(),
+        format!("{OLD_LINES}{}\n", node.key_line())
+    );
+    // The merge: GET, guarded POST at version 3 with the live host key, read-back GET.
+    assert_eq!(
+        sent(&server),
+        vec![
+            format!("GET {SECRET_PATH}"),
+            format!("POST {SECRET_PATH}"),
+            format!("GET {SECRET_PATH}")
+        ]
+    );
+    let post = server
+        .requests()
+        .into_iter()
+        .find(|r| r.method.as_str() == "POST")
+        .unwrap();
+    let body = seed::json_body(&post);
+    assert_eq!(
+        body["data"][format!("host_key_{NODE}")],
+        json!(node.live_host_key())
+    );
+    assert_eq!(body["options"]["cas"].to_string().trim_matches('"'), "3");
+}
+
+#[test]
+fn a_second_run_with_the_host_key_recorded_changes_nothing() {
+    // Arrange
+    let node = Node::new();
+    let (_first, first) = bootstrap(&node, None, false);
+    assert!(first.ok, "{}", first.out);
+    let before = node.snapshot();
+
+    // Act
+    let (server, run) = bootstrap(&node, Some(&node.live_host_key()), false);
+
+    // Assert
+    assert!(run.ok, "{}", run.out);
+    assert!(sent(&server).is_empty(), "{:?}", sent(&server));
+    assert_eq!(node.snapshot(), before);
+    assert_eq!(recap_changed(&run.out, NODE), "changed=0", "{}", run.out);
+}
+
+#[test]
+fn a_recorded_host_key_that_differs_is_refused_before_any_write() {
+    // Arrange
+    let node = Node::new();
+    let before = node.snapshot();
+    let other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOtherHostKeyOtherHostKeyOtherHostKey";
+
+    // Act
+    let (server, run) = bootstrap(&node, Some(other), false);
+
+    // Assert
+    assert!(!run.ok, "{}", run.out);
+    assert!(
+        run.out.contains("differs from the recorded one"),
+        "{}",
+        run.out
+    );
+    assert_eq!(node.snapshot(), before);
+    assert!(sent(&server).is_empty(), "{:?}", sent(&server));
+}
+
+#[test]
+fn another_agent_cloud_node_trust_key_line_is_refused_and_the_file_kept() {
+    // Arrange
+    let node = Node::new();
+    let target = node.prefix.join("etc/pve/priv/authorized_keys");
+    let foreign = format!(
+        "{OLD_LINES}from=\"198.51.100.0/24\",restrict,command=\"/usr/local/sbin/agent-cloud-node-trust\" {} agent-cloud-node-trust\n",
+        two_fields(OLD_LINES)
+    );
+    std::fs::write(&target, &foreign).unwrap();
+
+    // Act
+    let (_server, run) = bootstrap(&node, None, false);
+
+    // Assert
+    assert!(!run.ok, "{}", run.out);
+    assert!(
+        run.out
+            .contains("a different agent-cloud-node-trust key line is present"),
+        "{}",
+        run.out
+    );
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), foreign);
+}
+
+/// PATH with every directory that holds `sshpass` left out.
+fn path_without_sshpass() -> String {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let kept: Vec<PathBuf> = std::env::split_paths(&inherited)
+        .filter(|d| !d.join("sshpass").exists())
+        .collect();
+    std::env::join_paths(kept).unwrap().into_string().unwrap()
+}
+
+#[test]
+fn each_input_refusal_stops_before_any_request_or_node_change() {
+    let node = Node::new();
+    type Edit = Box<dyn Fn(&mut Value, &mut Value)>;
+    let nodevar = |key: &'static str, v: Value| -> Edit {
+        Box::new(move |inv, _| {
+            inv["all"]["children"]["proxmox_nodes"]["hosts"][NODE][key] = v.clone()
+        })
+    };
+    let metric = |v: Value| -> Edit {
+        Box::new(move |inv, _| inv["all"]["vars"]["proxmox_metric_server"] = v.clone())
+    };
+    let fp = |v: Value| -> Edit {
+        Box::new(move |inv, _| {
+            inv["all"]["children"]["step_ca_svc"]["hosts"]["ca-test"]["stepca_root_fingerprint"] =
+                v.clone()
+        })
+    };
+    let cases: Vec<(&str, Edit, &str, bool)> = vec![
+        (
+            "wrong confirm",
+            Box::new(|_, e| e["confirm_bootstrap"] = json!("pve-test-b")),
+            "must be one host of group proxmox_nodes",
+            true,
+        ),
+        (
+            "missing confirm",
+            Box::new(|_, e| {
+                e.as_object_mut().unwrap().remove("confirm_bootstrap");
+            }),
+            "must be one host of group proxmox_nodes",
+            true,
+        ),
+        (
+            "target outside proxmox_nodes",
+            Box::new(|_, e| {
+                e["target_node"] = json!("ca-test");
+                e["confirm_bootstrap"] = json!("ca-test");
+            }),
+            "must be one host of group proxmox_nodes",
+            true,
+        ),
+        (
+            "no sshpass",
+            Box::new(|_, _| {}),
+            "sshpass is not on the runner",
+            false,
+        ),
+        (
+            "short fingerprint",
+            fp(json!(&FINGERPRINT[1..])),
+            "stepca_root_fingerprint must be 64 hex digits",
+            true,
+        ),
+        (
+            "non-hex fingerprint",
+            fp(json!(format!("g{}", &FINGERPRINT[1..]))),
+            "stepca_root_fingerprint must be 64 hex digits",
+            true,
+        ),
+        (
+            "fingerprint with a newline",
+            fp(json!(format!("{FINGERPRINT}\n"))),
+            "stepca_root_fingerprint must be 64 hex digits",
+            true,
+        ),
+        (
+            "two step-ca hosts",
+            Box::new(|inv, _| {
+                inv["all"]["children"]["step_ca_svc"]["hosts"]["ca-test-2"] =
+                    json!({"stepca_root_fingerprint": FINGERPRINT})
+            }),
+            "exactly one host",
+            true,
+        ),
+        (
+            "missing receiver",
+            Box::new(|inv, _| {
+                inv["all"]["vars"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("proxmox_metric_server");
+            }),
+            "proxmox_metric_server must be a mapping",
+            true,
+        ),
+        (
+            "receiver not a mapping",
+            metric(json!([RECEIVER])),
+            "proxmox_metric_server must be a mapping",
+            true,
+        ),
+        (
+            "receiver name with a space",
+            metric(json!({"server": "bad name", "port": PORT})),
+            "proxmox_metric_server must be a mapping",
+            true,
+        ),
+        (
+            "receiver name with a newline",
+            metric(json!({"server": format!("{RECEIVER}\n"), "port": PORT})),
+            "proxmox_metric_server must be a mapping",
+            true,
+        ),
+        (
+            "port 0",
+            metric(json!({"server": RECEIVER, "port": 0})),
+            "proxmox_metric_server must be a mapping",
+            true,
+        ),
+        (
+            "port 65536",
+            metric(json!({"server": RECEIVER, "port": 65536})),
+            "proxmox_metric_server must be a mapping",
+            true,
+        ),
+        (
+            "missing cidr",
+            Box::new(|inv, _| {
+                inv["all"]["children"]["proxmox_nodes"]["hosts"][NODE]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("firewall_controller_cidr");
+            }),
+            "must be one IPv4 CIDR",
+            true,
+        ),
+        (
+            "cidr octet 256",
+            nodevar("firewall_controller_cidr", json!("192.0.2.256/32")),
+            "must be one IPv4 CIDR",
+            true,
+        ),
+        (
+            "cidr prefix 33",
+            nodevar("firewall_controller_cidr", json!("192.0.2.10/33")),
+            "must be one IPv4 CIDR",
+            true,
+        ),
+        (
+            "cidr without prefix",
+            nodevar("firewall_controller_cidr", json!("192.0.2.10")),
+            "must be one IPv4 CIDR",
+            true,
+        ),
+        (
+            "cidr with a newline",
+            nodevar("firewall_controller_cidr", json!(format!("{CIDR}\n"))),
+            "must be one IPv4 CIDR",
+            true,
+        ),
+    ];
+    for (label, edit, message, sshpass) in cases {
+        // Arrange
+        let before = node.snapshot();
+        let server = bao(stored(&node, None), stored(&node, None));
+        let mut inv = inventory(&node, &server.url());
+        let mut extra = json!({"target_node": NODE, "confirm_bootstrap": NODE});
+        edit(&mut inv, &mut extra);
+        let path = (!sshpass).then(path_without_sshpass);
+
+        // Act
+        let run = ansible(&plays(&node, None), &inv, &extra.to_string(), false, path);
+
+        // Assert
+        assert!(!run.ok, "{label}: {}", run.out);
+        assert!(run.out.contains(message), "{label}: {}", run.out);
+        assert!(
+            !run.out.contains(&format!("TASK [{READ_TASK}]")),
+            "{label}: {}",
+            run.out
+        );
+        assert!(sent(&server).is_empty(), "{label}: {:?}", sent(&server));
+        assert_eq!(node.snapshot(), before, "{label}");
+    }
+}
+
+#[test]
+fn the_inventory_only_inputs_as_extra_vars_are_refused_in_every_templated_spelling() {
+    // Arrange: the play's own refusal, alone, on localhost.
+    let node = Node::new();
+    let check = playbook::plays(PLAYBOOK)
+        .into_iter()
+        .find(|p| p["name"] == CHECK_PLAY)
+        .unwrap();
+    let refusal = check["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == REFUSAL_TASK)
+        .unwrap()
+        .clone();
+    let single = json!([{"hosts": "localhost", "gather_facts": false, "connection": "local", "tasks": [refusal]}]);
+    let inv = inventory(&node, "http://127.0.0.1:1");
+
+    // Act: the honest values from inventory pass.
+    let honest = ansible(&single, &inv, "{}", false, None);
+    assert!(honest.ok, "{}", honest.out);
+
+    // Assert
+    let values = [
+        (
+            "node_trust_prefix",
+            json!(node.prefix.display().to_string()),
+        ),
+        (
+            "proxmox_metric_server",
+            inv["all"]["vars"]["proxmox_metric_server"].clone(),
+        ),
+        ("firewall_controller_cidr", json!(CIDR)),
+    ];
+    for (name, value) in values {
+        for forgery in forgeries::templated_forgeries(name, value.clone(), json!({})) {
+            let dir = TempDir::new().unwrap();
+            let spelling = forgery.spelling.id();
+            let run = ansible(&single, &inv, &forgery.extra_vars(dir.path()), false, None);
+            assert!(!run.ok, "{name} {spelling}: {}", run.out);
+            assert!(
+                run.out.contains("declared in inventory only"),
+                "{name} {spelling}: {}",
+                run.out
+            );
+        }
+    }
+}
+
+#[test]
+fn check_mode_changes_no_node_file_and_sends_no_request() {
+    // Arrange
+    let node = Node::new();
+    let before = node.snapshot();
+
+    // Act
+    let (server, run) = bootstrap(&node, None, true);
+
+    // Assert
+    assert!(run.ok, "{}", run.out);
+    assert!(
+        run.out
+            .contains("Check mode: would add the restricted agent-cloud-node-trust key line"),
+        "{}",
+        run.out
+    );
+    assert_eq!(node.snapshot(), before);
+    assert!(sent(&server).is_empty(), "{:?}", sent(&server));
+}
+
+#[test]
+fn the_play_imports_the_extra_var_guard_then_the_reviewed_checkout_pinning_its_files() {
+    // Arrange
+    let items = playbook::loads(&text::read(PLAYBOOK));
+    let items = items.as_array().expect("a playbook is a list");
+
+    // Assert
+    assert_eq!(
+        items[0]["ansible.builtin.import_playbook"],
+        "refuse-internal-extra-vars.yml"
+    );
+    assert_eq!(
+        items[1]["ansible.builtin.import_playbook"],
+        "require-reviewed-checkout.yml"
+    );
+    let pinned: Vec<&str> = items[1]["vars"]["_reviewed_checkout_payload_paths"]
+        .as_array()
+        .expect("payload paths")
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for file in [PLAYBOOK, SCRIPT] {
+        assert!(pinned.contains(&file), "{file} is not pinned: {pinned:?}");
+    }
+}

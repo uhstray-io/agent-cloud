@@ -1,7 +1,18 @@
 # The forced-command script a Proxmox node runs for the agent-cloud restricted key: the install and
 # verify commands, their refusals, the config parse and the stub-curl verify checks
 # (suite/proxmox_node_trust_script.rs, cli tier). A change to the script selects this area.
+# The playbook that bootstraps that script, its config and the restricted key line on one node, and records the
+# node's SSH host key in OpenBao, with every file its chain loads (suite/proxmox_node_trust_bootstrap_playbook.rs,
+# playbook tier).
 paths:
   - "platform/playbooks/files/agent-cloud-node-trust.sh"
+  - "platform/playbooks/bootstrap-proxmox-node-trust.yml"
+  - "platform/playbooks/refuse-internal-extra-vars.yml"
+  - "platform/playbooks/require-reviewed-checkout.yml"
+  - "platform/playbooks/files/reviewed-checkout.py"
+  - "platform/playbooks/tasks/assert-bao-transport.yml"
+  - "platform/playbooks/tasks/bao-merge-keys.yml"
+  - "platform/playbooks/filter_plugins/**"
 tiers:
   cli: [proxmox_node_trust_script]
+  playbook: [proxmox_node_trust_bootstrap_playbook]
