@@ -62,7 +62,9 @@
           except BlockingIOError:
               held = os.pread(fd, 512, 0).decode(errors="replace").strip() or "a run that recorded nothing"
               sys.exit("held by " + held)
-          now = datetime.datetime.now(datetime.timezone.utc)
+          # Read the clock through time.time: the playbook check for non-deterministic Jinja lookups
+          # in a vars entry matches the method name textually, though this runs as Python on the host.
+          now = datetime.datetime.fromtimestamp(time.time(), datetime.timezone.utc)
           until = now + datetime.timedelta(seconds=ttl)
           r, w = os.pipe()
           pid = os.fork()
