@@ -146,4 +146,5 @@ all:
     # proxmox_backup_exclusive_storages: [<storage id>]  # no other cluster writes to these; only here does the archive cleanup delete a gone guest's archives; values in site-config
     # proxmox_backup_retention: {storage: <storage id>, keep_last: <n>, copy_from: <job id>, jobs: [{id: <job id>, schedule: <schedule>, vmids: [<vmid>], keep_last: <n, optional>, node: <node, optional>}], not_backed_up: [<vmid>], disable: [<job id>]}  # what Converge Proxmox Backup Retention (Dev) holds the backup jobs to; stagger each job's schedule here; values in site-config
     # proxmox_metric_server: {id: <metric server id>, server: <receiver DNS name>, port: <listener port>}  # the Proxmox metric server Converge Proxmox Metric Server (Dev) holds to this declaration; values in site-config
+    # proxmox_notification_webhook: {endpoint: <webhook name>, matcher: <matcher name>, server: <receiver DNS name>, port: <listener port>}  # the webhook endpoint and matcher Converge Proxmox Notification Webhook (Dev) holds to this declaration; values in site-config
     template_vmid: 9000

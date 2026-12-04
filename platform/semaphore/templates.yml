@@ -1642,6 +1642,17 @@ templates:
         type: string
         required: true
 
+  # Reads fixed facts from inside one declared VM through the Proxmox guest agent (no SSH). Read-only.
+  - name: Diagnose VM Guest (Dev)
+    playbook: platform/playbooks/diagnose-vm-guest.yml
+    repository: agent-cloud dev
+    survey_vars:
+      - name: target_service
+        title: Target group
+        description: Inventory group <name>_svc holding exactly one VM
+        type: string
+        required: true
+
   # The setup half of systemd-enablement: linger + podman's user boot unit (rootless), the
   # system podman-restart.service (rootful) or docker.service (Docker). Boot settings only;
   # restarts nothing, so it is safe on a running service. Verify Service Persistence checks it.
@@ -2542,6 +2553,27 @@ templates:
       - name: expected_repository_sha
         title: "Reviewed commit SHA"
         description: "Exact reviewed Dev revision for the metric server convergence"
+        type: string
+        required: true
+      - name: confirm_apply
+        title: "Confirm apply (sha256)"
+        description: "Leave empty with Semaphore's Dry run on for the first run. For the real run (Dry run off): the sha256 the dry run printed."
+        type: string
+        required: false
+
+  # Holds the Proxmox notification webhook endpoint and matcher named in site-config's proxmox_notification_webhook (an
+  # inventory var, refused as an extra var) to its declaration, so every vzdump notification is POSTed as OTLP-JSON logs
+  # to the o11y receiver. Dry run first: it prints the plan and its sha256 and writes nothing; the real run writes only
+  # when confirm_apply equals that sha256, after checking the token holds Mapping.Modify on /mapping/notifications and
+  # Sys.AccessNetwork on / (or Sys.Audit and Sys.Modify on /). Whether a webhook write runs a connection test is unverified.
+  - name: Converge Proxmox Notification Webhook (Dev)
+    playbook: platform/playbooks/converge-proxmox-notification-webhook.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the notification webhook convergence"
         type: string
         required: true
       - name: confirm_apply
