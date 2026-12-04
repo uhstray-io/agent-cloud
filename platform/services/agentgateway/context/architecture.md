@@ -352,7 +352,8 @@ agw_openrouter_admins: false          # true: also every admin-derived identity 
 An `agw_models` entry may carry `effort_map`, a mapping from the reasoning effort a client sends to the
 effort the gateway forwards to vLLM, for example `{ name: qwen, effort_map: { medium: high, max: xhigh } }`.
 The template rewrites two places per request, both on the vLLM branch only: `reasoning_effort` (chat
-and Responses) and `reasoning.effort` (Responses), where `reasoning` is a map. A value outside the map is
+and Responses) and `reasoning.effort` on any request whose `reasoning` is a map (the Responses shape; a
+chat request carrying one is rewritten the same way). A value outside the map is
 left as sent, and a request without the field gets no new field. An entry without `effort_map` renders
 byte-for-byte as before. The pooled relay entry and OpenRouter entries get nothing: a pooled entry's relay
 forwards the value as sent, and its inner `pool/<name>` entry maps it once.

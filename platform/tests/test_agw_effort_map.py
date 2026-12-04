@@ -235,3 +235,20 @@ def test_legacy_completions_is_not_rewritten_by_v1_5_0(gw):
     got = _received(gw, "/v1/completions", {"prompt": "x", "reasoning_effort": "medium"})
     assert got["path"] == "/v1/v1/completions", got
     assert got["body"]["reasoning_effort"] == "medium", got
+
+
+@live
+@pytest.mark.parametrize("bad, forwarded", [(["medium"], False), ({"x": 1}, False), (3, False), (None, True)])
+def test_a_malformed_effort_never_drops_the_forced_stream_usage(gw, bad, forwarded):
+    # The token budget relies on stream_options being forced on every streamed chat request
+    # (test_agw_stream_usage.py). Measured on v1.5.0: a list, map or number is refused before the upstream;
+    # null is forwarded, its CEL lookup errors, and only the effort key is removed: the usage options stay.
+    port, up = gw
+    up.seen.clear()
+    _post(port, "/v1/chat/completions", {"model": "m", "messages": [{"role": "user", "content": "x"}],
+                                         "stream": True, "reasoning_effort": bad})
+    assert len(up.seen) == int(forwarded), up.seen
+    if forwarded:
+        body = up.seen[0]["body"]
+        assert body["stream_options"] == {"include_usage": True, "continuous_usage_stats": True}, body
+        assert "reasoning_effort" not in body, body
