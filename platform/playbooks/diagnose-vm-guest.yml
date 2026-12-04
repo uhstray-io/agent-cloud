@@ -96,14 +96,16 @@
 
     # Per-command facts, indexed by the loop index _cmd_index. Each reads only the register
     # of that index; a skipped submit or poll has no json, and every read defaults.
-    _submit_pid: "{{ ((_exec_submit.results[_cmd_index].json | default({})).data | default({})).pid | default(0) | int }}"
-    _cmd_sub_status: "{{ _exec_submit.results[_cmd_index].status | default(0) | int }}"
-    # The submit's Proxmox message: json.message stripped, then json.errors as JSON when it names a
-    # parameter. With neither, the uri result's own msg (a non-JSON reply or a connection failure).
-    _cmd_sub_message_text: "{{ ((_exec_submit.results[_cmd_index].json | default({})).message | default('') | string) | trim }}"
-    _cmd_sub_errors: "{{ (_exec_submit.results[_cmd_index].json | default({})).errors | default({}) }}"
-    _cmd_sub_detail: "{{ ((_cmd_sub_message_text ~ ' ' ~ (_cmd_sub_errors | to_json)) | trim) if (_cmd_sub_errors is mapping and (_cmd_sub_errors | length) > 0) else _cmd_sub_message_text }}"
-    _cmd_sub_message: "{{ ('' if _cmd_sub_status == 200 else (_cmd_sub_detail if (_cmd_sub_detail | length) > 0 else (_exec_submit.results[_cmd_index].msg | default('') | string)))[:300] }}"
+    _cmd_sub: "{{ _exec_submit.results[_cmd_index] | default({}) }}"
+    _cmd_sub_json: "{{ _cmd_sub.json | default({}) }}"
+    _submit_pid: "{{ (_cmd_sub_json.data | default({})).pid | default(0) | int }}"
+    _cmd_sub_status: "{{ _cmd_sub.status | default(0) | int }}"
+    # A refused submit's reason: Proxmox's message, then its per-parameter errors; with neither,
+    # the uri result's own msg (a reply that is not JSON, or a connection failure).
+    _cmd_sub_reason: >-
+      {{ ((_cmd_sub_json.message | default('') | string | trim)
+          ~ ((' ' ~ (_cmd_sub_json.errors | to_json)) if (_cmd_sub_json.errors | default({})) else '')) | trim }}
+    _cmd_sub_message: "{{ ('' if _cmd_sub_status == 200 else (_cmd_sub_reason or (_cmd_sub.msg | default('') | string)))[:300] }}"
     _cmd_started: "{{ (_cmd_sub_status == 200) and (_submit_pid > 0) }}"
     _cmd_pdata: "{{ (_exec_poll.results[_cmd_index].json | default({})).data | default({}) }}"
     _cmd_exited: "{{ _cmd_started and (_cmd_pdata.exited | default(false) | bool) }}"
@@ -310,9 +312,7 @@
       no_log: true
       when: _ping_status == 200
 
-    # Clean facts only: one entry per command, built from the registers by index. Each entry
-    # holds the argv, whether it started and exited, its exit code, the capped output, whether
-    # anything was cut, and the exec submit's HTTP status and Proxmox message.
+    # Clean facts only: one entry per command, built from the registers by index.
     - name: Build the clean command results
       ansible.builtin.set_fact:
         _command_results: >-
