@@ -225,6 +225,12 @@ def test_responses_effort_is_mapped_on_both_fields(gw):
     assert got["body"]["reasoning"] == {"effort": "high"}, got
     got = _received(gw, "/v1/responses", {"input": "x"})
     assert "reasoning_effort" not in got["body"] and "reasoning" not in got["body"], got
+    # null is outside the map, so it is left as sent: measured on v1.5.0, a Responses request keeps a null
+    # effort at the top level and inside `reasoning` (other `reasoning` keys kept).
+    got = _received(gw, "/v1/responses", {"input": "x", "reasoning_effort": None})
+    assert "reasoning_effort" in got["body"] and got["body"]["reasoning_effort"] is None, got
+    got = _received(gw, "/v1/responses", {"input": "x", "reasoning": {"effort": None, "summary": "auto"}})
+    assert got["body"]["reasoning"] == {"effort": None, "summary": "auto"}, got
 
 
 @live
@@ -242,7 +248,9 @@ def test_legacy_completions_is_not_rewritten_by_v1_5_0(gw):
 def test_a_malformed_effort_never_drops_the_forced_stream_usage(gw, bad, forwarded):
     # The token budget relies on stream_options being forced on every streamed chat request
     # (test_agw_stream_usage.py). Measured on v1.5.0: a list, map or number is refused before the upstream;
-    # null is forwarded, its CEL lookup errors, and only the effort key is removed: the usage options stay.
+    # a chat request with a null effort is forwarded without the field (the cause is not established
+    # here; Responses keeps a null as sent, test_responses_effort_is_mapped_on_both_fields), and the usage
+    # options stay forced.
     port, up = gw
     up.seen.clear()
     _post(port, "/v1/chat/completions", {"model": "m", "messages": [{"role": "user", "content": "x"}],
