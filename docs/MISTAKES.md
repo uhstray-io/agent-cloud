@@ -235,7 +235,7 @@ and why.
 | 10.6 | Wrote a parser from one example file; the grammar showed four deviations it never exercised | Unverified claim | 1 | Test (6 grammar cases) |
 | 10.7 | Named the rollback hazard, then gated the restore on a condition an earlier failure skips | Live-state damage | 1 | Test (block/rescue, mutation-proven) |
 | 10.8 | Two Ansible constructs whose semantics only exist at runtime — a word-split `cmd:` and a `vars:` lookup re-evaluated per reference — **x2** (2026-10-02, found 2026-11-14: the closed rule's pattern missed `now(args)`; five `vars` entries got past it) | Half-finished run, credentials left in a clone | 2 | Test (closed rule, mutation-proven) |
-| 10.9 | Local validation templates were bound to GitHub main, so every "validated locally" run executed code that was not the code being written (×2: the dispatcher re-made it) | Wrong code under validation | 2 | Bootstrap record + structural bind + (Local)-first dispatch |
+| 10.9 | Local validation templates were bound to GitHub main, so every "validated locally" run executed code that was not the code being written (×3: the dispatcher re-made it, then a mount of another checkout) | Wrong code under validation | 3 | Bootstrap record + structural bind + (Local)-first dispatch; mount check proposed, AC-1357 |
 | 10.10 | A register on a skipped task overwrote the passing result it was guarding, misreporting a healthy credential as broken | Assumed runtime semantics | 1 | Convention |
 | 10.11 | manage-secrets stored secrets with a whole-document POST, deleting every undeclared sibling key on every deploy | Destructive write to live state | 1 | Test |
 | 10.12 | A numeric id crossed the Ansible→JSON boundary as a string, so an `!==` guard fired on every issue it checked | Silent type coercion | 1 | Test |
@@ -7405,7 +7405,7 @@ mutation-tested with an argumented call, not only the bare one.
 
 ### 10.9 Local validation ran GitHub's code, not the working tree
 
-**Occurrences: 2** — 2026-08-30, 2026-08-31
+**Occurrences: 3** — 2026-08-30, 2026-08-31, 2026-12-03
 
 **What happened.** Every `(Local)` Semaphore template was bound to the repository
 record named `agent-cloud`, which points at GitHub `main`. The deploy DIR carried
@@ -7431,7 +7431,8 @@ to it explicitly.
 **Enforced by.** Bootstrap record + structural bind — bootstrap-local-dev.yml
 creates/corrects the record, and setup-templates.yml binds the ENTIRE local
 template list to it with one `map('combine')` at the load site, so a new entry
-cannot omit the binding. It refuses to apply if the record is missing.
+cannot omit the binding. It refuses to apply if the record is missing. The directory
+that record reads is not guarded yet: proposal AC-1357 (occurrence 3).
 
 **Occurrence 2 — 2026-08-31.** The rule fixed the BINDING but not the
 DISPATCHER: `scripts/local-dev.sh _run_template` selected a template by playbook
@@ -7441,6 +7442,19 @@ playbooks while the deploy DIR carried the branch (same split as occurrence 1,
 one layer up). Caught because the branch's new env template visibly didn't
 render. The dispatcher now prefers the `(Local)`-named template for a playbook
 (scripts/local-dev.sh), which is the structural fix at the selection site.
+
+**Occurrence 3 — 2026-12-03.** The binding and the dispatcher both worked: every
+run took the worktree-bound template. But the `agent-cloud worktree` record runs
+whatever directory the local Semaphore container mounts at `/workspace/agent-cloud`,
+and a genesis mounts the checkout it was started from. The batch's genesis had run
+from another unit's worktree, so the AC-1127 local proof (local tasks 522, 523, 702
+and 703) ran that worktree's playbooks from the proof checkout named in its brief,
+and a dry run with none of the change was reported as passing. Caught when the
+real run's log showed no SMTP guard and no mail check; `podman inspect
+local-semaphore` showed the mount. Why the rule did not fire: it covers which
+record a template is bound to, not which directory that record reads. Proposal for
+a guard: `scripts/local-dev.sh run` reads the container's mount source and refuses
+when it is not the caller's repository root, naming both.
 
 ### 10.10 A register on a skipped task overwrote the result it was guarding
 
