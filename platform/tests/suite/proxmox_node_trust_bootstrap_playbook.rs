@@ -14,6 +14,12 @@
 //! - `node_trust_prefix`, `proxmox_metric_server` and `firewall_controller_cidr` sent as extra vars are refused in every
 //!   templated spelling; the same values from inventory pass.
 //! - Check mode changes no node file and sends no OpenBao request.
+//! - A re-run with a recorded host key gives the node the host vars `ansible_host_key_checking: true` and
+//!   `ansible_ssh_common_args` with `StrictHostKeyChecking=yes` and a `UserKnownHostsFile=` holding exactly
+//!   `<address> <recorded key>`, and removes that per-run scratch directory, also when the run is refused; a first
+//!   contact sets neither var.
+//! - An `ansible_port` or `ansible_ssh_port` other than 22 set on the node in inventory is refused before any OpenBao
+//!   request.
 //! - The root password never appears in any run's output.
 //! - The playbook imports the extra-var guard first and the reviewed-checkout gate second, pinning itself and the
 //!   script.
@@ -25,6 +31,11 @@
 //! node, `root/.ssh/authorized_keys` a symlink to `etc/pve/priv/authorized_keys`. A stub run proves the Jinja, the
 //! file writes and the requests, not the SSH connection: the password-login probe cannot fail on a local connection,
 //! and the password is never used. Every key is generated at test time with `ssh-keygen`; the password is a sentinel.
+//!
+//! Because the stub node uses a local connection, no test sees the ssh command line. The pin tests read the host vars
+//! the node play receives (through a probe task injected as its first task); that `ansible_host_key_checking: true`
+//! makes the ssh connection plugin drop its earlier `StrictHostKeyChecking=no` is established by reading ansible-core
+//! (`plugins/connection/ssh.py`, `config/manager.py`), not by a run.
 
 use agent_cloud_tests::http::{Mock, Server, matchers};
 use agent_cloud_tests::{forgeries, playbook, process, repo, seed, text};
@@ -156,7 +167,20 @@ fn plays(node: &Node, recorded: Option<&str>) -> Value {
     }
     let mut out = vec![by_name(CHECK_PLAY), by_name(NODE_PLAY)];
     for play in &mut out {
-        for task in play["tasks"].as_array_mut().expect("tasks") {
+        fixup(play["tasks"].as_array_mut().expect("tasks"), &data);
+    }
+    Value::Array(out)
+}
+
+/// Swaps the credential reads and makes relative files absolute in `tasks` and every block, rescue and always in it.
+fn fixup(tasks: &mut [Value], data: &Value) {
+    {
+        for task in tasks.iter_mut() {
+            for key in ["block", "rescue", "always"] {
+                if let Some(inner) = task.get_mut(key).and_then(Value::as_array_mut) {
+                    fixup(inner, data);
+                }
+            }
             let name = task["name"].as_str().unwrap_or_default().to_owned();
             match name.as_str() {
                 "Authenticate to OpenBao (AppRole)" => {
@@ -187,7 +211,6 @@ fn plays(node: &Node, recorded: Option<&str>) -> Value {
             }
         }
     }
-    Value::Array(out)
 }
 
 fn inventory(node: &Node, bao: &str) -> Value {
@@ -207,6 +230,8 @@ fn inventory(node: &Node, bao: &str) -> Value {
 struct Run {
     ok: bool,
     out: String,
+    /// The `.node-trust-kh-` entries left in the run's temp root (its TMPDIR) after the run.
+    leftover: Vec<String>,
 }
 
 /// Runs `plays` with `inv` and `extra` (a JSON object or `@file`), `--check` when `check`. `path` is the PATH the
@@ -232,9 +257,15 @@ fn ansible(plays: &Value, inv: &Value, extra: &str, check: bool, path: Option<St
     let output = process::run(&mut cmd);
     let out = process::output_text(&output);
     seed::assert_never_printed(&out, &[("root_password", PASSWORD), ("token", TOKEN)]);
+    let leftover = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".node-trust-kh-"))
+        .collect();
     Run {
         ok: output.status.success(),
         out,
+        leftover,
     }
 }
 
@@ -717,5 +748,145 @@ fn the_play_imports_the_extra_var_guard_then_the_reviewed_checkout_pinning_its_f
         .collect();
     for file in [PLAYBOOK, SCRIPT] {
         assert!(pinned.contains(&file), "{file} is not pinned: {pinned:?}");
+    }
+}
+
+/// `plays` with a probe as the node play's first task: it writes the node's `ansible_ssh_common_args` and
+/// `ansible_host_key_checking` to `probe/vars.json`, and a copy of the known_hosts file the args name to
+/// `probe/known_hosts`.
+fn plays_with_probe(node: &Node, recorded: Option<&str>, probe: &Path) -> Value {
+    let mut out = plays(node, recorded);
+    let args = "hostvars[inventory_hostname].ansible_ssh_common_args | default('')";
+    let tasks = out[1]["tasks"].as_array_mut().expect("tasks");
+    tasks.insert(
+        0,
+        json!({"name": "Probe the copy of the pinned known_hosts file", "delegate_to": "localhost",
+            "when": format!("'UserKnownHostsFile=' in ({args})"),
+            "ansible.builtin.copy": {
+                "src": format!("{{{{ ({args}) | split('UserKnownHostsFile=') | last | split | first }}}}"),
+                "dest": probe.join("known_hosts").display().to_string()}}),
+    );
+    tasks.insert(
+        0,
+        json!({"name": "Probe the pin host vars", "delegate_to": "localhost",
+            "ansible.builtin.copy": {
+                "content": format!("{{{{ {{'args': {args}, 'checking': hostvars[inventory_hostname].ansible_host_key_checking | default('unset')}} | to_json }}}}"),
+                "dest": probe.join("vars.json").display().to_string()}}),
+    );
+    out
+}
+
+fn probed_bootstrap(node: &Node, recorded: Option<&str>, probe: &Path) -> (Server, Run) {
+    let server = bao(
+        stored(node, recorded),
+        stored(node, Some(&node.live_host_key())),
+    );
+    let out = ansible(
+        &plays_with_probe(node, recorded, probe),
+        &inventory(node, &server.url()),
+        &confirmed(),
+        false,
+        None,
+    );
+    (server, out)
+}
+
+fn probed_vars(probe: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(probe.join("vars.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn a_re_run_with_a_recorded_key_pins_it_before_the_password_and_removes_the_scratch() {
+    // Arrange
+    let node = Node::new();
+    let probe = TempDir::new().unwrap();
+    let recorded = node.live_host_key();
+
+    // Act
+    let (_server, run) = probed_bootstrap(&node, Some(&recorded), probe.path());
+
+    // Assert
+    assert!(run.ok, "{}", run.out);
+    let vars = probed_vars(probe.path());
+    let args = vars["args"].as_str().unwrap();
+    assert!(args.contains("-o StrictHostKeyChecking=yes"), "{args}");
+    assert!(args.contains("-o UserKnownHostsFile="), "{args}");
+    assert_eq!(vars["checking"], json!(true), "{vars}");
+    assert_eq!(
+        std::fs::read_to_string(probe.path().join("known_hosts")).unwrap(),
+        format!("{NODE} {recorded}\n")
+    );
+    assert!(run.leftover.is_empty(), "{:?}", run.leftover);
+}
+
+#[test]
+fn a_first_contact_sets_no_pin() {
+    // Arrange
+    let node = Node::new();
+    let probe = TempDir::new().unwrap();
+
+    // Act
+    let (_server, run) = probed_bootstrap(&node, None, probe.path());
+
+    // Assert
+    assert!(run.ok, "{}", run.out);
+    let vars = probed_vars(probe.path());
+    assert_eq!(vars["args"], json!(""), "{vars}");
+    assert_eq!(vars["checking"], json!("unset"), "{vars}");
+    assert!(!probe.path().join("known_hosts").exists());
+    assert!(run.leftover.is_empty(), "{:?}", run.leftover);
+}
+
+#[test]
+fn a_refused_run_after_the_scratch_was_made_removes_it() {
+    // Arrange
+    let node = Node::new();
+    let probe = TempDir::new().unwrap();
+    let other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOtherHostKeyOtherHostKeyOtherHostKey";
+
+    // Act
+    let (_server, run) = probed_bootstrap(&node, Some(other), probe.path());
+
+    // Assert: the directory was made (the probe copied its file), and is gone after the refusal.
+    assert!(!run.ok, "{}", run.out);
+    assert!(
+        run.out.contains("differs from the recorded one"),
+        "{}",
+        run.out
+    );
+    assert_eq!(
+        std::fs::read_to_string(probe.path().join("known_hosts")).unwrap(),
+        format!("{NODE} {other}\n")
+    );
+    assert!(run.leftover.is_empty(), "{:?}", run.leftover);
+}
+
+#[test]
+fn a_port_other_than_22_set_in_inventory_is_refused_before_any_request() {
+    for name in ["ansible_port", "ansible_ssh_port"] {
+        // Arrange: the port on the node in INVENTORY; as an extra var the name is refused by another guard.
+        let node = Node::new();
+        let before = node.snapshot();
+        let server = bao(stored(&node, None), stored(&node, None));
+        let mut inv = inventory(&node, &server.url());
+        inv["all"]["children"]["proxmox_nodes"]["hosts"][NODE][name] = json!(2222);
+
+        // Act
+        let run = ansible(&plays(&node, None), &inv, &confirmed(), false, None);
+
+        // Assert
+        assert!(!run.ok, "{name}: {}", run.out);
+        assert!(
+            run.out.contains("must be unset or 22"),
+            "{name}: {}",
+            run.out
+        );
+        assert!(
+            !run.out.contains(&format!("TASK [{READ_TASK}]")),
+            "{name}: {}",
+            run.out
+        );
+        assert!(sent(&server).is_empty(), "{name}: {:?}", sent(&server));
+        assert_eq!(node.snapshot(), before, "{name}");
     }
 }
