@@ -13,8 +13,8 @@
 # vars/declared-vm.yml is not loaded on purpose: it appends _svc to target_service, lets
 # target_vmid/target_node/target_host win over the inventory, and falls back to proxmox/vm-specs.yml.
 #
-# Every finding is recorded and printed; a missing privilege, a failed ping, or a command that
-# never exited fails the run only at the final assert, after the summary has printed.
+# Every finding is recorded and printed; a missing or unread privilege, a failed ping, or a command
+# that never started or exited fails the run only at the final assert, after the summary has printed.
 # The playbook names no cause: it reports what the guest printed.
 
 # An extra var outranks every value this playbook computes, so refuse any that sets an
@@ -214,7 +214,8 @@
     - name: Record which privileges the VM path holds
       ansible.builtin.set_fact:
         _perm_status: "{{ _perm_read.status | default(0) | int }}"
-        _held_privileges: "{{ ((((_perm_read.json | default({})).data | default({})).get(_vm_path, {})) | list | sort) }}"
+        # Only a 200 reply lists privileges: an error body is never read as a grant.
+        _held_privileges: "{{ ((((_perm_read.json | default({})).data | default({})).get(_vm_path, {})) | list | sort) if (_perm_read.status | default(0) | int) == 200 else [] }}"
       no_log: true
 
     - name: Record whether the two guest-agent privileges are held

@@ -94,7 +94,8 @@ def make_proxmox(*, perms=FULL_PERMS, ping_status=200, ping_message="QEMU guest 
                 return self._reply({"data": {"version": "9.0.3", "release": "9.0"}})
             if url.path == "/api2/json/access/permissions":
                 if perm_status != 200:
-                    return self._reply({"message": "permission read failed"}, perm_status)
+                    # An error body that still lists privileges must not count as a grant.
+                    return self._reply({"message": "permission read failed", "data": perms}, perm_status)
                 return self._reply({"data": perms})
             if url.path == BASE + "exec-status":
                 pid = int(parse_qs(url.query)["pid"][0])
