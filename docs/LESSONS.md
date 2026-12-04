@@ -234,7 +234,19 @@ Superseded by L-033
 - **DERIVED:** A blueprint file's name does not order when Authentik applies it: the `zz-` prefix on the SSO bindings blueprint did not keep it from running before the app blueprints that create the providers it `!Find`s, and Authentik tries a failed blueprint again only at its next discovery, which the worker schedules hourly (`/authentik/blueprints/settings.py:9-10` in the deployed image). A deploy that needs one blueprint applied after another applies them itself, in that order, in-process (`authentik.blueprints.v1.tasks.apply_blueprint` through `ak shell -c`), and skips a blueprint whose stored status is `successful` with the current file's sha512 as its last applied hash, so a second deploy changes nothing.
 - **APPLIES TO:** `platform/playbooks/deploy-authentik.yml`, and any Authentik blueprint that refers to an object another blueprint file creates.
 
-### L-039 · 2026-12-04 · agentgateway
+### L-039 · 2026-12-04 · playbooks
+
+- **ACCEPTED:** the pull request titled with AC-1363 (batch agentgateway-updates, unit U0).
+- **DERIVED:** `platform/playbooks/vars/declared-vm.yml` is the resolver for the VM-writing playbooks, not a general way to name a VM: it takes the bare service name and appends `_svc`, and it lets `target_host`, `target_vmid` and `target_node` from the launch win over the inventory. A playbook whose VM must come from the inventory alone reads the one host's `vm_vmid` and `vm_node` from `hostvars`, and refuses those five names when `'' | extra_var_names` lists them, because an extra var outranks the inventory.
+- **APPLIES TO:** any playbook that selects a Proxmox VM from inventory without launch overrides.
+
+### L-040 · 2026-12-04 · playbooks
+
+- **ACCEPTED:** the pull request titled with AC-1363 (batch agentgateway-updates, unit U0).
+- **DERIVED:** In a Proxmox `access/permissions` reply, a privilege is held when its key is present; the value is only the propagate flag (`platform/playbooks/files/cleanup_backup_archives.py`, `missing_privileges`). A check that filters on the value treats a held, non-propagating privilege as missing.
+- **APPLIES TO:** any playbook or helper that reads `GET /api2/json/access/permissions`.
+
+### L-041 · 2026-12-04 · agentgateway
 
 - **ACCEPTED:** the pull request titled with AC-1364 (batch agentgateway-updates, unit U1).
 - **DERIVED:** On agentgateway v1.5.0 a per-model `transformation` in `config.yaml.j2` changes only requests on the routes the gateway parses as an LLM format: `/v1/chat/completions` and `/v1/responses` are transformed, while legacy `/v1/completions` is passed through with its body untouched and its path appended to the model's `baseUrl`, so a `baseUrl` ending in `/v1` sends it to `/v1/v1/completions` (`platform/tests/test_agw_effort_map.py`, `test_legacy_completions_is_not_rewritten_by_v1_5_0`; tracked as AC-1366). So a change that relies on rewriting a request body, or on forcing a field such as `stream_options`, names the routes it covers and proves each one live on the pinned image; it never assumes the legacy completions route is covered.
