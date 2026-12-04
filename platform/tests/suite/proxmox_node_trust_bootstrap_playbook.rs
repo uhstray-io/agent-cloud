@@ -11,7 +11,8 @@
 //! - Another `agent-cloud-node-trust` key line already in authorized_keys is refused, the file left byte-identical.
 //! - Each input refusal of the first play (confirm, target, sshpass, fingerprint, metric receiver, controller CIDR,
 //!   with a trailing newline refused in each pattern) stops the run before any OpenBao request and any node change.
-//! - `node_trust_prefix`, `proxmox_metric_server` and `firewall_controller_cidr` sent as extra vars are refused in every
+//! - `node_trust_prefix`, `proxmox_metric_server`, `firewall_controller_cidr` and `stepca_root_fingerprint` sent as extra
+//!   vars are refused in every
 //!   templated spelling; the same values from inventory pass.
 //! - Check mode changes no node file and sends no OpenBao request.
 //! - A re-run with a recorded host key gives the node the host vars `ansible_host_key_checking: true` and
@@ -824,6 +825,7 @@ fn the_inventory_only_inputs_as_extra_vars_are_refused_in_every_templated_spelli
             inv["all"]["vars"]["proxmox_metric_server"].clone(),
         ),
         ("firewall_controller_cidr", json!(CIDR)),
+        ("stepca_root_fingerprint", json!(FINGERPRINT)),
     ];
     for (name, value) in values {
         for forgery in forgeries::templated_forgeries(name, value.clone(), json!({})) {

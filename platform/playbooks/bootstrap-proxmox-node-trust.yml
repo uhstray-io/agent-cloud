@@ -83,7 +83,8 @@
           - "'proxmox_metric_server' not in ('' | extra_var_names)"
           - "'firewall_controller_cidr' not in ('' | extra_var_names)"
           - "'node_trust_prefix' not in ('' | extra_var_names)"
-        fail_msg: "proxmox_metric_server, firewall_controller_cidr and node_trust_prefix are declared in inventory only (site-config), never as extra vars."
+          - "'stepca_root_fingerprint' not in ('' | extra_var_names)"
+        fail_msg: "proxmox_metric_server, firewall_controller_cidr, node_trust_prefix and stepca_root_fingerprint are declared in inventory only (site-config), never as extra vars."
 
     - name: Require one node of proxmox_nodes, named by the launch
       ansible.builtin.assert:
