@@ -31,8 +31,8 @@ capped by one shared pool. A typo or a wildcard must not open a paid route to ev
 - New inventory `agw_anthropic_identities` names the identities that may call the Anthropic models,
   and `agw_anthropic_admins` (default false) adds every admin-derived identity. Every other identity
   is denied them through its `allowedModels`.
-- One pool identity, `anthropic-pool`, serves both models and carries a shared budget of 50000000
-  tokens per hour through `agw_client_policies.anthropic-pool.tokens_per_hour`.
+- One pool identity, `anthropic-pool`, serves both models and carries one shared hourly token budget
+  through `agw_client_policies.anthropic-pool.tokens_per_hour` (`design.md`, D3).
 - The deploy refuses an Anthropic entry that a wildcard, glob character or duplicate name would make
   unsafe, an unsupported `provider` value, and an empty union of allowed identities, before any render
   or restart.

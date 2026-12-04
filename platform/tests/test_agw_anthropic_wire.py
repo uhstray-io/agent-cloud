@@ -36,6 +36,7 @@ CLIENT_KEY = "client-synthetic-key-3b9e"  # the caller's key, checked against th
 POOL_KEY = "anthropic-pool-synthetic-key-4a7e"  # the pool identity's client key
 OPENCODE_KEY = KEYS["opencode"]
 PATH = "/v1/messages"  # observed on the pinned image (test a)
+BUDGET_DB = {"url": "sqlite:///tmp/budget.db"}  # budgets need the gateway's database; sqlite inside the container
 TEXT = "Hi there! How are you doing today? Is there anything I can help you with?"
 
 # crates/llm/src/tests/response/anthropic/basic.json at tag v1.5.0, verbatim.
@@ -141,13 +142,22 @@ def _base(url):
     return f"http://host.containers.internal:{urlsplit(url).port}/v1"
 
 
+def _anthropic_model(name, base_url):
+    """One built-in anthropic model entry, pointed at `base_url`, with the key as an env reference."""
+    return {
+        "name": name,
+        "provider": "anthropic",
+        "params": {"baseUrl": base_url, "model": MODEL, "apiKey": "$ANTHROPIC_API_KEY"},
+    }
+
+
 def _config(base_url, budget=False):
     """The hand-written config: one built-in anthropic model, a strict Bearer apiKey policy with one caller key.
     With `budget`, that key carries a 10-token hourly Tokens budget, which needs the sqlite database."""
     key = {"key": CLIENT_KEY, "metadata": {"name": "c1"}}
     config = {"adminAddr": "127.0.0.1:15000"}
     if budget:
-        config["database"] = {"url": "sqlite:///tmp/budget.db"}
+        config["database"] = BUDGET_DB
         key["budgets"] = [
             {
                 "name": "hourly-tokens",
@@ -156,17 +166,12 @@ def _config(base_url, budget=False):
                 "onBudgetExceeded": "Block",
             }
         ]
-    model = {
-        "name": MODEL,
-        "provider": "anthropic",
-        "params": {"baseUrl": base_url, "model": MODEL, "apiKey": "$ANTHROPIC_API_KEY"},
-    }
     return {
         "config": config,
         "gateways": {"default": {"port": 4000}},
         "llm": {
             "gateways": ["default"],
-            "models": [model],
+            "models": [_anthropic_model(MODEL, base_url)],
             "policies": {
                 "apiKey": {
                     "mode": "strict",
@@ -377,9 +382,8 @@ def test_a_caller_who_opts_out_of_usage_still_spends_the_budget_as_observed(tmp_
     ):
         status, raw = _send(port, "/v1/chat/completions", _chat(stream=True, stream_options={"include_usage": False}))
         assert status == 200, raw
-        has_usage_chunk = b'"usage"' in raw
+        assert b'"usage"' in raw, raw  # observed: the client stream carries usage despite the opt-out
         second = _send(port, "/v1/chat/completions", _chat(stream=True, stream_options={"include_usage": False}))[0]
-    assert has_usage_chunk is True, raw  # observed: the client stream carries usage despite the opt-out
     assert second == 429, second
     assert len(rec.seen) == 1, rec.seen
 
@@ -415,15 +419,10 @@ def test_a_shared_pool_calls_the_built_in_anthropic_provider_under_the_pool_budg
             _legacy_shared_active=False,
             secrets={**BASE["secrets"], "client_anthropic-pool": POOL_KEY},
         )
-        cfg["config"]["database"] = {"url": "sqlite:///tmp/budget.db"}
-        hidden = [m for m in cfg["llm"]["models"] if m["name"] == f"pool/{MODEL}"]
-        assert len(hidden) == 1, [m["name"] for m in cfg["llm"]["models"]]
-        index = cfg["llm"]["models"].index(hidden[0])
-        cfg["llm"]["models"][index] = {
-            "name": f"pool/{MODEL}",
-            "provider": "anthropic",
-            "params": {"baseUrl": _base(url), "model": MODEL, "apiKey": "$ANTHROPIC_API_KEY"},
-        }
+        cfg["config"]["database"] = BUDGET_DB
+        names = [m["name"] for m in cfg["llm"]["models"]]
+        assert names.count(f"pool/{MODEL}") == 1, names
+        cfg["llm"]["models"][names.index(f"pool/{MODEL}")] = _anthropic_model(f"pool/{MODEL}", _base(url))
         env = {"AGW_POOL_KEY_ANTHROPIC_POOL": POOL_KEY, **ENV}
         with _running(tmp_path, "g", cfg, env) as port:
             status, raw = _first_answer(port, _chat(), OPENCODE_KEY)

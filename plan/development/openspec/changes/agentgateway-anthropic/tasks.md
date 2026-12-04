@@ -7,8 +7,7 @@ templates, never one-off writes.
 ## 1. Spike
 - [x] 1.1 Wire proof on the pinned image against a local recorder: pointing, version header, key
       handling, translation, usage (streamed and not), the opt-out, the two routes and the shared
-      pool. Test file `platform/tests/test_agw_anthropic_wire.py`, nine tests (`design.md`, "Spike
-      result")
+      pool. Test file `platform/tests/test_agw_anthropic_wire.py` (`design.md`, "Spike result")
 
 ## 2. Build (U3)
 - [ ] 2.1 `platform/services/agentgateway/deployment/templates/config.yaml.j2`: an Anthropic branch
@@ -23,8 +22,10 @@ templates, never one-off writes.
       (D3).
 - [ ] 2.4 `platform/playbooks/vars/secret-declarations/agentgateway.yml`: extend `_agw_openrouter_problems`
       (`:298-330`, the refusal at `:309-310` currently accepts only `openrouter`) so that `anthropic` is
-      accepted, and add an Anthropic guard list that refuses a wildcard, a glob character (`* ? [ ]`), a
-      duplicate name, an `upstream_model` on an Anthropic entry, and an empty caller union. `_agw_pool_problems` (`agentgateway.yml:179-212`) already refuses a pool
+      accepted, and add an Anthropic guard list that refuses a duplicate name, an `upstream_model` on an
+      Anthropic entry, and an empty caller union. A glob character in the name of any entry that is not an
+      OpenRouter entry is already refused (`:307-308`), so Anthropic entries need no glob rule of their own.
+      First read `design.md`, "Open for the build": a provider table may replace this copy. `_agw_pool_problems` (`agentgateway.yml:179-212`) already refuses a pool
       identity that is missing from `agw_clients` or listed in `agw_openrouter_identities`; extend it to
       refuse one listed in `agw_anthropic_identities` too.
 - [ ] 2.5 `platform/playbooks/vars/secret-declarations/agentgateway.yml` (the same file as 2.4): declare
@@ -43,6 +44,9 @@ templates, never one-off writes.
 - [ ] 2.9 Docs: the gateway's `architecture.md` section for the Anthropic models, and one row of the
       OpenBao layout in `AGENTS.md` for `anthropic_api_key`.
 - [ ] 2.10 Confirm that no Anthropic entry lists `formats`, by a render test (D7).
+- [ ] 2.11 Run the pinned image's validator on the real render with an Anthropic model declared, as
+      `test_the_render_passes_the_pinned_images_validator` does for OpenRouter
+      (`platform/tests/test_agw_openrouter.py:771`), skipped where podman or the image is missing.
 
 ## 3. Inventory (U4, site-config; not done by this change)
 - [ ] 3.1 Declare `claude-haiku-5-5` and `claude-opus-5-5` in site-config's gateway inventory, each

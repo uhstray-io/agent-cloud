@@ -8,7 +8,7 @@ Author: Joseph A. Wisneski IV <stray@uhstray.io>. Decisions made by the operator
 The result is from the committed wire test `platform/tests/test_agw_anthropic_wire.py`, run on the
 pinned image with a recorder in place of Anthropic. The recorder answered with the upstream fixtures
 `crates/llm/src/tests/response/anthropic/basic.json` and `stream_basic.json` at tag v1.5.0. Nothing
-was sent to Anthropic. The test file passes 9 of 9 tests.
+was sent to Anthropic.
 
 - P1, pointing, PROVEN. `provider: anthropic` with `params.baseUrl` set to `http://<host>:<port>/v1`
   is accepted, and a chat request posts to `/v1/messages`, the base path counted once (test
@@ -115,9 +115,24 @@ covers. No Anthropic entry lists `formats`, and a render test checks that.
 - Real token counts and prompt-caching billing on Anthropic's side. P5 shows what the gateway reports
   for one fixture reply, not what Anthropic bills.
 
+## Open for the build
+
+- **One provider table or a second copy.** The OpenRouter rules are written for `openrouter` alone: the
+  guard list `_agw_openrouter_problems` (`platform/playbooks/vars/secret-declarations/agentgateway.yml:298-337`),
+  the allow-list exclusion in `config.yaml.j2`, the secret declaration (`:346`, `:356`), `env.j2` and the
+  deploy verify. Tasks 2.2 and 2.4 to 2.7 as written add an Anthropic copy beside each. One table of
+  paid providers (provider value, identities input, admins flag, key field, whether `upstream_model` is
+  required) read by every one of those places would hold both providers in one rule each. The build
+  unit's brief chooses between the two before 2.2 is written. The OpenRouter tests pin some of the guard
+  messages word for word, so a table changes those tests too.
+- **Relation to `llm-gate` in plan 08.** `plan/development/08-erpnext.md:38` says exactly two paths lead
+  toward Anthropic, the MCP exposure profile and the `llm-gate` service, and `:97` names `llm-gate` the
+  single custodian of the Anthropic key. `llm-gate` is not deployed: no service directory exists under
+  `platform/services/`. This change adds a third path, through the gateway, for the identities D2 allows.
+  Plan 08's rule is about ERPNext data, and nothing here routes ERPNext data, but the two plans now
+  disagree on who holds the Anthropic key. The operator decides how they relate; this change does not.
+
 ## Not done here
 
-- P9: `/v1/completions` reaches a path Anthropic does not serve, so these models are documented as chat
-  completions only.
-- P8: `/v1/responses` is refused by the gateway; this change adds no render-side block for it.
+- `/v1/responses` and `/v1/completions` for these models: chat completions only (P8, P9, D7).
 - Image models and other Anthropic models beyond the two named above.

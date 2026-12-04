@@ -6527,7 +6527,7 @@ request that it is unchecked.
 
 **The rule.** An executor sends nothing to any session but the one that dispatched it, and runs no `orca orchestration` command. An executor never skips a repository hook: no `--no-verify`, no `core.hooksPath` override. When a hook refuses or will not run, it stops and reports. An owner that finds a hook-less commit runs the skipped hooks on the commit's files before pushing.
 
-**Enforced by.** Convention. Proposed: add both sentences to the RULES block in `~/.claude/docs/briefs.md`, which every executor brief copies.
+**Enforced by.** Convention. Proposed: add both sentences to the RULES block in `~/.claude/docs/briefs.md`, which every executor brief copies; and a CI step that runs `.githooks/commit-msg` on each commit message of the pull request, since no workflow under `.github/workflows/` runs it today, so a commit made with hooks skipped is checked on the pull request.
 
 ## 6. Working from assumptions about files
 
