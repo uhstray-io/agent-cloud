@@ -82,6 +82,10 @@ RETIRED_WORKFLOW = Path(__file__).with_name("fixtures").joinpath(
 RUST_TESTS_WORKFLOW = Path(__file__).with_name("fixtures").joinpath(
     "lint-and-test-rust-tests.txt").read_bytes()
 
+# The workflow dev held until the shellcheck pin; the predecessor of the shellcheck-pinned transition.
+RUST_ANSIBLE_WORKFLOW = Path(__file__).with_name("fixtures").joinpath(
+    "lint-and-test-rust-ansible.txt").read_bytes()
+
 
 def _blob_sha(source):
     return hashlib.sha1(b"blob " + str(len(source)).encode() + b"\0" + source).hexdigest()
@@ -103,7 +107,8 @@ assert _blob_sha(SHARDED_WORKFLOW) == guard.SHARDED_WORKFLOW_BLOB_SHA
 assert _blob_sha(BATS_PINNED_WORKFLOW) == guard.BATS_PINNED_WORKFLOW_BLOB_SHA
 assert _blob_sha(RETIRED_WORKFLOW) == guard.RETIRED_WORKFLOW_BLOB_SHA
 assert _blob_sha(RUST_TESTS_WORKFLOW) == guard.RUST_TESTS_WORKFLOW_BLOB_SHA
-assert _blob_sha(CURRENT_WORKFLOW) == guard.RUST_ANSIBLE_WORKFLOW_BLOB_SHA
+assert _blob_sha(RUST_ANSIBLE_WORKFLOW) == guard.RUST_ANSIBLE_WORKFLOW_BLOB_SHA
+assert _blob_sha(CURRENT_WORKFLOW) == guard.SHELLCHECK_PINNED_WORKFLOW_BLOB_SHA
 # The on-disk workflow carries exactly one Version job; the policy-drift tests below depend on it.
 assert CURRENT_WORKFLOW.count(b"\n    name: Version\n") == 1
 
@@ -316,6 +321,11 @@ class FakeGitHub:
 
     def set_rust_ansible_transition(self):
         self.workflow_sources[BASE] = RUST_TESTS_WORKFLOW
+        self.workflow_sources[HEAD] = RUST_ANSIBLE_WORKFLOW
+        self.files = [guard.WORKFLOW]
+
+    def set_shellcheck_transition(self):
+        self.workflow_sources[BASE] = RUST_ANSIBLE_WORKFLOW
         self.workflow_sources[HEAD] = CURRENT_WORKFLOW
         self.files = [guard.WORKFLOW]
 
@@ -382,6 +392,16 @@ def run_refusal(test, api, expected="", *extra):
     test.assertEqual(api.merge_calls, [])
     if expected:
         test.assertIn(expected, stderr.getvalue())
+
+
+@contextlib.contextmanager
+def receipt_file(verdict, reviewer):
+    receipt = {"repository": guard.REPO, "pr": PR, "head_sha": HEAD, "reviewer": reviewer,
+               "session": "review-session-1", "verdict": verdict, "evidence": "review-notes.md"}
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as source:
+        json.dump(receipt, source)
+        source.flush()
+        yield source.name
 
 
 class MergeGuardTests(unittest.TestCase):
@@ -1087,15 +1107,19 @@ class MergeGuardTests(unittest.TestCase):
                 api.workflow_sources.__setitem__(BASE, CURRENT_WORKFLOW + b"# extra\n")),
              "Workflow base is outside the exact pre-partition or reviewed partition states"),
             ("rust-ansible base to edited head", lambda api: (
-                api.workflow_sources.__setitem__(HEAD, CURRENT_WORKFLOW + b"# extra\n")),
+                api.workflow_sources.__setitem__(BASE, RUST_ANSIBLE_WORKFLOW),
+                api.workflow_sources.__setitem__(HEAD, RUST_ANSIBLE_WORKFLOW + b"# extra\n")),
              "Workflow head is not the exact reviewed Rust-ansible workflow"),
             ("rust-ansible base to rust-tests head", lambda api: (
+                api.workflow_sources.__setitem__(BASE, RUST_ANSIBLE_WORKFLOW),
                 api.workflow_sources.__setitem__(HEAD, RUST_TESTS_WORKFLOW)),
              "Workflow head is not the exact reviewed Rust-ansible workflow"),
             ("rust-ansible base to retired head", lambda api: (
+                api.workflow_sources.__setitem__(BASE, RUST_ANSIBLE_WORKFLOW),
                 api.workflow_sources.__setitem__(HEAD, RETIRED_WORKFLOW)),
              "Workflow head is not the exact reviewed Rust-ansible workflow"),
             ("rust-ansible base to uv head", lambda api: (
+                api.workflow_sources.__setitem__(BASE, RUST_ANSIBLE_WORKFLOW),
                 api.workflow_sources.__setitem__(HEAD, UV_WORKFLOW)),
              "Workflow head is not the exact reviewed Rust-ansible workflow"),
         ]
@@ -1104,6 +1128,77 @@ class MergeGuardTests(unittest.TestCase):
                 api = FakeGitHub()
                 change(api)
                 run_refusal(self, api, message)
+
+    def test_rust_ansible_to_shellcheck_pinned_transition_is_allowed(self):
+        api = FakeGitHub()
+        api.set_shellcheck_transition()
+        self.assertEqual(guard.main(["--pr", str(PR), "--head", HEAD], api), 0)
+        self.assertEqual(api.merge_calls, [])
+
+    def test_rust_ansible_to_shellcheck_pinned_transition_requires_one_modified_workflow_record(self):
+        for status, previous in (("renamed", "old-workflow.yml"), ("added", None),
+                                 ("removed", None), ("copied", None), ("modified", "old-workflow.yml")):
+            with self.subTest(status=status, previous=previous):
+                api = FakeGitHub()
+                api.set_shellcheck_transition()
+                api.file_pages = [[{"filename": guard.WORKFLOW, "status": status,
+                                    **({"previous_filename": previous} if previous else {})}]]
+                run_refusal(self, api, "one modified record")
+        api = FakeGitHub()
+        api.set_shellcheck_transition()
+        api.files = []
+        run_refusal(self, api, "one modified record")
+        api = FakeGitHub()
+        api.set_shellcheck_transition()
+        api.file_pages = [[{"filename": guard.WORKFLOW, "status": "modified"},
+                           {"filename": guard.WORKFLOW, "status": "modified"}]]
+        run_refusal(self, api, "one modified record")
+
+    def test_only_exact_shellcheck_pinned_transition_or_shellcheck_pinned_baseline_is_accepted(self):
+        cases = [
+            ("rust-ansible to shellcheck-pinned with extra byte", lambda api: (
+                api.set_shellcheck_transition(),
+                api.workflow_sources.__setitem__(HEAD, CURRENT_WORKFLOW + b"# extra\n")),
+             "Workflow head is not the exact reviewed Rust-ansible workflow"),
+            ("rust-ansible to shellcheck-pinned base with extra byte", lambda api: (
+                api.set_shellcheck_transition(),
+                api.workflow_sources.__setitem__(BASE, RUST_ANSIBLE_WORKFLOW + b"# extra\n")),
+             "Workflow base is outside the exact pre-partition or reviewed partition states"),
+            ("shellcheck-pinned base with extra byte", lambda api: (
+                api.workflow_sources.__setitem__(BASE, CURRENT_WORKFLOW + b"# extra\n")),
+             "Workflow base is outside the exact pre-partition or reviewed partition states"),
+            ("shellcheck-pinned base to edited head", lambda api: (
+                api.workflow_sources.__setitem__(BASE, CURRENT_WORKFLOW),
+                api.workflow_sources.__setitem__(HEAD, CURRENT_WORKFLOW + b"# extra\n")),
+             "Workflow head is not the exact reviewed shellcheck-pinned workflow"),
+            ("shellcheck-pinned base to rust-ansible head", lambda api: (
+                api.workflow_sources.__setitem__(BASE, CURRENT_WORKFLOW),
+                api.workflow_sources.__setitem__(HEAD, RUST_ANSIBLE_WORKFLOW)),
+             "Workflow head is not the exact reviewed shellcheck-pinned workflow"),
+            ("shellcheck-pinned base to rust-tests head", lambda api: (
+                api.workflow_sources.__setitem__(BASE, CURRENT_WORKFLOW),
+                api.workflow_sources.__setitem__(HEAD, RUST_TESTS_WORKFLOW)),
+             "Workflow head is not the exact reviewed shellcheck-pinned workflow"),
+            ("shellcheck-pinned base to retired head", lambda api: (
+                api.workflow_sources.__setitem__(BASE, CURRENT_WORKFLOW),
+                api.workflow_sources.__setitem__(HEAD, RETIRED_WORKFLOW)),
+             "Workflow head is not the exact reviewed shellcheck-pinned workflow"),
+            ("shellcheck-pinned base to uv head", lambda api: (
+                api.workflow_sources.__setitem__(BASE, CURRENT_WORKFLOW),
+                api.workflow_sources.__setitem__(HEAD, UV_WORKFLOW)),
+             "Workflow head is not the exact reviewed shellcheck-pinned workflow"),
+        ]
+        for label, change, message in cases:
+            with self.subTest(label=label):
+                api = FakeGitHub()
+                change(api)
+                run_refusal(self, api, message)
+
+    def test_shellcheck_pinned_workflow_unchanged_passes_the_workflow_check(self):
+        api = FakeGitHub()
+        api.workflow_source = CURRENT_WORKFLOW
+        self.assertEqual(guard.main(["--pr", str(PR), "--head", HEAD], api), 0)
+        self.assertEqual(api.merge_calls, [])
 
     def test_uv_workflow_unchanged_passes_the_workflow_check(self):
         api = FakeGitHub()
@@ -1119,6 +1214,7 @@ class MergeGuardTests(unittest.TestCase):
 
     def test_rust_ansible_workflow_unchanged_passes_the_workflow_check(self):
         api = FakeGitHub()
+        api.workflow_source = RUST_ANSIBLE_WORKFLOW
         self.assertEqual(guard.main(["--pr", str(PR), "--head", HEAD], api), 0)
         self.assertEqual(api.merge_calls, [])
 
@@ -1383,10 +1479,10 @@ class MergeGuardTests(unittest.TestCase):
         api.file_pages = [[{"filename": guard.WORKFLOW, "status": "modified"}]]
         run_refusal(self, api, "Rust-tests workflow may only remain byte-identical")
 
-    def test_rust_ansible_baseline_rejects_misleading_workflow_change_record(self):
+    def test_shellcheck_pinned_baseline_rejects_misleading_workflow_change_record(self):
         api = FakeGitHub()
         api.file_pages = [[{"filename": guard.WORKFLOW, "status": "modified"}]]
-        run_refusal(self, api, "Rust-ansible workflow may only remain byte-identical")
+        run_refusal(self, api, "Shellcheck-pinned workflow may only remain byte-identical")
 
     def test_ruff_pinned_pr_without_the_version_job_is_refused(self):
         # What happens live to a pull request opened before the transition: its workflow runs no
@@ -1741,13 +1837,10 @@ class MergeGuardTests(unittest.TestCase):
     def test_structured_sol_receipt_can_supply_final_head_approval(self):
         api = FakeGitHub()
         api.reviews = []
-        receipt = {"repository": guard.REPO, "pr": PR, "head_sha": HEAD,
-                   "reviewer": "GPT-6.1 Sol", "session": "review-session-1",
-                   "verdict": "APPROVED", "evidence": "review-notes.md"}
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as source:
-            json.dump(receipt, source)
-            source.flush()
-            self.assertTrue(guard.validate(api, PR, HEAD, source.name)["receipt"])
+        with receipt_file("APPROVED", "GPT-6.1 Sol") as path:
+            evidence = guard.validate(api, PR, HEAD, path)
+        self.assertTrue(evidence["receipt"])
+        self.assertEqual(evidence["approval"], "receipt")
         self.assertEqual(api.merge_calls, [])
 
     def test_changes_requested_review_and_unresolved_outdated_threads_refuse(self):
@@ -2308,6 +2401,106 @@ class DevDriftGitTests(GitOriginFixture, unittest.TestCase):
         github = guard.GitHub(repo_root=self.origin.parent / "absent")
         with self.assertRaisesRegex(guard.Refusal, "fetching the pull request head failed"):
             github.dev_drift(7, "a" * 40, "b" * 40)
+
+
+def conversation_comment(comment_id, body, login):
+    return {"id": comment_id, "body": body, "user": {"login": login},
+            "html_url": f"https://github.com/uhstray-io/agent-cloud/pull/{PR}#issuecomment-{comment_id}"}
+
+
+def owner_check(login, sha=HEAD):
+    return conversation_comment(11, f"owner check: head `{sha}` answers the review round above.\n\nChecked the fix.",
+                                login)
+
+
+RETURN_COMMENT = conversation_comment(10, "review: changes requested\n\nOne finding remains open.", "reviewer")
+NO_RETURN_MESSAGE = 'Owner-check receipt: no "review: changes requested" comment on the PR'
+NO_OWNER_CHECK_MESSAGE = ('Owner-check receipt: no "owner check:" comment by the PR author naming --head after the '
+                          "last review return")
+
+
+class OwnerCheckReceiptTests(unittest.TestCase):
+    """The forms of the "Owner-check receipt" section of plan/development/dev-merge-guard.md, one test each."""
+
+    def owner_api(self, *comments):
+        api = FakeGitHub()
+        api.reviews = []
+        api.comments = list(comments)
+        return api
+
+    def assert_refused(self, api, message=NO_OWNER_CHECK_MESSAGE):
+        with receipt_file("OWNER_CHECK", "Claude Opus 5.5 owner") as path:
+            run_refusal(self, api, message, "--review-receipt", path)
+
+    def test_owner_check_after_return_supplies_final_head_approval(self):
+        check_comment = owner_check("author")
+        api = self.owner_api(RETURN_COMMENT, check_comment)
+        with receipt_file("OWNER_CHECK", "Claude Opus 5.5 owner") as path:
+            evidence = guard.validate(api, PR, HEAD, path)
+            self.assertEqual(evidence["approval"], "owner-check")
+            self.assertEqual(evidence["approvals"], [RETURN_COMMENT["html_url"], check_comment["html_url"]])
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(guard.main(["--pr", str(PR), "--head", HEAD, "--review-receipt", path], api), 0)
+        self.assertIn("approval=owner-check", output.getvalue())
+        self.assertEqual(api.merge_calls, [])
+
+    def test_owner_check_without_return_comment_refuses(self):
+        self.assert_refused(self.owner_api(owner_check("author")), NO_RETURN_MESSAGE)
+
+    def test_return_comment_without_owner_check_refuses(self):
+        self.assert_refused(self.owner_api(RETURN_COMMENT))
+
+    def test_owner_check_naming_another_sha_refuses(self):
+        for sha in ("c" * 40, HEAD.upper()):
+            with self.subTest(sha=sha):
+                self.assert_refused(self.owner_api(RETURN_COMMENT, owner_check("author", sha)))
+
+    def test_owner_check_by_someone_other_than_the_author_refuses(self):
+        self.assert_refused(self.owner_api(RETURN_COMMENT, owner_check("someone-else")))
+
+    def test_owner_check_before_the_last_return_refuses(self):
+        self.assert_refused(self.owner_api(RETURN_COMMENT, owner_check("author"),
+                                           conversation_comment(12, RETURN_COMMENT["body"], "reviewer")))
+
+    def test_owner_check_sha_extended_by_one_hex_character_refuses(self):
+        self.assert_refused(self.owner_api(RETURN_COMMENT, owner_check("author", HEAD + "0")))
+
+    def test_owner_check_with_a_comment_lacking_a_login_refuses(self):
+        check_comment = owner_check("author")
+        del check_comment["user"]
+        self.assert_refused(self.owner_api(RETURN_COMMENT, check_comment), "Conversation comments are incomplete")
+
+    def test_owner_check_is_still_refused_by_an_outstanding_changes_request(self):
+        api = self.owner_api(RETURN_COMMENT, owner_check("author"))
+        api.reviews.append({"user": {"login": "reviewer"}, "state": "CHANGES_REQUESTED",
+                            "commit_id": HEAD, "submitted_at": "2026-10-10T13:00:00Z"})
+        self.assert_refused(api, "changes-requested")
+
+    def test_owner_check_without_its_exact_prefix_refuses(self):
+        # A reader that lowercases, or strips leading space from, the first line would accept one of these.
+        for prefix in ("Owner check:", " owner check:"):
+            with self.subTest(prefix=prefix):
+                body = f"{prefix} head `{HEAD}` answers the review round above."
+                self.assert_refused(self.owner_api(RETURN_COMMENT, conversation_comment(11, body, "author")))
+
+    def test_a_failing_owner_check_refuses_beside_an_exact_head_github_approval(self):
+        # The owner check is present but fails the author rule, while FakeGitHub's own approval of HEAD stays.
+        api = self.owner_api(RETURN_COMMENT, owner_check("someone-else"))
+        api.reviews = FakeGitHub().reviews
+        self.assertEqual((api.reviews[0]["state"], api.reviews[0]["commit_id"]), ("APPROVED", HEAD))
+        self.assert_refused(api)
+
+    def test_the_owner_check_sha_counts_only_on_the_first_line(self):
+        check = conversation_comment(11, f"owner check: head answers the review round above.\n`{HEAD}`", "author")
+        self.assert_refused(self.owner_api(RETURN_COMMENT, check))
+
+    def test_the_return_counts_only_as_the_exact_first_line(self):
+        for body in ("Round 1 notes.\nreview: changes requested", " review: changes requested",
+                     "Review: changes requested"):
+            with self.subTest(body=body):
+                self.assert_refused(self.owner_api(conversation_comment(10, body, "reviewer"), owner_check("author")),
+                                    NO_RETURN_MESSAGE)
 
 
 if __name__ == "__main__":

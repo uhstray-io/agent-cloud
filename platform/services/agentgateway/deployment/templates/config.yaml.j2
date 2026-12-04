@@ -456,6 +456,13 @@ llm:
     # charged with this, and not without it (platform/tests/test_agw_stream_usage.py).
     transformation:
       stream_options: 'has(llmRequest.messages) && has(llmRequest.stream) && llmRequest.stream == true ? (has(llmRequest.stream_options) && type(llmRequest.stream_options) == map ? llmRequest.stream_options : {}).merge({"include_usage": true, "continuous_usage_stats": true}) : llmRequest.stream_options'
+{% if m.effort_map is defined %}
+{% set _em = m.effort_map | to_json %}
+      # Effort map (AC-1364): rewrites the client's reasoning effort to the value the upstream accepts, from
+      # the inventory's effort_map. Rules and routes: architecture.md, "Reasoning effort map".
+      reasoning_effort: 'has(llmRequest.reasoning_effort) && llmRequest.reasoning_effort in {{ _em }} ? {{ _em }}[llmRequest.reasoning_effort] : llmRequest.reasoning_effort'
+      reasoning: 'has(llmRequest.reasoning) && type(llmRequest.reasoning) == map && has(llmRequest.reasoning.effort) && llmRequest.reasoning.effort in {{ _em }} ? llmRequest.reasoning.merge({"effort": {{ _em }}[llmRequest.reasoning.effort]}) : llmRequest.reasoning'
+{% endif %}
 {% endif %}
 {% endfor %}
 {% if _mcp %}

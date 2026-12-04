@@ -1059,13 +1059,45 @@ groups:
      'A declared Proxmox storage has reported no metrics for 30 minutes.',
      'Check the Proxmox metric server, the listener on the declared port, and the firewall admission for the Proxmox nodes before trusting the storage alerts.') }}
 {% endif %}
+{# Proxmox backup job notifications arrive as Loki logs under the fixed service label
+   proxmox/backup-jobs (config.alloy.j2 upserts it). Proxmox sets severity error when a
+   backup failed, else info. A "Run now" backup carries no job id. Job IDs are checked
+   against an anchored pattern by the deploy assert (tasks/assert-o11y-otlp-http-tls.yml),
+   so no quote or backslash reaches the LogQL string matcher below. #}
+{% set _proxmox_backup_jobs = o11y_proxmox_backup_jobs | default([]) %}
+{% if _backup_storage_on %}
+  - orgId: 1
+    name: proxmox-backup-jobs
+    folder: agent-cloud
+    interval: 5m
+    rules:
+{{ loki_rule('o11y_proxmox_backup_job_failed', 'Proxmox backup job failed',
+     'sum by (proxmox_job_id, proxmox_hostname) (count_over_time({service="proxmox/backup-jobs", proxmox_severity="error"}[24h]))',
+     'gt', 0, 86400, '0s', 'critical', 'proxmox/backup-jobs',
+     'A Proxmox backup job reported a failure in the last 24 hours.',
+     'Read the failed notification in Loki for the job named by the proxmox_job_id label on the node named by the proxmox_hostname label. A "Run now" backup has no job id, so its proxmox_job_id label is empty.') }}
+{% if _proxmox_backup_jobs | length > 0 %}
+{% set _job_silent = namespace(parts=[]) %}
+{% for declared in _proxmox_backup_jobs %}
+{% set _job_silent.parts = _job_silent.parts + ['absent_over_time({service="proxmox/backup-jobs", proxmox_job_id="' ~ declared.id ~ '"}[' ~ (declared.max_silence_hours | int) ~ 'h])'] %}
+{% endfor %}
+{% set _job_longest = _proxmox_backup_jobs | map(attribute='max_silence_hours') | map('int') | max %}
+{{ loki_rule('o11y_proxmox_backup_results_absent', 'Proxmox backup job results absent',
+     _job_silent.parts | join(' or '),
+     'gt', 0.5, _job_longest * 3600, '5m', 'warning', 'proxmox/backup-jobs',
+     'A declared Proxmox backup job has sent no notification within its declared silence.',
+     'Check that the job notification-mode is notification-system, that the Proxmox notification webhook converge has run, and that the firewall admits the Proxmox nodes to the listener. The declared jobs and their silences are o11y_proxmox_backup_jobs.') }}
+{% endif %}
+{% endif %}
 {# Expected-target retirement stays as a generic inert tombstone; it is never
    deleted because Grafana may preserve omitted provisioned rules. #}
 {% set _deleted_uids = ([] if _dgx_on else _inference_uids)
      + ([] if _probe_on else _probe_uids)
      + ([] if _availability_on else _availability_uids)
      + ([] if _scheduled_jobs | length > 0 else ['o11y_scheduled_job_silent'])
-     + ([] if _backup_storage_on else _backup_storage_uids) %}
+     + ([] if _backup_storage_on else _backup_storage_uids)
+     + ([] if _backup_storage_on else ['o11y_proxmox_backup_job_failed'])
+     + ([] if _backup_storage_on and _proxmox_backup_jobs | length > 0 else ['o11y_proxmox_backup_results_absent']) %}
 {% if _deleted_uids %}
 deleteRules:
 {% for uid in _deleted_uids %}
