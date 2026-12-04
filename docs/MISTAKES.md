@@ -7524,7 +7524,7 @@ run took the worktree-bound template. But the `agent-cloud worktree` record runs
 whatever directory the local Semaphore container mounts at `/workspace/agent-cloud`,
 and a genesis mounts the checkout it was started from. The batch's genesis had run
 from another unit's worktree, so the AC-1127 local proof (local tasks 522, 523, 702
-and 703) ran that worktree's playbooks from the proof checkout named in its brief,
+and 703) ran that worktree's playbooks, not the proof checkout named in its brief,
 and a dry run with none of the change was reported as passing. Caught when the
 real run's log showed no SMTP guard and no mail check; `podman inspect
 local-semaphore` showed the mount. Why the rule did not fire: it covers which
