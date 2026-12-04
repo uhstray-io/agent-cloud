@@ -43,7 +43,6 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use tempfile::TempDir;
 
 const PLAYBOOK: &str = "platform/playbooks/bootstrap-proxmox-node-trust.yml";
@@ -64,12 +63,16 @@ const OLD_LINES: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOldKeyOne old-one\
 
 /// `ssh-keygen` writes an ed25519 pair at `file`; returns the public key file's text.
 fn keygen(file: &Path) -> String {
-    let status = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
-        .arg(file)
-        .status()
-        .expect("ssh-keygen runs");
-    assert!(status.success());
+    let made = process::run(
+        process::scrubbed("ssh-keygen", file.parent().unwrap())
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+            .arg(file),
+    );
+    assert!(
+        made.status.success(),
+        "ssh-keygen: {}",
+        process::output_text(&made)
+    );
     std::fs::read_to_string(file.with_extension("pub")).unwrap()
 }
 
@@ -573,25 +576,61 @@ fn each_input_refusal_stops_before_any_request_or_node_change() {
         (
             "receiver name with a space",
             metric(json!({"server": "bad name", "port": PORT})),
-            "proxmox_metric_server must be a mapping",
+            "proxmox_metric_server server must be a lowercase DNS name",
             true,
         ),
         (
             "receiver name with a newline",
             metric(json!({"server": format!("{RECEIVER}\n"), "port": PORT})),
-            "proxmox_metric_server must be a mapping",
+            "proxmox_metric_server server must be a lowercase DNS name",
+            true,
+        ),
+        (
+            "uppercase receiver name",
+            metric(json!({"server": RECEIVER.to_uppercase(), "port": PORT})),
+            "proxmox_metric_server server must be a lowercase DNS name",
+            true,
+        ),
+        (
+            "single-label receiver name",
+            metric(json!({"server": "o11y", "port": PORT})),
+            "proxmox_metric_server server must be a lowercase DNS name",
             true,
         ),
         (
             "port 0",
             metric(json!({"server": RECEIVER, "port": 0})),
-            "proxmox_metric_server must be a mapping",
+            "proxmox_metric_server port must be a number from 1024 to 65535",
             true,
         ),
         (
             "port 65536",
             metric(json!({"server": RECEIVER, "port": 65536})),
-            "proxmox_metric_server must be a mapping",
+            "proxmox_metric_server port must be a number from 1024 to 65535",
+            true,
+        ),
+        (
+            "port 1023",
+            metric(json!({"server": RECEIVER, "port": 1023})),
+            "proxmox_metric_server port must be a number from 1024 to 65535",
+            true,
+        ),
+        (
+            "port 4317",
+            metric(json!({"server": RECEIVER, "port": 4317})),
+            "proxmox_metric_server port must be a number from 1024 to 65535",
+            true,
+        ),
+        (
+            "port 4318",
+            metric(json!({"server": RECEIVER, "port": 4318})),
+            "proxmox_metric_server port must be a number from 1024 to 65535",
+            true,
+        ),
+        (
+            "port missing",
+            metric(json!({"server": RECEIVER})),
+            "proxmox_metric_server port must be a number from 1024 to 65535",
             true,
         ),
         (
@@ -614,6 +653,12 @@ fn each_input_refusal_stops_before_any_request_or_node_change() {
         (
             "cidr prefix 33",
             nodevar("firewall_controller_cidr", json!("192.0.2.10/33")),
+            "must be one IPv4 CIDR",
+            true,
+        ),
+        (
+            "cidr octet with a leading zero",
+            nodevar("firewall_controller_cidr", json!("192.0.2.010/32")),
             "must be one IPv4 CIDR",
             true,
         ),
@@ -653,6 +698,97 @@ fn each_input_refusal_stops_before_any_request_or_node_change() {
         assert!(sent(&server).is_empty(), "{label}: {:?}", sent(&server));
         assert_eq!(node.snapshot(), before, "{label}");
     }
+}
+
+#[test]
+fn the_receiver_ports_at_each_end_of_the_range_pass() {
+    for port in [1024, 65535] {
+        // Arrange
+        let node = Node::new();
+        let server = bao(
+            stored(&node, None),
+            stored(&node, Some(&node.live_host_key())),
+        );
+        let mut inv = inventory(&node, &server.url());
+        inv["all"]["vars"]["proxmox_metric_server"]["port"] = json!(port);
+
+        // Act
+        let run = ansible(&plays(&node, None), &inv, &confirmed(), false, None);
+
+        // Assert
+        assert!(run.ok, "port {port}: {}", run.out);
+        assert!(
+            std::fs::read_to_string(node.prefix.join("etc/agent-cloud-node-trust.conf"))
+                .unwrap()
+                .ends_with(&format!("RECEIVER_PORT={port}\n")),
+            "port {port}"
+        );
+    }
+}
+
+/// `plays` with the stored controller key replaced by `key`, byte for byte.
+fn plays_with_public_key(node: &Node, key: &str) -> Value {
+    let mut out = plays(node, None);
+    let read = out[0]["tasks"]
+        .as_array_mut()
+        .expect("tasks")
+        .iter_mut()
+        .find(|t| t["name"] == READ_TASK)
+        .expect("the secret read");
+    read["ansible.builtin.set_fact"]["_bnt_secret"]["json"]["data"]["data"]["public_key"] =
+        json!(key);
+    out
+}
+
+#[test]
+fn a_controller_key_with_a_second_line_is_refused_before_the_key_line_is_written() {
+    // Arrange
+    let node = Node::new();
+    let before = node.snapshot();
+    let server = bao(stored(&node, None), stored(&node, None));
+    let key = format!("{}\nssh-rsa AAAA x", node.public_key.trim_end());
+
+    // Act
+    let run = ansible(
+        &plays_with_public_key(&node, &key),
+        &inventory(&node, &server.url()),
+        &confirmed(),
+        false,
+        None,
+    );
+
+    // Assert
+    assert!(!run.ok, "{}", run.out);
+    assert!(run.out.contains("(an ssh-ed25519 key)"), "{}", run.out);
+    assert_eq!(node.snapshot(), before);
+    assert!(sent(&server).is_empty(), "{:?}", sent(&server));
+}
+
+#[test]
+fn a_controller_key_with_one_trailing_newline_is_accepted() {
+    // Arrange
+    let node = Node::new();
+    let server = bao(
+        stored(&node, None),
+        stored(&node, Some(&node.live_host_key())),
+    );
+    let key = format!("{}\n", node.public_key.trim_end());
+
+    // Act
+    let run = ansible(
+        &plays_with_public_key(&node, &key),
+        &inventory(&node, &server.url()),
+        &confirmed(),
+        false,
+        None,
+    );
+
+    // Assert
+    assert!(run.ok, "{}", run.out);
+    assert_eq!(
+        node.authorized(),
+        format!("{OLD_LINES}{}\n", node.key_line())
+    );
 }
 
 #[test]

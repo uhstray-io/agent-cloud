@@ -59,11 +59,9 @@
   vars:
     _cnt_octet: '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
     _cnt_rfc1918_pattern: >-
-      (?x)\A(?:
-      10\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])
-      |192\.168\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])
-      |172\.(?:1[6-9]|2[0-9]|3[01])\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])
-      )\Z
+      {{ '\A(?:10\.' ~ _cnt_octet ~ '\.' ~ _cnt_octet ~ '\.' ~ _cnt_octet
+      ~ '|192\.168\.' ~ _cnt_octet ~ '\.' ~ _cnt_octet
+      ~ '|172\.(?:1[6-9]|2[0-9]|3[01])\.' ~ _cnt_octet ~ '\.' ~ _cnt_octet ~ ')\Z' }}
   tasks:
     - name: Refuse the inventory-only inputs as extra vars
       ansible.builtin.assert:
@@ -87,10 +85,14 @@
           - groups.get('step_ca_svc', []) | length == 1
         fail_msg: "Refusing: group step_ca_svc must hold exactly one host."
 
+    - name: Keep the step-ca host's container engine
+      ansible.builtin.set_fact:
+        _cnt_ca_engine: "{{ hostvars[groups['step_ca_svc'][0]].container_engine | default('podman') }}"
+
     - name: Require an allowed container engine on the step-ca host
       ansible.builtin.assert:
         that:
-          - "(hostvars[groups['step_ca_svc'][0]].container_engine | default('podman')) in ['podman', 'docker']"
+          - _cnt_ca_engine in ['podman', 'docker']
         fail_msg: "Refusing: container_engine of the step-ca host must be podman or docker."
 
     - name: Require one o11y host with an RFC 1918 receiver address
@@ -174,7 +176,7 @@
 
     - name: Read the CA root from the CA on {{ _cnt_ca_host }}
       ansible.builtin.command:
-        argv: ["{{ hostvars[_cnt_ca_host].container_engine | default('podman') }}", exec, step-ca, cat, /home/step/certs/root_ca.crt]
+        argv: ["{{ _cnt_ca_engine }}", exec, step-ca, cat, /home/step/certs/root_ca.crt]
       delegate_to: "{{ _cnt_ca_host }}"
       register: _cnt_root
       changed_when: false

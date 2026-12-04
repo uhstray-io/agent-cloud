@@ -22,7 +22,6 @@
 use agent_cloud_tests::{forgeries, playbook, process, repo, seed, text};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use tempfile::TempDir;
 
 const PLAYBOOK: &str = "platform/playbooks/converge-proxmox-node-trust.yml";
@@ -37,12 +36,16 @@ fn bind() -> String {
 const TOKEN: &str = "SENTINEL-BAO-TOKEN";
 
 fn keygen(file: &Path) -> (String, String) {
-    let status = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
-        .arg(file)
-        .status()
-        .expect("ssh-keygen runs");
-    assert!(status.success());
+    let made = process::run(
+        process::scrubbed("ssh-keygen", file.parent().unwrap())
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+            .arg(file),
+    );
+    assert!(
+        made.status.success(),
+        "ssh-keygen: {}",
+        process::output_text(&made)
+    );
     (
         std::fs::read_to_string(file).unwrap(),
         std::fs::read_to_string(file.with_extension("pub")).unwrap(),
@@ -68,27 +71,31 @@ impl Material {
             .collect::<Vec<_>>()
             .join(" ");
         let root_pem = tmp.path().join("root.pem");
-        let status = Command::new("openssl")
-            .args([
-                "req",
-                "-x509",
-                "-newkey",
-                "ec",
-                "-pkeyopt",
-                "ec_paramgen_curve:P-256",
-                "-nodes",
-                "-days",
-                "1",
-                "-subj",
-                "/CN=synthetic-test-root",
-            ])
-            .arg("-keyout")
-            .arg(tmp.path().join("root.key"))
-            .arg("-out")
-            .arg(&root_pem)
-            .status()
-            .expect("openssl runs");
-        assert!(status.success());
+        let made = process::run(
+            process::scrubbed("openssl", tmp.path())
+                .args([
+                    "req",
+                    "-x509",
+                    "-newkey",
+                    "ec",
+                    "-pkeyopt",
+                    "ec_paramgen_curve:P-256",
+                    "-nodes",
+                    "-days",
+                    "1",
+                    "-subj",
+                    "/CN=synthetic-test-root",
+                ])
+                .arg("-keyout")
+                .arg(tmp.path().join("root.key"))
+                .arg("-out")
+                .arg(&root_pem),
+        );
+        assert!(
+            made.status.success(),
+            "openssl req: {}",
+            process::output_text(&made)
+        );
         Material {
             _tmp: tmp,
             private_key: private_key.trim_end().to_owned(),
@@ -145,7 +152,7 @@ fn fixup(tasks: &mut [Value], data: &Value) {
 }
 
 fn secret(m: &Material, with_host_key: bool) -> Value {
-    let mut data = json!({"private_key": m.private_key, "public_key": "ssh-ed25519 AAAA test"});
+    let mut data = json!({"private_key": m.private_key});
     if with_host_key {
         data[format!("host_key_{NODE}")] = json!(m.host_key);
     }
