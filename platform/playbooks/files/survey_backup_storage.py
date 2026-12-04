@@ -31,6 +31,7 @@ survey does not recognise names the step that failed and the error's class, neve
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 from datetime import UTC, datetime
@@ -549,7 +550,7 @@ def _osd_id(value):
         return None
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value):
+    if isinstance(value, str) and _is_vmid(value):
         return int(value)
     return None
 
@@ -558,23 +559,25 @@ def _osd_number(value):
     """A usage field as a number, or None: a string that parses as a finite number is read as one, else absent."""
     if isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)):
+    if isinstance(value, int):
         return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
     if isinstance(value, str):
         try:
             number = float(value)
         except ValueError:
             return None
-        # NaN and infinities are not finite; NaN is the only value unequal to itself.
-        return number if number == number and abs(number) != float("inf") else None
+        return number if math.isfinite(number) else None
     return None
 
 
 def _osd_row(leaf, host):
-    """One OSD's fill. Proxmox sets its usage only when Ceph reported it: absent is null, never 0."""
-    total, used, percent = (_osd_number(leaf.get("total_space")), _osd_number(leaf.get("bytes_used")),
-                            _osd_number(leaf.get("percent_used")))
-    return {"osd": _osd_id(leaf.get("id")), "name": leaf.get("name"), "host": host,
+    """One OSD's fill from a leaf already normalised by the `osd` step. Proxmox sets its usage only when Ceph
+    reported it: absent is null, never 0.
+    """
+    total, used, percent = leaf["total_space"], leaf["bytes_used"], leaf["percent_used"]
+    return {"osd": leaf["id"], "name": leaf.get("name"), "host": host,
             "device_class": leaf.get("device_class"), "status": leaf.get("status"), "in": leaf.get("in"),
             "total_gib": None if total is None else _gib(total),
             "used_gib": None if used is None else _gib(used),
@@ -627,14 +630,18 @@ def _ceph_capacity(config, reads):
         if not isinstance(root, dict):
             raise Refusal("Proxmox returned no Ceph OSD tree.")
         flags = _flags(tree.get("flags"))
-        leaves = _osd_leaves(root, None, [])
+        # Each leaf normalised once: its id an int or None, its usage fields numbers or None, the rest as sent.
+        leaves = [(dict(leaf, id=_osd_id(leaf.get("id")), total_space=_osd_number(leaf.get("total_space")),
+                        bytes_used=_osd_number(leaf.get("bytes_used")),
+                        percent_used=_osd_number(leaf.get("percent_used"))), host)
+                  for leaf, host in _osd_leaves(root, None, [])]
         # Ids sorted ascending, an OSD with no readable id last.
         osds = sorted((_osd_row(leaf, host) for leaf, host in leaves),
-                      key=lambda row: (row["osd"] is None, 0 if row["osd"] is None else row["osd"]))
+                      key=lambda row: (row["osd"] is None, row["osd"] or 0))
         sums = {}
         for leaf, host in leaves:
             entry = sums.setdefault(host, {"osds": 0, "total": 0, "used": 0, "complete": True})
-            total, used = _osd_number(leaf.get("total_space")), _osd_number(leaf.get("bytes_used"))
+            total, used = leaf["total_space"], leaf["bytes_used"]
             entry["osds"] += 1
             if total is None or used is None:
                 entry["complete"] = False
@@ -649,14 +656,13 @@ def _ceph_capacity(config, reads):
                           "used_gib": _gib(entry["used"]) if entry["complete"] else None,
                           "percent_used": round(100 * entry["used"] / entry["total"], 1) if full else None})
         # Chosen on the unrounded fill, so two OSDs that both print as 75.0 still pick the fuller one.
-        # An OSD with no readable id loses every tie (-inf sorts below any -id).
+        # On a tie the lower id wins, and an OSD with no readable id loses every tie to an OSD with one.
         known = []
         for leaf, host in leaves:
-            percent = _osd_number(leaf.get("percent_used"))
-            if percent is not None:
-                known.append((float(percent), _osd_id(leaf.get("id")), host))
+            if leaf["percent_used"] is not None:
+                known.append((float(leaf["percent_used"]), leaf["id"], host))
         if known:
-            percent, osd, host = max(known, key=lambda k: (k[0], float("-inf") if k[1] is None else -k[1]))
+            percent, osd, host = max(known, key=lambda k: (k[0], k[1] is not None, -(k[1] or 0)))
             fullest_osd = {"osd": osd, "host": host, "percent_used": round(percent, 1)}
     _at("health")
     if status_read.get("status") == 200:

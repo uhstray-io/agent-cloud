@@ -741,9 +741,11 @@ fn an_osd_tree_whose_ids_are_json_strings_reads_as_integer_ids_and_the_same_full
 #[test]
 fn an_osd_with_a_non_numeric_id_and_a_non_numeric_usage_field_is_read_as_null_and_the_rest_is_read()
 {
-    // Arrange: osd.2's id is "x" (not a number), and osd.0's total_space is "lots" (not a number).
+    // Arrange: osd.2's id is "x" (not a number), and osd.0's total_space is "lots" (not a number). osd.2 is given
+    // osd.1's fill of 75, so the two tie on the fill and only the integer id can win the tie.
     let mut tree = ceph_tree();
     tree["root"]["children"][1]["children"][0]["id"] = json!("x");
+    tree["root"]["children"][1]["children"][0]["percent_used"] = json!(75.0);
     tree["root"]["children"][0]["children"][0]["total_space"] = json!("lots");
     let payload = capacity_payload(osd_read(200, tree), status_read(200, ceph_status()));
 
@@ -762,7 +764,7 @@ fn an_osd_with_a_non_numeric_id_and_a_non_numeric_usage_field_is_read_as_null_an
     assert_eq!(
         out["ceph_capacity"]["osds"][2],
         json!({"osd": null, "name": "osd.2", "host": "pve2", "device_class": "ssd", "status": "up", "in": 1,
-               "total_gib": 100.0, "used_gib": 20.0, "percent_used": 20.0, "version": "18.2"}),
+               "total_gib": 100.0, "used_gib": 20.0, "percent_used": 75.0, "version": "18.2"}),
         "{out}"
     );
     assert_eq!(
@@ -795,6 +797,35 @@ fn osds_with_the_same_unrounded_fill_give_the_fullest_to_the_lower_id() {
     assert_eq!(
         out["ceph_capacity"]["fullest_osd"],
         json!({"osd": 0, "host": "pve1", "percent_used": 75.0}),
+        "{out}"
+    );
+}
+
+#[test]
+fn an_osd_whose_usage_is_json_nan_reads_that_field_as_null_and_the_survey_completes() {
+    // Arrange: osd.0's percent_used is written as the placeholder 4242, because serde_json cannot encode NaN, then
+    // the placeholder is replaced by the JSON token NaN in the text the helper reads.
+    let mut tree = ceph_tree();
+    tree["root"]["children"][0]["children"][0]["percent_used"] = json!(4242);
+    let payload = capacity_payload(osd_read(200, tree), status_read(200, ceph_status()));
+    let text = payload
+        .to_string()
+        .replace("\"percent_used\":4242", "\"percent_used\":NaN");
+    assert!(text.contains("\"percent_used\":NaN"), "{text}");
+
+    // Act
+    let out: Value = serde_json::from_str(&summarize(&text)).expect("the output is JSON");
+
+    // Assert: the survey completes, osd.0's percent_used is null, and its total and used fill still read.
+    assert_eq!(out["ceph_capacity"]["status"], json!("read"), "{out}");
+    assert_eq!(
+        out["ceph_capacity"]["osds"][0]["percent_used"],
+        json!(null),
+        "{out}"
+    );
+    assert_eq!(
+        out["ceph_capacity"]["osds"][0]["used_gib"],
+        json!(50.0),
         "{out}"
     );
 }
