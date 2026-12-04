@@ -1,0 +1,7 @@
+# The forced-command script a Proxmox node runs for the agent-cloud restricted key: the install and
+# verify commands, their refusals, the config parse and the stub-curl verify checks
+# (suite/proxmox_node_trust_script.rs, cli tier). A change to the script selects this area.
+paths:
+  - "platform/playbooks/files/agent-cloud-node-trust.sh"
+tiers:
+  cli: [proxmox_node_trust_script]
