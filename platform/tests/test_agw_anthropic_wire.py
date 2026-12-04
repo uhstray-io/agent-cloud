@@ -1,0 +1,437 @@
+"""The built-in `provider: anthropic` on the pinned agentgateway image, against a local recorder.
+
+No real key is used. A recorder stands in for the Anthropic API, and the gateway is pointed at it with
+`params.baseUrl`: crates/agentgateway/src/types/local.rs:929-931 ("Expands to hostOverride, pathPrefix, and tls
+for https URLs"), applied by apply_base_url at local.rs:1026 for every model (local.rs:4369). The provider itself
+is local.rs:4389-4390. Without a base URL the provider reaches api.anthropic.com (crates/llm/src/anthropic.rs:17,
+base path /v1 at :22, path suffix /messages at :24-27). All of this is at tag v1.5.0.
+
+The recorder answers with the Messages replies at tag v1.5.0 in crates/llm/src/tests/response/anthropic/basic.json
+(a whole reply) and stream_basic.json (an SSE stream). Both are embedded below, so the test needs no network.
+
+One test per claim: the path the gateway posts to; the anthropic-version header; the header that carries the
+gateway's Anthropic key, and whether the client's key leaks; the OpenAI chat to Messages translation; usage
+numbers and the per-key budget charge, streamed and not; the usage opt-out; the other OpenAI routes; and a
+shared pool. A refusal or an unexpected answer is a result: each negative check asserts the exact status and the
+exact recorder call count.
+"""
+
+import json
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from contextlib import contextmanager
+from urllib.parse import urlsplit
+
+import yaml
+from fake_http import DrainingHandler, serve
+from test_agw_model_pool import BASE, KEYS
+from test_agw_model_pool import _render as _render_pool
+from test_agw_stream_usage import IMAGE, _free_port, live
+
+MODEL = "claude-haiku-5-5"
+GW_KEY = "anthropic-synthetic-gw-key-7c1a"  # the gateway's own Anthropic key; an env reference, never a real key
+CLIENT_KEY = "client-synthetic-key-3b9e"  # the caller's key, checked against the gateway's apiKey policy
+POOL_KEY = "anthropic-pool-synthetic-key-4a7e"  # the pool identity's client key
+OPENCODE_KEY = KEYS["opencode"]
+PATH = "/v1/messages"  # hypothesis, pinned by the first run
+TEXT = "Hi there! How are you doing today? Is there anything I can help you with?"
+
+# crates/llm/src/tests/response/anthropic/basic.json at tag v1.5.0, verbatim.
+BASIC_JSON = r"""{
+  "id": "msg_012JYtNYb8sv6Hb67TcGT7xW",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-4-5-20251001",
+  "content": [
+    {
+      "type": "text",
+      "text": "Hi there! How are you doing today? Is there anything I can help you with?"
+    }
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {
+    "input_tokens": 15,
+    "cache_creation_input_tokens": 13,
+    "cache_read_input_tokens": 12,
+    "output_tokens": 21,
+    "service_tier": "standard"
+  }
+}
+"""
+
+# crates/llm/src/tests/response/anthropic/stream_basic.json at tag v1.5.0, verbatim (SSE text).
+STREAM_SSE = (
+    r"""event: message_start
+data: {"type":"message_start","message":{"id":"msg_016wbjv5k86nxxd8CEZwSQnA","type":"message","role":"assistan"""
+    r"""t","model":"claude-haiku-4-5-20251001","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_to"""
+    r"""kens":15,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tok"""
+    r"""ens":0,"ephemeral_1h_input_tokens":0},"output_tokens":5,"service_tier":"standard"}}    }
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi there! How are"}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" you doing today?"}           }
+
+event: ping
+data: {"type": "ping"}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" Is"}  }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" there anything I can help"""
+    r""""}               }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" you with?"}            }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0           }
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":"""
+    r"""15,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":21}            }
+
+event: message_stop
+data: {"type":"message_stop"            }
+
+"""
+)
+
+
+class Recorder:
+    """Answers each POST with the Messages reply: the SSE stream when the body asks for one, the whole reply
+    otherwise. Every call is kept whole: the path, the header pairs with duplicates, the raw body bytes and the
+    parsed body."""
+
+    def __init__(self):
+        self.seen = []
+        rec = self
+
+        class Handler(DrainingHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers["Content-Length"]))
+                body = json.loads(raw)
+                rec.seen.append({"path": self.path, "headers": list(self.headers.items()), "raw": raw, "body": body})
+                if body.get("stream"):
+                    data, kind = STREAM_SSE.encode(), "text/event-stream"
+                else:
+                    data, kind = BASIC_JSON.encode(), "application/json"
+                self.send_response(200)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.handler = Handler
+
+
+def _base(url):
+    """The gateway reaches the recorder through the container's host alias, on the recorder's port."""
+    return f"http://host.containers.internal:{urlsplit(url).port}/v1"
+
+
+def _config(base_url, budget=False):
+    """The hand-written config: one built-in anthropic model, a strict Bearer apiKey policy with one caller key.
+    With `budget`, that key carries a 10-token hourly Tokens budget, which needs the sqlite database."""
+    key = {"key": CLIENT_KEY, "metadata": {"name": "c1"}}
+    config = {"adminAddr": "127.0.0.1:15000"}
+    if budget:
+        config["database"] = {"url": "sqlite:///tmp/budget.db"}
+        key["budgets"] = [
+            {
+                "name": "hourly-tokens",
+                "limit": {"unit": "Tokens", "amount": 10},
+                "window": {"rolling": "1h"},
+                "onBudgetExceeded": "Block",
+            }
+        ]
+    model = {
+        "name": MODEL,
+        "provider": "anthropic",
+        "params": {"baseUrl": base_url, "model": MODEL, "apiKey": "$ANTHROPIC_API_KEY"},
+    }
+    return {
+        "config": config,
+        "gateways": {"default": {"port": 4000}},
+        "llm": {
+            "gateways": ["default"],
+            "models": [model],
+            "policies": {
+                "apiKey": {
+                    "mode": "strict",
+                    "location": {"header": {"name": "authorization", "prefix": "Bearer "}},
+                    "keys": [key],
+                }
+            },
+        },
+    }
+
+
+@contextmanager
+def _running(tmp_path, hint, config, env):
+    """The pinned image running `config` with `env`, on a free loopback port; the container is removed on exit."""
+    path = tmp_path / f"{hint}.yaml"
+    path.write_text(yaml.safe_dump(config))
+    port, name = _free_port(), f"agw-anthropic-wire-{_free_port()}"
+    flags = [item for k, v in env.items() for item in ("-e", f"{k}={v}")]
+    subprocess.run(
+        [
+            "podman",
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            name,
+            *flags,
+            "-p",
+            f"127.0.0.1:{port}:4000",
+            "-v",
+            f"{path}:/config.yaml:ro",
+            IMAGE,
+            "-f",
+            "/config.yaml",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    try:
+        deadline = time.time() + 30
+        while True:
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2)
+                break
+            except urllib.error.HTTPError:
+                break  # the listener answers
+            except OSError:
+                if time.time() > deadline:
+                    raise
+                time.sleep(0.5)
+        yield port
+    finally:
+        subprocess.run(["podman", "rm", "-f", name], capture_output=True)
+
+
+def _send(port, path, body, key=CLIENT_KEY):
+    """(status, body bytes) of one POST through the gateway. An HTTP error is a result, not an exception."""
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}",
+        json.dumps(body).encode(),
+        {"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+def _first_answer(port, body, key):
+    """The first call, retried while the gateway's listeners come up (test_agw_model_pool does the same)."""
+    deadline = time.time() + 30
+    while True:
+        try:
+            status, raw = _send(port, "/v1/chat/completions", body, key)
+        except OSError:
+            status, raw = None, b""
+        if status not in (None, 502, 503) or time.time() > deadline:
+            return status, raw
+        time.sleep(0.5)
+
+
+def _chat(**extra):
+    return {
+        "model": MODEL,
+        "messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Say hi."}],
+        **extra,
+    }
+
+
+def _values(call, name):
+    """Every value the recorder saw for header `name`, duplicates kept."""
+    return [v for k, v in call["headers"] if k.lower() == name]
+
+
+ENV = {"ANTHROPIC_API_KEY": GW_KEY}
+
+
+@live
+def test_the_built_in_provider_posts_to_the_messages_path_under_the_base_url(tmp_path):
+    """Claim a: with `params.baseUrl` set to a URL ending in /v1, the gateway posts to the path recorded here.
+    The path is the observed value; the expectation is PATH, and the first run pins it."""
+    rec = Recorder()
+    with serve(rec.handler, host="0.0.0.0") as url, _running(tmp_path, "a", _config(_base(url)), ENV) as port:
+        status, _ = _send(port, "/v1/chat/completions", _chat())
+    assert status == 200, status
+    assert [c["path"] for c in rec.seen] == [PATH], rec.seen
+
+
+@live
+def test_the_built_in_provider_sends_the_anthropic_version_header_as_observed(tmp_path):
+    """Claim a2: the gateway sends `anthropic-version` to the upstream with the value pinned here (observed:
+    2023-06-01). The header is read from the recorded header pairs, so a missing header would fail the test."""
+    rec = Recorder()
+    with serve(rec.handler, host="0.0.0.0") as url, _running(tmp_path, "a2", _config(_base(url)), ENV) as port:
+        assert _send(port, "/v1/chat/completions", _chat())[0] == 200
+    assert len(rec.seen) == 1, rec.seen
+    assert _values(rec.seen[0], "anthropic-version") == ["2023-06-01"], rec.seen[0]["headers"]
+
+
+@live
+def test_the_gateway_key_goes_in_a_header_and_the_client_key_goes_nowhere_upstream(tmp_path):
+    """Claim b: the gateway's `ANTHROPIC_API_KEY` value (the env reference in `params.apiKey`) reaches the
+    upstream in exactly the header named here, and the caller's key is in no header value and not in the body.
+    The leak check reads the raw header pairs and the raw body bytes, not a parsed copy."""
+    rec = Recorder()
+    with serve(rec.handler, host="0.0.0.0") as url, _running(tmp_path, "b", _config(_base(url)), ENV) as port:
+        assert _send(port, "/v1/chat/completions", _chat())[0] == 200
+    assert len(rec.seen) == 1, rec.seen
+    call = rec.seen[0]
+    gw_hits = [(k.lower(), v) for k, v in call["headers"] if GW_KEY in v]
+    assert gw_hits == [("x-api-key", GW_KEY)], call["headers"]
+    assert not [(k, v) for k, v in call["headers"] if CLIENT_KEY in v], call["headers"]
+    assert CLIENT_KEY.encode() not in call["raw"], call["raw"]
+
+
+@live
+def test_an_openai_chat_is_translated_to_a_messages_request_and_answered_as_a_chat_completion(tmp_path):
+    """Claim c: the recorder receives a Messages-shaped body (the system prompt moves to `system`, `max_tokens`
+    is present), and the caller receives an OpenAI `chat.completion` whose content is the upstream text."""
+    rec = Recorder()
+    with serve(rec.handler, host="0.0.0.0") as url, _running(tmp_path, "c", _config(_base(url)), ENV) as port:
+        status, raw = _send(port, "/v1/chat/completions", _chat())
+    assert status == 200, raw
+    assert len(rec.seen) == 1, rec.seen
+    body = rec.seen[0]["body"]
+    assert body["model"] == MODEL and body["system"] == "Be brief.", body
+    assert body["messages"] == [{"role": "user", "content": [{"type": "text", "text": "Say hi."}]}], body
+    assert body["max_tokens"] == 4096, body
+    answer = json.loads(raw)
+    assert answer["object"] == "chat.completion", answer
+    assert answer["choices"][0]["message"]["content"] == TEXT, answer
+
+
+@live
+def test_a_non_streamed_call_reports_usage_and_the_budget_blocks_the_second_call(tmp_path):
+    """Claim d: the usage the caller receives is the upstream's usage, mapped as observed here (the cache
+    fields of the reply are counted as shown). A 10-token budget on the caller's key: the first call passes, and the
+    second is blocked with 429 before it reaches the recorder."""
+    rec = Recorder()
+    with (
+        serve(rec.handler, host="0.0.0.0") as url,
+        _running(tmp_path, "d", _config(_base(url), budget=True), ENV) as port,
+    ):
+        status, raw = _send(port, "/v1/chat/completions", _chat())
+        assert status == 200, raw
+        usage = json.loads(raw)["usage"]
+        assert (usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"]) == (15, 21, 36), usage
+        assert usage["prompt_tokens_details"] == {"cached_tokens": 12, "cache_write_tokens": 13}, usage
+        second = _send(port, "/v1/chat/completions", _chat())[0]
+    assert second == 429, second
+    assert len(rec.seen) == 1, rec.seen
+
+
+@live
+def test_a_streamed_call_reports_usage_on_a_chunk_and_the_budget_blocks_the_second_call(tmp_path):
+    """Claim e: with `stream_options.include_usage` set by the caller, the recorder gets a streamed Messages
+    body, and the caller gets `chat.completion.chunk` lines, then `[DONE]`, with a chunk that carries usage. A
+    10-token budget then blocks the second streamed call with 429 before it reaches the recorder."""
+    rec = Recorder()
+    with (
+        serve(rec.handler, host="0.0.0.0") as url,
+        _running(tmp_path, "e", _config(_base(url), budget=True), ENV) as port,
+    ):
+        status, raw = _send(port, "/v1/chat/completions", _chat(stream=True, stream_options={"include_usage": True}))
+        assert status == 200, raw
+        events = [ln[len("data: ") :] for ln in raw.decode().splitlines() if ln.startswith("data: ")]
+        assert events[-1] == "[DONE]", events
+        chunks = [json.loads(e) for e in events[:-1]]
+        assert all(c["object"] == "chat.completion.chunk" for c in chunks), chunks
+        usage = [c["usage"] for c in chunks if c.get("usage")]
+        assert [(u["prompt_tokens"], u["completion_tokens"], u["total_tokens"]) for u in usage] == [(15, 21, 36)], usage
+        second = _send(port, "/v1/chat/completions", _chat(stream=True, stream_options={"include_usage": True}))[0]
+    assert rec.seen[0]["body"]["stream"] is True, rec.seen[0]["body"]
+    assert second == 429, second
+    assert len(rec.seen) == 1, rec.seen
+
+
+@live
+def test_a_caller_who_opts_out_of_usage_still_spends_the_budget_as_observed(tmp_path):
+    """Claim e2: the caller sends `stream_options.include_usage: false` on a streamed call. Observed: the client
+    stream still carries a usage object, and the second call is blocked with 429, so the opt-out does not bypass
+    the budget. The Anthropic usage charges the budget whatever the caller asks for."""
+    rec = Recorder()
+    with (
+        serve(rec.handler, host="0.0.0.0") as url,
+        _running(tmp_path, "e2", _config(_base(url), budget=True), ENV) as port,
+    ):
+        status, raw = _send(port, "/v1/chat/completions", _chat(stream=True, stream_options={"include_usage": False}))
+        assert status == 200, raw
+        has_usage_chunk = b'"usage"' in raw
+        second = _send(port, "/v1/chat/completions", _chat(stream=True, stream_options={"include_usage": False}))[0]
+    assert has_usage_chunk is True, raw  # observed: the client stream carries usage despite the opt-out
+    assert second == 429, second
+    assert len(rec.seen) == 1, rec.seen
+
+
+@live
+def test_the_responses_and_completions_routes_for_the_anthropic_model_as_observed(tmp_path):
+    """Claim f: the `/v1/responses` and `/v1/completions` routes for the built-in anthropic model. Each route's
+    status and the recorder call count after it are pinned. A route answered without a recorder call is refused by
+    the gateway; a route with a recorder call is translated or passed through."""
+    rec = Recorder()
+    with serve(rec.handler, host="0.0.0.0") as url, _running(tmp_path, "f", _config(_base(url)), ENV) as port:
+        r1 = _send(port, "/v1/responses", {"model": MODEL, "input": "x"})[0]
+        n1 = len(rec.seen)
+        r2 = _send(port, "/v1/completions", {"model": MODEL, "prompt": "x"})[0]
+        n2 = len(rec.seen)
+    assert (r1, n1, r2, n2) == (400, 0, 200, 1), (r1, n1, r2, n2, [c["path"] for c in rec.seen])
+    assert [c["path"] for c in rec.seen] == ["/v1/completions"], rec.seen
+
+
+@live
+def test_a_shared_pool_calls_the_built_in_anthropic_provider_under_the_pool_budget(tmp_path):
+    """Claim g: a shared pool (test_agw_model_pool._render, real template) whose hidden `pool/` entry is the
+    built-in anthropic provider. The caller's first call reaches the recorder with the same path as claim a, the
+    model name and the gateway's key; the second is blocked with 429 by the pool's 10-token budget. The hidden entry
+    is replaced by hand, because the template has no anthropic branch."""
+    rec = Recorder()
+    with serve(rec.handler, host="0.0.0.0") as url:
+        cfg, _ = _render_pool(
+            tmp_path,
+            agw_models=[{"name": MODEL, "pool_identity": "anthropic-pool"}],
+            agw_clients=["opencode", "anthropic-pool"],
+            agw_client_policies={"anthropic-pool": {"tokens_per_hour": 10}},
+            _legacy_shared_active=False,
+            secrets={**BASE["secrets"], "client_anthropic-pool": POOL_KEY},
+        )
+        cfg["config"]["database"] = {"url": "sqlite:///tmp/budget.db"}
+        hidden = [m for m in cfg["llm"]["models"] if m["name"] == f"pool/{MODEL}"]
+        assert len(hidden) == 1, [m["name"] for m in cfg["llm"]["models"]]
+        index = cfg["llm"]["models"].index(hidden[0])
+        cfg["llm"]["models"][index] = {
+            "name": f"pool/{MODEL}",
+            "provider": "anthropic",
+            "params": {"baseUrl": _base(url), "model": MODEL, "apiKey": "$ANTHROPIC_API_KEY"},
+        }
+        env = {"AGW_POOL_KEY_ANTHROPIC_POOL": POOL_KEY, **ENV}
+        with _running(tmp_path, "g", cfg, env) as port:
+            status, raw = _first_answer(port, _chat(), OPENCODE_KEY)
+            assert status == 200, raw
+            second = _send(port, "/v1/chat/completions", _chat(), OPENCODE_KEY)[0]
+    assert second == 429, second
+    assert len(rec.seen) == 1, rec.seen
+    call = rec.seen[0]
+    assert call["path"] == PATH, call["path"]
+    assert call["body"]["model"] == MODEL, call["body"]
+    assert _values(call, "x-api-key") == [GW_KEY], call["headers"]
