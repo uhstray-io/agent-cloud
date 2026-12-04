@@ -258,7 +258,13 @@ Superseded by L-033
 - **DERIVED:** When a pull request into `dev` merges after one review round that asked for changes and one correction, `scripts/merge-when-green.py` accepts the corrected head without a new approving review only through an owner-check receipt (`"verdict": "OWNER_CHECK"`), and it reads the evidence for that receipt from the pull request's comments by the exact forms in `plan/development/dev-merge-guard.md`, Owner-check receipt. So a plan or brief that ends in a correction and an owner check has the round's result posted as a pull request conversation comment in its form, by any account, and the owner check posted after it, in its form, from the pull request author's account and naming the final head; a result kept only as a GitHub review, a reworded first line or a short SHA leaves the guard nothing to accept.
 - **APPLIES TO:** owner sessions and briefs that close a pull request into `dev` after one review round and one correction; the review-round and owner-check comments they post.
 
-### L-043 · 2026-12-04 · playbooks
+### L-043 · 2026-11-28 · playbooks
+
+- **ACCEPTED:** #1247 (AC-1125).
+- **DERIVED:** On the pinned Authentik image (2024.12.3), flow mail is sent by the worker, and `ak test_email` sends from whichever container runs it; both were read in the running local Authentik on 2026-11-28 for this unit. So a mail proof runs `ak test_email` in `authentik-worker` (`platform/playbooks/deploy-authentik.yml:678`), and the local overlay joins the worker to the network the catcher is on (`platform/services/authentik/deployment/compose.local.yml:31`). A send from `authentik-server` would pass while the worker that sends enrollment and recovery mail cannot reach the catcher.
+- **APPLIES TO:** Authentik's mail settings, its local compose overlay and any check that proves Authentik mail, such as the enrollment and recovery flows of plan 29 unit S5.
+
+### L-044 · 2026-12-04 · playbooks
 
 - **ACCEPTED:** the pull request titled with AC-1127 (unit 06 of batch proton-smtp, #1249).
 - **DERIVED:** Plane's `manage.py test_email` exits 0 when delivery fails: it catches the send exception and prints an `Error: Email could not be delivered` line instead (`apps/api/plane/db/management/commands/test_email.py`, makeplane/plane default branch, :64-67). A task that sends a test mail through it judges the exact line `Email successfully sent` in its output and then the delivery itself (the local catcher, or the relay), never the exit code alone.
