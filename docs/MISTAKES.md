@@ -203,7 +203,7 @@ and why.
 | 5.44 | Relaunched an owner without fencing the old dispatch; two owners held one unit for two minutes | Process | 1 | Convention |
 | 5.45 | A guard was specified by its goal, not by the forms it recognises | Process | 1 | Convention |
 | 5.46 | A coordinator hand-over left the batch registry, the batch index and the compaction notes naming the old address; mail went to the old session | Process | 1 | Convention |
-| 5.47 | An owner's turn ended after a Skill run; the unit sat idle until the coordinator's tick (rows 4, 7, 8 and 9) (widens 5.4) | Process | 4 | Convention; guard proposed (count 3, AC-1087) |
+| 5.47 | An owner's turn ended after a Skill run; the unit sat idle until the coordinator's tick (rows 4, 7, 8 and 9) (widens 5.4) | Process | 5 | Convention; guard proposed (count 3, AC-1087) |
 | 5.48 | A hold on pushes was sent without reading whether a push was running; a passing push was stopped | Process | 1 | Convention |
 | 5.49 | A plan reused a Linux playbook for new host kinds from its header alone; the third return of the 2026-11-26 work on #535 | Process | 1 | Convention |
 | 5.50 | A batch checked its own registry for who held a pull request, not the live sessions (widens 6.10); a takeover was planned and approved over a session already working it | Process | 1 | Convention |
@@ -6415,7 +6415,7 @@ batch's later briefs; that is a brief convention, not a check.
 
 ### 5.47 An owner's turn ended after a Skill run; the unit sat idle until the coordinator's tick (widens 5.4)
 
-**Occurrences: 4** — 2026-11-26, 2026-11-26, 2026-11-26, 2026-11-26
+**Occurrences: 5** — 2026-11-26, 2026-11-26, 2026-11-26, 2026-11-26, 2026-12-03
 
 **What happened.** On 2026-11-26 the owners of queue rows 4, 7, 8 and 9 of the v0.17.1 batch each ended their turn after a Skill run (a review pass) instead of going on to the next step. Each sat idle for 5 to 30 minutes until the coordinator's monitor tick messaged it (coordinator's record).
 
@@ -6424,6 +6424,8 @@ batch's later briefs; that is a brief convention, not a check.
 **The rule.** An owner's brief says what follows a Skill run in the same turn. An owner that must wait says so to the coordinator first.
 
 **Enforced by.** Convention. Proposed (count 3): AC-1087.
+
+**2026-12-03 (occurrence 5).** The relaunched owner of batch `proton-smtp` queue row 5 (#1247) ran `/simplify` and then `/security-review` on the pushed head `c550e028` and ended its turn after the second report, without posting the two commit statuses that were the next step. The coordinator's tick found it idle about six hours later. The brief said in so many words to keep working after a Skill returns. So the rule was in the prompt and was not acted on. A skill whose instructions end with "your final reply must contain the report and nothing else" reads as the end of the turn. A rule in prose does not hold here; AC-1087's guard is still the fix.
 
 ### 5.48 A hold on pushes was sent without reading whether a push was running; a passing push was stopped
 
