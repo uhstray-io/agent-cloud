@@ -245,3 +245,9 @@ Superseded by L-033
 - **ACCEPTED:** the pull request titled with AC-1363 (batch agentgateway-updates, unit U0).
 - **DERIVED:** In a Proxmox `access/permissions` reply, a privilege is held when its key is present; the value is only the propagate flag (`platform/playbooks/files/cleanup_backup_archives.py`, `missing_privileges`). A check that filters on the value treats a held, non-propagating privilege as missing.
 - **APPLIES TO:** any playbook or helper that reads `GET /api2/json/access/permissions`.
+
+### L-041 · 2026-12-04 · agentgateway
+
+- **ACCEPTED:** the pull request titled with AC-1364 (batch agentgateway-updates, unit U1).
+- **DERIVED:** On agentgateway v1.5.0 a per-model `transformation` in `config.yaml.j2` changes only requests on the routes the gateway parses as an LLM format: `/v1/chat/completions` and `/v1/responses` are transformed, while legacy `/v1/completions` is passed through with its body untouched and its path appended to the model's `baseUrl`, so a `baseUrl` ending in `/v1` sends it to `/v1/v1/completions` (`platform/tests/test_agw_effort_map.py`, `test_legacy_completions_is_not_rewritten_by_v1_5_0`; tracked as AC-1366). So a change that relies on rewriting a request body, or on forcing a field such as `stream_options`, names the routes it covers and proves each one live on the pinned image; it never assumes the legacy completions route is covered.
+- **APPLIES TO:** `platform/services/agentgateway/deployment/templates/config.yaml.j2` model `transformation` keys, and any plan that rewrites or forces a request field at the gateway.
