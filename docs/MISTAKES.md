@@ -65,7 +65,7 @@ and why.
 | 1.33 | Called the Plane GitHub integration "working end to end" from webhook deliveries alone; the in-app integration page, the part a person uses, did not list GitHub | Unverified claim | 1 | Test (Phase 3e of Deploy Plane asserts every marketplace application exists, `test_the_marketplace_phase_judges_the_script_summary`); the general rule Convention |
 | 1.34 | Recorded that a PR changed exactly a task's scoped files from one commit's stat; the PR's merge diff carried four more files from another task | Unverified claim | 1 | Convention |
 | 1.35 | Offered an operator a drill option, then recorded it, from a truncated read of a playbook header; the fault drill has three modes and stops Grafana (widens 1.19) (widened by 1.45) — **x2** (2026-11-27: called a receiver port free from one block of the Alloy template; the conformance receiver listens there) | Unverified claim | 2 | Convention |
-| 1.36 | Briefed a fix's guarantee from a comment's citation; the cited file says `-e` can set the `inventory_hostname` the fix keyed on (widens 1.29) — **x2** (2026-11-12: wrote "refused before changing anything" from a refusing assert's message; the deploy had already moved the checkout and re-rendered the Alloy config) | Unverified claim | 2 | Instance: tests pin both playbooks' shared derivation; class Convention, no detector |
+| 1.36 | Briefed a fix's guarantee from a comment's citation; the cited file says `-e` can set the `inventory_hostname` the fix keyed on (widens 1.29) — **x3** (2026-11-12: wrote "refused before changing anything" from a refusing assert's message; the deploy had already moved the checkout and re-rendered the Alloy config; 2026-12-04: explained a dropped `null` effort with a template comment's "a CEL error removes the key"; Responses keeps the `null`) | Unverified claim | 3 | Instance: tests pin both playbooks' shared derivation; class: proposed guard AC-1378 |
 | 1.37 | Called a fix impossible ("a wrapper cannot repair" parallel's ignored SIGALRM) from a fact about shells, built a serial fallback on it; a perl job shell fixed it (widens 1.19) | Unverified claim | 1 | Instance: wrapper test with control; class Convention, no detector |
 | 1.38 | Recorded that the console accepts only RS256 ID tokens because that is openidconnect's default and the console never overrides it; the library overrides it on the console's behalf from the discovery document | Unverified claim | 1 | Convention (review caught it; the corrected note cites the library lines) |
 | 1.39 | Told the operator a paid plan would unlock a vendor role, from the code's flag name, without the vendor's plan matrix; Plane's Admin role is Business-only | Unverified claim | 1 | Convention |
@@ -1946,7 +1946,7 @@ service directory before calling it free.
 
 ### 1.36 Briefed a fix's guarantee from a comment's citation, without reading the cited code (widens 1.29)
 
-**Occurrences: 2** — 2026-11-11, 2026-11-12
+**Occurrences: 3** — 2026-11-11, 2026-11-12, 2026-12-04
 
 **What happened.** The first fix for AC-695 had to stop `-e local_mode=true` from skipping skynet's production
 refusals. I briefed a worker to copy the launch gate's expression: `local_mode` and `inventory_hostname` matching
@@ -1973,9 +1973,12 @@ three plays by `platform/tests/test_launch_gate_playbooks.bats:590-591` and
 `platform/tests/test_service_skynet.bats:623-624`. Phase 1 of each includes the shared identity check first, pinned by
 `platform/tests/test_launch_gate_playbooks.bats:597-600` and `platform/tests/test_service_skynet.bats:263-273`. The class:
 Convention, with no detector; 1.29's path-read guards (occurrences 6 and 10) check the paths a brief or outward
-text names, not the paths a comment in those files cites.
+text names, not the paths a comment in those files cites. Since the third occurrence (count 3, Convention retired): the proposed guard is
+Plane item AC-1378, a review step that asks for the test that shows each stated mechanism and not another one.
 
 **Occurrence 2 — 2026-11-12.** Recording the absent endpoint drill (task 15623) in PR #1124, and in my report to Joseph, I wrote that the restoring deploy "refused before changing anything". I took that from the refusing assert's message, "no secrets or containers were changed", and widened it, without reading the tasks above it. `deploy-o11y.yml:597-610` places the monorepo with `force: true` and re-renders the Alloy and Prometheus configs before the assert at `:625-628`. So the checkout had moved and the Alloy config was re-rendered for the restored projection; the Prometheus config renders from inventory alone (`prometheus.yml.j2` does not read the availability projection) and would have been unchanged. The PR review caught it before merge. Why the rule did not fire: it names a comment's citation; an assertion's own message is the same kind of pointer, a description of what the code does, and needs the same read of the code it describes.
+
+**Occurrence 3 — 2026-12-04.** On PR #1282 (AC-1364, the gateway's reasoning effort map) a live test showed that a chat request with `"reasoning_effort": null` reached the upstream without the field. I explained it with the template's own comment, "a CEL error removes the key" (`platform/services/agentgateway/deployment/templates/config.yaml.j2`, stream_options comment), and wrote that cause into `platform/services/agentgateway/context/architecture.md`, a test comment, the messages of commits `a24f2ad2` and `b69109e4`, and the review-round comment on the PR. No case told that cause apart from another one. CodeRabbit then reported that a `null` inside `reasoning` reaches the upstream as `null`, and a probe on the pinned image showed that a top-level `null` on `/v1/responses` does too. So the expression does not fail on `null`, and the chat case drops the field for a reason this work did not establish. The doc and the test comment now state only the measured behaviour, and the Responses cases are tested. Why the rule did not fire: the rule names a guarantee taken from a comment; this was an explanation of an observed result, and the comment's claim felt confirmed by that result, though a check that could tell the causes apart was never run.
 
 ### 1.37 Called a fix impossible from a true fact stretched past its scope, then built around it (widens 1.19)
 
