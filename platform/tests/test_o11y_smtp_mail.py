@@ -6,8 +6,8 @@ one ansible-playbook run covers the matrix. The playbook is read as YAML, and ea
 is pinned by a static check that names the line it reads (L-021).
 
 What is pinned:
-- env.j2 renders the GF_SMTP_ lines (the login only with STARTTLS) on the mail-on gate of tasks/assert-smtp-settings.yml, and only then, whatever
-  o11y_alerts_enabled is.
+- env.j2 renders the GF_SMTP_ lines (the login only with STARTTLS) on the mail-on gate of
+  tasks/assert-smtp-settings.yml, and only then, whatever o11y_alerts_enabled is.
 - alert-contact.yml.j2 renders each known receiver on its own gate and names every other known uid in
   deleteContactPoints, so every known uid sits in exactly one of the two lists.
 - The rendered Discord receiver is byte-identical to origin/dev's render.
@@ -158,8 +158,10 @@ def _run_plays(tmp_path, plays, inventory="localhost,"):
     """One ansible-playbook run of `plays`; the caller decides what its exit status means."""
     playbook = tmp_path / "plays.yml"
     playbook.write_text(yaml.safe_dump(plays), encoding="utf-8")
+    # 300 s, not the harness's 120 s: the render run takes 32 s alone and ran past 120 s under
+    # the pre-push hook's parallel load.
     result = harness_sandbox.run_playbook(playbook, tmp_path, "-c", "local", inventory=inventory,
-                                          env={"ANSIBLE_PYTHON_INTERPRETER": sys.executable})
+                                          env={"ANSIBLE_PYTHON_INTERPRETER": sys.executable}, timeout=300)
     return result.returncode, result.stdout + result.stderr
 
 
