@@ -1508,7 +1508,11 @@ const CHAIN_SHORTS: [&str; 3] = ["import_playbook", "include_tasks", "import_tas
 
 /// Chain targets the walk may not resolve, each as (file, target, reason). A closed list: a row
 /// that matches no refusal is stale and reported.
-const CHAIN_EXCEPTIONS: &[(&str, &str, &str)] = &[];
+const CHAIN_EXCEPTIONS: &[(&str, &str, &str)] = &[(
+    "platform/playbooks/deploy-o11y.yml",
+    "files/inspect-o11y-volume-capacity.py {{ container_engine | default('podman') }} 30",
+    "a `script` cmd with arguments after the path; the script itself is claimed by areas.d/production_test_mail.yml",
+)];
 
 /// A target the chain walk cannot resolve: the file naming it, the line, the target and why.
 /// Matched by value, so an exception for one target never accepts another that contains it.
