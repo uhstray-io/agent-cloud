@@ -2163,14 +2163,18 @@
           {{ _verify_client }} was not proven (HTTP 429, request bucket).{% elif _keyed_or_refused is defined %}The
           OpenRouter model {{ _verify_or_denied_model }} is refused for {{ _verify_client }} (HTTP
           403, model_not_allowed).{% endif %}
+          {% if _keyed_an_refused_bucket | default(false) | bool %}The Anthropic refusal for
+          {{ _verify_client }} was not proven (HTTP 429, request bucket).{% elif _keyed_an_refused is defined %}The
+          Anthropic model {{ _verify_an_denied_model }} is refused for {{ _verify_client }} (HTTP
+          403, model_not_allowed).{% endif %}
           {% else %}No enrolled identity (agw_identities is empty): the keyed round-trip was not
           run.{% endif %}
 
     # Last: every verify task above passed (a failure stops the play before this records).
     # `verified` is false when the keyed round-trip, the MCP check, or the OpenRouter or Anthropic
     # refusal probe was refused by the gateway's own request bucket and the run accepted that as
-    # unproven (agw_verify_allow_unproven): the evidence key
-    # stays a boolean and does not claim a proof the run did not make.
+    # unproven (agw_verify_allow_unproven): the evidence key stays a boolean and does not claim a
+    # proof the run did not make.
     - name: "Gather this host's service-deploy result"
       ansible.builtin.set_fact:
         _service_deploy_result:

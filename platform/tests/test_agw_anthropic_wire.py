@@ -557,10 +557,9 @@ def test_the_responses_and_completions_routes_through_the_pool_as_observed(tmp_p
     assert status == 200, raw
 
 
-def _stream_then_disconnect(port, key):
-    """Send a streamed chat as `key`, read until the first answer text arrives, then drop the connection. The
-    recorder holds the rest of the stream back until the caller sets its release, after this returns, so the
-    close comes before the usage events."""
+def _stream_then_disconnect(port, key, rec):
+    """Send a streamed chat as `key`, read until the first answer text arrives, drop the connection, wait for
+    the gateway to settle, then release `rec`'s held tail (see Recorder)."""
     body = json.dumps(_chat(stream=True)).encode()
     with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
         s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: gw\r\nContent-Type: application/json\r\n"
@@ -570,9 +569,8 @@ def _stream_then_disconnect(port, key):
             chunk = s.recv(4096)
             assert chunk, buf  # the answer must keep coming until the first text arrives
             buf += chunk
-    # The gateway notices the close and settles the request. Nothing outside the gateway shows the settlement:
-    # the charge is visible only through the status of the caller's next request, which the test asserts.
-    time.sleep(1.5)
+    time.sleep(1.5)  # no outside signal shows the settlement; the caller's next request's status shows the charge
+    rec.release.set()
 
 
 @live
@@ -606,8 +604,7 @@ def test_a_pooled_stream_dropped_mid_reply_charges_the_budgets_as_observed(
             hidden = next(m for m in cfg["llm"]["models"] if m["name"] == f"pool/{MODEL}")
             hidden["transformation"] = relay["transformation"]
         with _running(tmp_path, cfg, env) as port:
-            _stream_then_disconnect(port, OPENCODE_KEY)
-            rec.release.set()  # the client has closed and the request has settled: let the tail go
+            _stream_then_disconnect(port, OPENCODE_KEY, rec)
             assert [c["body"].get("stream") for c in rec.seen] == [True], rec.seen
             status, raw = _send(port, "/v1/chat/completions", _chat(), OPENCODE_KEY)
     assert status == expected, (status, raw)

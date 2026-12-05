@@ -27,6 +27,7 @@ from test_agw_openrouter import (
     OR_MINI,
     VLLM,
     _mcp_model,
+    _probe_out,
     _templar,
     _template,
     keys,
@@ -585,11 +586,32 @@ def test_anthropic_admins_extends_the_console_list_to_the_admin_overlap(tmp_path
     assert off["allowed_models"] == ["gpt-oss-120b"]
 
 
-def test_the_deploy_result_is_not_verified_when_the_anthropic_refusal_was_only_bucket_limited():
-    """A request-bucket 429 on the Anthropic refusal probe is accepted only as unproven
-    (deploy-agentgateway.yml, the Anthropic refusal assert), so the recorded result must not claim it."""
-    verified = _task(PHASE3, "Gather this host's service-deploy result")["ansible.builtin.set_fact"][
-        "_service_deploy_result"
-    ]["verified"]
-    assert "not (_keyed_an_refused_bucket | default(false) | bool)" in verified
-    assert "not (_keyed_or_refused_bucket | default(false) | bool)" in verified
+
+@pytest.mark.parametrize(
+    "out, verified",
+    [
+        (_probe_out(403, code="model_not_allowed"), True),  # a refusal the gateway made is proof
+        (_probe_out(429, "rate limit exceeded"), False),  # its own bucket, accepted as unproven, is not
+    ],
+)
+def test_the_run_is_unverified_when_the_anthropic_refusal_was_only_the_gateways_bucket(tmp_path, out, verified):
+    """The real keep, assert and result tasks run on a probe answer: no expression is re-typed."""
+    want = {"ansible.builtin.assert": {"that": ["(_service_deploy_result.verified | bool) == (_want_verified | bool)"]}}
+    tasks = [_task(PHASE3, n) for n in (AN_KEEP_TASK, AN_ASSERT_TASK, "Gather this host's service-deploy result")]
+    play_vars = {
+        "_agwp_out": out,
+        "_verify_client": "ws",
+        "_verify_refused": False,
+        "_an_all": [HAIKU["name"]],
+        "_verify_an_denied_model": HAIKU["name"],
+        "_deploy": {"changed": True},
+        "_want_verified": verified,
+    }
+    r = _ansible(tmp_path, {"agw_verify_allow_unproven": True}, [*tasks, want], play_vars)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_the_report_names_the_anthropic_refusal_and_says_when_it_was_not_proven():
+    msg = _task(PHASE3, "Report")["ansible.builtin.debug"]["msg"]
+    assert "{% if _keyed_an_refused_bucket | default(false) | bool %}The Anthropic refusal for" in msg
+    assert "{% elif _keyed_an_refused is defined %}The" in msg

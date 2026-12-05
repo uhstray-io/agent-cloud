@@ -327,8 +327,9 @@ def walk(tasks):
         yield t
         for k in ("block", "rescue", "always"):
             yield from walk(t.get(k))
+plays = yaml.safe_load(open(sys.argv[1]))
 keyed = []
-for play in yaml.safe_load(open(sys.argv[1])):
+for play in plays:
     for t in walk(play.get("tasks")):
         body = {k: v for k, v in t.items() if k not in ("name", "when")}
         if "_resolved['client_" in str(body):
@@ -348,6 +349,25 @@ assert [t.get("name") for t in keyed] == [
 for t in keyed:
     assert t.get("ansible.builtin.include_tasks") == "tasks/agw-probe.yml", t.get("name")
     assert "_resolved['client_" in t["vars"]["_agwp_key"], t.get("name")
+# Only the gateway's own refusal body counts; a 429 relayed from the upstream fails. One check in
+# each task that reads a keyed /v1 answer (listing, completion, OpenRouter and Anthropic refusal
+# probes) and in each that reads an MCP answer (initialize, tool listing, model call), and nowhere else.
+found = {}
+for play in plays:
+    for t in walk(play.get("tasks")):
+        own = {k: v for k, v in t.items() if k not in ("block", "rescue", "always")}
+        n = str(own).count("| trim) == 'rate limit exceeded'")
+        if n:
+            found[t.get("name")] = n
+assert found == {
+    "Keyed probes: note a policy refusal": 1,
+    "Keyed probes: note a policy refusal of the completion": 1,
+    "Keyed probes: keep the refusal's status, error code and bucket flag": 1,
+    "Keyed probes: keep the Anthropic refusal's status, error code and bucket flag": 1,
+    "MCP: keep the initialize response": 1,
+    "MCP: keep the tool listing": 1,
+    "MCP: keep the model call's response": 1,
+}, found
 probe = yaml.safe_load(open(sys.argv[2]))
 assert not any(k in t for t in probe for k in ("ansible.builtin.command", "ansible.builtin.shell"))
 call = next(t for t in probe if "ansible.builtin.uri" in t)
@@ -387,33 +407,6 @@ PY
   assert_grep -qF '.allowed_models' "$PLAYBOOK"
   assert_grep -qF 'model: "{{ _verify_models[0] }}"' "$PLAYBOOK"
   assert_grep -qF '(_keyed_models.status | default(-1) | int) == 429' "$PLAYBOOK"
-  # Only the gateway's own refusal body counts; a 429 relayed from the upstream fails. One check in
-  # each task that reads a keyed /v1 answer (listing, completion, OpenRouter and Anthropic refusal
-  # probes) and in each that reads an MCP answer (initialize, tool listing, model call), and nowhere else.
-  python3 - "$PLAYBOOK" <<'PY'
-import sys, yaml
-def walk(tasks):
-    for t in tasks or []:
-        yield t
-        for k in ("block", "rescue", "always"):
-            yield from walk(t.get(k))
-found = {}
-for play in yaml.safe_load(open(sys.argv[1])):
-    for t in walk(play.get("tasks")):
-        own = {k: v for k, v in t.items() if k not in ("block", "rescue", "always")}
-        n = str(own).count("| trim) == 'rate limit exceeded'")
-        if n:
-            found[t.get("name")] = n
-assert found == {
-    "Keyed probes: note a policy refusal": 1,
-    "Keyed probes: note a policy refusal of the completion": 1,
-    "Keyed probes: keep the refusal's status, error code and bucket flag": 1,
-    "Keyed probes: keep the Anthropic refusal's status, error code and bucket flag": 1,
-    "MCP: keep the initialize response": 1,
-    "MCP: keep the tool listing": 1,
-    "MCP: keep the model call's response": 1,
-}, found
-PY
   assert_grep -qF 'round-trip was NOT proven on this run' "$PLAYBOOK"
   # An unproven round-trip fails the deploy unless the operator accepts it, and that refusal
   # runs before the completion assert it would otherwise skip.
