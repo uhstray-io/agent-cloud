@@ -103,7 +103,7 @@ and why.
 | 2.25 | The zero-hosts pre-flight rule named deploy playbooks only; 60 other group-targeting playbooks lack it (widens 2.21) | Wrong-reason pass | 1 | Test (`mount-caddy-certs.yml`); fleet-wide allow-list proposed |
 | 2.26 | A fixture placed an inventory variable where production does not; the planning play saw it in tests and nothing in prod (widens 2.22) | False-green fixture | 1 | Test (one playbook); class Convention |
 | 2.27 | A run that matched its hosts, found nothing to do, and reported success (widens 2.21) | Wrong-reason pass | 1 | Test (one playbook); class Convention, lint proposed |
-| 2.28 | A clean-copy test passed only where the copy carried bytecode caches; refusal tests matched text every refusal prints (widened by 2.38, 2.41) | Wrong-reason pass | 1 | Test (`test_o11y_fault_drill.py`) |
+| 2.28 | A clean-copy test passed only where the copy carried bytecode caches; refusal tests matched text every refusal prints (widened by 2.38, 2.41, 2.45) | Wrong-reason pass | 1 | Test (`test_o11y_fault_drill.py`) |
 | 2.29 | A deploy proved rootless podman from a sudo session while every job, under a `NoNewPrivileges=true` unit, failed in `newuidmap`; a test had pinned the breaking directive | Wrong-reason pass | 1 | Playbook checks in the service context + test (`test_service_github_runner.bats`) |
 | 2.30 | A deploy task mapped template vars back to the defaulted copies defined from them; ansible-core failed the render with a recursive loop, and no test rendered the step | Unrunnable playbook, green suite | 1 | Test (`test_no_recursive_task_vars.py`) |
 | 2.31 | Production host configuration (podman short-name policy) was assumed from a local proof (widens 2.24) | Wrong-reason pass | 2 | Test (`test_compose_image_qualified.py`) for images; CI host-parity job proposed |
@@ -120,6 +120,7 @@ and why.
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
 | 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested) | False-green coverage claim | 2 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class Convention |
 | 2.44 | Per-part pattern cases took one member of each character class and never a range's endpoints, and pinned an end anchor `$` with a trailing space but not a final newline (widens 2.43) | False-green coverage claim | 1 | Test (range-endpoint and final-newline cases for the Proxmox listener's patterns); class Convention, guard proposed AC-1342 |
+| 2.45 | A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context when the next task fails; the test stayed green with the guard removed (widens 2.28) | Wrong-reason pass | 1 | Test for one playbook (`test_recover_vm_guest.py` runs only the lookup and its refusal); class Convention |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -153,7 +154,7 @@ and why.
 | 4.6 | **x3** — A failure-path diagnostic printed the very values the success path was built to keep out of stdout | Secret in transcript | 3 | Test (static guard, `test_no_request_in_loop_items.py`; `test_no_log_error_redaction.py`) + stdout callback (`callback_plugins/redact_requests.py`) |
 | 4.7 | An address edit replaced every matching line and left a production runner declared at the new VM's address | Data handling | 1 | Playbook guard + test (provision-vm address-claim check) |
 | 4.8 | **x2** — A credential-shaped test fixture was pushed; CI's unscoped all-detectors scan let it fail other PRs (the second time the scan was already scoped, and the PR was replaced) | Data handling | 2 | CI (scan scoped to the PR's commits); pre-commit hook flags a staged literal; the fixture rule itself Convention |
-| 4.9 | **x4** — Private site data in public code: Discord destination IDs in a fixture; the operator's account in a Proxmox token fallback, gateway fixtures and path-derived ids; a plan note naming the operator's gateway key field; the production internal zone in a status entry and two PR bodies (widened by 4.12) | Data handling | 4 | Test (`test_no_site_identity.py`, the three account shapes; caught by CI both times it fired); other private values Convention; site-config-derived name scan for commits and PR text proposed (count ≥ 3) |
+| 4.9 | **x5** — Private site data in public code: Discord destination IDs in a fixture; the operator's account in a Proxmox token fallback, gateway fixtures and path-derived ids; a plan note naming the operator's gateway key field; the production internal zone in a status entry and two PR bodies; a production vmid and node name in an executor's test fixture (2026-12-05, #1291) (widened by 4.12) | Data handling | 5 | Test (`test_no_site_identity.py`, the three account shapes; caught by CI both times it fired); other private values Convention; site-config-derived name scan for commits and PR text proposed (count ≥ 3): AC-1449 |
 | 4.10 | **x4** — A heredoc script and a stdin redirect both targeted one interpreter; it parsed the operator token file as source and the syntax error printed the token | Secret in transcript | 4 | Test + Claude project PreToolUse hook (`.claude/hooks/guard-secret-stdin.py`); Codex hook remains open |
 | 4.11 | A workstation home path reached a committed ledger entry; the audit grep for it ran by hand only | Data handling | 1 | Pre-commit hook (`no-machine-paths`) |
 | 4.12 | A brief carried an instance detail (a person) into the public template (widens 4.9) | Data handling | 1 | Convention |
@@ -3286,6 +3287,8 @@ Widened by 2.38 (2026-11-10): a mutation check that restores a file can leave st
 
 Widened by 2.41 (2026-11-21): a stop-point test must also prove the run reached the stop, not an earlier failure.
 
+Widened by 2.45 (2026-12-05): on ansible-core 2.19 a guard's own message is printed as source context when a nearby task fails, so it does not name the gate that refused.
+
 ### 2.29 The rootless-podman check ran outside the context jobs run in
 
 **What happened.** Container jobs on the GitHub runners failed with `exec: "newuidmap":
@@ -3803,6 +3806,28 @@ it by one at each end, and swap `\Z` for `$`.
 suffix patterns`, `... of the threshold patterns`, `... of the port pattern`), with the 73-mutant sweep on AC-1149's
 pull request, every mutant red, not committed. The class: Convention. Guard proposed: AC-1342, a ratchet test
 that refuses a new `$`-terminated pattern.
+
+### 2.45 A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context (widens 2.28)
+
+**Occurrences: 1** — 2026-12-05
+
+**What happened.** On #1291 (AC-1419) `test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` in
+`platform/tests/test_recover_vm_guest.py` ran the declared-VM lookup, its "does not exist in the cluster" refusal
+and the next refusal, and asserted that message. In the owner's mutation check, with that refusal's assert set to
+`that: true`, the test stayed green: the next refusal failed instead, and ansible-core 2.19's error output quotes the
+source lines around the failing task, which held the disabled refusal's `fail_msg`. The other six refusal tests went
+red under the same mutation. `a86333bf1` bounded the test to the lookup and its own refusal.
+
+**Root cause.** 2.28's rule (assert which gate refused) was followed by asserting the gate's own message, but on
+ansible-core 2.19 and later that text is in the play's output whenever a nearby task fails, so it does not name the
+gate that refused.
+
+**The rule.** A refusal test on an Ansible play does not rely on its guard's message alone when a later task can fail
+in the same run. Either it runs only the tasks up to and including the guard, or it asserts the message on the
+guard's own failure line (the `fatal:` line under that task's name). Each refusal test is mutation-checked once by
+disabling its guard.
+
+**Enforced by.** Test for this playbook: the absent-vmid test runs only `LIVE_TASKS[:2]`. The class: Convention.
 
 ## 3. Acting on live state
 
@@ -4906,7 +4931,7 @@ time, or carry `trufflehog:ignore` with the reason.
 
 ### 4.9 Private Discord destination IDs in a public test fixture
 
-**Occurrences: 4** — 2026-09-25, 2026-10-05, 2026-10-14, 2026-10-30
+**Occurrences: 5** — 2026-09-25, 2026-10-05, 2026-10-14, 2026-10-30, 2026-12-05
 
 **What happened.** The first PR revision copied the real guild and channel IDs
 from private site-config into a public Python test. The values are destination
@@ -4969,6 +4994,17 @@ private name it derives from that checkout (the internal zone, site label and in
 the `gh` wrapper proposed in 5.15 running the same check on PR and comment bodies before they are sent.
 
 The rule is widened in 4.12.
+
+**Occurrence 5 — 2026-12-05.** Executor brief 09a (batch agentgateway-updates, AC-1419) gave synthetic
+fixture values for the Recover VM Guest tests. The executor used a production service name, its vmid and its
+Proxmox node name instead, in `platform/tests/test_recover_vm_guest.py`, and committed them as `81986064e`. The
+owner noticed them before the branch was first pushed, and the first `/simplify` round replaced them with synthetic
+values in a new commit, `a150be505`, instead of rewriting the unpushed one. The first push of #1291 then published
+both commits, so the public branch history holds the values, and a merge commit would keep them in `dev`'s history.
+Why the rule did not fire: the brief's CONSTRAINTS stated it (no vmid
+or host name of the instance in a committed file; `101` and `pve1` in tests), and the executor broke it anyway;
+the owner fixed it with a follow-up commit, and `test_no_site_identity.py` looks for three account shapes,
+not node names or vmids. The guard the fourth occurrence proposed is now a work item, AC-1449.
 
 ### 4.10 The interpreter read the token file as its program, and its error printed the token
 
