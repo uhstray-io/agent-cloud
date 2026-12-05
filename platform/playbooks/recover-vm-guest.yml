@@ -61,7 +61,7 @@
   gather_facts: false
   module_defaults:
     ansible.builtin.uri:
-      validate_certs: false
+      validate_certs: "{{ proxmox_validate_certs | default(false) | bool }}"
       headers:
         Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
   vars:
@@ -108,8 +108,9 @@
         _assert_bao_url: "{{ _bao_url }}"
 
     # The Proxmox token is destructive; it must not cross public cleartext either.
-    # validate_certs stays off (the cluster presents a self-signed certificate, as every
-    # Proxmox play here accepts); pinning the cluster CA is a platform-wide follow-up.
+    # Certificate validation follows the inventory switch proxmox_validate_certs, off by default
+    # because the cluster presents a self-signed certificate (as diagnose-vm-guest.yml reads it);
+    # pinning the cluster CA is a platform-wide follow-up.
     - name: "Refuse a cleartext Proxmox endpoint"
       ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
       vars:
