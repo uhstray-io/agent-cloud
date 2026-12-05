@@ -20,6 +20,8 @@
 //! | Makefile: every concrete target carries a ## doc comment (for make help) | `every_concrete_target_carries_a_double_hash_doc_comment` |
 //! | Makefile: local-up runs local-bootstrap BEFORE the deploy targets | `local_up_runs_local_bootstrap_before_any_local_deploy` |
 //! | Makefile: local-up deploys o11y, opa, erpnext after bootstrap | `local_up_deploys_o11y_opa_and_erpnext` |
+//! | Makefile: local-up deploys Mailpit after bootstrap and before o11y | `local_up_deploys_mailpit_after_bootstrap_and_before_o11y` |
+//! | Makefile: the Mailpit order check refuses near-miss recipes | `the_mailpit_order_check_refuses_near_misses` |
 //! | Makefile: core targets delegate to $(LOCAL_DEV) with the right subcommand | `the_core_targets_delegate_to_local_dev_with_their_subcommand` |
 
 use std::collections::BTreeSet;
@@ -267,6 +269,100 @@ fn local_up_deploys_o11y_opa_and_erpnext() {
 
     // Assert
     assert!(missing.is_empty(), "local-up does not deploy {missing:?}");
+}
+
+/// The targets of the anchored `@$(MAKE) --no-print-directory <target>` recipe lines, in order.
+/// A commented line (`@# ...`) or a line with extra words after the target does not match.
+fn make_calls(body: &[String]) -> Vec<String> {
+    let call = re(r"^\t@\$\(MAKE\) --no-print-directory (\S+)$");
+    body.iter()
+        .filter_map(|line| call.captures(line).map(|c| c[1].to_owned()))
+        .collect()
+}
+
+/// None when local-bootstrap runs before local-deploy-mailpit, which runs before
+/// local-deploy-o11y. Otherwise a message naming the calls that were found.
+fn mailpit_order_problem(body: &[String]) -> Option<String> {
+    let calls = make_calls(body);
+    let position = |target: &str| calls.iter().position(|call| call == target);
+    let ordered = match (
+        position("local-bootstrap"),
+        position("local-deploy-mailpit"),
+        position("local-deploy-o11y"),
+    ) {
+        (Some(boot), Some(mailpit), Some(o11y)) => boot < mailpit && mailpit < o11y,
+        _ => false,
+    };
+    if ordered {
+        None
+    } else {
+        Some(format!(
+            "need local-bootstrap < local-deploy-mailpit < local-deploy-o11y, found make calls: {calls:?}"
+        ))
+    }
+}
+
+#[test]
+fn local_up_deploys_mailpit_after_bootstrap_and_before_o11y() {
+    // Arrange
+    let text = makefile();
+    let body = recipe(&text, "local-up");
+
+    // Act
+    let problem = mailpit_order_problem(&body);
+
+    // Assert
+    assert_eq!(problem, None, "local-up mailpit order is wrong");
+}
+
+#[test]
+fn the_mailpit_order_check_refuses_near_misses() {
+    // Arrange: each near-miss must be refused; the last, correct recipe must pass.
+    let boot = "\t@$(MAKE) --no-print-directory local-bootstrap";
+    let mailpit = "\t@$(MAKE) --no-print-directory local-deploy-mailpit";
+    let o11y = "\t@$(MAKE) --no-print-directory local-deploy-o11y";
+    let near_misses: Vec<(&str, Vec<String>)> = vec![
+        (
+            "mailpit after o11y",
+            vec![boot.into(), o11y.into(), mailpit.into()],
+        ),
+        (
+            "mailpit before bootstrap",
+            vec![mailpit.into(), boot.into(), o11y.into()],
+        ),
+        (
+            "mailpit line commented out",
+            vec![
+                boot.into(),
+                "\t@# @$(MAKE) --no-print-directory local-deploy-mailpit".into(),
+                o11y.into(),
+            ],
+        ),
+        (
+            "a longer target name instead of local-deploy-mailpit",
+            vec![
+                boot.into(),
+                "\t@$(MAKE) --no-print-directory local-deploy-mailpit-extra".into(),
+                o11y.into(),
+            ],
+        ),
+    ];
+    let correct = vec![boot.to_owned(), mailpit.to_owned(), o11y.to_owned()];
+
+    // Act
+    let accepted: Vec<&str> = near_misses
+        .iter()
+        .filter(|(_, body)| mailpit_order_problem(body).is_none())
+        .map(|(label, _)| *label)
+        .collect();
+    let correct_problem = mailpit_order_problem(&correct);
+
+    // Assert
+    assert!(
+        accepted.is_empty(),
+        "the order check accepted near-misses: {accepted:?}"
+    );
+    assert_eq!(correct_problem, None, "the correct recipe was refused");
 }
 
 #[test]
