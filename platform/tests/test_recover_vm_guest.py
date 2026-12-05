@@ -222,8 +222,10 @@ def test_a_declaration_missing_its_vmid_is_refused(tmp_path):
 
 @needs_ansible
 def test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip(tmp_path):
+    # Only the resolve and its own refusal: ansible-core 2.19 quotes the lines around a failing task,
+    # so a later task's failure would print this refusal's fail_msg and pass the test without it.
     rc, out = run_play(tmp_path, _honest(_all={"json": {"data": []}}),
-                       [find_task(n) for n in LIVE_TASKS])
+                       [find_task(n) for n in LIVE_TASKS[:2]])
     assert rc != 0 and "does not exist in the cluster" in out, out
 
 
