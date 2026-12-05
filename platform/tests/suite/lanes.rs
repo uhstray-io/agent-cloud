@@ -1555,9 +1555,11 @@ fn tracked_at(path: &str, tracked: &BTreeSet<String>) -> Vec<String> {
         .collect()
 }
 
-/// A string that is `{{ playbook_dir }}/<path>` and nothing else; the path is captured.
+/// A one-line string that is `{{ playbook_dir }}/<path>`, optionally followed by arguments; the
+/// path, up to the first whitespace, is captured. A `script` cmd is the script's path followed by
+/// its arguments (no tracked path holds a space). A string with a line after it is not a path.
 static PLAYBOOK_DIR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\{\{\s*playbook_dir\s*\}\}/(.+)$").expect("the pattern compiles")
+    Regex::new(r"^\{\{\s*playbook_dir\s*\}\}/(\S+)(?:[ \t][^\n]*)?$").expect("the pattern compiles")
 });
 
 /// Every file the playbook `start` loads (itself included): `import_playbook` targets walked
@@ -1734,6 +1736,20 @@ fn chain_files_follows_imports_includes_and_playbook_dir_paths() {
     assert_eq!(files, expected.map(str::to_owned).into());
     let refused = refusals.iter().map(|r| (r.target.as_str(), r.why));
     assert!(refused.eq([("tasks", "not tracked")]), "{refusals:?}");
+}
+
+#[test]
+fn chain_files_reads_a_script_cmd_up_to_its_arguments() {
+    // Arrange: a `script` cmd names the script, then templated arguments.
+    let content = "- script:\n    cmd: \"{{ playbook_dir }}/files/s.py {{ engine | default('podman') }} 30\"\n";
+    let (root, tracked) = chain_repo(&[("p/a.yml", content), ("p/files/s.py", "")]);
+
+    // Act
+    let (files, refusals) = chain_files(root.path(), "p/a.yml", &tracked);
+
+    // Assert: the script is loaded, and the arguments are not read as part of its path.
+    assert!(files.contains("p/files/s.py"), "{files:?}");
+    assert!(refusals.is_empty(), "{refusals:?}");
 }
 
 #[test]

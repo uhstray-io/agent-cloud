@@ -639,7 +639,8 @@
          else (local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud'))
               ~ '/' ~ monorepo_deploy_path }}
     # The names of the running containers whose compose service label is exactly `worker`
-    # (not beat-worker, not a worker2). Read from the `podman ps` the local mail check registers.
+    # (not beat-worker, not a worker2). Read from the `podman ps` that the local mail check or the production
+    # test mail block registers as _plane_ps.
     _plane_worker_names: >-
       {%- set ns = namespace(names=[]) -%}
       {%- for c in (_plane_ps.stdout | default('[]', true) | from_json) -%}
@@ -799,6 +800,73 @@
             mail_captured_recipient: "{{ _plane_mail_recipient }}"
             mail_captured_subject: "Test email"
             mail_captured_since: "{{ _plane_mail_since }}"
+
+    # Production test mail (AC-1486): one test mail from the Plane worker, sent only when a person asks for it. Four
+    # gates: mail is on, the survey field mail_test_send is true, the inventory is not local-dev (local-dev keeps its own
+    # check above), and the run is real (under --check the block reports what it would send). The recipient is the
+    # inventory's smtp_test_recipient; the SMTP guard refuses it as an extra var. The recipient check runs first, check
+    # mode included, so a missing recipient fails before any send. The worker lookup registers _plane_ps, which the play
+    # var _plane_worker_names reads. test_email exits 0 even when delivery fails, so the send judges its success line.
+    # No catcher is read: the mail goes to a real inbox.
+    - name: "Production test mail: send a test mail from the Plane worker to the inventory's recipient"
+      when:
+        - (smtp_host | default('', true) | string) | length > 0
+        - mail_test_send | default(false) | bool
+        - not (groups['all'] | local_dev_inventory)
+      block:
+        - name: "Production test mail: the inventory names a recipient"
+          ansible.builtin.assert:
+            that:
+              - (smtp_test_recipient | default('', true) | string | trim) | length > 0
+            fail_msg: "mail_test_send is true, but smtp_test_recipient is undefined, null or blank: set smtp_test_recipient in the inventory to the address that receives the test mail."
+            quiet: true
+
+        - name: "Production test mail: report what a real run would send"
+          ansible.builtin.debug:
+            msg: "Check mode: a real run would send one test mail from the Plane worker to smtp_test_recipient = {{ smtp_test_recipient | string | trim }}."
+          when: ansible_check_mode
+
+        - name: "Production test mail: find the Plane worker container"
+          ansible.builtin.command:
+            argv:
+              - "{{ _engine }}"
+              - ps
+              - --filter
+              - "{{ 'label=com.docker.compose.project.working_dir=' ~ _deploy_dir }}"
+              - --format
+              - json
+          register: _plane_ps
+          changed_when: false
+          when: not ansible_check_mode
+
+        - name: "Production test mail: require exactly one Plane worker container"
+          ansible.builtin.assert:
+            that:
+              - _plane_worker_names | length == 1
+            # default() keeps this renderable when the list is empty (MISTAKES 10.36).
+            fail_msg: "expected exactly one Plane worker container, found {{ _plane_worker_names | default([]) | length }}"
+            quiet: true
+          when: not ansible_check_mode
+
+        - name: "Production test mail: send a test mail from the Plane worker"
+          ansible.builtin.command:
+            argv:
+              - "{{ _engine }}"
+              - exec
+              - "{{ _plane_worker_names[0] }}"
+              - python
+              - manage.py
+              - test_email
+              - "{{ smtp_test_recipient | string | trim }}"
+          register: _plane_prod_test_mail
+          changed_when: false
+          failed_when: _plane_prod_test_mail.rc != 0 or 'Email successfully sent' not in _plane_prod_test_mail.stdout_lines
+          when: not ansible_check_mode
+
+        - name: "Production test mail: result"
+          ansible.builtin.debug:
+            msg: "Sent a test mail from the Plane worker to {{ smtp_test_recipient | string | trim }}: test_email printed 'Email successfully sent'."
+          when: not ansible_check_mode
 
     - name: "Report"
       ansible.builtin.debug:

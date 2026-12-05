@@ -78,6 +78,12 @@ templates:
         type: string
         required: false
         default_value: "false"
+      - name: mail_test_send
+        title: "Send one production test mail"
+        description: "true to send one test mail to the inventory's recipient when mail is on, outside local-dev; real runs only (check mode reports it and sends nothing)"
+        type: string
+        required: false
+        default_value: "false"
 
   - name: Deploy o11y Journal Collector (Dev)
     playbook: platform/playbooks/deploy-o11y-journal-collector.yml
@@ -587,6 +593,12 @@ templates:
       - name: deploy_force_recreate
         title: "Force container recreate"
         description: "true to recreate every container even when inputs and images match (clears a stale bind mount)"
+        type: string
+        required: false
+        default_value: "false"
+      - name: mail_test_send
+        title: "Send one production test mail"
+        description: "true to send one test mail to the inventory's recipient when mail is on, outside local-dev; real runs only (check mode reports it and sends nothing)"
         type: string
         required: false
         default_value: "false"
@@ -1251,6 +1263,12 @@ templates:
       - name: deploy_force_recreate
         title: "Force container recreate"
         description: "true to recreate every container even when inputs and images match (clears a stale bind mount)"
+        type: string
+        required: false
+        default_value: "false"
+      - name: mail_test_send
+        title: "Send one production test mail"
+        description: "true to send one test mail to the inventory's recipient when mail is on, outside local-dev; real runs only (check mode reports it and sends nothing)"
         type: string
         required: false
         default_value: "false"
