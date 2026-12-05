@@ -26,8 +26,9 @@ make local-dns-resolver                      # Mac resolver (sudo)
 make local-tls-trust                         # local CA trust (sudo)
 ```
 
-`make local-all` attempts a fixed subset after bootstrap: o11y, OPA, ERPNext,
-the legacy direct NetBox app helper, then Mac DNS/TLS wiring.
+`make local-all` attempts a fixed subset after bootstrap: the Mailpit mail
+catcher, o11y, OPA, ERPNext, the legacy direct NetBox app helper, then Mac
+DNS/TLS wiring.
 It does not deploy the full service catalog. Use
 `make local-deploy-<service>` for supported Semaphore profiles and
 `make local-validate` for current checks. NetBox production discovery is the
@@ -369,7 +370,7 @@ Services on the `local-dev` network send SMTP to `mailpit:1025` (plain SMTP, no 
 
 Deploy it with `make local-deploy-mailpit`, or with the `Deploy mailpit (Local)` template in the local Semaphore. The deploy recreates the container when its compose files, `.env` or image change, when the container is not running, or when the extra var `deploy_force_recreate` is `true` (in any case) (for example `./scripts/local-dev.sh run deploy-mailpit.yml '{"deploy_force_recreate":"true"}'`). The play then checks that `/api/v1/info` answers 200 and that the SMTP port accepts a connection. The service's own notes are in `platform/services/mailpit/deployment/README.md`.
 
-Mailpit is not part of `make local-bootstrap`, `make local-up` or `make local-all`. Deploy it after `make local-bootstrap` and before Deploy o11y or Deploy Plane: on a local-dev inventory with `smtp_host` set, their real runs send a test mail and fail when it does not reach the catcher. Deploy Authentik skips its own mail proof on the workstation-direct genesis path; run Deploy Authentik (Local) again once Mailpit is up to prove it.
+`make local-bootstrap` does not deploy Mailpit; `make local-up` deploys it right after the bootstrap and before o11y. Other paths that run Deploy o11y or Deploy Plane on a fresh stack, such as `make local-deploy-o11y` alone, need `make local-deploy-mailpit` first: on a local-dev inventory with `smtp_host` set, their real runs send a test mail and fail when it does not reach the catcher. Deploy Authentik skips its own mail proof on the workstation-direct genesis path; `make local-up` does not run Deploy Authentik again, so run Deploy Authentik (Local) once Mailpit is up to prove it.
 
 To check a message, a playbook that sends mail includes `platform/playbooks/tasks/assert-mail-captured.yml` with three required inputs: `mail_captured_api_url` (for example `http://mailpit:8025`), `mail_captured_recipient` and `mail_captured_subject`, and an optional `mail_captured_since`. The task polls until a message to that address whose subject contains that text appears, then asserts. A message an earlier run left in the catcher would also match, so scope the check to its own run with a recipient made for that run (the catcher accepts any recipient), or a per-run marker in `mail_captured_subject`. `mail_captured_since` (`YYYY-MM-DDTHH:MM:SSZ`) is only a second condition: on its own it lets through a message stored earlier in the same second. Pass these inputs, `mail_captured_since` included when you set it, as include vars or play vars; the task refuses them as extra vars. The task is read-only and also runs under `--check`.
 
