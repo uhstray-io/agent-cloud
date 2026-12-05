@@ -281,3 +281,9 @@ Superseded by L-033
 - **ACCEPTED:** #1281 (AC-1365).
 - **DERIVED:** `openspec validate <change>` checks a change in a worktree only when it runs from that worktree's `plan/development` directory. From the repository root it stops with "No OpenSpec root found", and `--store agent-cloud` reads the registered store, which is another checkout's `plan/development` at whatever branch that checkout is on: on 2026-12-03 it answered "Unknown item 'agentgateway-openrouter'" for a change this worktree holds. A brief or a check that validates a new or changed OpenSpec change runs `cd plan/development && openspec validate <change> --strict`.
 - **APPLIES TO:** every new or changed change under `plan/development/openspec/changes/`, and any brief, hook or CI step that validates one.
+
+### L-047 · 2026-12-04 · playbooks
+
+- **ACCEPTED:** the pull request titled with AC-1127 (unit 06 of batch proton-smtp, #1249).
+- **DERIVED:** Plane's `manage.py test_email` exits 0 when delivery fails: it catches the send exception and prints an `Error: Email could not be delivered` line instead (`apps/api/plane/db/management/commands/test_email.py`, makeplane/plane default branch, :64-67). A task that sends a test mail through it judges the exact line `Email successfully sent` in its output and then the delivery itself (the local catcher, or the relay), never the exit code alone.
+- **APPLIES TO:** any playbook or test under `platform/playbooks/` and `platform/tests/` that proves Plane's outbound mail by running its test-mail command (the local verify of `deploy-plane.yml` and the production test send, plan 29 unit S9).
