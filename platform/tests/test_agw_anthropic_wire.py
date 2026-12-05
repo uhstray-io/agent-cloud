@@ -16,7 +16,6 @@ other OpenAI routes, direct and through a shared pool; and a shared pool's budge
 answer is a result: each negative check asserts the exact status and the exact recorder call count.
 """
 
-import copy
 import functools
 import json
 import socket
@@ -189,7 +188,8 @@ def _point_at(entry, base_url):
 
 @functools.cache
 def _rendered_anthropic_entry(name):
-    """The template's own built-in anthropic entry for `name` (no pool), rendered once per name."""
+    """The template's own built-in anthropic entry for `name` (no pool), rendered once per name and kept as JSON
+    text, so no caller can change the cached copy."""
     with tempfile.TemporaryDirectory() as tmp:
         cfg, _ = _render_pool(
             Path(tmp),
@@ -198,12 +198,12 @@ def _rendered_anthropic_entry(name):
         )
     names = [m["name"] for m in cfg["llm"]["models"]]
     assert names.count(name) == 1, names
-    return cfg["llm"]["models"][names.index(name)]
+    return json.dumps(cfg["llm"]["models"][names.index(name)])
 
 
 def _anthropic_model(name, base_url):
     """A copy of the template's own anthropic entry for `name`, with only its baseUrl pointed at `base_url`."""
-    return _point_at(copy.deepcopy(_rendered_anthropic_entry(name)), base_url)
+    return _point_at(json.loads(_rendered_anthropic_entry(name)), base_url)
 
 
 def _config(base_url, budget=None):

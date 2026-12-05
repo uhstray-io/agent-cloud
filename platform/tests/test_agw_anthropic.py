@@ -392,8 +392,8 @@ def test_each_guard_task_refuses_its_declaration_and_passes_a_good_one(tmp_path,
 
 
 @live
-def test_the_render_passes_the_pinned_images_validator(tmp_path):
-    render(tmp_path, **GOOD)
+def test_the_render_passes_the_pinned_images_validator(tmp_path, good_text):
+    (tmp_path / "config.yaml").write_text(good_text)
     env = tmp_path / "gateway.env"
     env.write_text(
         f"VLLM_API_KEY={SYNTH_VLLM}\n"
