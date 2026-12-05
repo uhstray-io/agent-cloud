@@ -39,9 +39,10 @@ Do these once per environment, before the first live launch of `Recover VM Guest
 2. Run `Recover VM Guest (Dev)` in check mode. Check mode sends only GET requests, so it
    changes nothing on the VM.
 
-The `Recover VM Guest (Dev)` template and its playbook `platform/playbooks/recover-vm-guest.yml`
-arrive with uhstray-io/agent-cloud#1291, which is not yet merged. Until it merges, these
-templates do not exist on `dev`.
+Three templates in this runbook arrive with uhstray-io/agent-cloud#1291, which is not yet
+merged: `Recover VM Guest (Dev)`, `Converge Boot fsck Repair (Dev)` and
+`Grow agentgateway Root (Dev)`. Until it merges, these templates and their playbooks do not
+exist on `dev`.
 
 ## 3. The order
 

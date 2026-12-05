@@ -7,7 +7,6 @@ this rule has: its query, threshold, wait, severity and no-data state, and its p
 Author: Joseph A. Wisneski IV <stray@uhstray.io>.
 """
 
-import functools
 import json
 from pathlib import Path
 
@@ -18,14 +17,12 @@ TEMPLATE = Path(__file__).resolve().parents[2] / "platform/services/o11y/deploym
 UID = "o11y_host_root_readonly"
 
 
-@functools.cache
 def _rule(local_mode):
     env = Environment(trim_blocks=True, undefined=StrictUndefined)
     env.filters["bool"] = bool
     env.filters["to_json"] = json.dumps
     document = yaml.safe_load(env.from_string(TEMPLATE.read_text()).render(
-        local_mode=local_mode, o11y_alerts_enabled=True,
-        o11y_expected_metrics_targets_reviewed=False, o11y_expected_metrics_targets=[]))
+        local_mode=local_mode, o11y_alerts_enabled=True))
     group = next(g for g in document["groups"] if g["name"] == "service-telemetry")
     return next(r for r in group["rules"] if r["uid"] == UID)
 
