@@ -14,10 +14,10 @@
 //!   `authentik-worker`, and the catcher read with the fixed URL, subject and that time. None is `no_log`. The skip report
 //!   right before it names the genesis path and carries the same mail, inventory and check-mode gates, with
 //!   `local_compose_cmd is defined`.
-//! - Phase 3's production test mail (AC-1486) sits right after the local proof. Its block runs only while mail is on,
-//!   `mail_test_send` is true and the inventory is not local-dev. Inside, in order: an assert that `smtp_test_recipient`
-//!   is not blank (no `when`, so it runs in check mode too), a check-mode report, the send from `authentik-worker` to
-//!   `smtp_test_recipient` gated on `not ansible_check_mode`, and a result line with the same gate. None is `no_log`.
+//! - Phase 3's production test mail (AC-1486) sits right after the local proof and holds four tasks; the third, the send,
+//!   runs `ak test_email` in `authentik-worker` to `smtp_test_recipient` with `expand_argument_vars: false`. None is
+//!   `no_log`. Its gates, recipient assert and check-mode gates are checked by the checker the three services share, in
+//!   `suite/production_test_mail_playbook.rs`.
 //! - `compose.local.yml` gives the worker the `local-dev` network, and `compose.yml` names no `local-dev`.
 //!
 //! Structural only: the files are read as text and as YAML. Each check that matches by an anchor has a near-miss fixture or a
@@ -41,12 +41,6 @@ pub(crate) const PROOF: &str =
 /// The production test mail block (AC-1486), right after the proof: one opt-in send to the inventory's recipient.
 pub(crate) const PROD: &str =
     "Production test mail: send Authentik's test mail to the inventory's recipient";
-/// The three gates of the production block, in the order the playbook writes them: mail on, opted in, not local-dev.
-const PROD_GATES: [&str; 3] = [
-    MAIL_ON,
-    "mail_test_send | default(false) | bool",
-    "not (groups['all'] | local_dev_inventory)",
-];
 /// The production send's argv: from the worker, to the inventory's recipient.
 const PROD_ARGV: [&str; 6] = [
     "{{ _engine }}",
@@ -68,7 +62,7 @@ const SKIP_GATES: [&str; 4] = [
     "local_compose_cmd is defined",
 ];
 /// The condition that turns mail on: `smtp_host` set and not empty. `default('', true)` reads undefined and null as empty.
-const MAIL_ON: &str = "(smtp_host | default('', true) | string) | length > 0";
+pub(crate) const MAIL_ON: &str = "(smtp_host | default('', true) | string) | length > 0";
 /// The whole `_shared_reads` expression of Phase 1, after its folded lines are joined with single spaces: the SMTP token,
 /// read only while mail is on.
 fn shared_reads_expr() -> String {
@@ -388,53 +382,18 @@ fn skip_problems(task: &Node) -> Vec<String> {
     problems
 }
 
-/// The problems with the production test mail block: a `when` other than exactly the three `PROD_GATES`, a block that does
-/// not hold the recipient assert, the check-mode report, the send and the result in that order with their gates, a send
-/// whose argv does not read `smtp_test_recipient`, or a `no_log`. Empty when it is as it must be.
+/// The problems specific to Authentik's production block; its gates, assert and check-mode gates are checked by
+/// `production_test_mail_playbook::problems`, shared by the three services. Here: a block of other than four tasks, a send
+/// (the third task) whose argv does not read `smtp_test_recipient` or that does not set `expand_argument_vars: false`, or a
+/// `no_log`. Empty when it is as it must be.
 fn prod_problems(task: &Node) -> Vec<String> {
     let mut problems = Vec::new();
-    let raw = task.get("when").and_then(Node::as_seq).unwrap_or_default();
-    let when = strings(task.get("when"));
-    if when != PROD_GATES || raw.len() != PROD_GATES.len() {
-        problems.push(format!(
-            "the block's `when` is {when:?}, not exactly {PROD_GATES:?}"
-        ));
-    }
     let kids = children(task);
     if kids.len() != 4 {
         problems.push(format!("the block holds {} tasks, not 4", kids.len()));
         return problems;
     }
-    let (check, report, send, result) = (&kids[0], &kids[1], &kids[2], &kids[3]);
-    let that = strings(
-        check
-            .get("ansible.builtin.assert")
-            .and_then(|assert| assert.get("that")),
-    );
-    if that != ["(smtp_test_recipient | default('', true) | string | trim) | length > 0"] {
-        problems.push(format!(
-            "the first task does not assert a non-blank `smtp_test_recipient`: {that:?}"
-        ));
-    }
-    if check.get("when").is_some() {
-        problems
-            .push("the recipient assert has a `when`: it must run in check mode too".to_owned());
-    }
-    let fail_msg = check
-        .get("ansible.builtin.assert")
-        .and_then(|assert| assert.get("fail_msg"))
-        .and_then(Node::as_str)
-        .unwrap_or_default();
-    if !fail_msg.contains("smtp_test_recipient") {
-        problems
-            .push("the recipient assert's message does not name `smtp_test_recipient`".to_owned());
-    }
-    let when_of = |node: &Node| node.get("when").and_then(Node::as_str).map(str::to_owned);
-    if report.get("ansible.builtin.debug").is_none()
-        || when_of(report).as_deref() != Some("ansible_check_mode")
-    {
-        problems.push("the second task is not a debug gated on `ansible_check_mode`".to_owned());
-    }
+    let send = &kids[2];
     let argv = strings(
         send.get("ansible.builtin.command")
             .and_then(|command| command.get("argv")),
@@ -447,14 +406,6 @@ fn prod_problems(task: &Node) -> Vec<String> {
         .and_then(|command| command.get("expand_argument_vars"));
     if !matches!(expand, Some(Node::Bool(false))) {
         problems.push("the send does not set `expand_argument_vars: false`".to_owned());
-    }
-    if when_of(send).as_deref() != Some("not ansible_check_mode") {
-        problems.push("the send is not gated on `not ansible_check_mode`".to_owned());
-    }
-    if result.get("ansible.builtin.debug").is_none()
-        || when_of(result).as_deref() != Some("not ansible_check_mode")
-    {
-        problems.push("the last task is not a debug gated on `not ansible_check_mode`".to_owned());
     }
     for node in std::iter::once(task).chain(kids.iter()) {
         if node.get("no_log").is_some() {
@@ -1044,7 +995,7 @@ fn a_worker_without_local_dev_is_refused_and_the_lookup_is_by_service() {
 }
 
 #[test]
-fn the_production_test_mail_sits_right_after_the_proof_and_holds_its_gates() {
+fn the_production_test_mail_sits_right_after_the_proof() {
     let plays = playbook();
     let all = tasks(play(&plays, PHASE3));
     let at = all
@@ -1060,52 +1011,11 @@ fn the_production_test_mail_sits_right_after_the_proof_and_holds_its_gates() {
 }
 
 #[test]
-fn the_production_check_refuses_each_break_it_guards_against() {
+fn the_authentik_production_check_refuses_each_break_it_guards_against() {
     let plays = playbook();
     let good = named(tasks(play(&plays, PHASE3)), PROD).clone();
     let kids = children(&good);
     assert_eq!(prod_problems(&good), Vec::<String>::new());
-
-    // Each gate dropped in turn.
-    for gate in PROD_GATES {
-        let rest: Vec<&str> = PROD_GATES.iter().copied().filter(|g| *g != gate).collect();
-        let broken = with_key(&good, "when", seq_of(&rest));
-        assert!(
-            !prod_problems(&broken).is_empty(),
-            "a dropped gate `{gate}` is refused"
-        );
-    }
-    // A fourth gate added: an always-false one would skip the send.
-    let mut more: Vec<&str> = PROD_GATES.to_vec();
-    more.push("false");
-    assert!(
-        !prod_problems(&with_key(&good, "when", seq_of(&more))).is_empty(),
-        "an extra gate is refused"
-    );
-    // A near-miss gate: the local-dev gate without its `not`.
-    let near = with_key(
-        &good,
-        "when",
-        seq_of(&[
-            MAIL_ON,
-            PROD_GATES[1],
-            "groups['all'] | local_dev_inventory",
-        ]),
-    );
-    assert!(
-        !prod_problems(&near).is_empty(),
-        "a local-dev gate without `not` is refused"
-    );
-
-    // The send without its check-mode gate.
-    let mut ungated = kids.clone();
-    ungated[2] = with_key(&kids[2], "when", Node::Str("true".to_owned()));
-    assert!(
-        prod_problems(&with_key(&good, "block", Node::Seq(ungated)))
-            .iter()
-            .any(|p| p.contains("not ansible_check_mode")),
-        "a send without `not ansible_check_mode` is refused"
-    );
 
     // The send to another recipient.
     let mut other = kids.clone();
@@ -1126,21 +1036,26 @@ fn the_production_check_refuses_each_break_it_guards_against() {
         "a send that does not read `smtp_test_recipient` is refused"
     );
 
-    // The recipient assert after the send, or gone.
-    let swapped = vec![
-        kids[2].clone(),
-        kids[1].clone(),
-        kids[0].clone(),
-        kids[3].clone(),
-    ];
+    // A send that expands the recipient's text as variables.
+    let mut expanding = kids.clone();
+    let command = with_key(
+        kids[2]
+            .get("ansible.builtin.command")
+            .expect("the send is a command"),
+        "expand_argument_vars",
+        Node::Bool(true),
+    );
+    expanding[2] = with_key(&kids[2], "ansible.builtin.command", command);
     assert!(
-        !prod_problems(&with_key(&good, "block", Node::Seq(swapped))).is_empty(),
-        "a send before the assert is refused"
+        prod_problems(&with_key(&good, "block", Node::Seq(expanding)))
+            .iter()
+            .any(|p| p.contains("expand_argument_vars")),
+        "a send that expands argument vars is refused"
     );
     let dropped = Node::Seq(kids[1..].to_vec());
     assert!(
         !prod_problems(&with_key(&good, "block", dropped)).is_empty(),
-        "a block without the assert is refused"
+        "a block of three tasks is refused"
     );
 
     // A `no_log` on the result.
