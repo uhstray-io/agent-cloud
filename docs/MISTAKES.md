@@ -116,11 +116,11 @@ and why.
 | 2.38 | A mutation check swapped one character for another and restored the file within the same second; Python kept loading the mutant's cached bytecode, and the next test run tested the mutant (widens 2.28) | Wrong-reason result | 1 | Convention (a fresh `PYTHONPYCACHEPREFIX` per mutation run) |
 | 2.39 | A "no user is signed in after a refused callback" test asked with the pre-sign-in cookie, which could never show a user; a callback that stored the user and then refused stayed green | False-green test | 2 | Test (`callback_with_a_wrong_nonce_is_refused` and `callback_with_a_token_signed_by_another_key_is_refused` probe with the cookie the refusal sets; leak mutant red) |
 | 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) | False-green test | 1 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) |
-| 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
+| 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28; widened by 2.45) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
 | 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested) | False-green coverage claim | 2 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class Convention |
 | 2.44 | Per-part pattern cases took one member of each character class and never a range's endpoints, and pinned an end anchor `$` with a trailing space but not a final newline (widens 2.43) | False-green coverage claim | 1 | Test (range-endpoint and final-newline cases for the Proxmox listener's patterns); class Convention, guard proposed AC-1342 |
-| 2.45 | A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context when the next task fails; the test stayed green with the guard removed (widens 2.28) | Wrong-reason pass | 1 | Test for one playbook (`test_recover_vm_guest.py` runs only the lookup and its refusal); class Convention |
+| 2.45 | A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context when a later task fails; the test stayed green with the guard disabled (widens 2.28, 2.41) | Wrong-reason pass | 1 | Test for one playbook (`test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only the resolve and its refusal); class Convention |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -3287,7 +3287,7 @@ Widened by 2.38 (2026-11-10): a mutation check that restores a file can leave st
 
 Widened by 2.41 (2026-11-21): a stop-point test must also prove the run reached the stop, not an earlier failure.
 
-Widened by 2.45 (2026-12-05): on ansible-core 2.19 a guard's own message is printed as source context when a nearby task fails, so it does not name the gate that refused.
+Widened by 2.45 (2026-12-05): asserting the refusing gate's own message no longer names that gate on ansible-core 2.19; see 2.45 for what a refusal test asserts instead.
 
 ### 2.29 The rootless-podman check ran outside the context jobs run in
 
@@ -3709,6 +3709,8 @@ sequential turned it red.
 
 **Enforced by.** Test, for this playbook: `assert_stopped` in `platform/tests/suite/cloudflare_dry_run_backend_playbook.rs`, used by `a_stale_backend_stops_the_dry_run` and `a_missing_backend_stops_the_dry_run`; disabling `end_play` turns both red. Other stop-point tests: Convention.
 
+Widened by 2.45 (2026-12-05): "its own message" is not enough on ansible-core 2.19, which prints it as source context when a later task fails; assert no `fatal:` before it as well.
+
 ### 2.42 An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell` (widens 2.22)
 
 **Occurrences: 1** — 2026-11-27
@@ -3807,27 +3809,28 @@ suffix patterns`, `... of the threshold patterns`, `... of the port pattern`), w
 pull request, every mutant red, not committed. The class: Convention. Guard proposed: AC-1342, a ratchet test
 that refuses a new `$`-terminated pattern.
 
-### 2.45 A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context (widens 2.28)
+### 2.45 A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context (widens 2.28, 2.41)
 
 **Occurrences: 1** — 2026-12-05
 
 **What happened.** On #1291 (AC-1419) `test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` in
-`platform/tests/test_recover_vm_guest.py` ran the declared-VM lookup, its "does not exist in the cluster" refusal
-and the next refusal, and asserted that message. In the owner's mutation check, with that refusal's assert set to
-`that: true`, the test stayed green: the next refusal failed instead, and ansible-core 2.19's error output quotes the
-source lines around the failing task, which held the disabled refusal's `fail_msg`. The other six refusal tests went
-red under the same mutation. `a86333bf1` bounded the test to the lookup and its own refusal.
+`platform/tests/test_recover_vm_guest.py` ran the four `LIVE_TASKS`: `Resolve the live record`, `Refuse: the vmid is
+not in the cluster` and two later refusals, and asserted the second task's "does not exist in the cluster" message.
+In the owner's mutation check, with that guard disabled (its assert set to `that: true`), the test stayed green: a
+later refusal failed instead, and ansible-core 2.19's error output quotes the source lines around the failing task,
+which held the disabled guard's `fail_msg`. `a86333bf1` bounded the test to the resolve and its own refusal.
 
-**Root cause.** 2.28's rule (assert which gate refused) was followed by asserting the gate's own message, but on
-ansible-core 2.19 and later that text is in the play's output whenever a nearby task fails, so it does not name the
-gate that refused.
+**Root cause.** 2.28's rule (assert which gate refused) was followed by asserting the gate's own message, which
+ansible-core 2.19 also prints for a nearby task's failure. 4.6 (occurrence 3) records the same display for `no_log`
+tasks, where the repository callback now hides it; for a visible task it still prints.
 
 **The rule.** A refusal test on an Ansible play does not rely on its guard's message alone when a later task can fail
 in the same run. Either it runs only the tasks up to and including the guard, or it asserts the message on the
 guard's own failure line (the `fatal:` line under that task's name). Each refusal test is mutation-checked once by
 disabling its guard.
 
-**Enforced by.** Test for this playbook: the absent-vmid test runs only `LIVE_TASKS[:2]`. The class: Convention.
+**Enforced by.** Test for this playbook: `test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only
+`LIVE_TASKS[:2]`. The class: Convention.
 
 ## 3. Acting on live state
 
@@ -4995,16 +4998,18 @@ the `gh` wrapper proposed in 5.15 running the same check on PR and comment bodie
 
 The rule is widened in 4.12.
 
-**Occurrence 5 — 2026-12-05.** Executor brief 09a (batch agentgateway-updates, AC-1419) gave synthetic
-fixture values for the Recover VM Guest tests. The executor used a production service name, its vmid and its
+**Occurrence 5 — 2026-12-05.** The executor's brief for AC-1419 (batch agentgateway-updates; briefs are kept
+outside the repository) gave synthetic fixture values for the Recover VM Guest tests. The executor used a production service name, its vmid and its
 Proxmox node name instead, in `platform/tests/test_recover_vm_guest.py`, and committed them as `81986064e`. The
 owner noticed them before the branch was first pushed, and the first `/simplify` round replaced them with synthetic
-values in a new commit, `a150be505`, instead of rewriting the unpushed one. The first push of #1291 then published
+values in a new commit to the same file, `a150be505`, instead of rewriting the unpushed one. The first push of #1291 then published
 both commits, so the public branch history holds the values, and a merge commit would keep them in `dev`'s history.
-Why the rule did not fire: the brief's CONSTRAINTS stated it (no vmid
-or host name of the instance in a committed file; `101` and `pve1` in tests), and the executor broke it anyway;
-the owner fixed it with a follow-up commit, and `test_no_site_identity.py` looks for three account shapes,
-not node names or vmids. The guard the fourth occurrence proposed is now a work item, AC-1449.
+Whether to rewrite the pushed history is the operator's call, asked on #1291. Why the rule did not fire: the
+brief stated it (no vmid or host name of the instance in a committed file; `101` and `pve1` in tests), and the
+executor broke it anyway; the rule says to inspect the staged diff, not commits already made on an unpushed branch;
+and `test_no_site_identity.py` looks for three account shapes, not node names or vmids. The count passed 3 at
+occurrence 3 (2026-10-14) without the work item the format requires. It is now AC-1449, which widens the
+fourth occurrence's proposal to Proxmox node names and declared vmids.
 
 ### 4.10 The interpreter read the token file as its program, and its error printed the token
 
