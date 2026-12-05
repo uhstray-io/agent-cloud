@@ -84,10 +84,10 @@ make local-tls-trust        # trust the local CA (sudo)
 ```
 
 `make local-all` remains a convenience target for a fixed subset: foundation,
-the Mailpit mail catcher (deployed right after bootstrap, before o11y, because
-o11y's local test mail reads from it), o11y, OPA, ERPNext, and the legacy NetBox
-app-tier helper, followed by host DNS/TLS wiring. It does not deploy every
-service in the catalog. Validate the required services explicitly.
+the Mailpit mail catcher first (o11y's local test mail is checked there), o11y,
+OPA, ERPNext, and the legacy NetBox app-tier helper, followed by host DNS/TLS
+wiring. It does not deploy every service in the catalog. Validate the required
+services explicitly.
 The NetBox helper is not a Semaphore-driven full-stack deployment and does not
 establish production discovery health.
 
@@ -95,7 +95,7 @@ Prefer the steps à la carte? They all still exist:
 
 ```bash
 make local-bootstrap        # genesis only (foundation + OIDC Semaphore), no sudo
-make local-up               # fixed subset above (Mailpit, o11y, OPA, ERPNext); includes legacy NetBox helper
+make local-up               # fixed subset above; includes legacy NetBox helper
 make local-dns-resolver     # point macOS at local DNS (sudo)
 make local-tls-trust        # trust the internal CA root (sudo)
 ```
@@ -308,7 +308,7 @@ data shapes. Full contract + the risk-class table are in the
 | `make local-init` | create the gitignored working inventory (`REFRESH=1` to regenerate) |
 | `make local-all` | Fixed subset described above, then Mac DNS/TLS wiring and local credentials |
 | `make local-bootstrap` | Genesis: OpenBao + secure foundation (dns, step-ca, caddy, authentik) + OIDC-secured Semaphore (no sudo) |
-| `make local-up` | Foundation, then Mailpit (before o11y), o11y/OPA/ERPNext, and the legacy NetBox helper |
+| `make local-up` | Foundation, then Mailpit, o11y/OPA/ERPNext and the legacy NetBox helper |
 | `make local-creds` | show the Authentik SSO logins (`agent-cloud-admin` + `akadmin`) for browser testing |
 | `make local-deploy-<svc>` | deploy a single service through local Semaphore |
 | `make local-service-down SERVICE=<group>` | stop ONE idle service's containers (e.g. `SERVICE=erpnext_svc`); containers, images and volumes are kept. Restart with the service's `make local-deploy-<svc>` (how it restarts a stopped container varies by service; see [Stopping an idle service](docs/LOCAL-DEV.md)); NetBox's orb agent comes back only via `Deploy Orb Agent (Local)`. Local hosts only |
