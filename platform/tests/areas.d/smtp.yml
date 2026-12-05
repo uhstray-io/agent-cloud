@@ -1,0 +1,26 @@
+# The SMTP settings (AC-1124, plan 29 unit S3): the six inventory names, the seed entry for the three service tokens, and the
+# shared guard that refuses a setting which would send a token where it must not go. The static tier (suite/smtp_settings.rs)
+# reads the files as text and as YAML. The playbook tier (suite/assert_smtp_settings_playbook.rs) runs the guard, unchanged,
+# against stub inventories.
+#
+# platform/inventory/local-dev.yml.example is not listed, as areas.d/mailpit.yml explains for the same file: no area claims
+# it today, so a change to it runs everything in the push and CI lanes, and the static tier, which reads it, runs then.
+# Claiming it here would take it off that fallback. The example and bootstrap-local-dev.yml hold the same six values, and the
+# static tier compares them.
+paths:
+  - "platform/playbooks/tasks/assert-smtp-settings.yml"
+  - "platform/playbooks/bootstrap-local-dev.yml"
+  # The static tier reads the production template as a fixed path (smtp_settings.rs); no other area claims it, and
+  # service_postiz.rs reads it too, from an `always` module, so claiming it takes nothing off a run.
+  - "platform/inventory/production.yml"
+  # ansible.cfg loads every filter plugin into every playbook run (lanes test
+  # every_playbook_module_runs_when_ansible_cfg_or_a_filter_plugin_changes); the guard reads extra_var_names and local_dev_inventory.
+  - "platform/playbooks/filter_plugins/**"
+tiers:
+  static: [smtp_settings]
+  playbook: [assert_smtp_settings_playbook]
+# smtp_guard_coverage (AC-1192) reads every playbook of the repository, not only the files this area claims, because any
+# playbook can gain a play that reads a mail setting. Its static tier therefore joins the security set: every lane runs it,
+# whatever the change. A repository-wide scan outside the area's paths belongs here (areas.d/README.md).
+always:
+  static: [smtp_guard_coverage]

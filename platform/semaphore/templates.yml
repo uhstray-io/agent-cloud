@@ -1085,6 +1085,134 @@ templates:
         required: false
         default_value: "false"
 
+  # ── weft ───────────────────────────────────────────────────────
+  # weft is deployed from signed images named by its release.json, never built on a VM. Every
+  # weft template is launched by a person; none is scheduled. A rack host moves when a person
+  # changes its weft_release pin in site-config (<version>@sha256:<release.json digest>) and launches
+  # a deploy; staging runs the commit a person launches Deploy weft Staging with. Every deploy
+  # backs up first, and a failed health check or watch fails the run and leaves the host as it is.
+  # See platform/services/weft-workspace/deployment/ and platform/services/weft-door/deployment/.
+  - name: Deploy weft Front Door
+    playbook: platform/playbooks/deploy-weft-door.yml
+    # The rack's front door, to its pin. Introduced on dev; main has no weft code until promotion.
+    # With its mail catcher on (weft-door README) it is refused once any host in weft_workspaces is not marked
+    # weft_workspace_owner: operator.
+    description: "Don't launch a deploy and a rollback of the same host at once; check Semaphore's running tasks first."
+    dev_variant: true
+    survey_vars:
+      - name: service_branch
+        title: "Branch"
+        description: "Git branch to deploy (leave as 'main' for production)"
+        type: string
+        required: false
+        default_value: "main"
+
+  - name: Deploy weft Workspace
+    playbook: platform/playbooks/deploy-weft-workspace.yml
+    # The rack's workspaces, each to its pin, one at a time, stopping at the first failure; a
+    # workspace already on its pin is left alone.
+    description: "Don't launch a deploy and a rollback of the same host at once; check Semaphore's running tasks first."
+    dev_variant: true
+    survey_vars:
+      - name: service_branch
+        title: "Branch"
+        description: "Git branch to deploy (leave as 'main' for production)"
+        type: string
+        required: false
+        default_value: "main"
+
+  - name: Roll Out weft Release
+    playbook: platform/playbooks/roll-out-weft-release.yml
+    # The front door, then every workspace one at a time, each to its pin; refuses a rack host
+    # not pinned to <version>@sha256:<digest> before anything changes. Re-launching continues a
+    # rollout where it stopped.
+    description: "Don't launch a deploy and a rollback of the same host at once; check Semaphore's running tasks first."
+    dev_variant: true
+    survey_vars:
+      - name: service_branch
+        title: "Branch"
+        description: "Git branch to deploy (leave as 'main' for production)"
+        type: string
+        required: false
+        default_value: "main"
+
+  - name: Deploy weft Staging
+    playbook: platform/playbooks/deploy-weft-staging.yml
+    # The staging front door, then the staging workspace, to the commit or pin given here; both
+    # healthy, it records the GitHub `staging` deployment weft's release.yml requires, with a
+    # GitHub App token minted for the run.
+    description: "Don't launch a deploy and a rollback of the same host at once; check Semaphore's running tasks first."
+    dev_variant: true
+    survey_vars:
+      - name: weft_staging_release
+        title: "weft commit or pin"
+        description: "A full commit main published, or <commit|version>@sha256:<release.json digest>"
+        type: string
+        required: true
+      - name: service_branch
+        title: "Branch"
+        description: "Git branch to deploy (leave as 'main' for production)"
+        type: string
+        required: false
+        default_value: "main"
+
+  - name: Roll Back weft Host
+    playbook: platform/playbooks/rollback-weft-host.yml
+    # DESTRUCTIVE to what was written since the named backup (set aside, never deleted). Revert
+    # the host's weft_release in site-config and sync the inventory first: this goes back to what
+    # the host is pinned to now.
+    description: "Don't launch a deploy and a rollback of the same host at once; check Semaphore's running tasks first."
+    dev_variant: true
+    survey_vars:
+      - name: weft_rollback_host
+        title: "Host"
+        description: "The one weft host's inventory name (a workspace or a front door)"
+        type: string
+        required: true
+      - name: confirm_rollback
+        title: "Confirm"
+        description: "The same inventory host name again"
+        type: string
+        required: true
+      - name: weft_restore_from
+        title: "Backup set"
+        description: "A set under the host's deploys/ directory, as the failed deploy printed it"
+        type: string
+        required: true
+      - name: weft_rollback_reason
+        title: "Reason"
+        description: "One line, kept in the task's log"
+        type: string
+        required: true
+      - name: weft_staging_release
+        title: "Staging only: commit or pin"
+        description: "Staging has no pin in site-config; the commit or pin to go back to. Ignored on the rack"
+        type: string
+        required: false
+        default_value: ""
+
+  - name: Stand Up weft Workspace
+    playbook: platform/playbooks/stand-up-weft-workspace.yml
+    # After the workspace exists on the front door and its VM is provisioned and hardened:
+    # routes <name>.<domain> to it and deploys it to its pin, which must be the front door's.
+    # The host's weft_workspace_owner (operator, or unset for a customer's) is set on the host in
+    # site-config first: a customer's workspace is refused while the rack's front door runs the
+    # mail catcher.
+    description: "Don't launch a deploy and a rollback of the same host at once; check Semaphore's running tasks first."
+    dev_variant: true
+    survey_vars:
+      - name: target_host
+        title: "Workspace host"
+        description: "The workspace's inventory host, in weft_workspaces"
+        type: string
+        required: true
+      - name: service_branch
+        title: "Branch"
+        description: "Git branch to deploy (leave as 'main' for production)"
+        type: string
+        required: false
+        default_value: "main"
+
   - name: Deploy Postiz
     playbook: platform/playbooks/deploy-postiz.yml
     dev_variant: true
@@ -1511,6 +1639,17 @@ templates:
       - name: probe_ports_json
         title: Ports
         description: 'JSON list of {"port": N, "expect": "open"|"closed"}'
+        type: string
+        required: true
+
+  # Reads fixed facts from inside one declared VM through the Proxmox guest agent (no SSH). Read-only.
+  - name: Diagnose VM Guest (Dev)
+    playbook: platform/playbooks/diagnose-vm-guest.yml
+    repository: agent-cloud dev
+    survey_vars:
+      - name: target_service
+        title: Target group
+        description: Inventory group <name>_svc holding exactly one VM
         type: string
         required: true
 
@@ -2349,7 +2488,8 @@ templates:
     # by filesystem name; pool usage is Ceph's own figure, not comparable with a storage's), and each online node's disks and whether Proxmox marks each one in use, and each Ceph OSD's fill per host and the cluster's health check codes. It reads the whole cluster,
     # so the only input is the reviewed commit. Proxmox requests are GET only; a dry run reports the same.
 
-  # DESTRUCTIVE: deletes Proxmox backup archives of guests that no longer exist, and of the
+  # DESTRUCTIVE: deletes Proxmox backup archives of guests that no longer exist, on the storages declared
+  # in site-config's proxmox_backup_exclusive_storages only, and of the
   # (vmid, storage) pairs declared in site-config's proxmox_backup_cleanup_pairs. Dry run first: it
   # prints the list and its sha256 and deletes nothing; the real run deletes only when confirm_delete
   # equals that sha256.
@@ -2367,6 +2507,132 @@ templates:
         description: "Leave empty with Semaphore's Dry run on for the first run. For the real run (Dry run off): the sha256 the dry run printed."
         type: string
         required: false
+
+  # DESTRUCTIVE in effect: holds each backup job declared in site-config's proxmox_backup_retention to its
+  # full declaration (schedule, storage, guests, keep-last, remove, notification mode, node) and disables
+  # retired jobs; a lower keep-last makes the job's next successful run prune older archives. Dry run first: it prints the plan, the prune preview and its sha256
+  # and writes nothing; the real run writes only when confirm_apply equals that sha256.
+  - name: Converge Proxmox Backup Retention (Dev)
+    playbook: platform/playbooks/converge-proxmox-backup-retention.yml
+    repository: agent-cloud dev
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the backup-retention convergence"
+        type: string
+        required: true
+      - name: confirm_apply
+        title: "Confirm apply (sha256)"
+        description: "Leave empty with Semaphore's Dry run on for the first run. For the real run (Dry run off): the sha256 the dry run printed."
+        type: string
+        required: false
+
+  # Downloads every ISO the inventory's proxmox_isos declares onto Proxmox ISO storage, each checked against its sha256
+  # by Proxmox. Writes ISO storage only: it deletes nothing, and a dry run (Dry run on) sends no write.
+  - name: Fetch Proxmox ISOs (Dev)
+    playbook: platform/playbooks/fetch-proxmox-isos.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the ISO fetch"
+        type: string
+        required: true
+
+  # Holds the Proxmox metric server named in site-config's proxmox_metric_server (an inventory var, refused as an extra
+  # var) to its declaration: its id, the o11y receiver's DNS name and port, and the managed OpenTelemetry settings. Dry
+  # run first: it prints the plan and its sha256 and writes nothing; the real run writes only when confirm_apply equals
+  # that sha256, after checking the token holds Sys.Modify on /. Proxmox runs a connection test on every write, so the
+  # receiver must be deployed and trusted by the nodes first.
+  - name: Converge Proxmox Metric Server (Dev)
+    playbook: platform/playbooks/converge-proxmox-metric-server.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the metric server convergence"
+        type: string
+        required: true
+      - name: confirm_apply
+        title: "Confirm apply (sha256)"
+        description: "Leave empty with Semaphore's Dry run on for the first run. For the real run (Dry run off): the sha256 the dry run printed."
+        type: string
+        required: false
+
+  # Holds the Proxmox notification webhook endpoint and matcher named in site-config's proxmox_notification_webhook (an
+  # inventory var, refused as an extra var) to its declaration, so every vzdump notification is POSTed as OTLP-JSON logs
+  # to the o11y receiver. Dry run first: it prints the plan and its sha256 and writes nothing; the real run writes only
+  # when confirm_apply equals that sha256, after checking the token holds Mapping.Modify on /mapping/notifications and
+  # Sys.AccessNetwork on / (or Sys.Audit and Sys.Modify on /). Whether a webhook write runs a connection test is unverified.
+  - name: Converge Proxmox Notification Webhook (Dev)
+    playbook: platform/playbooks/converge-proxmox-notification-webhook.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the notification webhook convergence"
+        type: string
+        required: true
+      - name: confirm_apply
+        title: "Confirm apply (sha256)"
+        description: "Leave empty with Semaphore's Dry run on for the first run. For the real run (Dry run off): the sha256 the dry run printed."
+        type: string
+        required: false
+
+  # Trusts one Proxmox node for the internal CA: places the forced-command script that installs the CA root and the metric
+  # receiver's name, its config, and the restricted key line that is the only way the controller runs it, and records the
+  # node's SSH host key in OpenBao. One node per run, and every run is approved by Joseph. First contact is trust on first
+  # use, and the node's host key is recorded in OpenBao as host_key_<target_node>. A re-run pins the recorded key before
+  # the root password is sent. The restricted key line lands on every node at the first run, because root's
+  # authorized_keys is cluster-shared (/etc/pve/priv/authorized_keys). A target whose ansible_port or ansible_ssh_port is
+  # not 22 is refused. Needs sshpass on the runner (AC-1381).
+  - name: Bootstrap Proxmox Node Trust (Dev)
+    playbook: platform/playbooks/bootstrap-proxmox-node-trust.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the node trust bootstrap"
+        type: string
+        required: true
+      - name: target_node
+        title: "Proxmox node"
+        description: "One host of the proxmox_nodes group"
+        type: string
+        required: true
+      - name: confirm_bootstrap
+        title: "Confirm node"
+        description: "The same host name again"
+        type: string
+        required: true
+
+  # Sends the internal CA root and the metric receiver's address to one Proxmox node's forced command over the restricted
+  # key that the bootstrap placed, with the host key recorded in OpenBao pinned, then runs its verify. Refuses a node with
+  # no recorded host key, before any ssh call. Check mode sends no ssh and prints what it would send.
+  - name: Converge Proxmox Node Trust (Dev)
+    playbook: platform/playbooks/converge-proxmox-node-trust.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the node trust convergence"
+        type: string
+        required: true
+      - name: target_node
+        title: "Proxmox node"
+        description: "One host of the proxmox_nodes group"
+        type: string
+        required: true
+      - name: confirm_converge
+        title: "Confirm node"
+        description: "The same host name again"
+        type: string
+        required: true
 
   - name: Survey o11y Backup Readiness (Dev)
     playbook: platform/playbooks/survey-o11y-backup-readiness.yml
@@ -3276,6 +3542,24 @@ templates:
     # main's copy predates the workflow step result (vm-template) and the cloud-init
     # drive match; the (Dev) variant runs the current code before promotion.
     dev_variant: true
+    # These fields exist so scripts/semaphore-launch.py can pass them. All are optional, and
+    # leaving them absent keeps the Ubuntu build unchanged.
+    survey_vars:
+      - name: template_os
+        title: "Template OS"
+        description: "ubuntu (default) or windows"
+        type: string
+        required: false
+      - name: template_vmid
+        title: "Template VMID"
+        description: "VMID of the template; required for windows, defaults to 9000 for ubuntu"
+        type: integer
+        required: false
+      - name: target_node
+        title: "Target node"
+        description: "Proxmox node to build on; required for windows"
+        type: string
+        required: false
 
   - name: Destroy VM
     playbook: platform/playbooks/destroy-vm.yml

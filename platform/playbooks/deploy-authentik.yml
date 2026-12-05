@@ -4,9 +4,13 @@
 # Phase 1: Place repo + manage-secrets (secret_key, bootstrap admin creds, DB
 #          password — generated once into OpenBao, reused thereafter) + template
 #          .env. The committed blueprints/ travel with the repo (config-as-code).
+#          When outbound mail is on (smtp_host set), it also reads Authentik's SMTP token from the shared SMTP path.
 # Phase 2: deploy.sh — container lifecycle (pull, up postgres+redis+server+
 #          worker, wait healthy; first boot migrates + applies blueprints).
 # Phase 3: Verify the server is healthy + the API answers.
+#          Locally, it also sends Authentik's test mail to a recipient made for this run and finds it in the mail
+#          catcher, after the other checks.
+#          The workstation-direct genesis (local_compose_cmd set) skips that proof: the catcher is not deployed yet.
 #
 # Step result: workflow step oidc-config (platform/workflows/service-onboarding/registry.yml),
 # in check mode too. Phase 3 decides it from the two live checks — every custom blueprint
@@ -53,6 +57,11 @@
     _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
     _env_templates:
       - { src: env.j2, dest: .env, mode: "0600" }
+    # Outbound mail (plan 29, S4): read Authentik's own token from the shared SMTP path only while mail is on.
+    # A listed read of a missing field fails the deploy, so an empty list when smtp_host is unset.
+    _shared_reads: >-
+      {{ [{'from_service': 'smtp', 'read_keys': ['authentik_smtp_token']}]
+         if (smtp_host | default('', true) | string) | length > 0 else [] }}
     # Blueprints always applied regardless of environment (groups, flows, named
     # users, and the retired-apps tombstones). Per-app blueprints are selected from
     # the catalog by `authentik_apps`.
@@ -60,14 +69,22 @@
     # the first from the enabled set, the second from the administrator list.
     # retired-apps.yaml must stay here: a retired app's objects are removed only by its
     # state: absent entries, and those run only while the file is placed.
+    # recovery-enrollment-flows.yaml (AC-1126) declares the recovery and invitation-only enrollment flows on every
+    # instance, and sets the two reset-link pointers only while smtp_host is set (null otherwise).
     _shared_blueprints:
       - agent-cloud.yaml
       - platform-groups.yaml
       - platform-users.yaml
       - retired-apps.yaml
+      - recovery-enrollment-flows.yaml
     _authentik_tpls: "{{ playbook_dir }}/../services/authentik/deployment"
 
   tasks:
+    # First, before any task reads or renders a mail setting (AC-1124): refuse an SMTP setting that would send the
+    # mail token to a host the inventory does not name.
+    - name: "Refuse SMTP settings that would send the mail token astray"
+      ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml
+
     # ── Retirement collision guard ───────────────────────────────────────────
     # A `state: absent` entry DELETES. platform-users.yaml keeps active and
     # retired accounts apart by using different variables, and a test refuses any
@@ -303,8 +320,9 @@
     # resolved at first-apply (the local default) freezes — that is exactly why the
     # prod semaphore provider stayed on the agent-cloud.test redirect_uri. Baking the
     # URL in makes the content differ per env, which re-triggers application.
-    # Blueprints with no Jinja render unchanged (verified: none use {{ }} / {% %}); the
-    # one that needs a loop (the administrators) is a template under templates/.
+    # Blueprints with no Jinja render unchanged. Some do use Jinja: plane-oidc.yaml reads
+    # inventory in its context, and recovery-enrollment-flows.yaml gates its reset pointers
+    # on smtp_host. The one that needs a loop (the administrators) is a template under templates/.
     - name: "Assemble active blueprints (shared + enabled apps) — rendered from inventory"
       ansible.builtin.template:
         src: "{{ _authentik_tpls }}/blueprints/{{ item }}"
@@ -421,6 +439,10 @@
          and (_verify_apps | default([]) | length > 0) }}
 
   tasks:
+    # First, before any task here reads a mail setting (AC-1124); see the Phase 1 guard.
+    - name: "Refuse SMTP settings that would send the mail token astray"
+      ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml
+
     - name: "Server healthcheck (ak healthcheck)"
       ansible.builtin.command: "{{ _engine }} exec authentik-server ak healthcheck"
       register: _ak_health
@@ -441,6 +463,183 @@
       delay: 6
       until: _ak_api.rc == 0
       check_mode: false
+
+    # ── Blueprints (AC-1346): the recovery flows (AC-1126), the app blueprints, then the SSO bindings, in order ───
+    # The Authentik worker dispatches every custom blueprint at once when discovery runs, and the
+    # file-name prefix orders nothing, so the bindings can fail on a provider that is not created
+    # yet; a failed blueprint is retried only at the hourly discovery. This task applies each file
+    # in the Phase 1 order, in-process, and waits for a file that is not discovered yet. A blueprint
+    # already successful with the same content hash is skipped, so a second deploy changes nothing.
+    # The outpost probe below is the check that the result took effect (context/architecture.md).
+    # Its exit codes are listed in its header. The recovery flows have no ordering need; they are listed so that their
+    # current content is applied (hash checked) before the read-back below reads the reset-link pointers, which change
+    # with the mail setting.
+    - name: "Blueprints: apply the app blueprints, then the SSO bindings, in order, after the recovery flows (AC-1346, AC-1126)"
+      ansible.builtin.command:
+        argv: ["{{ _engine }}", exec, -i, authentik-server, ak, shell, -c, "import sys; exec(sys.stdin.read())"]
+        stdin: |
+          # Blueprint apply order (AC-1346). Exit codes: 0 every listed blueprint is successful;
+          # 4 a blueprint did not reach successful after apply; 75 a listed blueprint is not
+          # discovered yet, so the playbook retries.
+          import hashlib
+          import sys
+          from authentik.blueprints.models import BlueprintInstance
+          from authentik.blueprints.v1.tasks import apply_blueprint
+
+          ORDER = {{ (['recovery-enrollment-flows.yaml'] + (_enabled_apps | map('extract', authentik_app_catalog, 'file') | list) + ['zz-sso-bindings.yaml']) | map('regex_replace', '^', 'custom/') | list | to_json }}
+          # Every row must exist before any apply: a retry after a partial apply would
+          # otherwise print only "ok" and the task would report no change.
+          rows = []
+          for path in ORDER:
+              row = BlueprintInstance.objects.filter(path=path).first()
+              if row is None:
+                  print("blueprint-order: waiting for discovery " + path)
+                  sys.exit(75)
+              want = hashlib.sha512(open("/blueprints/" + path, "rb").read()).hexdigest()
+              rows.append((path, row, want))
+
+          def current(row, want):
+              row.refresh_from_db()
+              return row.status == "successful" and row.last_applied_hash == want
+
+          # Two ordered passes: a worker run that started before the providers existed can
+          # save an error over a status the first pass saved, so the second pass re-reads
+          # every row after all have applied and re-applies, in order, any not current.
+          for attempt in (1, 2):
+              for path, row, want in rows:
+                  if current(row, want):
+                      if attempt == 1:
+                          print("blueprint-order: ok " + path)
+                      continue
+                  apply_blueprint(str(row.pk))
+                  print("blueprint-order: APPLIED " + path)
+          for path, row, want in rows:
+              if not current(row, want):
+                  print("blueprint-order: FAILED " + path + " status=" + str(row.status))
+                  sys.exit(4)
+          sys.exit(0)
+      register: _blueprint_order
+      changed_when: "'blueprint-order: APPLIED' in _blueprint_order.stdout"
+      failed_when: _blueprint_order.rc != 0
+      until: _blueprint_order.rc != 75
+      retries: 20
+      delay: 6
+      when: not ansible_check_mode
+
+    # Read-back of recovery-enrollment-flows.yaml (AC-1126). Read-only: it saves nothing and sends no
+    # mail. The reset-link pointers must name the recovery flow while smtp_host is set and be empty
+    # otherwise, because removing a blueprint file leaves its objects in place.
+    - name: "Recovery flows: read back the flows, stages and reset-link pointers (AC-1126)"
+      ansible.builtin.command:
+        argv: ["{{ _engine }}", exec, -i, authentik-server, ak, shell, -c, "import sys; exec(sys.stdin.read())"]
+        stdin: |
+          # Exit codes: 0 every check passed; 3 at least one check printed MISS. Any other code means the program did
+          # not finish (Python exits 1 on an uncaught error), and the verdict below never reads it as a check result.
+          import sys
+          from authentik.brands.models import Brand
+          from authentik.flows.models import Flow, FlowStageBinding
+          from authentik.stages.email.models import EmailStage
+          from authentik.stages.identification.models import IdentificationStage
+          from authentik.stages.invitation.models import InvitationStage
+
+          # A Python literal, never to_json: JSON true is not a Python name (the read-back crashed with NameError).
+          MAIL_ON = {{ 'True' if ((smtp_host | default('', true) | string) | length > 0) else 'False' }}
+          misses = []
+
+          def check(name, ok):
+              print("recovery-flows: " + ("ok " if ok else "MISS ") + name)
+              if not ok:
+                  misses.append(name)
+
+          recovery = Flow.objects.filter(slug="agent-cloud-recovery").first()
+          enrollment = Flow.objects.filter(slug="agent-cloud-enrollment").first()
+          check("recovery flow designation", recovery is not None and recovery.designation == "recovery")
+          check("enrollment flow designation", enrollment is not None and enrollment.designation == "enrollment")
+          flows = [f for f in (recovery, enrollment) if f is not None]
+          bound = FlowStageBinding.objects.filter(target__in=flows).values_list("stage_id", flat=True)
+          emails = list(EmailStage.objects.filter(pk__in=bound))
+          check("email stages use global settings", bool(emails) and all(s.use_global_settings for s in emails))
+          first = FlowStageBinding.objects.filter(target=enrollment).order_by("order").first() if enrollment else None
+          invite = InvitationStage.objects.filter(pk=first.stage_id).first() if first else None
+          check("enrollment starts with a required invitation", invite is not None and invite.continue_flow_without_invitation is False)
+          check("no identification stage links the enrollment flow",
+                enrollment is None or not IdentificationStage.objects.filter(enrollment_flow=enrollment).exists())
+          brands = list(Brand.objects.filter(default=True))
+          brand = brands[0] if len(brands) == 1 else None
+          check("exactly one default brand", brand is not None)
+          want = recovery if MAIL_ON else None
+          ident = IdentificationStage.objects.filter(name="default-authentication-identification").first()
+          check("identification recovery_flow pointer", ident is not None and ident.recovery_flow == want)
+          check("brand flow_recovery pointer", brand is not None and brand.flow_recovery == want)
+          sys.exit(3 if misses else 0)
+      register: _recovery_flows_readback
+      changed_when: false
+      # Judged below with the blueprint and OIDC checks, so the step result names a miss.
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: "Recovery flows: result"
+      ansible.builtin.debug:
+        var: _recovery_flows_readback.stdout_lines
+      when: not ansible_check_mode
+
+    # ── Outpost permissions (AC-1135): converge before the forward_auth probe ───
+    - name: "Outpost permissions: the Phase 1 app list and catalog have the expected shape"
+      # The script below reads both from Phase 1 (host facts persist across plays). A missing or
+      # wrongly shaped value fails here, with this message, rather than inside the script.
+      ansible.builtin.assert:
+        that:
+          - _enabled_apps is defined
+          - _enabled_apps is sequence
+          - _enabled_apps is not string
+          - authentik_app_catalog is mapping
+        fail_msg: "Outpost permissions: _enabled_apps must be the Phase 1 app list and authentik_app_catalog the catalog mapping"
+        quiet: true
+
+    # The embedded outpost's account can miss its view permission on the proxy providers on a fresh
+    # instance (a worker race; context/architecture.md, "Embedded outpost permissions (AC-1135)"),
+    # and then every forward_auth gate answers 404. The probe changes nothing; the repair runs only
+    # when the probe reports a missing grant, never under --check, and restarts nothing.
+    # The script is rendered once, in memory, and sent on stdin: nothing is written to the host.
+    # `ak shell -c` executes it as one program; without -c, ak shell feeds stdin to an interactive
+    # console, which drops any block not followed by a blank line and exits 0 whatever happened.
+    # Its exit codes are listed in its header.
+    - name: "Outpost permissions: render the convergence script"
+      ansible.builtin.set_fact:
+        _outpost_perms_script: >-
+          {{ lookup('ansible.builtin.template',
+          playbook_dir ~ '/../services/authentik/deployment/templates/converge-outpost-perms.py.j2',
+          template_vars={'authentik_apps': _enabled_apps}) }}
+
+    - name: "Outpost permissions: check the embedded outpost's view access to its providers (fresh-instance race, AC-1135)"
+      # Read-only (OUTPOST_PERMS_MODE=check), so it runs under --check too. Exit 75: an expected
+      # provider is not attached yet, so it retries.
+      ansible.builtin.command:
+        argv: ["{{ _engine }}", exec, -i, -e, OUTPOST_PERMS_MODE=check, authentik-server, ak, shell, -c, "import sys; exec(sys.stdin.read())"]
+        stdin: "{{ _outpost_perms_script }}"
+      register: _outpost_perms_probe
+      changed_when: false
+      failed_when: _outpost_perms_probe.rc != 0
+      until: _outpost_perms_probe.rc != 75
+      retries: 20
+      delay: 6
+      check_mode: false
+
+    - name: "Outpost permissions: grant the embedded outpost view access to its providers"
+      # Only on the probe's "would repair" line, never under --check. Runs Authentik's own outpost
+      # update (grant, then a reload push to the outpost) and reads the grant back; exit 4 (still
+      # missing) fails the deploy.
+      ansible.builtin.command:
+        argv: ["{{ _engine }}", exec, -i, -e, OUTPOST_PERMS_MODE=repair, authentik-server, ak, shell, -c, "import sys; exec(sys.stdin.read())"]
+        stdin: "{{ _outpost_perms_script }}"
+      register: _outpost_perms_repair
+      when: "not ansible_check_mode and 'outpost-perms: would repair' in _outpost_perms_probe.stdout"
+      changed_when: "'outpost-perms: REPAIRED' in _outpost_perms_repair.stdout"
+      failed_when: _outpost_perms_repair.rc != 0
+
+    - name: "Outpost permissions: result"
+      ansible.builtin.debug:
+        msg: "{{ (_outpost_perms_probe.stdout_lines | select('search', '^outpost-perms:') | list) + (_outpost_perms_repair.stdout_lines | default([]) | select('search', '^outpost-perms:') | list) }}"
 
     - name: "Wait for the embedded outpost to serve forward_auth (proxy-provider sync)"
       # `ak healthcheck` + the API go green BEFORE the embedded outpost finishes
@@ -476,15 +675,12 @@
     # local default that a content-unchanged blueprint never re-applied (the exact
     # semaphore failure). Runs inside authentik-server so the script reads the
     # bootstrap token from the container env (nothing secret on the command line).
-    - name: "Promotion verify (prod): render the live-OIDC checker"
-      ansible.builtin.template:
-        src: "{{ playbook_dir }}/../services/authentik/deployment/templates/verify-oidc.py.j2"
-        dest: /tmp/verify-oidc.py
-        mode: "0644"
-      when: _do_oidc_verify | bool
-
+    # The checker is rendered on the controller and sent on stdin, never through a file on the host: a file written by
+    # one task and read by the next is skipped under --check, so a dry run would read a stale or missing copy (AC-1159).
     - name: "Promotion verify (prod): live OIDC redirect_uris match intent"
-      ansible.builtin.shell: "{{ _engine }} exec -i authentik-server python - < /tmp/verify-oidc.py"
+      ansible.builtin.command:
+        argv: ["{{ _engine }}", exec, -i, authentik-server, python, "-"]
+        stdin: "{{ lookup('ansible.builtin.template', playbook_dir ~ '/../services/authentik/deployment/templates/verify-oidc.py.j2') }}"
       register: _oidc_verify
       changed_when: false
       # Judged below with the blueprint check, so the step result records the failure.
@@ -505,14 +701,11 @@
     # successfully, every declared account present and active and in a group,
     # every retired account gone. Not gated on prod: a local deploy that creates
     # nobody is just as wrong. Runs inside the container, same as the OIDC check.
-    - name: "Blueprint verify: render the live-state checker"
-      ansible.builtin.template:
-        src: "{{ playbook_dir }}/../services/authentik/deployment/templates/verify-users.py.j2"
-        dest: /tmp/verify-users.py
-        mode: "0644"
-
+    # Rendered onto stdin like the OIDC checker above, so a dry run runs this run's checker (AC-1159).
     - name: "Blueprint verify: custom blueprints applied, declared accounts present/absent"
-      ansible.builtin.shell: "{{ _engine }} exec -i authentik-server python - < /tmp/verify-users.py"
+      ansible.builtin.command:
+        argv: ["{{ _engine }}", exec, -i, authentik-server, python, "-"]
+        stdin: "{{ lookup('ansible.builtin.template', playbook_dir ~ '/../services/authentik/deployment/templates/verify-users.py.j2') }}"
       register: _users_verify
       changed_when: false
       # Judged below with the OIDC check, so the step result records the failure.
@@ -533,7 +726,13 @@
           {{ (['custom blueprints not all applied, or declared accounts / the console directory token not as declared (verify-users exit '
                ~ _users_verify.rc ~ ')'] if _users_verify.rc != 0 else [])
              + (['live OIDC redirect_uris do not match intent (verify-oidc exit ' ~ _oidc_verify.rc ~ ')']
-                if ((_do_oidc_verify | bool) and _oidc_verify.rc != 0) else []) }}
+                if ((_do_oidc_verify | bool) and _oidc_verify.rc != 0) else [])
+             + (['recovery flows or reset-link pointers not as declared (read-back: '
+                 ~ (_recovery_flows_readback.stdout_lines | select('search', ' MISS ') | join(', ')) ~ ')']
+                if (_recovery_flows_readback.rc | default(0)) == 3 else [])
+             + (['recovery flows read-back did not finish (exit ' ~ _recovery_flows_readback.rc ~ '): '
+                 ~ (_recovery_flows_readback.stderr_lines | last | default(''))]
+                if (_recovery_flows_readback.rc | default(0)) not in [0, 3] else []) }}
 
     # emit-step-result records ONE result per play (run_once), so the verdict covers every host.
     - name: "OIDC configuration: collect the verdict across the target group"
@@ -563,6 +762,54 @@
       ansible.builtin.fail:
         msg: "{{ _oidc_errors | join('; ') if _oidc_errors else 'another authentik host failed its verify' }}"
       when: _oidc_group_errors | length > 0
+
+    # The workstation-direct genesis (bootstrap-local-dev.yml) passes local_compose_cmd and deploys this service before the
+    # mail catcher is deployed, so the proof below is skipped there. Nothing runs it afterwards on its own: Deploy mailpit
+    # (Local), then Deploy Authentik (Local), proves the mail.
+    - name: "Local mail proof: skipped on the workstation-direct genesis path"
+      ansible.builtin.debug:
+        msg: "Local mail proof skipped: workstation-direct genesis (local_compose_cmd is set), the mail catcher is not deployed yet; to prove the mail, run Deploy mailpit (Local), then Deploy Authentik (Local)."
+      when:
+        - (smtp_host | default('', true) | string) | length > 0
+        - groups['all'] | local_dev_inventory
+        - not ansible_check_mode
+        - local_compose_cmd is defined
+
+    # Local mail proof (plan 29, S4): local-dev only, real run only. It runs after the other verify checks, so a proof
+    # failure does not skip the outpost convergence or the OIDC verdict, but it still stops the play before the report
+    # and the service-deploy record. The worker sends flow mail, so the test mail is sent from the worker; ak test_email
+    # sends synchronously and exits 1 when the send fails. Its subject is fixed and the catcher is shared, so the proof
+    # sends to a recipient made for this run (mail-proof-<time to the microsecond>-<random number>@ the sender's domain)
+    # and only a message to that recipient counts; the catcher accepts any recipient. The since-time taken just before
+    # the send is a second condition. The recipient is not a secret and is printed. Production sends nothing here: its
+    # first test mail is the rollout's (unit S9).
+    - name: "Local mail proof: send Authentik's test mail and find it in the catcher"
+      when:
+        - (smtp_host | default('', true) | string) | length > 0
+        - groups['all'] | local_dev_inventory
+        - not ansible_check_mode
+        # Not on the workstation-direct genesis path, which sets local_compose_cmd: the skip report above says so.
+        - local_compose_cmd is not defined
+      block:
+        - name: "Local mail proof: note the time just before the send, and this run's recipient"
+          ansible.builtin.set_fact:
+            _authentik_mail_since: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+            _authentik_mail_recipient: "mail-proof-{{ now(utc=true).strftime('%Y%m%d%H%M%S%f') }}-{{ 1000000 | random }}@{{ smtp_from_address | string | split('@') | last }}"
+
+        - name: "Local mail proof: send Authentik's test mail from the worker"
+          ansible.builtin.command:
+            argv: ["{{ _engine }}", "exec", "authentik-worker", "ak", "test_email", "{{ _authentik_mail_recipient }}"]
+            # The recipient is passed as it is: a `$` in it is not expanded on the controller.
+            expand_argument_vars: false
+          changed_when: false
+
+        - name: "Local mail proof: the test mail reached the catcher"
+          ansible.builtin.include_tasks: tasks/assert-mail-captured.yml
+          vars:
+            mail_captured_api_url: "http://mailpit:8025"
+            mail_captured_recipient: "{{ _authentik_mail_recipient }}"
+            mail_captured_subject: "authentik Test-Email"
+            mail_captured_since: "{{ _authentik_mail_since }}"
 
     - name: "Report"
       ansible.builtin.debug:

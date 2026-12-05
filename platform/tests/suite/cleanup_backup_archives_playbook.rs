@@ -1,13 +1,16 @@
 //! The playbook tier of `platform/playbooks/cleanup-proxmox-backup-archives.yml`: the guards that live
 //! in the play, not in its helper.
 //!
-//! - The declared pairs are read from inventory and refused as an extra var (the play's first task).
+//! - The declared pairs and exclusive storages are read from inventory and refused as extra vars (the play's
+//!   first task).
 //! - The run happens only at the exact reviewed commit: the play imports the extra-var guard first,
 //!   then `require-reviewed-checkout.yml` with the files the run executes.
 //! - The delete block runs only for a confirmed real run: the helper's `delete` flag is true and
 //!   the run is not in check mode.
-//! - Before the first DELETE the jobs and guests are read again and the list rebuilt; a changed list
-//!   (a covering job, a guest back, a new pool job) is refused.
+//! - Before the first DELETE the play reads the jobs, guests, nodes, storage configuration, storage status
+//!   and content and its own privileges again and rebuilds the list; a changed list (a covering job, a
+//!   guest back, a new pool job, a node no longer online), a changed storage configuration or a privilege
+//!   gone is refused.
 //! - After the first DELETE no task ends the block: a refused DELETE, a delete task not seen stopped or
 //!   not ended OK, a failed re-read and a verifier that gives no result all reach the one final check,
 //!   which counts them beside the read-back's result.
@@ -16,7 +19,7 @@
 //! runs it through ansible-playbook on localhost. The helper's logic is covered by the cli tier
 //! (`suite/cleanup_backup_archives.rs`).
 
-use agent_cloud_tests::{playbook, process, repo, text};
+use agent_cloud_tests::{forgeries, playbook, process, repo, text};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -30,14 +33,26 @@ fn cleanup_play() -> Value {
         .expect("the cleanup play")
 }
 
-fn task(play: &Value, name: &str) -> Value {
-    play["tasks"]
-        .as_array()
-        .expect("tasks")
+/// Every task of `tasks` in play order, the tasks of a block and of an always included after their block.
+fn flatten(tasks: &[Value]) -> Vec<Value> {
+    tasks
         .iter()
+        .flat_map(|t| {
+            let nested: Vec<Value> = ["block", "always"]
+                .iter()
+                .filter_map(|key| t[*key].as_array())
+                .flat_map(|list| flatten(list))
+                .collect();
+            std::iter::once(t.clone()).chain(nested)
+        })
+        .collect()
+}
+
+fn task(play: &Value, name: &str) -> Value {
+    flatten(play["tasks"].as_array().expect("tasks"))
+        .into_iter()
         .find(|t| t["name"] == name)
         .unwrap_or_else(|| panic!("no task named {name:?}"))
-        .clone()
 }
 
 struct Run {
@@ -46,28 +61,36 @@ struct Run {
 }
 
 /// Runs `tasks` as one localhost play. `host_vars` are inventory vars of localhost; `extra` is
-/// passed with `-e @file`; `check` adds `--check`.
-fn run(tasks: Vec<Value>, host_vars: Value, extra: Option<Value>, check: bool) -> Run {
+/// passed to `-e` as it is; `check` adds `--check`.
+fn run(tasks: Vec<Value>, host_vars: Value, extra: Option<String>, check: bool) -> Run {
     let tmp = TempDir::new().unwrap();
+    run_in(tmp.path(), tasks, host_vars, extra, check)
+}
+
+/// `run`, with the run's files and the play's temporary directory (`TMPDIR`) in `tmp`, which the caller
+/// keeps alive to check what the run left there.
+fn run_in(
+    tmp: &std::path::Path,
+    tasks: Vec<Value>,
+    host_vars: Value,
+    extra: Option<String>,
+    check: bool,
+) -> Run {
     let mut vars = json!({"ansible_connection": "local"});
     vars.as_object_mut()
         .unwrap()
         .extend(host_vars.as_object().unwrap().clone());
     let inv = playbook::write(
-        tmp.path(),
+        tmp,
         "inv.json",
         &json!({"all": {"hosts": {"localhost": vars}}}),
     );
     let play = json!([{"hosts": "localhost", "gather_facts": false, "tasks": tasks}]);
-    let path = playbook::write(tmp.path(), "play.json", &play);
-    let mut cmd = process::ansible_playbook(
-        tmp.path(),
-        &inv.display().to_string(),
-        &path.display().to_string(),
-    );
+    let path = playbook::write(tmp, "play.json", &play);
+    let mut cmd =
+        process::ansible_playbook(tmp, &inv.display().to_string(), &path.display().to_string());
     if let Some(extra) = extra {
-        let file = playbook::write(tmp.path(), "extra.json", &extra);
-        cmd.arg("-e").arg(format!("@{}", file.display()));
+        cmd.arg("-e").arg(extra);
     }
     if check {
         cmd.arg("--check");
@@ -84,24 +107,53 @@ fn run(tasks: Vec<Value>, host_vars: Value, extra: Option<Value>, check: bool) -
 }
 
 #[test]
-fn the_cleanup_pairs_are_read_from_inventory_and_refused_as_an_extra_var() {
-    // Arrange: the play's own refusal task, and one declared pair.
+fn the_cleanup_declarations_are_read_from_inventory_and_refused_as_extra_vars() {
+    // Arrange: the play's own refusal task, and one value for each inventory declaration.
     let play = cleanup_play();
-    let refusal = task(&play, "Refuse the cleanup pairs as an extra var");
-    let pairs = json!({"proxmox_backup_cleanup_pairs": [{"vmid": 900, "storage": "backups"}]});
-
-    // Act
-    let from_inventory = run(vec![refusal.clone()], pairs.clone(), None, false);
-    let as_extra_var = run(vec![refusal], json!({}), Some(pairs), false);
-
-    // Assert: inventory passes; the same value as an extra var is refused with the task's message.
-    assert!(from_inventory.ok, "{}", from_inventory.out);
-    assert!(!as_extra_var.ok, "{}", as_extra_var.out);
-    assert!(
-        as_extra_var.out.contains("declared in inventory only"),
-        "{}",
-        as_extra_var.out
+    let refusal = task(
+        &play,
+        "Refuse the cleanup's inventory declarations as extra vars",
     );
+    let values = [
+        (
+            "proxmox_backup_cleanup_pairs",
+            json!([{"vmid": 900, "storage": "backups"}]),
+        ),
+        ("proxmox_backup_exclusive_storages", json!(["backups"])),
+    ];
+    let mut both = json!({});
+    for (name, value) in &values {
+        both[*name] = value.clone();
+    }
+
+    // Act and assert: one run with both from inventory passes; each declaration sent as an extra var, in
+    // every templated spelling of a forgery, is refused with the task's message. The check reads names
+    // only, so the templated spellings are there for a later rewrite that reads the value: a plain forgery
+    // would not show it (docs/MISTAKES.md 1.15).
+    let from_inventory = run(vec![refusal.clone()], both, None, false);
+    assert!(from_inventory.ok, "{}", from_inventory.out);
+    for (name, value) in values {
+        for forgery in forgeries::templated_forgeries(name, value, json!([])) {
+            let dir = TempDir::new().unwrap();
+            let spelling = forgery.spelling.id();
+            let as_extra_var = run(
+                vec![refusal.clone()],
+                json!({}),
+                Some(forgery.extra_vars(dir.path())),
+                false,
+            );
+            assert!(
+                !as_extra_var.ok,
+                "{name} ({spelling}): {}",
+                as_extra_var.out
+            );
+            assert!(
+                as_extra_var.out.contains("declared in inventory only"),
+                "{name} ({spelling}): {}",
+                as_extra_var.out
+            );
+        }
+    }
 }
 
 #[test]
@@ -177,11 +229,9 @@ fn a_backup_job_list_answered_403_refuses_the_run_before_any_storage_is_read() {
             refusal.clone(),
         ]
     };
-    let names: Vec<&str> = play["tasks"]
-        .as_array()
-        .expect("tasks")
+    let names: Vec<String> = flatten(play["tasks"].as_array().expect("tasks"))
         .iter()
-        .map(|t| t["name"].as_str().unwrap_or(""))
+        .map(|t| t["name"].as_str().unwrap_or("").to_string())
         .collect();
     let at = |name: &str| {
         names
@@ -275,9 +325,9 @@ fn backup(vmid: i64) -> Value {
            "vmid": vmid, "size": 1_073_741_824_i64, "ctime": 1_790_000_001})
 }
 
-/// The list input of a confirmed real run: one online node, live guest 100, own CephFS `backups`
-/// holding `content`, the declared `pairs`. Returns the input with confirm_delete set to its sha256,
-/// and the first list.
+/// The list input of a confirmed real run: one online node, live guest 100, CephFS `backups` declared
+/// exclusive, holding `content`, the declared `pairs`. Returns the input with confirm_delete set to its
+/// sha256, and the first list.
 fn confirmed(content: Vec<Value>, pairs: Value) -> (Value, Value) {
     let mut input = json!({
         "nodes": [{"node": "n1", "status": "online"}],
@@ -288,6 +338,7 @@ fn confirmed(content: Vec<Value>, pairs: Value) -> (Value, Value) {
         "content_reads": [{"item": {"node": "n1", "storage": "backups"}, "status": 200,
                            "json": {"data": content}}],
         "pairs": pairs,
+        "exclusive_storages": ["backups"],
         "confirm_delete": "",
         "check_mode": true
     });
@@ -299,28 +350,76 @@ fn confirmed(content: Vec<Value>, pairs: Value) -> (Value, Value) {
     (input, list)
 }
 
-/// The block's three second reads, in its loop order: jobs, guests, nodes (`n1` online).
+/// The confirmed input's storage configuration, as the block's fourth second read returns it.
+fn confirmed_storage_config() -> Value {
+    json!([{"storage": "backups", "type": "cephfs"}])
+}
+
+/// The block's four second reads, in its loop order: jobs, guests, nodes (`n1` online), storage
+/// configuration (the confirmed input's).
 fn rereads(jobs: Value, vms: Value) -> Value {
     rereads_with_nodes(jobs, vms, json!([{"node": "n1", "status": "online"}]))
 }
 
 fn rereads_with_nodes(jobs: Value, vms: Value, nodes: Value) -> Value {
+    rereads_with(jobs, vms, nodes, confirmed_storage_config())
+}
+
+fn rereads_with(jobs: Value, vms: Value, nodes: Value, storage: Value) -> Value {
     json!({"results": [{"status": 200, "json": {"data": jobs}}, {"status": 200, "json": {"data": vms}},
-                       {"status": 200, "json": {"data": nodes}}]})
+                       {"status": 200, "json": {"data": nodes}}, {"status": 200, "json": {"data": storage}}]})
+}
+
+/// Permission reads that grant every privilege the delete needs on each of `list`'s acl_paths, less `drop`
+/// (a (privilege, path) pair).
+fn granted(list: &Value, drop: Option<(&str, &str)>) -> Value {
+    let results: Vec<Value> = list["acl_paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let path = p.as_str().unwrap();
+            let mut privs = serde_json::Map::new();
+            for priv_ in [
+                "Datastore.AllocateSpace",
+                "VM.Backup",
+                "VM.Audit",
+                "Pool.Audit",
+            ] {
+                if drop != Some((priv_, path)) {
+                    privs.insert(priv_.to_string(), json!(1));
+                }
+            }
+            json!({"item": path, "status": 200, "json": {"data": {path: privs}}})
+        })
+        .collect();
+    json!({"results": results})
 }
 
 #[test]
 fn the_list_is_rebuilt_from_fresh_job_guest_and_node_reads_before_any_delete() {
-    // Arrange: the block's rebuild and its check, after the three second reads, for a confirmed list.
+    // Arrange: the block's rebuild through its second privilege check, after the second reads (stubbed:
+    // the jobs, guests, nodes and storage configuration, the second plan and content read taken from the
+    // confirmed input, and privileges that grant everything), for a confirmed list.
     let play = cleanup_play();
     let tasks = |reread: Value| {
-        vec![
-            json!({"name": "Reads", "ansible.builtin.set_fact": {"_rereads": reread}}),
-            block_task(&play, "Rebuild the list from the second reads"),
-            block_task(&play, "Require the same list before deleting"),
-        ]
+        let mut t =
+            vec![json!({"name": "Reads", "ansible.builtin.set_fact": {"_rereads": reread}})];
+        t.extend(
+            block_tasks(&play)
+                .into_iter()
+                .skip_while(|t| t["name"] != "Rebuild the list from the second reads")
+                .take_while(|t| t["name"] != "Delete each listed archive")
+                .filter(|t| t["name"] != "Read the token's privileges again before deleting"),
+        );
+        t
     };
-    let vars = |input: &Value, list: &Value| json!({"_cleanup": helper(), "_list_input": input, "_list": list});
+    let vars = |input: &Value, list: &Value| {
+        json!({"_cleanup": helper(), "_list_input": input, "_list": list, "_replan": input["plan"],
+               "_content_second_reads": {"results": input["content_reads"]},
+               "_permission_reads": granted(list, None),
+               "_permission_rereads": granted(list, None)})
+    };
     let web = json!([{"vmid": 100, "name": "web", "node": "n1"}]);
     let (declared, declared_list) = confirmed(
         vec![backup(100)],
@@ -397,6 +496,105 @@ fn the_list_is_rebuilt_from_fresh_job_guest_and_node_reads_before_any_delete() {
         "{}",
         node_offline.out
     );
+
+    // A listed storage remapped since the confirm (its storage.cfg entry changed in the second read).
+    let remapped = run(
+        tasks(rereads_with(
+            json!([]),
+            json!([{"vmid": 100, "name": "web", "node": "n1"}]),
+            json!([{"node": "n1", "status": "online"}]),
+            json!([{"storage": "backups", "type": "cephfs", "path": "/mnt/elsewhere"}]),
+        )),
+        vars(&gone, &gone_list),
+        None,
+        false,
+    );
+    red_with(&remapped, &["changed since the list was confirmed"]);
+
+    // The listed archive's size changed in the second content read.
+    let mut resized = vars(&gone, &gone_list);
+    resized["_content_second_reads"]["results"][0]["json"]["data"][0]["size"] =
+        json!(2_147_483_648_i64);
+    let resized = run(
+        tasks(rereads(
+            json!([]),
+            json!([{"vmid": 100, "name": "web", "node": "n1"}]),
+        )),
+        resized,
+        None,
+        false,
+    );
+    // The sha256 covers each archive's size, so the helper's own confirm check refuses the rebuilt list.
+    red_with(
+        &resized,
+        &[
+            "Cleanup refused before deleting",
+            "confirm_delete does not match this list",
+        ],
+    );
+
+    // VM.Audit on the listed guest lost after the first privilege read.
+    let mut audit_lost = vars(&gone, &gone_list);
+    audit_lost["_permission_rereads"] = granted(&gone_list, Some(("VM.Audit", "/vms/900")));
+    let audit_lost = run(
+        tasks(rereads(
+            json!([]),
+            json!([{"vmid": 100, "name": "web", "node": "n1"}]),
+        )),
+        audit_lost,
+        None,
+        false,
+    );
+    red_with(&audit_lost, &["VM.Audit on /vms/900"]);
+}
+
+#[test]
+fn every_input_is_read_again_before_the_first_delete() {
+    // Arrange
+    let play = cleanup_play();
+    let names: Vec<String> = block_tasks(&play)
+        .iter()
+        .map(|t| t["name"].as_str().unwrap_or_default().to_string())
+        .collect();
+    let expected = [
+        "Read the backup jobs, guests, nodes and storage configuration again before deleting",
+        "Require the second job, guest, node and storage configuration reads",
+        "Read each online node's storage status again",
+        "Plan the backup storages again",
+        "Require a valid second storage plan",
+        "Keep the second storage plan",
+        "Read the backup volumes on each backup storage again",
+        "Rebuild the list from the second reads",
+        "Require the same list before deleting",
+        "Read the token's privileges again before deleting",
+        "Check again that the token may delete every listed archive",
+        "Require the token's delete privileges again",
+    ];
+
+    // Act
+    let at = |name: &str| {
+        names
+            .iter()
+            .position(|n| n == name)
+            .unwrap_or_else(|| panic!("no block task named {name:?}"))
+    };
+    let positions: Vec<usize> = expected.iter().map(|n| at(n)).collect();
+    let delete = at("Delete each listed archive");
+
+    // Assert: in that order, all before the first DELETE; the read-back compares like with like.
+    assert!(positions.windows(2).all(|w| w[0] < w[1]), "{positions:?}");
+    assert!(
+        positions.iter().all(|p| *p < delete),
+        "{positions:?} {delete}"
+    );
+    let verify = block_task(&play, "Verify exactly the listed archives are gone");
+    let stdin = verify["ansible.builtin.command"]["stdin"].as_str().unwrap();
+    assert!(
+        stdin.contains("'before': _content_second_reads.results"),
+        "{stdin}"
+    );
+    let reread = block_task(&play, "Re-read the backup volumes on each backup storage");
+    assert_eq!(reread["loop"], "{{ _replan.reads }}");
 }
 
 const CLOSED: &str = "http://127.0.0.1:9";
@@ -428,7 +626,7 @@ fn block_vars(more: Value) -> Value {
     let (input, list) = confirmed(vec![backup(900)], json!([]));
     let mut vars = json!({
         "_cleanup": helper(), "_list": list, "_pve_host": CLOSED, "_pve_token_id": "t",
-        "_pve_secret": "s", "_plan": input["plan"], "_content_reads": {"results": input["content_reads"]}
+        "_pve_secret": "s", "_replan": input["plan"], "_content_second_reads": {"results": input["content_reads"]}
     });
     vars.as_object_mut()
         .unwrap()
@@ -455,6 +653,7 @@ fn accepted(answer: Value) -> Value {
     json!({"results": [answer]})
 }
 
+#[track_caller]
 fn red_with(out: &Run, parts: &[&str]) {
     assert!(!out.ok, "{}", out.out);
     for part in parts {
@@ -686,16 +885,22 @@ fn a_second_job_or_guest_read_that_fails_is_refused_naming_its_status() {
     let tasks = vec![
         block_task(
             &play,
-            "Read the backup jobs, guests and nodes again before deleting",
+            "Read the backup jobs, guests, nodes and storage configuration again before deleting",
         ),
-        block_task(&play, "Require the second job, guest and node reads"),
+        block_task(
+            &play,
+            "Require the second job, guest, node and storage configuration reads",
+        ),
     ];
 
     // Act
     let out = run(tasks, block_vars(json!({})), None, false);
 
     // Assert: refused before any delete, naming the statuses the reads answered.
-    red_with(&out, &["Cleanup refused before deleting", "[-1, -1, -1]"]);
+    red_with(
+        &out,
+        &["Cleanup refused before deleting", "[-1, -1, -1, -1]"],
+    );
 }
 
 #[test]
@@ -739,4 +944,194 @@ fn the_poll_retries_on_any_reply_that_is_not_a_200_stopped_task_and_never_raises
 
     // Assert: every shape evaluates, and only a 200 `stopped` reply ends the retries.
     assert!(out.ok, "{}", out.out);
+}
+
+const CLEANUP_BYTES_B64: &str = "aW1wb3J0IGhhc2hsaWIKZnJvbSBwYXRobGliIGltcG9ydCBQYXRoCnByaW50KCJyZXRhaW5lZC1jbGVhbnVwIikKcHJpbnQoaGFzaGxpYi5zaGEyNTYoUGF0aChfX2ZpbGVfXykud2l0aF9uYW1lKCJzdXJ2ZXlfYmFja3VwX3N0b3JhZ2UucHkiKS5yZWFkX2J5dGVzKCkpLmhleGRpZ2VzdCgpKQo=";
+const SURVEY_BYTES_B64: &str = "c3VydmV5LWJ5dGVzCg==";
+/// The sha256 of the survey bytes above (`survey-bytes` and a newline).
+const SURVEY_SHA256: &str = "3ff4b6accc29d3628512e7ede2b38accefe927461d19dd0b18410ae9f661cbee";
+
+/// The reviewed payloads the helper block writes: a cleanup script that prints a marker and the sha256 of
+/// its sibling survey file, and the survey file.
+fn reviewed_payloads() -> Value {
+    json!({
+        "platform/playbooks/files/cleanup_backup_archives.py": CLEANUP_BYTES_B64,
+        "platform/playbooks/files/survey_backup_storage.py": SURVEY_BYTES_B64,
+    })
+}
+
+/// The helper block as one localhost run takes it: its tasks up to the point-of-use set_fact, then `tail`
+/// in place of every task after that set_fact. The block's `always` is kept.
+fn helper_block_with(play: &Value, tail: Vec<Value>) -> Value {
+    let mut block = task(play, "Run the helpers from the reviewed bytes");
+    let tasks = block["block"].as_array().expect("block").clone();
+    let cut = tasks
+        .iter()
+        .position(|t| t["name"] == "Point the helper paths at the reviewed bytes")
+        .expect("the point-of-use set_fact");
+    let mut kept = tasks[..=cut].to_vec();
+    kept.extend(tail);
+    block["block"] = json!(kept);
+    block
+}
+
+/// The helper directory a run printed on its `HELPER-DIR` line.
+fn printed_helper_dir(out: &str) -> String {
+    let rest = out
+        .split("HELPER-DIR ")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no HELPER-DIR line: {out}"));
+    rest.chars()
+        .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '\\')
+        .collect()
+}
+
+#[test]
+fn every_helper_runs_isolated_from_the_reviewed_bytes() {
+    // Arrange
+    let play = cleanup_play();
+    // The play has no vars of its own now; an absent key defines neither name.
+    let vars = play.get("vars").cloned().unwrap_or_else(|| json!({}));
+    let tasks = flatten(play["tasks"].as_array().expect("tasks"));
+
+    // Assert: the play defines no helper path of its own; every helper call runs with -I; and the
+    // point-of-use set_fact names the retained copies.
+    assert!(
+        vars.get("_survey").is_none() && vars.get("_cleanup").is_none(),
+        "{vars}"
+    );
+    let calls: Vec<&Value> = tasks
+        .iter()
+        .filter(|t| {
+            t["ansible.builtin.command"]["argv"]
+                .as_array()
+                .is_some_and(|argv| {
+                    argv.iter().any(|a| {
+                        a.as_str()
+                            .is_some_and(|s| s == "{{ _survey }}" || s == "{{ _cleanup }}")
+                    })
+                })
+        })
+        .collect();
+    assert!(calls.len() >= 5, "only {} helper calls", calls.len());
+    for call in &calls {
+        let argv = call["ansible.builtin.command"]["argv"]
+            .as_array()
+            .expect("argv");
+        assert_eq!(argv[1].as_str(), Some("-I"), "{}", call["name"]);
+    }
+    let point = task(&play, "Point the helper paths at the reviewed bytes");
+    assert_eq!(
+        point["ansible.builtin.set_fact"]["_survey"].as_str(),
+        Some("{{ _bc_tmp.path }}/survey_backup_storage.py")
+    );
+    assert_eq!(
+        point["ansible.builtin.set_fact"]["_cleanup"].as_str(),
+        Some("{{ _bc_tmp.path }}/cleanup_backup_archives.py")
+    );
+}
+
+/// Runs the helper block as one localhost play with the reviewed payloads, in `tmp`. Returns the run and
+/// the helper directory it printed, asserted to lie in `tmp`. The caller keeps `tmp` alive while it checks
+/// that directory: dropping `tmp` deletes the whole tree, which would hide a directory the run left behind.
+fn run_helper_block(tmp: &TempDir, block: Value) -> (Run, String) {
+    let out = run_in(
+        tmp.path(),
+        vec![block],
+        json!({"_reviewed_checkout_payloads": reviewed_payloads()}),
+        None,
+        false,
+    );
+    let dir = printed_helper_dir(&out.out);
+    // The run's temporary directory is the one the test keeps, so a directory left there is seen.
+    assert!(
+        std::path::Path::new(&dir).starts_with(std::fs::canonicalize(tmp.path()).unwrap()),
+        "{dir} is outside {}",
+        tmp.path().display()
+    );
+    (out, dir)
+}
+
+/// A debug task that prints the helper directory on a `HELPER-DIR` line, for `printed_helper_dir`.
+fn show_helper_dir() -> Value {
+    json!({"name": "Show the helper directory", "ansible.builtin.debug": {"msg": "HELPER-DIR {{ _bc_tmp.path }}"}})
+}
+
+#[test]
+fn the_helpers_run_from_the_retained_bytes_and_leave_no_directory() {
+    // Arrange: the block's helper run and its output, then the block's always.
+    let play = cleanup_play();
+    let tail = vec![
+        json!({"name": "Run the cleanup helper", "ansible.builtin.command": {"argv": ["python3", "-I", "{{ _cleanup }}"]}, "register": "_helper_run"}),
+        show_helper_dir(),
+        json!({"name": "Show the helper output", "ansible.builtin.debug": {"msg": "{{ _helper_run.stdout }}"}}),
+    ];
+
+    // Act
+    let tmp = TempDir::new().unwrap();
+    let (out, dir) = run_helper_block(&tmp, helper_block_with(&play, tail));
+
+    // Assert: the run passes; the helper ran from the retained bytes and read its sibling; and the
+    // directory the run made is gone.
+    assert!(out.ok, "{}", out.out);
+    assert!(out.out.contains("retained-cleanup"), "{}", out.out);
+    assert!(out.out.contains(SURVEY_SHA256), "{}", out.out);
+    assert!(!std::path::Path::new(&dir).exists(), "{dir} remains");
+}
+
+#[test]
+fn the_helper_directory_is_removed_when_a_later_task_fails() {
+    // Arrange: the block's helper directory is printed, then a later task fails.
+    let play = cleanup_play();
+    let tail = vec![
+        show_helper_dir(),
+        json!({"name": "Fail later", "ansible.builtin.fail": {"msg": "a later task fails"}}),
+    ];
+
+    // Act
+    let tmp = TempDir::new().unwrap();
+    let (out, dir) = run_helper_block(&tmp, helper_block_with(&play, tail));
+
+    // Assert: the run fails, and the directory it made is removed on that failure too.
+    assert!(!out.ok, "{}", out.out);
+    assert!(!std::path::Path::new(&dir).exists(), "{dir} remains");
+}
+
+#[test]
+fn a_written_helper_that_differs_from_the_reviewed_bytes_is_refused() {
+    // Arrange: the helper block, with one task after the two copies that appends a line to the written
+    // cleanup helper, and a debug of the directory before the sha256 read.
+    let play = cleanup_play();
+    let mut block = helper_block_with(&play, vec![]);
+    let tasks = block["block"].as_array_mut().expect("block");
+    let read = tasks
+        .iter()
+        .position(|t| t["name"] == "Read the written helpers' sha256")
+        .expect("the sha256 read");
+    tasks.insert(
+        read,
+        json!({"name": "Append a line to the written cleanup helper", "ansible.builtin.lineinfile": {"path": "{{ _bc_tmp.path }}/cleanup_backup_archives.py", "line": "# changed after the guard"}}),
+    );
+    tasks.insert(read + 1, show_helper_dir());
+
+    // Act
+    let tmp = TempDir::new().unwrap();
+    let (out, dir) = run_helper_block(&tmp, block);
+
+    // Assert: the run fails at the sha256 assert, its message names the file, and the directory is gone.
+    assert!(!out.ok, "{}", out.out);
+    assert!(
+        out.out
+            .contains("TASK [Require the written helpers to be the reviewed bytes]"),
+        "{}",
+        out.out
+    );
+    assert!(
+        out.out.contains(
+            "The reviewed helper cleanup_backup_archives.py was not written as the reviewed bytes"
+        ),
+        "{}",
+        out.out
+    );
+    assert!(!std::path::Path::new(&dir).exists(), "{dir} remains");
 }

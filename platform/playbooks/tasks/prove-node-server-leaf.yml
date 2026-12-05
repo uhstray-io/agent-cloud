@@ -1,0 +1,121 @@
+---
+# prove-node-server-leaf.yml — the proofs of one node server leaf (a vars/renew-listener-servers.yml
+# row with `admit_off`), included per leaf by renew-internal-certs.yml after the shared listener proof.
+#
+#   switch off (tls_var)         the leaf's files match its declaration, and its declared address
+#                                serves no TLS
+#   in use, require_client_var   the same address asked with no client certificate: refused when the
+#                                variable is on, served when it is off
+#   require_client_var on        the listener serves the expected serial to the host's own client leaf
+#
+# Inputs: _node_leaf, one plan entry. Read from the including play: _leaf_inspector,
+# _renew_tls_probe, _renew_nocert_prover, _renew_expect, _ca_host, _retries, _delay.
+# Nothing is written; the include is skipped under --check.
+- name: "Prove a node server leaf"
+  vars:
+    _node_ca: "{{ _node_leaf.dir | dirname }}/step-ca-bundle.crt"
+  block:
+    - name: "Check a switched-off server leaf's files and address"
+      when: not _node_leaf.in_use
+      block:
+        - name: "Read the CA root a switched-off server leaf is checked against"
+          ansible.builtin.command:
+            argv:
+              - "{{ hostvars[_ca_host].container_engine | default('podman') }}"
+              - exec
+              - step-ca
+              - cat
+              - /home/step/certs/root_ca.crt
+          delegate_to: "{{ _ca_host | default(inventory_hostname) }}"
+          register: _node_root
+          changed_when: false
+          check_mode: false
+
+        - name: "Inspect the files of a switched-off server leaf"
+          ansible.builtin.command:
+            argv: [python3, -c, "{{ _leaf_inspector }}", "{{ _node_leaf.dir }}"]
+            stdin: "{{ _node_root.stdout }}"
+          register: _node_inspected
+          changed_when: false
+          check_mode: false
+
+        - name: "Refuse a switched-off server leaf that is not what its declaration says"
+          ansible.builtin.assert:
+            that:
+              - _node_i.current
+              - _node_i.key_matches
+              - _node_i.key_mode == '0o600'
+              - _node_i.verifies_sslclient == (_node_leaf.profile == 'client')
+              - _node_i.verifies_sslserver == (_node_leaf.profile == 'server')
+            fail_msg: "{{ _node_leaf.name }} does not match its {{ _node_leaf.profile }} declaration: {{ _node_i }}"
+            quiet: true
+          vars:
+            _node_i: "{{ _node_inspected.stdout | from_json }}"
+
+        - name: "Ask the declared address of a switched-off server leaf for TLS"
+          ansible.builtin.command:
+            argv: [python3, -c, "{{ _renew_tls_probe }}", "{{ _node_leaf.ip }}", "{{ _node_leaf.port }}", "{{ _node_leaf.server_name }}"]
+          register: _node_tls
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: "Refuse TLS, or no answer, at the address of a switched-off server leaf"
+          ansible.builtin.assert:
+            that: _node_line.startswith('CLEAR ')
+            fail_msg: >-
+              {{ (_node_leaf.name ~ ': ' ~ _node_leaf.ip ~ ':' ~ _node_leaf.port ~ ' answered ' ~ _node_line ~ ' while ' ~ _node_leaf.switch
+                  ~ ' is off on ' ~ inventory_hostname ~ '; turn ' ~ _node_leaf.switch ~ ' on once the listener serves this leaf.')
+                 if _node_line.startswith('TLS ') else
+                 (_node_leaf.name ~ ': ' ~ _node_leaf.ip ~ ':' ~ _node_leaf.port ~ ' gave ' ~ _node_line
+                  ~ '; the switch-off check needs an answer, a refusal or a close.') }}
+            quiet: true
+          vars:
+            _node_line: "{{ _node_tls.stdout | default('') | trim }}"
+
+    - name: "Check whether the listener demands a client certificate"
+      when: _node_leaf.in_use and _node_leaf.require_var | length > 0
+      block:
+        - name: "Ask the listener for a request without a client certificate"
+          ansible.builtin.command:
+            argv: [python3, -c, "{{ _renew_nocert_prover }}", "{{ _node_leaf.ip }}", "{{ _node_leaf.port }}", "{{ _node_leaf.server_name }}", "{{ _node_ca }}"]
+          register: _node_nocert
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: "Refuse a listener whose client certificate demand is not the declared one"
+          ansible.builtin.assert:
+            that: _node_line.startswith('REFUSED ' if _node_leaf.require else 'SERVED ')
+            fail_msg: >-
+              {{ _node_leaf.name }}: {{ _node_leaf.ip }}:{{ _node_leaf.port }} gave {{ _node_line }} to a client without a certificate
+              while {{ _node_leaf.require_var }} is {{ _node_leaf.require }} on {{ inventory_hostname }}.
+            quiet: true
+          vars:
+            _node_line: "{{ _node_nocert.stdout | default('') | trim }}"
+
+    - name: "Prove the listener serves the new server leaf to its host's own client leaf"
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - "{{ _renew_nocert_prover }}"
+          - "{{ _node_leaf.ip }}"
+          - "{{ _node_leaf.port }}"
+          - "{{ _node_leaf.server_name }}"
+          - "{{ _node_ca }}"
+          - "{{ _node_client }}/current/cert.pem"
+          - "{{ _node_client }}/current/key.pem"
+      vars:
+        _node_client: "{{ _node_leaf.dir | dirname }}/{{ _node_leaf.client_leaf }}"
+      register: _node_served
+      changed_when: false
+      check_mode: false
+      retries: "{{ _retries }}"
+      delay: "{{ _delay }}"
+      until: >-
+        _node_served.rc == 0
+        and (_node_served.stdout | trim) is match('^SERVED [0-9]+ serial=')
+        and ((_node_served.stdout | trim).split('serial=')[-1] | int(-1, 16))
+            == (_renew_expect[_node_leaf.dir].serial | default('') | int(-2, 16))
+      when: _node_leaf.require

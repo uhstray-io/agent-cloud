@@ -100,6 +100,10 @@
       # OPA decision API — HTTPS for callers (skynet) so they verify it via step-ca; a plain proxy
       # with no edge gate (OPA's Phase 1 stays unauthenticated). Mirrors local-dev.yml.example.
       - {'host': 'opa.{{ _dev_zone }}', 'upstream': 'opa:8181'}
+      # Mailpit web view of the captured local-dev mail — local-dev only, never in production. A plain proxy
+      # with no edge gate: Mailpit has no login of its own, and an Authentik gate would need a new blueprint.
+      # Mirrors local-dev.yml.example.
+      - {'host': 'mailpit.{{ _dev_zone }}', 'upstream': 'mailpit:8025'}
     # The launch gate's one internal leaf, as a LIST and emitted below with `| string` (the same reason as
     # _caddy_routes: the ini plugin reads the value back with ast.literal_eval, and a long INI line fails yamllint).
     # The SAN is <dns_site>.<dns_zone> with dns_site local (launch_gate_svc:vars below). `dir` is the deploy's
@@ -485,6 +489,84 @@
       register: _secret_id
       no_log: true
       when: not ansible_check_mode
+
+    # ── Stage 1.4: seed LOCAL_FAKE secrets, per KEY (before the genesis deploys) ──────
+    # Per-service key maps: operator-owned keys a deploy requires as existing secrets
+    # must EXIST locally (manage-secrets refuses the deploy when one is absent). A path
+    # that is absent is created whole; a path that exists keeps every value it holds and
+    # only the spec keys it is missing (absent or empty) are merged in. Values are
+    # LOCAL_FAKE-class — a fake gemini_api_key means honcho deploys fine but
+    # derivation no-ops locally; overwrite the path with a real key to exercise the deriver.
+    # They run before the genesis deploys (AC-1125): Deploy Authentik's shared read of secret/services/smtp needs that path to exist.
+    - name: "Check existing service secrets"
+      ansible.builtin.uri:
+        url: "{{ _bao_url_host }}/v1/secret/data/services/{{ item.key }}"
+        headers: *bao_root_hdr
+        status_code: [200, 404]
+      register: _seed_check
+      # A 200 response carries the path's stored values.
+      no_log: true
+      loop: "{{ _seed_specs | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      vars: &seed_specs
+        _seed_specs:
+          # honcho's Gemini key is its own existing secret (deploy-honcho.yml reads it from this path).
+          honcho:
+            gemini_api_key: LOCAL_FAKE_gemini_api_key_placeholder
+          # The Authentik, Plane and Grafana deploys (plan 29, units S4, S6 and S7) shared-read these three fields.
+          # The values end in _placeholder so the no-hardcoded-credentials pre-commit hook reads them as fakes.
+          smtp:
+            authentik_smtp_token: LOCAL_FAKE_authentik_smtp_token_placeholder
+            plane_smtp_token: LOCAL_FAKE_plane_smtp_token_placeholder
+            grafana_smtp_token: LOCAL_FAKE_grafana_smtp_token_placeholder
+      check_mode: false
+
+    - name: "Seed LOCAL_FAKE secrets for absent services"
+      ansible.builtin.uri:
+        url: "{{ _bao_url_host }}/v1/secret/data/services/{{ item.item.key }}"
+        method: POST
+        headers: *bao_root_hdr
+        body_format: json
+        body:
+          data: "{{ item.item.value }}"
+        status_code: [200, 204]
+      when:
+        - not ansible_check_mode
+        - item.status == 404
+      loop: "{{ _seed_check.results }}"
+      loop_control:
+        label: "{{ item.item.key }}"
+      vars: *seed_specs
+      no_log: true
+
+    # A path that already exists is converged per KEY, never overwritten: the keys it holds with a
+    # non-empty value are kept as they are, and only the spec keys it is missing are merged in.
+    # Every task here handles a value, so every task is no_log.
+    - name: "Work out the seed keys each existing path is missing"
+      ansible.builtin.set_fact:
+        _seed_missing: "{{ _seed_missing | default({}) | combine({item.item.key: _seed_absent}) }}"
+      vars:
+        _seed_held: "{{ (item.json.data.data | default({}, true)) | dict2items | selectattr('value') | map(attribute='key') | list }}"
+        _seed_absent: "{{ item.item.value | dict2items | rejectattr('key', 'in', _seed_held) | items2dict }}"
+      loop: "{{ _seed_check.results | selectattr('status', 'equalto', 200) | list }}"
+      loop_control:
+        label: "{{ item.item.key }}"
+      no_log: true
+
+    - name: "Merge the seed keys an existing path is missing (merge-patch; a present value is never written)"
+      ansible.builtin.include_tasks: tasks/bao-merge-keys.yml
+      vars:
+        _bm_url: "{{ _bao_url_host }}"
+        _bm_token: "{{ _bao_root_token }}"
+        _bm_path: "services/{{ item.key }}"
+        _bm_data: "{{ item.value }}"
+        _bm_on_missing: create
+      loop: "{{ _seed_missing | default({}) | dict2items | selectattr('value') | list }}"
+      loop_control:
+        label: "{{ item.key }}"
+      when: not ansible_check_mode
+      no_log: true
 
     # ── Stage 1.5: genesis foundation deploys (Mac-direct, BEFORE Semaphore) ──
     # §12A: the secure foundation comes up directly here — dns → step-ca →
@@ -1003,10 +1085,12 @@
     # throwaway --rm container on docker.io/semaphoreui/semaphore:v2.19.11, uid 1001 gid 0, Alpine 3.21.7).
     # `set -e`: with two `||` guards joined by `;` the exit status would be the openssl half's alone, so a failed
     # podman install would pass silently. With it, a failed `apk add` of either fails the task.
-    - name: "Install podman and openssl inside Semaphore (root; podman drives the mounted socket)"
+    # sshpass is there for the Proxmox node bootstrap's password login (Bootstrap Proxmox Node Trust).
+    # The loop's `set -e` fails the task on the first failed install.
+    - name: "Install the runner tools inside Semaphore (root; podman drives the mounted socket)"
       ansible.builtin.command: >-
         podman exec --user root {{ _sem_name }} sh -c
-        "set -e; command -v podman >/dev/null || apk add --no-cache podman; command -v openssl >/dev/null || apk add --no-cache openssl"
+        "set -e; for t in podman openssl sshpass; do command -v $t >/dev/null || apk add --no-cache $t; done"
       register: _sem_podman
       changed_when: "'OK' in _sem_podman.stdout or 'Installing' in _sem_podman.stdout"
       when: not ansible_check_mode
@@ -1299,6 +1383,17 @@
         _inv_ini: |
           localhost ansible_connection=local ansible_user=semaphore openbao_addr={{ _bao_url_net }} local_mode=true collector_loki_url=http://host.containers.internal:3100
 
+          # The SMTP settings every service's mail is rendered from (AGENTS.md, secrets layout, secret/services/smtp).
+          # The local mail catcher is plain SMTP and accepts any login, so STARTTLS is off here and nowhere else;
+          # tasks/assert-smtp-settings.yml refuses smtp_starttls=false on any inventory that is not local-dev.
+          [all:vars]
+          smtp_host=mailpit
+          smtp_port=1025
+          smtp_starttls=false
+          smtp_username=local-dev
+          smtp_from_address=agent-cloud@{{ _dev_zone }}
+          o11y_alert_email=alerts@{{ _dev_zone }}
+
           [dns_svc]
           dns-local ansible_host=127.0.0.1 ansible_connection=local
 
@@ -1422,6 +1517,28 @@
           local_mode=true
           opa_bind=127.0.0.1
           opa_port=8281
+          local_monorepo_dir=/var/lib/agent-cloud-deploy/agent-cloud
+          local_home_dir=/var/lib/agent-cloud-deploy
+          local_workspace_dir=/workspace/agent-cloud
+
+          # Mailpit — local-dev mail catcher (platform/services/mailpit). Services send mail to mailpit:1025 on the
+          # local-dev network. Never in production: deploy-mailpit.yml refuses any host not named <name>-local.
+          [mailpit_svc]
+          mailpit-local ansible_host=127.0.0.1 ansible_connection=local
+
+          [mailpit_svc:vars]
+          # Verify Service Health (Local) probes this from the Semaphore container, by the container's name on
+          # the local-dev network. GET /api/v1/info answers 200 while the service is up (the deployment README).
+          health_url=http://mailpit:8025/api/v1/info
+          ansible_user=semaphore
+          service_name=mailpit
+          monorepo_deploy_path=platform/services/mailpit/deployment
+          container_engine=podman
+          openbao_addr={{ _bao_url_net }}
+          local_mode=true
+          mailpit_bind={{ hostvars['mailpit-local'].mailpit_bind | default('127.0.0.1') }}
+          mailpit_smtp_port={{ hostvars['mailpit-local'].mailpit_smtp_port | default(1025) }}
+          mailpit_http_port={{ hostvars['mailpit-local'].mailpit_http_port | default(8025) }}
           local_monorepo_dir=/var/lib/agent-cloud-deploy/agent-cloud
           local_home_dir=/var/lib/agent-cloud-deploy
           local_workspace_dir=/workspace/agent-cloud
@@ -1763,77 +1880,7 @@
         _inv_id: "{{ _res.results[0].json | selectattr('name', 'equalto', 'local') | map(attribute='id') | first }}"
         _env_id: "{{ _res.results[1].json | selectattr('name', 'equalto', 'local-openbao') | map(attribute='id') | first }}"
 
-    # ── Stage 4b: seed LOCAL_FAKE secrets, per KEY ──────────────────────
-    # Per-service key maps: operator-owned keys a deploy requires as existing secrets
-    # must EXIST locally (manage-secrets refuses the deploy when one is absent). A path
-    # that is absent is created whole; a path that exists keeps every value it holds and
-    # only the spec keys it is missing (absent or empty) are merged in. Values are
-    # LOCAL_FAKE-class — a fake gemini_api_key means honcho deploys fine but
-    # derivation no-ops locally; overwrite the path with a real key to exercise the deriver.
-    - name: "Check existing service secrets"
-      ansible.builtin.uri:
-        url: "{{ _bao_url_host }}/v1/secret/data/services/{{ item.key }}"
-        headers: *bao_root_hdr
-        status_code: [200, 404]
-      register: _seed_check
-      # A 200 response carries the path's stored values.
-      no_log: true
-      loop: "{{ _seed_specs | dict2items }}"
-      loop_control:
-        label: "{{ item.key }}"
-      vars: &seed_specs
-        _seed_specs:
-          # honcho's Gemini key is its own existing secret (deploy-honcho.yml reads it from this path).
-          honcho:
-            gemini_api_key: LOCAL_FAKE_gemini_api_key
-      check_mode: false
-
-    - name: "Seed LOCAL_FAKE secrets for absent services"
-      ansible.builtin.uri:
-        url: "{{ _bao_url_host }}/v1/secret/data/services/{{ item.item.key }}"
-        method: POST
-        headers: *bao_root_hdr
-        body_format: json
-        body:
-          data: "{{ item.item.value }}"
-        status_code: [200, 204]
-      when:
-        - not ansible_check_mode
-        - item.status == 404
-      loop: "{{ _seed_check.results }}"
-      loop_control:
-        label: "{{ item.item.key }}"
-      vars: *seed_specs
-      no_log: true
-
-    # A path that already exists is converged per KEY, never overwritten: the keys it holds with a
-    # non-empty value are kept as they are, and only the spec keys it is missing are merged in.
-    # Every task here handles a value, so every task is no_log.
-    - name: "Work out the seed keys each existing path is missing"
-      ansible.builtin.set_fact:
-        _seed_missing: "{{ _seed_missing | default({}) | combine({item.item.key: _seed_absent}) }}"
-      vars:
-        _seed_held: "{{ (item.json.data.data | default({}, true)) | dict2items | selectattr('value') | map(attribute='key') | list }}"
-        _seed_absent: "{{ item.item.value | dict2items | rejectattr('key', 'in', _seed_held) | items2dict }}"
-      loop: "{{ _seed_check.results | selectattr('status', 'equalto', 200) | list }}"
-      loop_control:
-        label: "{{ item.item.key }}"
-      no_log: true
-
-    - name: "Merge the seed keys an existing path is missing (merge-patch; a present value is never written)"
-      ansible.builtin.include_tasks: tasks/bao-merge-keys.yml
-      vars:
-        _bm_url: "{{ _bao_url_host }}"
-        _bm_token: "{{ _bao_root_token }}"
-        _bm_path: "services/{{ item.key }}"
-        _bm_data: "{{ item.value }}"
-        _bm_on_missing: create
-      loop: "{{ _seed_missing | default({}) | dict2items | selectattr('value') | list }}"
-      loop_control:
-        label: "{{ item.key }}"
-      when: not ansible_check_mode
-      no_log: true
-
+    # ── Stage 4b: the controller's API token (after Stage 3 creates the Semaphore token) ──
     # The controller's own API token, where production keeps it
     # (secret/services/semaphore:api_token): in-controller playbooks that call the Semaphore
     # API (the conformance collector, the survey publisher) read it there, never from the

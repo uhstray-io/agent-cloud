@@ -16,6 +16,7 @@ import harness_sandbox
 import playbook_yaml
 import pytest
 import yaml
+from ssh_harness import _stub
 
 TASKS = playbook_yaml.REPO / "platform/playbooks/tasks/issue-internal-leaf.yml"
 SITE = {"dns_site": "dc1", "dns_zone": "example.internal"}
@@ -37,21 +38,6 @@ def _lifted() -> list:
             task = {**task, "block": block}
         out.append(task)
     return out
-
-
-def _stub(tmp: Path, refuse: bool = False) -> Path:
-    """An engine whose `exec -i` keeps its stdin and prints a freshly made certificate."""
-    stub = tmp / "engine"
-    answer = 'echo "SIGNERR: certificate request does not match the policy"; exit 1' if refuse else (
-        f'n=$(ls "{tmp}"/stdin.* 2>/dev/null | wc -l | tr -d " "); '
-        f'openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 '
-        f'-subj /CN=stub -keyout /dev/null -out /dev/stdout -set_serial "0x$(( n + 10 ))" 2>/dev/null')
-    stub.write_text(
-        "#!/bin/sh\n"
-        f'if [ "$1" = exec ]; then cat > "{tmp}/stdin.$$"; {answer}; fi\n'
-    )
-    stub.chmod(0o755)
-    return stub
 
 
 def _run(tmp: Path, hosts: dict, extra: dict | None = None) -> subprocess.CompletedProcess:

@@ -35,8 +35,11 @@ BATS_PINNED_WORKFLOW_BLOB_SHA = "87c6b28357f59a84ae8d98f6f193c246ef4ac882"
 RETIRED_WORKFLOW_BLOB_SHA = "fea12801a1909ba4707d5e50c32ddeb30b164b27"
 # The retired workflow plus the Rust (tests) job (plan 24); dev held it until the job's Python setup.
 RUST_TESTS_WORKFLOW_BLOB_SHA = "fec0139560a9b9e845e1e7cc524b59489a980fff"
-# Rust (tests) plus the locked Python environment and Ansible collections (plan 24); dev holds it after this merge.
+# Rust (tests) plus the locked Python environment and Ansible collections (plan 24);
+# dev held it until the shellcheck pin.
 RUST_ANSIBLE_WORKFLOW_BLOB_SHA = "bc97004798ad7e65c9b1b394fc39410068985547"
+# Rust (ansible) plus the shellcheck action pinned to v0.11.0 (AC-1350); dev holds it after this merge.
+SHELLCHECK_PINNED_WORKFLOW_BLOB_SHA = "e8184eeb0eabfc82d1669f9240e4bc5bb84cd816"
 # The eight legs of the one `python` matrix job; each is its own check run under this name.
 PYTHON_SHARDS = tuple(f"Python ({shard}/8)" for shard in range(1, 9))
 EXPECTED = {
@@ -638,11 +641,27 @@ def check_workflow_change(api, base_sha, head_sha, files):
             raise Refusal("Rust-tests workflow may only remain byte-identical on subsequent PRs")
         return
     if base_blob_sha == RUST_ANSIBLE_WORKFLOW_BLOB_SHA:
+        if candidate_blob_sha == SHELLCHECK_PINNED_WORKFLOW_BLOB_SHA:
+            # Same jobs as Rust (ansible); the lint step gains the shellcheck version pin.
+            check_workflow_policy(base, sharded=True, retired=True, rust_tests=True)
+            check_workflow_policy(candidate, sharded=True, retired=True, rust_tests=True)
+            if (len(workflow_records) != 1 or workflow_records[0].get("status") != "modified"
+                    or workflow_records[0]["filename"] != WORKFLOW
+                    or workflow_records[0].get("previous_filename") is not None):
+                raise Refusal("Workflow transition requires one modified record at the protected path")
+            return
         if candidate_blob_sha != RUST_ANSIBLE_WORKFLOW_BLOB_SHA:
             raise Refusal("Workflow head is not the exact reviewed Rust-ansible workflow")
         check_workflow_policy(base, sharded=True, retired=True, rust_tests=True)
         if base != candidate or workflow_records:
             raise Refusal("Rust-ansible workflow may only remain byte-identical on subsequent PRs")
+        return
+    if base_blob_sha == SHELLCHECK_PINNED_WORKFLOW_BLOB_SHA:
+        if candidate_blob_sha != SHELLCHECK_PINNED_WORKFLOW_BLOB_SHA:
+            raise Refusal("Workflow head is not the exact reviewed shellcheck-pinned workflow")
+        check_workflow_policy(base, sharded=True, retired=True, rust_tests=True)
+        if base != candidate or workflow_records:
+            raise Refusal("Shellcheck-pinned workflow may only remain byte-identical on subsequent PRs")
         return
     raise Refusal("Workflow base is outside the exact pre-partition or reviewed partition states")
 
@@ -819,15 +838,48 @@ def valid_receipt(path, number, sha):
     required = {"repository", "pr", "head_sha", "reviewer", "session", "verdict", "evidence"}
     if (not isinstance(receipt, dict) or set(receipt) != required or receipt.get("repository") != REPO
             or receipt.get("pr") != number or receipt.get("head_sha") != sha
-            or receipt.get("verdict") != "APPROVED"
+            or receipt.get("verdict") not in ("APPROVED", "OWNER_CHECK")
             or any(not isinstance(receipt.get(k), str) or not receipt[k].strip()
                    for k in ("reviewer", "session", "evidence"))
             or not receipt["reviewer"].lower().startswith(("gpt-6.1 sol", "claude"))):
-        raise Refusal("Review receipt must attest this repository, PR, head, reviewer, session, and approval")
+        raise Refusal("Review receipt must attest this repository, PR, head, reviewer, session, and approval "
+                      "or owner check")
     return receipt
 
 
-def review_evidence(api, number, sha, author, receipt_path):
+OWNER_CHECK_RETURN = "review: changes requested"
+OWNER_CHECK_PREFIX = "owner check:"
+
+
+def first_line(comment):
+    lines = comment["body"].splitlines()
+    return lines[0] if lines else ""
+
+
+def owner_check_urls(comments, sha, author):
+    # The closed list of recognised forms is in the "Owner-check receipt" section of
+    # plan/development/dev-merge-guard.md. The guard reads these comments from GitHub; the receipt's own text is
+    # never read for them. Returns the URLs of the last return and of the owner check that answers it.
+    for comment in comments:
+        user = comment.get("user")
+        if not isinstance(user, dict) or not isinstance(user.get("login"), str):
+            raise Refusal("Conversation comments are incomplete")
+    heads = [first_line(comment) for comment in comments]
+    returns = [index for index, line in enumerate(heads) if line.startswith(OWNER_CHECK_RETURN)]
+    if not returns:
+        raise Refusal(f'Owner-check receipt: no "{OWNER_CHECK_RETURN}" comment on the PR')
+    last_return = returns[-1]
+    # The sha is matched as a whole token: a longer hex string that starts or ends with it does not name the head.
+    named = re.compile(rf"(?<![0-9a-f]){re.escape(sha)}(?![0-9a-f])")
+    for index in range(last_return + 1, len(comments)):
+        if (comments[index]["user"]["login"] == author and heads[index].startswith(OWNER_CHECK_PREFIX)
+                and named.search(heads[index])):
+            return [comments[last_return].get("html_url", ""), comments[index].get("html_url", "")]
+    raise Refusal(f'Owner-check receipt: no "{OWNER_CHECK_PREFIX}" comment by the PR author naming --head after '
+                  "the last review return")
+
+
+def review_evidence(api, number, sha, author, receipt_path, comments):
     reviews = paged(api, f"repos/{REPO}/pulls/{number}/reviews", "")
     latest = {}
     for review in reviews:
@@ -851,7 +903,12 @@ def review_evidence(api, number, sha, author, receipt_path):
         raise Refusal("An outstanding changes-requested review remains")
     approvals = [r for r in latest.values() if r.get("state") == "APPROVED" and r.get("commit_id") == sha]
     receipt = valid_receipt(receipt_path, number, sha)
-    if not approvals and not receipt:
+    if receipt and receipt["verdict"] == "OWNER_CHECK":
+        # An owner-check receipt replaces the approval requirement; it never waives the other gates below.
+        kind, approval_urls = "owner-check", owner_check_urls(comments, sha, author)
+    elif approvals or receipt:
+        kind, approval_urls = "receipt" if receipt else "GitHub", [r.get("html_url", "") for r in approvals]
+    else:
         raise Refusal("No independent approval is bound to --head")
     query = ("query($owner:String!, $name:String!, $number:Int!, $endCursor:String) {"
              "repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){"
@@ -885,7 +942,7 @@ def review_evidence(api, number, sha, author, receipt_path):
         raise Refusal("Review-thread pagination limit reached")
     if unresolved:
         raise Refusal(f"{len(unresolved)} unresolved review thread(s) remain")
-    return [r.get("html_url", "") for r in approvals], receipt
+    return kind, approval_urls, receipt
 
 
 def live_dev_sha(api):
@@ -975,13 +1032,14 @@ def validate(api, number, sha, receipt_path, *, dev_drift_acknowledged=False, bu
     if any(not isinstance(comment, dict) or not isinstance(comment.get("body"), str) for comment in comments):
         raise Refusal("Conversation comments are incomplete")
     checks = check_job_evidence(api, number, sha, files)
-    approvals, receipt = review_evidence(api, number, sha, pr["user"]["login"], receipt_path)
+    approval, approvals, receipt = review_evidence(api, number, sha, pr["user"]["login"], receipt_path, comments)
     current_pr = get_pr(api, number)
     current_base_sha = check_pr(current_pr, number, sha)
     if current_base_sha != base_sha or current_pr["head"]["sha"] != pr["head"]["sha"]:
         raise Refusal("PR base or head moved while collecting merge evidence")
-    return {"checks": checks, "approvals": approvals, "receipt": receipt, "comments": len(comments),
-            "base_sha": base_sha, "head_sha": sha, "title": current_pr["title"], "budget": budget}
+    return {"checks": checks, "approval": approval, "approvals": approvals, "receipt": receipt,
+            "comments": len(comments), "base_sha": base_sha, "head_sha": sha, "title": current_pr["title"],
+            "budget": budget}
 
 
 def main(argv=None, api=None):
@@ -991,7 +1049,7 @@ def main(argv=None, api=None):
     parser.add_argument("--merge", action="store_true", help="perform one SHA-bound merge after all gates pass")
     parser.add_argument("--feedback-addressed", action="store_true",
                         help="attest actionable review and ordinary-comment feedback is addressed")
-    parser.add_argument("--review-receipt", help="JSON receipt for an independent Sol/Claude review")
+    parser.add_argument("--review-receipt", help="JSON receipt for an independent Sol/Claude review or owner check")
     parser.add_argument("--dev-drift-acknowledged", action="store_true",
                         help="merge although dev holds test-path changes this head lacks (docs/MISTAKES.md 5.23)")
     parser.add_argument("--budget-acknowledged", action="store_true",
@@ -1008,7 +1066,7 @@ def main(argv=None, api=None):
                             dev_drift_acknowledged=args.dev_drift_acknowledged,
                             budget_acknowledged=args.budget_acknowledged)
         print(f"PASS: PR {args.pr} head {args.head}; {len(evidence['checks'])} expected checks; "
-              f"approval={'receipt' if evidence['receipt'] else 'GitHub'}; "
+              f"approval={evidence['approval']}; "
               f"{evidence['comments']} conversation comments read")
         if not args.merge:
             print("Read-only validation only; no feedback attestation supplied and no merge attempted.")

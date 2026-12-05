@@ -57,6 +57,11 @@ def _mark(archive):
             "vmid": archive["vmid"], "type": "qemu"}
 
 
+def _defaults(*nodes, remove=1):
+    """The vzdump defaults reads of the named nodes: each answers 200 with `remove` as its default."""
+    return [{"item": node, "status": 200, "json": {"data": {"remove": remove}}} for node in nodes]
+
+
 def _payload():
     plan = survey.plan({"nodes": NODES, "jobs": JOBS, "storage_listings": [_listing("n1"), _listing("n2")],
                         "storage_config": STORAGE_CONFIG})
@@ -68,10 +73,11 @@ def _payload():
     reads = {r["storage"]: r for r in plan["reads"]}
     return {
         "plan": plan,
-        "vms": [{"vmid": 200, "name": "semaphore"}, {"vmid": 201, "name": "caddy"},
-                {"vmid": 103, "name": "game"}],
+        "vms": [{"vmid": 200, "name": "semaphore", "node": "n1"}, {"vmid": 201, "name": "caddy", "node": "n1"},
+                {"vmid": 103, "name": "game", "node": "n1"}],
         "storage_config": STORAGE_CONFIG,
         "jobs": JOBS,
+        "vzdump_defaults_reads": _defaults("n1", "n2"),
         "content_reads": [
             {"item": reads["backups"], "status": 200, "json": {"data": backups}},
             {"item": reads["isos"], "status": 200, "json": {"data": isos}},
@@ -93,6 +99,7 @@ def _one_store(jobs, vms, archives, storage_config=(), previews=None):
                         "storage_config": list(storage_config)})
     read = plan["reads"][0]
     summary = {"plan": plan, "vms": vms, "storage_config": list(storage_config), "jobs": jobs,
+               "vzdump_defaults_reads": _defaults("n1", "n2"),
                "content_reads": [{"item": read, "status": 200, "json": {"data": archives}}],
                "prune_reads": [{"item": [read, retention], "status": 200, "json": {"data": rows}}
                                for retention, rows in (previews or {}).items()]}
@@ -117,10 +124,13 @@ def test_summary_explains_where_the_space_went():
     assert backups["unaccounted_gib"] == 25.0   # 100 used - 75 listed
     # keep-last=10 would remove archive 1 of guest 200, but guest 200's job keeps it at keep-last=8
     assert backups["prunable_archives"] == 1 and backups["prunable_gib"] == 10.0
-    # keep-last=8 for 200 and 205 at their newest size, keep-last=10 for 103
-    assert backups["gib_needed_at_job_retention"] == 8 * 10 + 8 * 20 + 10 * 5
+    # keep-last=8 for 200 at its newest size, keep-last=10 for 103; destroyed 205 takes no retention, so both
+    # of its archives stay: 2 x 20 GiB
+    assert backups["gib_needed_at_job_retention"] == 8 * 10 + 2 * 20 + 10 * 5
     guest = {g["vmid"]: g for g in backups["by_guest"]}
     assert guest[205]["guest_exists"] is False and guest[205]["name"] is None
+    assert guest[205]["job_retention"] == [] and guest[205]["retained_at_job_retention"] == 2
+    assert guest[205]["gib_needed_at_job_retention"] == 40.0 and guest[205]["prunable"] == 0
     assert guest[103]["retained_at_job_retention"] == 10 and guest[103]["job_retention"] == ["keep-last=10"]
     assert guest[200]["prunable"] == 1 and guest[200]["job_retention"] == ["keep-last=8"]
     assert backups["retention_need_unknown_guests"] == [201]  # job "main" backs it up; no archive to size
@@ -195,7 +205,8 @@ def test_a_pool_job_backs_up_every_guest_in_its_pool():
     assert result["jobs"][0]["missing_guests"] == []
     guest = {g["vmid"]: g for g in result["storages"][0]["by_guest"]}
     assert guest[301]["retained_at_job_retention"] == 2 and guest[302]["retained_at_job_retention"] == 2
-    assert guest[303]["retained_at_job_retention"] == 0 and guest[303]["job_retention"] == []
+    # guest 303 is backed up by no job, so nothing prunes it and its one archive stays
+    assert guest[303]["retained_at_job_retention"] == 1 and guest[303]["job_retention"] == []
 
 
 def test_an_all_job_takes_its_node_and_leaves_out_the_excluded_guests():
@@ -207,7 +218,8 @@ def test_an_all_job_takes_its_node_and_leaves_out_the_excluded_guests():
     _, result = _one_store(jobs, vms, archives)
     assert result["jobs"][0]["selects"] == "all" and result["jobs"][0]["guests"] == 2
     guest = {g["vmid"]: g["retained_at_job_retention"] for g in result["storages"][0]["by_guest"]}
-    assert guest == {200: 3, 201: 0, 202: 0, 203: 3}
+    # 201 is excluded and 202 lives on another node: no job backs either up, so each keeps its one archive
+    assert guest == {200: 3, 201: 1, 202: 1, 203: 3}
 
 
 @pytest.mark.parametrize("separator", [",", ";", " "])
@@ -261,18 +273,20 @@ def test_protected_archives_add_to_the_need_and_a_protecting_job_has_no_bound():
 
 def test_a_node_local_storage_takes_only_the_retention_of_jobs_that_run_on_its_node():
     vms = [{"vmid": 100, "node": "n1"}]  # guest 100 moved to n1; old archives stay on n2's local disk
-    jobs = [{"id": "j", "type": "vzdump", "storage": "local", "vmid": "100", "prune-backups": "keep-last=1"}]
+    jobs = [{"id": "j", "type": "vzdump", "storage": "local", "vmid": "100", "node": "n1",
+             "prune-backups": "keep-last=1"}]
     listings = [{"item": node, "status": 200, "json": {"data": [
         {"storage": "local", "content": "backup", "active": 1, **_status(10 * GIB, 5 * GIB, 0)}]}}
         for node in ("n1", "n2")]
     plan = survey.plan({"nodes": NODES, "jobs": jobs, "storage_listings": listings, "storage_config": []})
     old = [_archive("local", 100, day, GIB) for day in range(3)]
     reads = {r["node"]: r for r in plan["reads"]}
+    # Job j runs on n1 alone, so n2's read never asks for its retention: no preview is requested there.
+    assert reads["n1"]["retentions"] == ["keep-last=1"] and reads["n2"]["retentions"] == []
     summary = {"plan": plan, "vms": vms, "storage_config": [], "jobs": jobs,
                "content_reads": [{"item": reads["n1"], "status": 200, "json": {"data": []}},
                                  {"item": reads["n2"], "status": 200, "json": {"data": old}}],
-               "prune_reads": [{"item": [reads[n], "keep-last=1"], "status": 200,
-                                "json": {"data": [_mark(a) for a in old[:2]]}} for n in ("n1", "n2")]}
+               "prune_reads": [{"item": [reads["n1"], "keep-last=1"], "status": 200, "json": {"data": []}}]}
     stores = {s["read_on_node"]: s for s in survey.summarize(summary)["storages"]}
     assert stores["n2"]["prunable_archives"] == 0 and stores["n2"]["by_guest"][0]["job_retention"] == []
     assert stores["n1"]["retention_need_unknown_guests"] == [100]
@@ -286,6 +300,7 @@ def test_pbs_sizes_are_logical_so_unexplained_and_reclaimable_bytes_are_unknown(
     plan = survey.plan({"nodes": NODES, "jobs": jobs, "storage_listings": [listing], "storage_config": []})
     archives = [_archive("pbs", 300, day, 30 * GIB) for day in range(2)]
     summary = {"plan": plan, "vms": [{"vmid": 300, "node": "n1"}], "storage_config": [], "jobs": jobs,
+               "vzdump_defaults_reads": _defaults("n1"),
                "content_reads": [{"item": plan["reads"][0], "status": 200, "json": {"data": archives}}],
                "prune_reads": [{"item": [plan["reads"][0], "keep-last=1"], "status": 200,
                                 "json": {"data": [_mark(archives[0])]}}]}
@@ -469,6 +484,53 @@ def test_a_node_local_storage_on_two_nodes_is_not_reported_as_one_filesystem():
                "content_reads": [{"item": r, "status": 200, "json": {"data": []}} for r in plan["reads"]],
                "prune_reads": []}
     assert [b["storages"] for b in survey.summarize(summary)["shared_backends"]] == [["local", "scratch"]]
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    (None, None),                                # absent: Proxmox takes no mount point
+    ("no", None), ("Off", None), ("0", None), (False, None),  # a false boolean, in any case: none
+    ("false", None),                                           # the word spelling of a false boolean: none
+    ("yes", "/srv/inner"), ("On", "/srv/inner"), ("1", "/srv/inner"), (True, "/srv/inner"),  # true: its own path
+    ("true", "/srv/inner"), ("TRUE", "/srv/inner"),           # the word spellings of a true boolean: its own path
+    ("/mnt/disk/", "/mnt/disk"), ("off-site", "off-site"),    # any other string: the mount point's path
+])
+def test_is_mountpoint_reads_as_pve_storage_does(value, expected):
+    cfg = {"storage": "inner", "type": "dir", "path": "/srv/inner"}
+    if value is not None:
+        cfg["is_mountpoint"] = value
+    assert survey._mount_point(cfg) == expected
+
+
+def test_only_a_dir_storage_can_be_its_own_filesystem_inside_another():
+    outer = {"storage": "outer", "type": "dir", "path": "/srv"}
+    inner = {"storage": "inner", "type": "nfs", "path": "/srv/inner", "is_mountpoint": "yes"}
+    assert survey._same_backend(outer, inner) == "one path inside the other"
+    assert survey._same_backend(inner, outer) == "one path inside the other"
+
+
+def test_a_dir_storage_that_may_be_its_own_filesystem_inside_another_is_unknown_not_shared():
+    outer = {"storage": "outer", "type": "dir", "path": "/srv"}
+    inner = {"storage": "inner", "type": "dir", "path": "/srv/inner", "is_mountpoint": "yes"}
+    assert survey._same_backend(outer, inner) is None
+    assert survey._same_backend(inner, outer) is None
+
+
+@pytest.mark.parametrize(("path", "mount"), [
+    ("/srv/a/../b", "/srv/a"),   # `..` leaves the mount: the files are in /srv/b, on the outer filesystem
+    ("/srv/a/./b", "/srv/a"),    # a `.` segment
+    ("/srv/a//b", "/srv/a"),     # an empty segment
+])
+def test_a_path_a_string_compare_cannot_place_never_proves_an_own_filesystem(path, mount):
+    outer = {"storage": "outer", "type": "dir", "path": "/srv"}
+    inner = {"storage": "inner", "type": "dir", "path": path, "is_mountpoint": mount}
+    assert survey._same_backend(outer, inner) == "one path inside the other"
+
+
+@pytest.mark.parametrize(("kind", "field"), [("cifs", "subdir"), ("nfs", "export")])
+def test_a_non_string_export_or_subdir_refuses_rather_than_being_guessed(kind, field):
+    a = {"storage": "a", "type": kind, "server": "s", "share": "x", field: 5}
+    with pytest.raises(AttributeError):
+        survey._same_backend(a, dict(a, storage="b"))
 
 
 def test_the_survey_runs_only_at_the_reviewed_commit():

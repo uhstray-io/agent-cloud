@@ -60,17 +60,22 @@ fn argv(task: &Node) -> Vec<String> {
         .collect()
 }
 
-/// The `localhost` play's tasks (Python's `next(p for p in yaml.safe_load(...) if p.get("hosts")
-/// == "localhost")["tasks"]`).
-fn localhost_tasks() -> Vec<Node> {
+/// The apply playbook's `localhost` play (Python's `next(p for p in yaml.safe_load(...) if
+/// p.get("hosts") == "localhost")`).
+fn localhost_play() -> Node {
     let doc = yaml::load_one(&repo::path(PLAYBOOK)).expect("the apply playbook is empty");
-    let play = doc
-        .as_seq()
+    doc.as_seq()
         .expect("the playbook is a list of plays")
         .iter()
         .find(|play| play.get("hosts").and_then(Node::as_str) == Some("localhost"))
-        .expect("a localhost play");
-    play.get("tasks")
+        .expect("a localhost play")
+        .clone()
+}
+
+/// The `localhost` play's tasks.
+fn localhost_tasks() -> Vec<Node> {
+    localhost_play()
+        .get("tasks")
         .and_then(Node::as_seq)
         .expect("the localhost play's tasks")
         .to_vec()
@@ -151,9 +156,19 @@ fn apply_is_bound_to_the_saved_plan_and_digest_is_a_survey_input() {
     assert!(gate_i < apply_i, "the gate must come before apply");
     assert_eq!(
         argv(&tasks[apply_i]).last().map(String::as_str),
-        Some(
-            "{{ _tf_planfile if _cloudflare_grafana_guard | default(false) else '-auto-approve' }}"
-        ),
+        Some("{{ _tf_planfile if _tf_saved_plan | bool else '-auto-approve' }}"),
+    );
+    // The saved-plan switch must keep the Grafana guard: without it, the Grafana apply would plan
+    // again with -auto-approve instead of applying the reviewed plan.
+    let saved_plan = localhost_play()
+        .get("vars")
+        .and_then(|vars| vars.get("_tf_saved_plan"))
+        .and_then(Node::as_str)
+        .map(str::to_owned)
+        .expect("the _tf_saved_plan play var");
+    assert!(
+        saved_plan.contains("_cloudflare_grafana_guard | default(false)"),
+        "_tf_saved_plan does not include the Grafana guard: {saved_plan}"
     );
     let validate_i = position_of(tasks, "Validate the exact Grafana ruleset plan");
     assert_eq!(tasks[validate_i].get("no_log"), Some(&Node::Bool(true)));

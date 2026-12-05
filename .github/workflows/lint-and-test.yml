@@ -67,6 +67,7 @@ jobs:
           scandir: ./
           severity: warning
           ignore_paths: netbox-docker
+          version: v0.11.0
 
       - name: Ansible lint
         run: uvx ansible-lint platform/playbooks/ platform/semaphore/
