@@ -1,10 +1,11 @@
 """recover-vm-guest.yml hard-resets ONE declared VM through Proxmox, and refuses before any write.
 
 The decision tests run the playbook's OWN refusal tasks, found by name, through ansible-playbook on
-localhost, with the declaration and the live cluster record given as literals. A refusal, an honest
-pass and the check-mode gate are exercised, not only read. The structural pins read the playbook's
-own order: the imports, the guard before the reset, the check-mode gates, the no_log uri tasks, and
-play 2's first task. The run tests need ansible-playbook.
+localhost, with the declaration and the live cluster record given as literals: each refusal and the
+honest pass are exercised, not only read. The structural pins read the playbook's own order: the
+imports, the guard before the reset, the no_log uri tasks, and play 2's first task. The check-mode
+gates are held by test_check_mode_contract.py, which reads every playbook. The run tests need
+ansible-playbook.
 """
 
 from __future__ import annotations
@@ -27,7 +28,6 @@ RESET_URL = "status/reset"
 
 PLAYS = yaml.safe_load(PLAYBOOK.read_text())
 PLAY_VARS = PLAYS[3]["vars"]
-RECOVER_PLAY = PLAYS[3]
 SSH_PLAY = PLAYS[4]
 
 # The honest declaration (synthetic): one host, vmid 101, named svc-a, on node pve1. The live cluster agrees.
@@ -121,22 +121,6 @@ def test_the_template_is_the_dev_repository_with_its_own_environment_and_no_defa
     assert survey["target_host"]["required"] is False
     assert survey["confirm_recover"]["required"] is True
     assert "default_value" not in survey["confirm_recover"]
-
-
-def test_every_post_is_gated_off_under_check_mode():
-    posts = [t for t in _flat() if _is_uri(t) and t["ansible.builtin.uri"].get("method") == "POST"]
-    assert posts, "the playbook has no POST to gate"
-    for task in posts:
-        assert "not ansible_check_mode" in str(task.get("when")), f"{task['name']!r} sends a POST under check mode"
-
-
-def test_every_get_before_the_reset_is_read_even_under_check_mode():
-    tasks = _flat()
-    reset = next(i for i, t in enumerate(tasks) if _is_reset(t))
-    gets = [t for t in tasks[:reset] if _is_uri(t) and t["ansible.builtin.uri"].get("method") == "GET"]
-    assert gets
-    for task in gets:
-        assert task.get("check_mode") is False, f"{task['name']!r} is a GET the check run must still make"
 
 
 def test_a_guard_sits_after_the_last_proxmox_touch_and_before_the_reset_post():

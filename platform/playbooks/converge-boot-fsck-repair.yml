@@ -89,13 +89,15 @@
       failed_when: _grub_before.rc > 1
 
     # Regenerates grub.cfg only when the drop-in changed or grub.cfg lacks the parameter, so a run
-    # after a failed update-grub converges. Under check mode the command module itself skips this
-    # task (it does not execute the command), so no check-mode guard is needed here.
+    # after a failed update-grub converges. The check-mode guard is required of every write by
+    # platform/tests/test_check_mode_contract.py.
     - name: "Regenerate grub.cfg"
       ansible.builtin.command:
         argv:
           - update-grub
-      when: _drop_in is changed or (_grub_before.stdout | int) == 0
+      when:
+        - _drop_in is changed or (_grub_before.stdout | int) == 0
+        - not ansible_check_mode
       register: _update_grub
 
     # Only after update-grub ran: a converged run already read the parameter above, and under check
