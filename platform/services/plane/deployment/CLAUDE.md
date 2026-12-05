@@ -167,8 +167,8 @@ address with subject `Test email` created since just before the send, so an earl
 never matches. The worker joins `local-dev` in
 `compose.local.yml` so it can reach `mailpit:1025`.
 
-Only outbound mail is covered here. The inbound `email` service stays disabled by its profile. Production
-mail stays off until an inventory names `smtp_host`, which this change does not do.
+Only outbound mail is covered here. The inbound `email` service stays disabled by its profile.
+Mail is on only where the inventory sets `smtp_host`; production values live in site-config.
 
 ## First run closes the instance
 

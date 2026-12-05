@@ -136,6 +136,7 @@ the service; the network path itself is in the companion document. The runtime c
 | hickory-dns | Internal zone, forwarder | Infrastructure | Podman | None (DNS) | LIVE-LOCAL; production VM provisioned [13] | `dns/context/architecture.md` |
 | NetBox | IPAM authority + Diode discovery | Infrastructure | Docker, 12 services; separate privileged, host-networked `netbox-orb-agent` | Authentik forward_auth | LIVE; discovery freshness UNVERIFIED [3][14] | `netbox/deployment/CLAUDE.md` |
 | o11y | Prometheus, Loki, Alloy, Tempo, Pyroscope, Grafana, node exporter | Infrastructure | Rootless podman, own VM | Grafana native OIDC | LIVE [15] | `o11y/deployment/CLAUDE.md` |
+| Mailpit | Local-dev mail catcher for the services' outbound mail | Infrastructure | Podman, local-dev only | None: SMTP and web UI on loopback, web UI also through Caddy with no login gate | LIVE-LOCAL [46] | `mailpit/deployment/README.md` |
 | agentgateway | Inference edge gateway with per-identity keys and budgets | AI | Podman, gateway + its own Postgres | API key per identity; UI by gateway OIDC (admins) | LIVE since 2026-10-14 [16] | `agentgateway/context/architecture.md` |
 | OPA | Agent-action authorization (Rego) | Guardrail | Podman | None in Phase 1 (decisions, not secrets) | LIVE; production since 2026-10-29 [17] | `opa/deployment/context/architecture.md` |
 | GitHub runners | Self-hosted CI for private repos | Automation | Host service; jobs run on the host unless a job declares a rootless podman container | None (outbound only) | LIVE, two hosts [18] | `github-runner/CLAUDE.md` |
@@ -224,6 +225,7 @@ flowchart LR
     AGWS["agentgateway<br/>(owns client keys, upstream key)"]
     SKY["skynet<br/>(owns api_token)"]
     SEMS["semaphore<br/>(owns api_token)"]
+    SMTP["smtp<br/>(placed by the operator)"]
 
     AK -->|"grafana client secret"| O11Y["o11y"]
     AK -->|"client secret"| CON["console"]
@@ -234,7 +236,15 @@ flowchart LR
     AGWS -->|"six role keys"| SKYR["skynet"]
     SKY -->|"api_token, while the route is enabled"| AGWR
     SEMS -. "local-dev stopgap only" .-> SKYR
+    SMTP -->|"authentik_smtp_token"| AKR["authentik"]
+    SMTP -->|"plane_smtp_token"| PLN["plane"]
+    SMTP -->|"grafana_smtp_token"| O11Y
+    AK -->|"client secret"| PLN
 ```
+
+`secret/services/smtp` is the one path no service owns: the operator places the outbound mail token
+there, never generated, with one field per sending service. Each deploy reads only its own field,
+and only while `smtp_host` is set.
 
 Honcho's Gemini key lives at `secret/services/honcho:gemini_api_key`. It is placed with Seed OpenBao
 Key, and no other service reads it [44].
@@ -660,6 +670,7 @@ document; for long, frequently edited documents the section name is given as wel
 43. `platform/services/plane/deployment/CLAUDE.md:19-22` (production fetch step recorded under Semaphore task 11139)
 44. `platform/playbooks/deploy-honcho.yml` (`gemini_api_key` at `secret/services/honcho:gemini_api_key`, with no shared read)
 45. `plan/development/25-weft-service.md` (status); `plan/development/openspec/changes/add-weft-service/design.md` (declared deviations, `auth_mode` per hostname); `platform/services/weft-workspace/deployment/CLAUDE.md` and `platform/services/weft-door/deployment/CLAUDE.md` (what runs where)
+46. `platform/services/mailpit/deployment/README.md:1-20`; `docs/LOCAL-DEV.md`, "Mail catcher (Mailpit)"
 
 ## Revision History
 
