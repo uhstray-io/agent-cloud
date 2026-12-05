@@ -144,13 +144,19 @@ entries:
       # The reset link restores the user as it was when the mail was sent (the flow token pickles the plan,
       # authentik/stages/email/stage.py `FlowToken.pickle`), and the user write saves that object whole
       # (authentik/stages/user_write/stage.py `user.save()`). True when that user is missing or disabled in the database
-      # now; otherwise reload it, so the write saves the current account with only the new password.
+      # now; otherwise reload it, so the write saves the current account with only the new password. The check fails
+      # closed: an error while looking up or reloading the account also returns True, so the deny stage stays in the plan.
+      # The binding's failure_result covers an error the engine sees, and the except below covers one raised inside
+      # the expression itself.
       expression: |
         user = request.user
-        current = ak_user_by(pk=user.pk) if user.pk else None
-        if current is None or not current.is_active:
+        try:
+            current = ak_user_by(pk=user.pk) if user.pk else None
+            if current is None or not current.is_active:
+                return True
+            user.refresh_from_db()
+        except Exception:
             return True
-        user.refresh_from_db()
         return False
   - model: authentik_stages_deny.denystage
     id: agent-cloud-recovery-deny-unusable
@@ -212,6 +218,8 @@ entries:
       re_evaluate_policies: true
       policy_engine_mode: any
       invalid_response_action: retry
+  # An error in the account check makes the engine use failure_result; true makes that error deny, so the deny stage
+  # stays in the plan rather than being dropped.
   - model: authentik_policies.policybinding
     identifiers:
       policy: !KeyOf agent-cloud-recovery-account-unusable
@@ -221,6 +229,7 @@ entries:
       negate: false
       enabled: true
       timeout: 30
+      failure_result: true
   # The image example binds this policy to the identification binding and declares its binding to the email binding
   # `state: absent`; the effective result is the one binding below.
   - model: authentik_policies.policybinding
