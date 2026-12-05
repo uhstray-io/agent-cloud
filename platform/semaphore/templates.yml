@@ -1106,6 +1106,14 @@ templates:
         type: string
         required: false
         default_value: "main"
+      # A survey field because scripts/semaphore-launch.py refuses a --set the survey does not
+      # declare: without it a front door already on its pin cannot be redeployed to render
+      # changed inventory (the #1252 backup settings) short of a new release.
+      - name: weft_force_redeploy
+        title: "Type true to redeploy a front door already on its pin"
+        type: string
+        required: false
+        default_value: "false"
 
   - name: Deploy weft Workspace
     playbook: platform/playbooks/deploy-weft-workspace.yml
@@ -1155,6 +1163,13 @@ templates:
         type: string
         required: false
         default_value: "main"
+      # Staging re-launches with the same commit after weft_workspace_id is set in site-config; a
+      # workspace already healthy on that commit is left alone, so the new id would never render.
+      - name: weft_force_redeploy
+        title: "Type true to redeploy hosts already on this release"
+        type: string
+        required: false
+        default_value: "false"
 
   - name: Roll Back weft Host
     playbook: platform/playbooks/rollback-weft-host.yml
