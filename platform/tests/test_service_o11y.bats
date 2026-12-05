@@ -1343,6 +1343,7 @@ for enabled in (False, True):
             'o11y_alloy_receiver_refused', 'o11y_tempo_exporter_enqueue_failed',
             'o11y_tempo_exporter_send_failed',
             'o11y_loki_discarded_samples', 'o11y_tempo_discarded_spans',
+            'o11y_host_root_readonly',
         ]
         assert all(rule['isPaused'] is not enabled for rule in rules)
         assert all(('notification_settings' in rule) is enabled for rule in rules)

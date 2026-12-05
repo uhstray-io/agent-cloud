@@ -1,0 +1,96 @@
+# VM guest filesystem recovery
+
+Author: Joseph A. Wisneski IV
+
+This runbook records how to recover a VM whose root ext4 filesystem has failed, so that the
+next occurrence does not depend on memory. Placeholders stand for instance values: `<service>`
+is the service name, `<name>_svc` is its inventory group, `<vmid>` is the Proxmox VM id,
+`<node>` is the Proxmox node, and `<device>` is the block device that the boot message names.
+Read the real values from the inventory and the Proxmox UI, never from this file.
+
+## 1. The signature
+
+A failed root filesystem shows this combination:
+
+- The Proxmox guest-agent ping answers, but every guest-agent exec submit fails. The
+  `Diagnose VM Guest (Dev)` template reports each failed submit.
+- SSH resets the connection before the banner.
+- The Proxmox console shows `Input/output error`, and the boot may stop at the `(initramfs)`
+  prompt.
+
+The alert `o11y_host_root_readonly` (rule title "Host root filesystem mounted read-only", in
+`platform/services/o11y/deployment/templates/alerts.yml.j2`) fires when a host's root
+filesystem reports read-only through `node_filesystem_readonly` for mountpoint `/`. It only
+sees hosts whose node exporter is enrolled by `platform/playbooks/instrument-host-o11y.yml`.
+An unenrolled host shows only the signature above, so check the console and the guest agent
+for it directly.
+
+## 2. Before the first live launch of Recover VM Guest
+
+Do these once per environment, before the first live launch of `Recover VM Guest (Dev)`:
+
+1. Run `Provision Seed Environment (Dev)` for the template `Recover VM Guest (Dev)`. That
+   template declares `isolated_environment`, and this step gives it its own environment. Its
+   survey variables are `seed_template`, `semaphore_project_id`, `semaphore_inventory_id`,
+   `semaphore_source_environment_id`, `seed_variant` and `seed_replace_auth`, as declared in
+   `platform/semaphore/templates.yml`.
+2. Run `Recover VM Guest (Dev)` in check mode. Check mode sends only GET requests, so it
+   changes nothing on the VM.
+
+The `Recover VM Guest (Dev)` template and its playbook `platform/playbooks/recover-vm-guest.yml`
+arrive with uhstray-io/agent-cloud#1291, which is not yet merged. Until it merges, these
+templates do not exist on `dev`.
+
+## 3. The order
+
+Run the steps in this order. Each later step assumes the earlier one.
+
+1. `Diagnose VM Guest (Dev)`. This template is read-only. Set `target_service` to `<name>_svc`.
+   It reads the guest through the Proxmox guest agent, with no SSH.
+2. `Recover VM Guest (Dev)`. This is a hard reset of the VM through the Proxmox `status/reset`
+   call. Set `target_service` and set `confirm_recover` to the declared vmid, which the
+   template requires with no default. The playbook refuses unless the live VM matches the
+   declared vmid, name and node, and it refuses unless the VM is running.
+3. If the service's containers did not come back, run the service's own deploy template.
+   The recover playbook does not redeploy the service.
+4. Run `Grow <service> Root (Dev)` only if the Proxmox disk was resized. Growing the disk
+   alone does not grow the guest root. The grow playbooks are described in
+   `platform/playbooks/README.md`.
+5. Run `Converge Boot fsck Repair (Dev)` on the host, with `target_service` set to
+   `<name>_svc`, so that the next boot repairs the filesystem by itself. This template writes
+   the kernel parameter `fsck.repair=yes` through a grub drop-in and runs `update-grub`. It
+   never reboots, so the parameter takes effect at the next boot.
+
+## 4. The manual fallback at the (initramfs) prompt
+
+Use this when the boot stops at the `(initramfs)` prompt and the automatic repair is not yet
+in place:
+
+1. Open the VM console in the Proxmox UI.
+2. Read the device that the boot message names, and call it `<device>`.
+3. Run `fsck.ext4 -fy <device>`.
+4. Repeat step 3 until `fsck.ext4` reports the filesystem clean. In the incident that this
+   runbook records, one run was not enough, so run it again until it is clean.
+5. Run `exit`. The boot continues.
+
+## 5. What did not work in the incident
+
+In the incident that this runbook records, these paths failed and did not recover the guest:
+
+- SSH. The connection reset before the banner.
+- Guest-agent exec. The ping answered, but every exec submit failed.
+
+Do not spend time on either path when the signature in section 1 shows. Go to the Proxmox
+reset in section 3.
+
+## 6. Launch timing
+
+Every live launch described here is a manual production task. Two entries in
+`docs/MISTAKES.md` bind its timing:
+
+- Entry 3.20. Its rule says: "Launch a manual production task on a minute no declared
+  schedule uses, and at least five minutes after the last slot." Re-derive the minutes from
+  `platform/semaphore/templates.yml` when a schedule changes. Do not copy them from here.
+- Entry 3.22. Its rule keeps the entry 3.20 rule and adds: "the task should also finish
+  before the next declared slot". For a task that runs longer than the gap between slots,
+  the entry gives the window to use.
