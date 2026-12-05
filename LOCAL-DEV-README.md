@@ -86,8 +86,8 @@ make local-tls-trust        # trust the local CA (sudo)
 `make local-all` remains a convenience target for a fixed subset: foundation,
 the Mailpit mail catcher (deployed right after bootstrap, before o11y, because
 o11y's local test mail reads from it), o11y, OPA, ERPNext, and the legacy NetBox
-app-tier helper, followed by host DNS/TLS wiring. It does not deploy every service in the catalog. Validate the
-required services explicitly.
+app-tier helper, followed by host DNS/TLS wiring. It does not deploy every
+service in the catalog. Validate the required services explicitly.
 The NetBox helper is not a Semaphore-driven full-stack deployment and does not
 establish production discovery health.
 
