@@ -8,9 +8,14 @@
 #    authentication flow, whose `default-authentication-mfa-validation` stage checks the user's MFA devices
 #    (/blueprints/default/flow-default-authentication-flow.yaml). A login stage here would sign the user in on the reset
 #    link alone and skip MFA. The email stage uses Authentik's global mail settings
-#    (`use_global_settings`, authentik/stages/email/models.py), which env.j2 writes only while mail is on. It does not
-#    reactivate a disabled account (`activate_user_on_success: false`). For an unknown user the email stage sends
+#    (`use_global_settings`, authentik/stages/email/models.py), which env.j2 writes only while mail is on. The email
+#    stage does not activate the account (`activate_user_on_success: false`). For an unknown user the email stage sends
 #    nothing (authentik/stages/email/stage.py, the recovery-flow check on a user with no primary key).
+#    The reset link restores the flow as it was when the mail was sent: the flow token stores the plan with the user
+#    object (authentik/stages/email/stage.py, `FlowToken.pickle`), and the user write saves that object whole
+#    (authentik/stages/user_write/stage.py, `user.save()`). So a deny stage, reached just before the write, refuses an
+#    account that is missing or disabled in the database by then; for an active account its policy reloads the user, so
+#    the write changes the new password and no stale field (CodeRabbit review 6201949910 on #1293).
 #  - Flow `agent-cloud-enrollment` (designation enrollment): an invitation stage first, which cancels the flow when no
 #    invitation is given (`continue_flow_without_invitation: false`, authentik/stages/invitation/stage.py), then a
 #    prompt, user write (the account is created inactive), an email that activates it, login. The user is written
@@ -135,6 +140,26 @@ entries:
       name: agent-cloud-recovery-user-write
     attrs:
       user_creation_mode: never_create
+  - model: authentik_policies_expression.expressionpolicy
+    id: agent-cloud-recovery-account-unusable
+    identifiers:
+      name: agent-cloud-recovery-account-unusable
+    attrs:
+      # True when the user the reset link restored is missing or disabled in the database now. Otherwise reload that
+      # user, so the write below saves the current account with only the new password, and let the flow go on.
+      expression: |
+        user = request.user
+        current = ak_user_by(pk=user.pk) if user.pk else None
+        if current is None or not current.is_active:
+            return True
+        user.refresh_from_db()
+        return False
+  - model: authentik_stages_deny.denystage
+    id: agent-cloud-recovery-deny-unusable
+    identifiers:
+      name: agent-cloud-recovery-deny-unusable
+    attrs:
+      deny_message: This account cannot reset its password. Contact an administrator.
   - model: authentik_flows.flowstagebinding
     id: agent-cloud-recovery-binding-identification
     identifiers:
@@ -176,6 +201,28 @@ entries:
       re_evaluate_policies: false
       policy_engine_mode: any
       invalid_response_action: retry
+  # Evaluated only when the flow reaches it (not on plan, when no user is known yet): the deny stage stays in the plan
+  # when its policy is true, and is dropped otherwise, so an active account goes on to the write.
+  - model: authentik_flows.flowstagebinding
+    id: agent-cloud-recovery-binding-deny-unusable
+    identifiers:
+      target: !KeyOf agent-cloud-recovery-flow
+      stage: !KeyOf agent-cloud-recovery-deny-unusable
+      order: 35
+    attrs:
+      evaluate_on_plan: false
+      re_evaluate_policies: true
+      policy_engine_mode: any
+      invalid_response_action: retry
+  - model: authentik_policies.policybinding
+    identifiers:
+      policy: !KeyOf agent-cloud-recovery-account-unusable
+      target: !KeyOf agent-cloud-recovery-binding-deny-unusable
+      order: 0
+    attrs:
+      negate: false
+      enabled: true
+      timeout: 30
   # The image example binds this policy to the identification binding and declares its binding to the email binding
   # `state: absent`; the effective result is the one binding below.
   - model: authentik_policies.policybinding

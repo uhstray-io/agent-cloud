@@ -12,6 +12,9 @@
 //! - No binding of the recovery flow binds a user login stage, so a reset never signs anyone in past the MFA check of
 //!   the default authentication flow; every prompt stage with a `password` field lists the image's
 //!   `default-password-change-password-policy` in `validation_policies`.
+//! - Between the recovery flow's new-password prompt and its user write, a deny stage evaluated only when the flow
+//!   reaches it carries an enabled, not negated binding of the account check, whose expression (run under `python3`)
+//!   is true for a missing or disabled account and reloads an active one (CodeRabbit review 6201949910 on #1293).
 //! - The two live checkers of Phase 3 (verify-users, verify-oidc) are rendered by a template lookup onto the exec's
 //!   stdin and carry `check_mode: false`; no checker is handed over through /tmp (AC-1159).
 //! - The Phase 3 read-back runs its script with `ak shell -c`, only outside check mode, changes nothing, and registers a
@@ -23,8 +26,9 @@
 //! renders the blueprint through ansible.
 
 use crate::authentik_mail::{PHASE3, PLAYBOOK};
-use agent_cloud_tests::text;
 use agent_cloud_tests::yaml::{self, Node};
+use agent_cloud_tests::{process, text};
+use std::time::Duration;
 
 pub(crate) const BLUEPRINT: &str =
     "platform/services/authentik/deployment/blueprints/recovery-enrollment-flows.yaml";
@@ -351,6 +355,179 @@ fn recovery_never_logs_in_and_new_passwords_meet_the_policy() {
         &real,
         &format!("[name, {PASSWORD_POLICY}]"),
         "[name, default-password-change-password]",
+    );
+}
+
+const DENY_POLICY: &str = "agent-cloud-recovery-account-unusable";
+const DENY_BINDING: &str = "agent-cloud-recovery-binding-deny-unusable";
+
+/// The order of the recovery flow's binding of the first stage whose model is `stage_model`.
+fn recovery_order(all: &[Node], stage_model: &str) -> Option<(i64, Node)> {
+    all.iter()
+        .filter(|e| model(e) == "authentik_flows.flowstagebinding")
+        .filter(|e| {
+            e.get("identifiers")
+                .and_then(|i| i.get("target"))
+                .and_then(Node::as_str)
+                == Some("agent-cloud-recovery-flow")
+        })
+        .find_map(|b| {
+            let ids = b.get("identifiers")?;
+            let stage = ids.get("stage")?.as_str()?;
+            let entry = all
+                .iter()
+                .find(|e| e.get("id").and_then(Node::as_str) == Some(stage))?;
+            if model(entry) != stage_model {
+                return None;
+            }
+            let order = ids.get("order")?.as_str()?.parse().ok()?;
+            Some((order, b.clone()))
+        })
+}
+
+/// Before the user write, the recovery flow reaches a deny stage whose binding is evaluated when the flow gets there
+/// (not on plan) and carries the account check: an enabled, not negated binding of an expression policy that is true
+/// for a missing or disabled account and reloads an active one. The reset link restores the user as it was when the
+/// mail was sent, and the user write saves that object whole (CodeRabbit review 6201949910 on #1293).
+fn refuses_unusable_before_write(blueprint: &str) -> Check {
+    let all = entries(blueprint);
+    let (prompt, _) = recovery_order(&all, "authentik_stages_prompt.promptstage")
+        .ok_or("the recovery flow binds no prompt stage")?;
+    let (write, _) = recovery_order(&all, "authentik_stages_user_write.userwritestage")
+        .ok_or("the recovery flow binds no user write stage")?;
+    let (deny, binding) = recovery_order(&all, "authentik_stages_deny.denystage")
+        .ok_or("the recovery flow binds no deny stage")?;
+    if !(prompt < deny && deny < write) {
+        return Err(format!(
+            "the deny stage is at order {deny}, not between the prompt ({prompt}) and the write ({write})"
+        ));
+    }
+    if binding.get("id").and_then(Node::as_str) != Some(DENY_BINDING) {
+        return Err(format!("the deny stage's binding is not `{DENY_BINDING}`"));
+    }
+    if attr(&binding, "evaluate_on_plan") != Some(&Node::Bool(false))
+        || attr(&binding, "re_evaluate_policies") != Some(&Node::Bool(true))
+    {
+        return Err(
+            "the deny binding is not evaluated when the flow reaches it, and only then".into(),
+        );
+    }
+    let bound = all.iter().any(|e| {
+        model(e) == "authentik_policies.policybinding"
+            && e.get("identifiers").is_some_and(|i| {
+                i.get("policy").and_then(Node::as_str) == Some(DENY_POLICY)
+                    && i.get("target").and_then(Node::as_str) == Some(DENY_BINDING)
+            })
+            && attr(e, "negate") == Some(&Node::Bool(false))
+            && attr(e, "enabled") == Some(&Node::Bool(true))
+    });
+    if !bound {
+        return Err(format!(
+            "`{DENY_POLICY}` is not bound, enabled and not negated, to the deny binding"
+        ));
+    }
+    deny_expression(blueprint).map(|_| ())
+}
+
+/// The account check's expression.
+fn deny_expression(blueprint: &str) -> Result<String, String> {
+    entries(blueprint)
+        .iter()
+        .find(|e| {
+            model(e) == "authentik_policies_expression.expressionpolicy"
+                && e.get("id").and_then(Node::as_str) == Some(DENY_POLICY)
+        })
+        .and_then(|e| attr(e, "expression")?.as_str().map(str::to_owned))
+        .ok_or_else(|| format!("no expression policy `{DENY_POLICY}`"))
+}
+
+#[test]
+fn recovery_refuses_a_disabled_account_before_the_write() {
+    let real = text::read(BLUEPRINT);
+    refuses_unusable_before_write(&real).unwrap();
+    for (from, to) in [
+        // The deny stage after the write, or before the new password is asked.
+        (
+            "      stage: !KeyOf agent-cloud-recovery-deny-unusable\n      order: 35",
+            "      stage: !KeyOf agent-cloud-recovery-deny-unusable\n      order: 45",
+        ),
+        (
+            "      stage: !KeyOf agent-cloud-recovery-deny-unusable\n      order: 35",
+            "      stage: !KeyOf agent-cloud-recovery-deny-unusable\n      order: 25",
+        ),
+        // Evaluated on plan, when no user is known, or never re-evaluated.
+        (
+            "      order: 35\n    attrs:\n      evaluate_on_plan: false",
+            "      order: 35\n    attrs:\n      evaluate_on_plan: true",
+        ),
+        (
+            "      evaluate_on_plan: false\n      re_evaluate_policies: true",
+            "      evaluate_on_plan: false\n      re_evaluate_policies: false",
+        ),
+        // The policy binding negated, disabled, or bound elsewhere.
+        (
+            "      target: !KeyOf agent-cloud-recovery-binding-deny-unusable\n      order: 0\n    attrs:\n      negate: false\n      enabled: true",
+            "      target: !KeyOf agent-cloud-recovery-binding-deny-unusable\n      order: 0\n    attrs:\n      negate: true\n      enabled: true",
+        ),
+        (
+            "      target: !KeyOf agent-cloud-recovery-binding-deny-unusable\n      order: 0\n    attrs:\n      negate: false\n      enabled: true",
+            "      target: !KeyOf agent-cloud-recovery-binding-deny-unusable\n      order: 0\n    attrs:\n      negate: false\n      enabled: false",
+        ),
+        (
+            "      target: !KeyOf agent-cloud-recovery-binding-deny-unusable\n",
+            "      target: !KeyOf agent-cloud-recovery-binding-identification\n",
+        ),
+    ] {
+        refuses(refuses_unusable_before_write, &real, from, to);
+    }
+}
+
+/// Runs the account check's expression under `python3` for one account state and returns (result, reloaded):
+/// `pk` is the restored user's key, `stored` the account's `is_active` in the database (`None`: no such account).
+fn run_deny_expression(expression: &str, pk: Option<i64>, stored: Option<bool>) -> (bool, bool) {
+    let home = tempfile::TempDir::new().expect("a temp dir");
+    let body: String = expression.lines().map(|l| format!("    {l}\n")).collect();
+    let pk = pk.map_or("None".to_owned(), |p| p.to_string());
+    let stored = stored.map_or("None".to_owned(), |a| {
+        if a { "True".into() } else { "False".into() }
+    });
+    let program = format!(
+        "class U:\n    def __init__(self, pk, active): self.pk, self.is_active, self.reloaded = pk, active, False\n    def refresh_from_db(self): self.reloaded = True\nclass R: pass\nrequest = R()\nrequest.user = U({pk}, True)\nstored = {stored}\ndef ak_user_by(pk):\n    return None if stored is None or pk != request.user.pk else U(pk, stored)\ndef check():\n{body}print(check(), request.user.reloaded)\n"
+    );
+    let mut cmd = process::scrubbed("python3", home.path());
+    cmd.args(["-I", "-c", &program]);
+    let out = process::run_for(&mut cmd, Duration::from_secs(30));
+    assert!(out.status.success(), "{}", process::output_text(&out));
+    match String::from_utf8_lossy(&out.stdout).trim() {
+        "True False" => (true, false),
+        "False True" => (false, true),
+        "True True" => (true, true),
+        "False False" => (false, false),
+        other => panic!("unexpected output `{other}`"),
+    }
+}
+
+#[test]
+fn the_account_check_denies_a_disabled_or_missing_account_and_reloads_an_active_one() {
+    let expression = deny_expression(&text::read(BLUEPRINT)).unwrap();
+    // (restored pk, stored is_active) -> (deny, reloaded)
+    for (pk, stored, want) in [
+        (Some(7), Some(true), (false, true)),
+        (Some(7), Some(false), (true, false)),
+        (Some(7), None, (true, false)),
+        (None, Some(true), (true, false)),
+    ] {
+        assert_eq!(
+            run_deny_expression(&expression, pk, stored),
+            want,
+            "pk {pk:?}, stored is_active {stored:?}"
+        );
+    }
+    // The pre-fix shape: a check that trusts the restored object's own flag would let a disabled account through.
+    let trusting = "return not request.user.is_active";
+    assert_eq!(
+        run_deny_expression(trusting, Some(7), Some(false)),
+        (false, false)
     );
 }
 
