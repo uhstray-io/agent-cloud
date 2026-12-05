@@ -34,7 +34,7 @@ def test_query_threshold_wait_severity_and_no_data_state():
     assert rule["data"][1]["model"]["conditions"][0]["evaluator"] == {"type": "gt", "params": [0]}
     assert rule["for"] == "5m"
     assert rule["labels"]["severity"] == "critical"
-    # Decision 50: a host that is not enrolled has no host-node series, and that must not page.
+    # An unenrolled host has no series and must not page; a missing receiver scrape is o11y_service_down's.
     assert rule["noDataState"] == "OK"
 
 

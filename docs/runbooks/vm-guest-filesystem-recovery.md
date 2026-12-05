@@ -20,11 +20,10 @@ A failed root filesystem shows this combination:
 
 The alert `o11y_host_root_readonly` (rule title "Host root filesystem mounted read-only", in
 `platform/services/o11y/deployment/templates/alerts.yml.j2`) fires when a host's root
-filesystem reports read-only through `node_filesystem_readonly` for mountpoint `/`. It reads
-two kinds of series: the o11y receiver's own host (job `receiver-host`, scraped wherever o11y
-runs) and each host whose node exporter is enrolled by
-`platform/playbooks/instrument-host-o11y.yml` (jobs `host-node-<group>`). Any other host shows
-only the signature above, so check the console and the guest agent for it directly.
+filesystem reports read-only through `node_filesystem_readonly` for mountpoint `/`. It covers
+the o11y receiver's own host (job `receiver-host`, part of every o11y deploy) and each host
+enrolled by `platform/playbooks/instrument-host-o11y.yml` (jobs `host-node-<group>`). Any other
+host shows only the signature above: check its console and guest agent directly.
 
 ## 2. Before the first live launch of Recover VM Guest
 
