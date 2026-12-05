@@ -503,8 +503,9 @@ groups:
 {% endif %}
 {% endfor %}
 {# Host root filesystem read-only (AC-1420). Last rule of service-telemetry: its uid is appended last
-   in test_service_o11y.bats. The series come from the host node exporters, which only
-   instrument-host-o11y.yml enrolls, so an unenrolled host never fires this rule. #}
+   in test_service_o11y.bats. The series come from the receiver's own exporter (receiver-host) and
+   from the host exporters that instrument-host-o11y.yml enrolls (host-node-*); any other host never
+   fires this rule. #}
       - uid: o11y_host_root_readonly
         title: Host root filesystem mounted read-only
         condition: B
