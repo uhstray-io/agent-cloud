@@ -276,7 +276,13 @@ Superseded by L-033
 - **DERIVED:** The Proxmox API reads a form-urlencoded key sent once as a plain string and a key sent more than once as an array (pve-http-server `decode_urlencoded`), and a parameter of type `array` refuses a plain string (pve-common `JSONSchema.pm`). ansible-core's `uri` with `body_format: form-urlencoded` sends a list as one key per element. So a playbook that passes an array parameter to the Proxmox API, such as `agent/exec`'s `command`, sends a list of at least two elements or a different body format, and its test fake answers a key sent once with Proxmox's array refusal, so a one-element list fails the real-run test (`platform/tests/test_diagnose_vm_guest.py`, `ARRAY_REFUSAL`). A one-element argv is refused with a parameter error, not run.
 - **APPLIES TO:** any playbook that calls a Proxmox API endpoint with an `array` parameter through `ansible.builtin.uri`, `agent/exec` first.
 
-### L-046 · 2026-12-04 · playbooks
+### L-046 · 2026-12-04 · docs
+
+- **ACCEPTED:** #1281 (AC-1365).
+- **DERIVED:** `openspec validate <change>` checks a change in a worktree only when it runs from that worktree's `plan/development` directory. From the repository root it stops with "No OpenSpec root found", and `--store agent-cloud` reads the registered store, which is another checkout's `plan/development` at whatever branch that checkout is on: on 2026-12-03 it answered "Unknown item 'agentgateway-openrouter'" for a change this worktree holds. A brief or a check that validates a new or changed OpenSpec change runs `cd plan/development && openspec validate <change> --strict`.
+- **APPLIES TO:** every new or changed change under `plan/development/openspec/changes/`, and any brief, hook or CI step that validates one.
+
+### L-047 · 2026-12-04 · playbooks
 
 - **ACCEPTED:** the pull request titled with AC-1127 (unit 06 of batch proton-smtp, #1249).
 - **DERIVED:** Plane's `manage.py test_email` exits 0 when delivery fails: it catches the send exception and prints an `Error: Email could not be delivered` line instead (`apps/api/plane/db/management/commands/test_email.py`, makeplane/plane default branch, :64-67). A task that sends a test mail through it judges the exact line `Email successfully sent` in its output and then the delivery itself (the local catcher, or the relay), never the exit code alone.
