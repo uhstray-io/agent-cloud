@@ -17,10 +17,17 @@
 //!   On the workstation-direct genesis path (`local_compose_cmd` passed as an extra var), the skip report right before the
 //!   proof prints its line, and the run sends nothing and reads no catcher.
 //!
+//! - The production test mail (AC-1486): the Phase 3 block "Production test mail: send Authentik's test mail to the
+//!   inventory's recipient", taken from the deploy playbook unchanged, run in a wrapper play with a fake `podman`. It sends
+//!   once, to the inventory's `smtp_test_recipient`, only with mail on, `mail_test_send` true, a production inventory and a
+//!   real run. Mail off, `mail_test_send` false or absent, and a local-dev inventory send nothing; `--check` reports the
+//!   send it would make and sends nothing. An undefined, null or blank recipient fails the run, naming
+//!   `smtp_test_recipient`, before any send. A send that exits 1 fails the run. No real mail is sent by these tests.
+//!
 //! Each proof run ends with a debug line, so a pass shows that the play reached its last task, and a skip cannot be
 //! mistaken for a stop that hid a failure. The fixtures use `example.test` addresses and a stub token, and no real address.
 
-use crate::authentik_mail::{ENV, PHASE3, PLAYBOOK, PROOF, SKIP, mail_span, without};
+use crate::authentik_mail::{ENV, PHASE3, PLAYBOOK, PROD, PROOF, SKIP, mail_span, without};
 use agent_cloud_tests::http::{Mock, Server, matchers};
 use agent_cloud_tests::{playbook, process, repo, seed};
 use regex::Regex;
@@ -596,4 +603,211 @@ fn on_the_workstation_direct_genesis_path_the_proof_is_skipped_and_says_so() {
         run.out
     );
     assert!(run.out.contains("SENTINEL reached"), "{}", run.out);
+}
+
+/// The recipient of the production runs.
+const PROD_RECIPIENT: &str = "ops@example.test";
+
+/// One production run: the opt-in, the recipient (None: undefined), the inventory host, mail on, check mode, and the fake
+/// engine's exit code.
+struct ProdCase {
+    host: &'static str,
+    mail_on: bool,
+    opt_in: Option<&'static str>,
+    recipient: Option<Value>,
+    check: bool,
+    exit: u8,
+}
+
+fn prod_case() -> ProdCase {
+    ProdCase {
+        host: "authentik-prod",
+        mail_on: true,
+        opt_in: Some("true"),
+        recipient: Some(json!(PROD_RECIPIENT)),
+        check: false,
+        exit: 0,
+    }
+}
+
+/// One run of the Phase 3 production block, unchanged, in a wrapper play with a fake engine that records its argv.
+fn run_prod(case: &ProdCase) -> Proof {
+    let tmp = TempDir::new().expect("a temp dir");
+    let argv = tmp.path().join("podman.argv");
+    let body = format!(
+        "printf '%s\\n' \"$*\" >> '{}'; exit {}",
+        argv.display(),
+        case.exit
+    );
+    let _ = process::fake_bin(tmp.path(), &[("podman", &body)]);
+    let engine = tmp.path().join("fakebin").join("podman");
+
+    let mut vars = json!({"ansible_connection": "local", "smtp_from_address": SENDER});
+    if case.mail_on {
+        vars["smtp_host"] = json!(SMTP_HOST);
+    }
+    if let Some(recipient) = &case.recipient {
+        vars["smtp_test_recipient"] = recipient.clone();
+    }
+    let inv = playbook::write(
+        tmp.path(),
+        "inv.json",
+        &json!({"all": {"hosts": {case.host: vars}}}),
+    );
+    let play = json!([{
+        "hosts": "all",
+        "gather_facts": false,
+        "connection": "local",
+        "vars": {"_engine": engine.display().to_string()},
+        "tasks": [
+            phase3_task(PROD),
+            {"name": "Positive control: the play reached its last task",
+             "ansible.builtin.debug": {"msg": "SENTINEL reached"}},
+        ],
+    }]);
+    let path = playbook::write(tmp.path(), "play.json", &play);
+    let mut cmd = process::ansible_playbook(
+        tmp.path(),
+        &inv.display().to_string(),
+        &path.display().to_string(),
+    );
+    if case.check {
+        cmd.arg("--check");
+    }
+    if let Some(opt_in) = case.opt_in {
+        cmd.args(["-e", &format!("mail_test_send={opt_in}")]);
+    }
+    let output = process::run(&mut cmd);
+    Proof {
+        ok: output.status.success(),
+        out: process::output_text(&output),
+        sent: std::fs::read_to_string(&argv).ok(),
+        reads: 0,
+    }
+}
+
+/// A production case that must pass and send nothing.
+fn prod_sends_nothing(label: &str, case: &ProdCase) -> Proof {
+    let run = run_prod(case);
+    assert!(run.ok, "{label}: {}", run.out);
+    assert_eq!(run.sent, None, "{label}: {}", run.out);
+    assert!(run.out.contains("SENTINEL reached"), "{label}: {}", run.out);
+    run
+}
+
+#[test]
+fn production_test_mail_with_every_gate_open_sends_once_to_the_inventory_recipient() {
+    let run = run_prod(&prod_case());
+    assert!(run.ok, "{}", run.out);
+    assert_eq!(
+        run.sent.as_deref(),
+        Some(format!("exec authentik-worker ak test_email {PROD_RECIPIENT}\n").as_str()),
+        "{}",
+        run.out
+    );
+    assert!(
+        run.out.contains(&format!(
+            "Sent Authentik's test mail to {PROD_RECIPIENT}: ak test_email exited 0."
+        )),
+        "{}",
+        run.out
+    );
+    assert!(run.out.contains("SENTINEL reached"), "{}", run.out);
+}
+
+#[test]
+fn production_test_mail_with_mail_off_sends_nothing() {
+    let case = ProdCase {
+        mail_on: false,
+        ..prod_case()
+    };
+    prod_sends_nothing("mail off", &case);
+}
+
+#[test]
+fn production_test_mail_without_the_opt_in_sends_nothing() {
+    prod_sends_nothing(
+        "mail_test_send=false",
+        &ProdCase {
+            opt_in: Some("false"),
+            ..prod_case()
+        },
+    );
+    prod_sends_nothing(
+        "mail_test_send absent",
+        &ProdCase {
+            opt_in: None,
+            ..prod_case()
+        },
+    );
+}
+
+#[test]
+fn production_test_mail_on_a_local_dev_inventory_sends_nothing() {
+    prod_sends_nothing(
+        "local-dev inventory",
+        &ProdCase {
+            host: "authentik-local",
+            ..prod_case()
+        },
+    );
+}
+
+#[test]
+fn production_test_mail_under_check_mode_reports_the_send_and_sends_nothing() {
+    let run = prod_sends_nothing(
+        "--check",
+        &ProdCase {
+            check: true,
+            ..prod_case()
+        },
+    );
+    assert!(
+        run.out.contains(&format!(
+            "Check mode: a real run would send one test mail from authentik-worker to smtp_test_recipient = {PROD_RECIPIENT}."
+        )),
+        "{}",
+        run.out
+    );
+}
+
+#[test]
+fn production_test_mail_without_a_recipient_fails_before_any_send() {
+    for (label, recipient) in [
+        ("undefined", None),
+        ("null", Some(Value::Null)),
+        ("blank", Some(json!("  "))),
+    ] {
+        for check in [false, true] {
+            let run = run_prod(&ProdCase {
+                recipient: recipient.clone(),
+                check,
+                ..prod_case()
+            });
+            assert!(!run.ok, "{label} (check {check}): {}", run.out);
+            assert_eq!(run.sent, None, "{label} (check {check}): {}", run.out);
+            assert!(
+                run.out
+                    .contains("smtp_test_recipient is undefined, null or blank"),
+                "{label} (check {check}): the failure names smtp_test_recipient: {}",
+                run.out
+            );
+        }
+    }
+}
+
+#[test]
+fn production_test_mail_fails_when_the_send_exits_1() {
+    let run = run_prod(&ProdCase {
+        exit: 1,
+        ..prod_case()
+    });
+    assert!(!run.ok, "{}", run.out);
+    assert_eq!(
+        run.sent.as_deref(),
+        Some(format!("exec authentik-worker ak test_email {PROD_RECIPIENT}\n").as_str()),
+        "{}",
+        run.out
+    );
+    assert!(!run.out.contains("SENTINEL reached"), "{}", run.out);
 }
