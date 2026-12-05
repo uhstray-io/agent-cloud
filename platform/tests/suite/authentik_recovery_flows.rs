@@ -1,0 +1,354 @@
+//! The static tier of the recovery and invitation-only enrollment flows (AC-1126).
+//!
+//! - `platform/playbooks/deploy-authentik.yml` lists `recovery-enrollment-flows.yaml` in `_shared_blueprints`, and the
+//!   Phase 3 ordered apply puts it first in `ORDER`.
+//! - In the blueprint, the two reset-link pointers (`recovery_flow` and `flow_recovery`) appear only inside one
+//!   `{% if <MAIL_ON> %}` span: each is `!KeyOf agent-cloud-recovery-flow` before its `{% else %}` and `null` after it.
+//! - Every `authentik_stages_email.emailstage` entry has `use_global_settings: true`; the recovery email stage has
+//!   `activate_user_on_success: false`.
+//! - The enrollment flow's lowest-order binding binds an `authentik_stages_invitation.invitationstage` entry with
+//!   `continue_flow_without_invitation: false`.
+//! - No entry sets `enrollment_flow`.
+//! - The Phase 3 read-back runs its script with `ak shell -c`, only outside check mode, changes nothing, and registers a
+//!   `_`-prefixed name.
+//!
+//! Structural only: the files are read as text and as YAML. Each check is a function over text, and every check is fed
+//! a mutated copy of the real file that it must refuse. The playbook tier (authentik_recovery_flows_playbook.rs)
+//! renders the blueprint through ansible.
+
+use crate::authentik_mail::{PHASE3, PLAYBOOK};
+use agent_cloud_tests::text;
+use agent_cloud_tests::yaml::{self, Node};
+
+const BLUEPRINT: &str =
+    "platform/services/authentik/deployment/blueprints/recovery-enrollment-flows.yaml";
+const FILE: &str = "recovery-enrollment-flows.yaml";
+const MAIL_ON: &str = "(smtp_host | default('', true) | string) | length > 0";
+const READBACK: &str = "Recovery flows: read back the flows, stages and reset-link pointers";
+const POINTERS: [&str; 2] = ["recovery_flow", "flow_recovery"];
+const KEYOF: &str = "!KeyOf agent-cloud-recovery-flow";
+
+type Check = Result<(), String>;
+
+fn entries(blueprint: &str) -> Vec<Node> {
+    let docs = yaml::parse(blueprint, BLUEPRINT);
+    docs[0]
+        .get("entries")
+        .and_then(Node::as_seq)
+        .unwrap_or_else(|| panic!("{BLUEPRINT}: no entries"))
+        .to_vec()
+}
+
+fn model(entry: &Node) -> &str {
+    entry
+        .get("model")
+        .and_then(Node::as_str)
+        .unwrap_or_default()
+}
+
+fn attr<'a>(entry: &'a Node, key: &str) -> Option<&'a Node> {
+    entry.get("attrs").and_then(|attrs| attrs.get(key))
+}
+
+/// The file is a `_shared_blueprints` item and the first item of the ordered apply.
+fn placed_and_first(playbook: &str) -> Check {
+    let doc = yaml::parse(playbook, PLAYBOOK);
+    let listed = doc[0]
+        .as_seq()
+        .into_iter()
+        .flatten()
+        .filter_map(|play| play.get("vars")?.get("_shared_blueprints")?.as_seq())
+        .flatten()
+        .any(|item| item.as_str() == Some(FILE));
+    if !listed {
+        return Err(format!("{FILE} is not a _shared_blueprints item"));
+    }
+    if !playbook.contains(&format!("ORDER = {{{{ (['{FILE}'] + (_enabled_apps")) {
+        return Err(format!("{FILE} is not first in ORDER"));
+    }
+    Ok(())
+}
+
+/// The pointers sit only inside the one mail-on span: `!KeyOf` before `else`, `null` after it.
+fn pointers_follow_mail(blueprint: &str) -> Check {
+    let open = format!("  # {{% if {MAIL_ON} +%}}");
+    let opens = blueprint.lines().filter(|l| l.contains("{% if")).count();
+    if opens != 1 || !blueprint.lines().any(|l| l == open) {
+        return Err(format!("want exactly one `{{% if` line, `{open}`"));
+    }
+    let (before, rest) = blueprint.split_once(&format!("{open}\n")).unwrap();
+    let (on, rest) = rest
+        .split_once("  # {% else +%}\n")
+        .ok_or("no `{% else +%}` line")?;
+    let (off, after) = rest
+        .split_once("  # {% endif +%}\n")
+        .ok_or("no `{% endif +%}` line")?;
+    for key in POINTERS {
+        let pat = format!("{key}:");
+        if before.contains(&pat) || after.contains(&pat) {
+            return Err(format!("`{key}` appears outside the mail span"));
+        }
+        if !on.lines().any(|l| l.trim() == format!("{key}: {KEYOF}")) {
+            return Err(format!("`{key}` is not `{KEYOF}` while mail is on"));
+        }
+        if !off.lines().any(|l| l.trim() == format!("{key}: null")) {
+            return Err(format!("`{key}` is not `null` while mail is off"));
+        }
+    }
+    Ok(())
+}
+
+/// Every email stage uses the global mail settings; the recovery one never reactivates an account.
+fn email_stages(blueprint: &str) -> Check {
+    let stages: Vec<Node> = entries(blueprint)
+        .into_iter()
+        .filter(|e| model(e) == "authentik_stages_email.emailstage")
+        .collect();
+    if stages.is_empty() {
+        return Err("no email stage".into());
+    }
+    for stage in &stages {
+        if attr(stage, "use_global_settings") != Some(&Node::Bool(true)) {
+            return Err("an email stage lacks use_global_settings: true".into());
+        }
+    }
+    let recovery = stages
+        .iter()
+        .find(|e| e.get("id").and_then(Node::as_str) == Some("agent-cloud-recovery-email"))
+        .ok_or("no agent-cloud-recovery-email stage")?;
+    if attr(recovery, "activate_user_on_success") != Some(&Node::Bool(false)) {
+        return Err("the recovery email stage lacks activate_user_on_success: false".into());
+    }
+    Ok(())
+}
+
+/// The enrollment flow starts with an invitation stage that refuses a flow without an invitation.
+fn invitation_first(blueprint: &str) -> Check {
+    let all = entries(blueprint);
+    let first = all
+        .iter()
+        .filter(|e| model(e) == "authentik_flows.flowstagebinding")
+        .filter_map(|e| e.get("identifiers"))
+        .filter(|ids| {
+            ids.get("target").and_then(Node::as_str) == Some("agent-cloud-enrollment-flow")
+        })
+        .min_by_key(|ids| {
+            ids.get("order")
+                .and_then(Node::as_str)
+                .and_then(|o| o.parse::<i64>().ok())
+                .unwrap_or(i64::MAX)
+        })
+        .ok_or("no enrollment binding")?;
+    let stage_id = first
+        .get("stage")
+        .and_then(Node::as_str)
+        .unwrap_or_default();
+    let stage = all
+        .iter()
+        .find(|e| e.get("id").and_then(Node::as_str) == Some(stage_id))
+        .ok_or(format!("no entry with id {stage_id}"))?;
+    if model(stage) != "authentik_stages_invitation.invitationstage" {
+        return Err(format!("the first enrollment stage is {}", model(stage)));
+    }
+    if attr(stage, "continue_flow_without_invitation") != Some(&Node::Bool(false)) {
+        return Err("the invitation stage lacks continue_flow_without_invitation: false".into());
+    }
+    Ok(())
+}
+
+/// No entry links an enrollment flow, so the sign-in page offers no self sign-up.
+fn no_enrollment_link(blueprint: &str) -> Check {
+    if entries(blueprint)
+        .iter()
+        .any(|e| attr(e, "enrollment_flow").is_some())
+    {
+        return Err("an entry sets enrollment_flow".into());
+    }
+    Ok(())
+}
+
+/// The read-back task runs with `ak shell -c`, only outside check mode, changes nothing, registers a `_` name.
+fn readback_shape(playbook: &str) -> Check {
+    let doc = yaml::parse(playbook, PLAYBOOK);
+    let task = doc[0]
+        .as_seq()
+        .into_iter()
+        .flatten()
+        .find(|p| p.get("name").and_then(Node::as_str) == Some(PHASE3))
+        .and_then(|p| p.get("tasks")?.as_seq())
+        .into_iter()
+        .flatten()
+        .find(|t| {
+            t.get("name")
+                .and_then(Node::as_str)
+                .is_some_and(|n| n.starts_with(READBACK))
+        })
+        .ok_or("no read-back task in Phase 3")?;
+    let argv: Vec<&str> = task
+        .get("ansible.builtin.command")
+        .and_then(|c| c.get("argv"))
+        .and_then(Node::as_seq)
+        .ok_or("the read-back has no argv")?
+        .iter()
+        .filter_map(Node::as_str)
+        .collect();
+    if !argv.ends_with(&["ak", "shell", "-c", "import sys; exec(sys.stdin.read())"]) {
+        return Err(format!("the read-back argv is {argv:?}"));
+    }
+    if task.get("when").and_then(Node::as_str) != Some("not ansible_check_mode") {
+        return Err("the read-back is not gated on not ansible_check_mode".into());
+    }
+    if task.get("changed_when") != Some(&Node::Bool(false)) {
+        return Err("the read-back lacks changed_when: false".into());
+    }
+    let register = task
+        .get("register")
+        .and_then(Node::as_str)
+        .unwrap_or_default();
+    if !register.starts_with('_') {
+        return Err(format!("the read-back registers `{register}`"));
+    }
+    Ok(())
+}
+
+#[track_caller]
+fn refuses(check: fn(&str) -> Check, real: &str, from: &str, to: &str) {
+    assert!(
+        real.contains(from),
+        "the mutation source `{from}` is not in the file"
+    );
+    let mutated = real.replacen(from, to, 1);
+    assert!(
+        check(&mutated).is_err(),
+        "the check accepted `{from}` -> `{to}`"
+    );
+}
+
+#[test]
+fn the_blueprint_is_placed_and_applied_first() {
+    let real = text::read(PLAYBOOK);
+    placed_and_first(&real).unwrap();
+    refuses(placed_and_first, &real, &format!("      - {FILE}\n"), "");
+    refuses(placed_and_first, &real, &format!("(['{FILE}'] + "), "(");
+}
+
+#[test]
+fn the_pointers_follow_mail_and_nothing_else() {
+    let real = text::read(BLUEPRINT);
+    pointers_follow_mail(&real).unwrap();
+    // A different condition (the STARTTLS setting decides nothing).
+    refuses(
+        pointers_follow_mail,
+        &real,
+        "(smtp_host |",
+        "(smtp_starttls |",
+    );
+    // A pointer set while mail is off.
+    refuses(
+        pointers_follow_mail,
+        &real,
+        "recovery_flow: null",
+        &format!("recovery_flow: {KEYOF}"),
+    );
+    refuses(
+        pointers_follow_mail,
+        &real,
+        "flow_recovery: null",
+        &format!("flow_recovery: {KEYOF}"),
+    );
+    // A pointer that is not the recovery flow while mail is on.
+    refuses(
+        pointers_follow_mail,
+        &real,
+        &format!("flow_recovery: {KEYOF}"),
+        "flow_recovery: null",
+    );
+    // A pointer outside the span.
+    refuses(
+        pointers_follow_mail,
+        &real,
+        "      pretend_user_exists: true\n",
+        "      pretend_user_exists: true\n      recovery_flow: null\n",
+    );
+    // A second if span.
+    refuses(
+        pointers_follow_mail,
+        &real,
+        "  # {% else +%}\n",
+        "  # {% else +%}\n  # {% if true +%}\n",
+    );
+}
+
+#[test]
+fn every_email_stage_uses_the_global_settings() {
+    let real = text::read(BLUEPRINT);
+    email_stages(&real).unwrap();
+    refuses(
+        email_stages,
+        &real,
+        "      use_global_settings: true",
+        "      use_global_settings: false",
+    );
+    refuses(
+        email_stages,
+        &real,
+        "      activate_user_on_success: false",
+        "      activate_user_on_success: true",
+    );
+}
+
+#[test]
+fn enrollment_starts_with_a_required_invitation() {
+    let real = text::read(BLUEPRINT);
+    invitation_first(&real).unwrap();
+    refuses(
+        invitation_first,
+        &real,
+        "      continue_flow_without_invitation: false",
+        "      continue_flow_without_invitation: true",
+    );
+    // The prompt bound before the invitation.
+    refuses(
+        invitation_first,
+        &real,
+        "      stage: !KeyOf agent-cloud-enrollment-prompt\n      order: 20",
+        "      stage: !KeyOf agent-cloud-enrollment-prompt\n      order: 5",
+    );
+}
+
+#[test]
+fn no_entry_links_an_enrollment_flow() {
+    let real = text::read(BLUEPRINT);
+    no_enrollment_link(&real).unwrap();
+    refuses(
+        no_enrollment_link,
+        &real,
+        "      pretend_user_exists: true\n",
+        "      pretend_user_exists: true\n      enrollment_flow: !KeyOf agent-cloud-enrollment-flow\n",
+    );
+}
+
+#[test]
+fn the_readback_is_read_only_and_skipped_in_check_mode() {
+    let real = text::read(PLAYBOOK);
+    readback_shape(&real).unwrap();
+    let block = text::task_block(&real, READBACK);
+    let mutate = |from: &str, to: &str| {
+        assert!(
+            block.contains(from),
+            "`{from}` is not in the read-back task"
+        );
+        real.replacen(&block, &block.replacen(from, to, 1), 1)
+    };
+    for (from, to) in [
+        ("ak, shell, -c,", "ak, shell,"),
+        ("      when: not ansible_check_mode", "      when: true"),
+        ("      changed_when: false", "      changed_when: true"),
+        ("register: _recovery", "register: recovery"),
+    ] {
+        assert!(
+            readback_shape(&mutate(from, to)).is_err(),
+            "accepted `{from}` -> `{to}`"
+        );
+    }
+}
