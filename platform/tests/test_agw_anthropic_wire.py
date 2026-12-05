@@ -19,10 +19,12 @@ answer is a result: each negative check asserts the exact status and the exact r
 import json
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
@@ -188,18 +190,35 @@ class HoldingRecorder:
         self.handler = Handler
 
 
+# Synthetic only: env.j2 reads secrets.anthropic_api_key, and the rendered value is never a real key.
+ANTHROPIC_SYNTH = "anthropic-synthetic-value-wire"
+
+
 def _base(url):
     """The gateway reaches the recorder through the container's host alias, on the recorder's port."""
     return f"http://host.containers.internal:{urlsplit(url).port}/v1"
 
 
+def _point_at(entry, base_url):
+    """Points one rendered anthropic entry at `base_url`. The template's own baseUrl must be the public Anthropic
+    origin (platform/services/agentgateway/deployment/templates/config.yaml.j2, the `provider: anthropic` branch);
+    only that value is replaced, so the key stays the template's env reference."""
+    assert entry["params"]["baseUrl"] == "https://api.anthropic.com/v1", entry
+    entry["params"]["baseUrl"] = base_url
+    return entry
+
+
 def _anthropic_model(name, base_url):
-    """One built-in anthropic model entry, pointed at `base_url`, with the key as an env reference."""
-    return {
-        "name": name,
-        "provider": "anthropic",
-        "params": {"baseUrl": base_url, "model": MODEL, "apiKey": "$ANTHROPIC_API_KEY"},
-    }
+    """The template's own built-in anthropic entry for `name` (no pool), with only its baseUrl pointed at `base_url`."""
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg, _ = _render_pool(
+            Path(tmp),
+            agw_models=[{"name": name, "provider": "anthropic"}],
+            secrets={**BASE["secrets"], "anthropic_api_key": ANTHROPIC_SYNTH},
+        )
+    names = [m["name"] for m in cfg["llm"]["models"]]
+    assert names.count(name) == 1, names
+    return _point_at(cfg["llm"]["models"][names.index(name)], base_url)
 
 
 def _config(base_url, budget=None):
@@ -491,25 +510,26 @@ def test_the_responses_and_completions_routes_for_the_anthropic_model_as_observe
 
 
 def _pool(tmp_path, url, pool_budget=10, caller_budget=None):
-    """A shared pool (test_agw_model_pool._render, real template) with a 10-token pool budget by default, whose hidden
-    `pool/` entry is replaced by hand with the built-in anthropic provider, because the template has no anthropic
-    branch. The client-facing entry stays the template's relay. With `caller_budget`, the caller `opencode` gets its
-    own hourly figure too. Returns the config and the container env."""
+    """A shared pool (test_agw_model_pool._render, real template) with a 10-token pool budget by default. The template
+    renders the hidden `pool/` entry itself, as the built-in anthropic provider, and that entry is kept: only its
+    baseUrl is pointed at the recorder. The client-facing entry stays the template's relay. With `caller_budget`, the
+    caller `opencode` gets its own hourly figure too. Returns the config and the container env."""
     policies = {"anthropic-pool": {"tokens_per_hour": pool_budget}}
     if caller_budget is not None:
         policies["opencode"] = {"tokens_per_hour": caller_budget}
     cfg, _ = _render_pool(
         tmp_path,
-        agw_models=[{"name": MODEL, "pool_identity": "anthropic-pool"}],
+        agw_models=[{"name": MODEL, "provider": "anthropic", "pool_identity": "anthropic-pool"}],
         agw_clients=["opencode", "anthropic-pool"],
+        agw_anthropic_identities=["opencode"],
         agw_client_policies=policies,
         _legacy_shared_active=False,
-        secrets={**BASE["secrets"], "client_anthropic-pool": POOL_KEY},
+        secrets={**BASE["secrets"], "client_anthropic-pool": POOL_KEY, "anthropic_api_key": ANTHROPIC_SYNTH},
     )
     cfg["config"]["database"] = BUDGET_DB
     names = [m["name"] for m in cfg["llm"]["models"]]
     assert names.count(f"pool/{MODEL}") == 1, names
-    cfg["llm"]["models"][names.index(f"pool/{MODEL}")] = _anthropic_model(f"pool/{MODEL}", _base(url))
+    _point_at(cfg["llm"]["models"][names.index(f"pool/{MODEL}")], _base(url))
     return cfg, {"AGW_POOL_KEY_ANTHROPIC_POOL": POOL_KEY, **ENV}
 
 
