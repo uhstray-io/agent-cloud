@@ -19,11 +19,12 @@ import subprocess
 
 import pytest
 import yaml
-from test_agw_admin_identities import PHASE1, PHASE3, SECRETS, _ansible, _task, admin
+from test_agw_admin_identities import PHASE1, PHASE3, SECRETS, _ansible, _guard, _task, admin
 from test_agw_openrouter import (
     CONFORMANCE,
     ENV_TEMPLATE,
     ISOLATION,
+    OR_MINI,
     VLLM,
     _mcp_model,
     _templar,
@@ -33,12 +34,11 @@ from test_agw_openrouter import (
     render,
     render_text,
 )
-from test_agw_stream_usage import IMAGE, _image_present
-from test_console_phase3_creds import _gw_body, _gw_client
+from test_agw_stream_usage import IMAGE, live
+from test_console_phase3_creds import GW_ADMIN, _gw_body, _gw_client
 
 HAIKU = {"name": "claude-haiku-5-5", "provider": "anthropic", "pool_identity": "anthropic-pool"}
 OPUS = {"name": "claude-opus-5-5", "provider": "anthropic", "pool_identity": "anthropic-pool"}
-OR_MINI = {"name": "or-mini", "provider": "openrouter", "upstream_model": "openai/gpt-4o-mini"}
 # Synthetic values only: visibly fake, and no key-like shape a secret scanner would match.
 SYNTH_ANTHROPIC = "anthropic-synthetic-value-7f3a"
 SYNTH_VLLM = "vllm-synthetic-value-0a"
@@ -97,6 +97,12 @@ def models_by_name(cfg: dict) -> dict:
     return {m["name"]: m for m in cfg["llm"]["models"]}
 
 
+@pytest.fixture(scope="module")
+def good_text(tmp_path_factory) -> str:
+    """The config.yaml text for GOOD, rendered once for the tests that only read it."""
+    return render_text(tmp_path_factory.mktemp("good"), **GOOD)
+
+
 # -- Without an Anthropic model the deployment is what it was ---------------------------------------
 
 
@@ -120,8 +126,8 @@ def test_declared_anthropic_callers_change_nothing_while_no_model_is_anthropic(t
 
 
 @pytest.mark.parametrize("model", [HAIKU, OPUS], ids=["haiku", "opus"])
-def test_the_hidden_pool_entry_calls_anthropic_with_an_env_reference_only(tmp_path, model):
-    models = models_by_name(render(tmp_path, **GOOD))
+def test_the_hidden_pool_entry_calls_anthropic_with_an_env_reference_only(good_text, model):
+    models = models_by_name(yaml.safe_load(good_text))
     hidden = f"pool/{model['name']}"
     assert models[hidden] == {
         "name": hidden,
@@ -135,23 +141,23 @@ def test_the_hidden_pool_entry_calls_anthropic_with_an_env_reference_only(tmp_pa
 
 
 @pytest.mark.parametrize("model", [HAIKU, OPUS], ids=["haiku", "opus"])
-def test_the_pool_relay_keeps_its_formats_and_transformation(tmp_path, model):
-    relay = models_by_name(render(tmp_path, **GOOD))[model["name"]]
+def test_the_pool_relay_keeps_its_formats_and_transformation(good_text, model):
+    relay = models_by_name(yaml.safe_load(good_text))[model["name"]]
     assert relay["provider"] == {"custom": {"formats": [{"type": "completions"}, {"type": "responses"}]}}
     assert relay["params"]["baseUrl"].startswith("http://127.0.0.1:") and relay["params"]["baseUrl"].endswith("/v1")
     assert relay["params"]["model"] == f"pool/{model['name']}"
     assert "transformation" in relay
 
 
-def test_the_key_is_never_written_into_the_config(tmp_path):
-    assert SYNTH_ANTHROPIC not in render_text(tmp_path, **GOOD)
+def test_the_key_is_never_written_into_the_config(good_text):
+    assert SYNTH_ANTHROPIC not in good_text
 
 
 # -- Who may call the Anthropic models ----------------------------------------------------------------
 
 
-def test_a_caller_in_the_union_with_no_list_of_its_own_gets_every_model_but_the_pool_names(tmp_path):
-    got = keys(render(tmp_path, **GOOD))
+def test_a_caller_in_the_union_with_no_list_of_its_own_gets_every_model_but_the_pool_names(good_text):
+    got = keys(yaml.safe_load(good_text))
     assert got["ws"]["allowedModels"] == ["gpt-oss-120b", *CLAUDE]
 
 
@@ -171,7 +177,7 @@ def test_an_identity_in_neither_union_loses_the_claude_and_the_openrouter_names(
     assert "or-mini" not in got["opencode"]["allowedModels"]
 
 
-def test_an_identity_with_its_own_list_keeps_the_names_it_may_use(tmp_path):
+def test_an_identity_in_neither_union_loses_the_paid_names_from_its_own_list(tmp_path):
     policies = {**GOOD["agw_client_policies"], "opencode": {"allowed_models": ["gpt-oss-120b", "or-mini", *CLAUDE]}}
     hv = {
         **GOOD,
@@ -189,8 +195,8 @@ def test_the_shared_key_identity_is_denied_the_claude_names(tmp_path):
     assert got["legacy-shared"]["allowedModels"] == ["gpt-oss-120b"]
 
 
-def test_the_pool_identity_is_allowed_only_the_pool_names(tmp_path):
-    got = keys(render(tmp_path, **GOOD))
+def test_the_pool_identity_is_allowed_only_the_pool_names(good_text):
+    got = keys(yaml.safe_load(good_text))
     assert got["anthropic-pool"]["allowedModels"] == POOL_CLAUDE
 
 
@@ -315,9 +321,8 @@ REFUSALS = [
         {"agw_models": [VLLM, {**HAIKU, "name": "claude-*"}]},
         [
             'agw_models entry "claude-*": the name must match ^[A-Za-z0-9][A-Za-z0-9._:-]*$ (an Anthropic model id)',
-            'agw_models entry "claude-*": a model name must not contain a glob character (* ? [ ])',
         ],
-        id="glob-name-in-the-openrouter-check",
+        id="glob-name-refused-once-by-the-model-id-pattern",
     ),
     pytest.param(
         {"agw_models": [VLLM, {**HAIKU, "provider": "Anthropic"}]},
@@ -375,17 +380,15 @@ def test_the_two_guard_tasks_run_before_the_monorepo_is_placed(tmp_path):
     ],
 )
 def test_each_guard_task_refuses_its_declaration_and_passes_a_good_one(tmp_path, task, bad, message):
-    r = _ansible(tmp_path, {**GOOD, **bad}, [_task(PHASE1, task)])
+    r = _guard(tmp_path, {**GOOD, **bad}, names=(task,))
     assert r.returncode != 0 and message in r.stdout
     d = tmp_path / "ok"
     d.mkdir()
-    ok = _ansible(d, GOOD, [_task(PHASE1, task)])
+    ok = _guard(d, GOOD, names=(task,))
     assert ok.returncode == 0, ok.stdout + ok.stderr
 
 
 # -- On the pinned image -----------------------------------------------------------------------------
-
-live = pytest.mark.skipif(not _image_present(), reason=f"podman or {IMAGE} not available")
 
 
 @live
@@ -459,7 +462,7 @@ def test_the_not_a_paid_model_assert_fails_an_identity_allowed_only_claude_model
         "agw_client_policies": {"ws": {"allowed_models": CLAUDE}},
     }
     r = picked(tmp_path, hv, (PICK_TASK, NON_OR_TASK))
-    assert r.returncode != 0 and "allowed only OpenRouter models and Anthropic models" in r.stdout
+    assert r.returncode != 0 and "allowed only OpenRouter models or Anthropic models, both paid per token" in r.stdout
     d = tmp_path / "ok"
     d.mkdir()
     ok_hv = {**hv, "agw_client_policies": {"ws": {"allowed_models": ["gpt-oss-120b", *CLAUDE]}}}
@@ -516,30 +519,55 @@ def test_the_mcp_verify_never_asks_a_claude_model():
     assert _mcp_model([HAIKU, OPUS, VLLM], policy) == "gpt-oss-120b"
 
 
+# One gateway inventory for the console tests: `stranger` is in neither union, `ws` is the Anthropic caller.
+CONSOLE_GW = {
+    "agw_clients": ["opencode", "stranger", "ws"],
+    "agw_models": [VLLM, OR_MINI, HAIKU, OPUS],
+    "agw_openrouter_identities": ["opencode"],
+    "agw_anthropic_identities": ["ws"],
+}
+
+
 def test_an_identity_in_neither_union_is_listed_without_openrouter_or_claude_names(tmp_path):
     # The console file drops both kinds for an identity outside both unions, as config.yaml.j2:156 does for the gateway.
-    gw = {"agw_clients": ["opencode", "stranger", "ws"], "agw_models": [VLLM, OR_MINI, HAIKU, OPUS],
-          "agw_openrouter_identities": ["opencode"], "agw_anthropic_identities": ["ws"]}
-    assert _gw_client(_gw_body(tmp_path, gw), "stranger")["allowed_models"] == ["gpt-oss-120b"]
+    assert _gw_client(_gw_body(tmp_path, CONSOLE_GW), "stranger")["allowed_models"] == ["gpt-oss-120b"]
 
 
 def test_an_anthropic_identity_keeps_the_claude_names(tmp_path):
     # The Claude names are removed only for an identity outside agw_anthropic_identities (or admin-derived).
-    gw = {"agw_clients": ["opencode", "stranger", "ws"], "agw_models": [VLLM, OR_MINI, HAIKU, OPUS],
-          "agw_openrouter_identities": ["opencode"], "agw_anthropic_identities": ["ws"]}
-    assert _gw_client(_gw_body(tmp_path, gw), "ws")["allowed_models"] == sorted([*CLAUDE, "gpt-oss-120b"])
+    assert _gw_client(_gw_body(tmp_path, CONSOLE_GW), "ws")["allowed_models"] == sorted([*CLAUDE, "gpt-oss-120b"])
 
 
-def test_the_console_file_agrees_with_the_gateway_on_a_pooled_claude_model(tmp_path):
+def test_the_console_file_agrees_with_the_gateway_on_a_pooled_claude_model(tmp_path, good_text):
     # Differential, the shape of test_the_console_file_agrees_with_the_gateways_own_render
     # (platform/tests/test_console_phase3_creds.py:1321): the console's allowed lists against the gateway's own
     # render of the same vars, here with the pooled Claude models that the template renders itself.
-    body = _gw_body(tmp_path, {"agw_clients": ["opencode", "ws", "anthropic-pool"], "agw_models": GOOD["agw_models"],
-                               "agw_anthropic_identities": ["ws"],
-                               "agw_client_policies": GOOD["agw_client_policies"]})
-    got = keys(render(tmp_path, **GOOD))
+    body = _gw_body(
+        tmp_path,
+        {
+            "agw_clients": ["opencode", "ws", "anthropic-pool"],
+            "agw_models": GOOD["agw_models"],
+            "agw_anthropic_identities": ["ws"],
+            "agw_client_policies": GOOD["agw_client_policies"],
+        },
+    )
+    got = keys(yaml.safe_load(good_text))
     all_models = sorted(m["name"] for m in GOOD["agw_models"])
     assert sorted(c["name"] for c in body["clients"]) == ["opencode", "ws"]
     for client in body["clients"]:
         assert sorted(got[client["name"]].get("allowedModels", all_models)) == client["allowed_models"], client
     assert body["models"] == all_models
+
+
+def test_anthropic_admins_extends_the_console_list_to_the_admin_overlap(tmp_path):
+    # The console's admin branch (gateway.json.j2, `_console_gw_anthropic_admins`) follows the gateway's union rule.
+    base = {
+        **GW_ADMIN,
+        "agw_clients": ["ops-user", "anthropic-pool"],
+        "agw_models": [VLLM, HAIKU, OPUS],
+        "agw_client_policies": GOOD["agw_client_policies"],
+    }
+    on = _gw_client(_gw_body(tmp_path, {**base, "agw_anthropic_admins": True}), "ops-user")
+    off = _gw_client(_gw_body(tmp_path, {**base, "agw_anthropic_admins": False}), "ops-user")
+    assert on["allowed_models"] == sorted([*CLAUDE, "gpt-oss-120b"])
+    assert off["allowed_models"] == ["gpt-oss-120b"]

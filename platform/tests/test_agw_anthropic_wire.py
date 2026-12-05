@@ -16,6 +16,8 @@ other OpenAI routes, direct and through a shared pool; and a shared pool's budge
 answer is a result: each negative check asserts the exact status and the exact recorder call count.
 """
 
+import copy
+import functools
 import json
 import socket
 import subprocess
@@ -111,12 +113,24 @@ data: {"type":"message_stop"            }
 TEXT = json.loads(BASIC_JSON)["content"][0]["text"]
 
 
+HOLD_SECONDS = 3.0  # how long a holding Recorder pauses inside a stream, before the tail of the reply
+_EVENTS = STREAM_SSE.split("\n\n")  # the last item is "", because the fixture ends with a blank line
+_CUT = next(i for i, ev in enumerate(_EVENTS) if ev.startswith("event: content_block_delta")) + 1
+_HEAD = "\n\n".join(_EVENTS[:_CUT]) + "\n\n"  # message_start, content_block_start and the first text delta
+_TAIL = "\n\n".join(_EVENTS[_CUT:])  # the rest of the stream, ending with the blank line after message_stop
+
+
 class Recorder:
     """Answers each POST with the Messages reply: the SSE stream when the body asks for one, the whole reply
     otherwise. Every call is kept whole: the path, the header pairs with duplicates, the raw body bytes and the
-    parsed body."""
+    parsed body.
 
-    def __init__(self):
+    With `hold`, a stream is held back: the SSE events up to and including the first content_block_delta are
+    written and flushed, then the recorder sleeps HOLD_SECONDS, then writes the rest, with no Content-Length. A
+    client that closes after the first delta has therefore left before the usage in message_delta exists. A write
+    that fails because the gateway already closed is ignored."""
+
+    def __init__(self, hold=False):
         self.seen = []
         rec = self
 
@@ -128,6 +142,20 @@ class Recorder:
                 raw = self.rfile.read(int(self.headers["Content-Length"]))
                 body = json.loads(raw)
                 rec.seen.append({"path": self.path, "headers": list(self.headers.items()), "raw": raw, "body": body})
+                if body.get("stream") and hold:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    try:
+                        self.wfile.write(_HEAD.encode())
+                        self.wfile.flush()
+                        time.sleep(HOLD_SECONDS)
+                        self.wfile.write(_TAIL.encode())
+                        self.wfile.flush()
+                    except OSError:
+                        pass  # the gateway closed the connection while the tail was held back
+                    return
                 if body.get("stream"):
                     data, kind = STREAM_SSE.encode(), "text/event-stream"
                 else:
@@ -137,55 +165,6 @@ class Recorder:
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
-
-        self.handler = Handler
-
-
-HOLD_SECONDS = 3.0  # how long HoldingRecorder pauses inside a stream, before the tail of the reply
-_EVENTS = STREAM_SSE.split("\n\n")  # the last item is "", because the fixture ends with a blank line
-_CUT = next(i for i, ev in enumerate(_EVENTS) if ev.startswith("event: content_block_delta")) + 1
-_HEAD = "\n\n".join(_EVENTS[:_CUT]) + "\n\n"  # message_start, content_block_start and the first text delta
-_TAIL = "\n\n".join(_EVENTS[_CUT:])  # the rest of the stream, ending with the blank line after message_stop
-
-
-class HoldingRecorder:
-    """As Recorder, but a stream is held back. The SSE events up to and including the first content_block_delta
-    are written and flushed, then the recorder sleeps HOLD_SECONDS, then writes the rest. A client that closes
-    after the first delta has therefore left before the usage in message_delta exists. A write that fails
-    because the gateway already closed is ignored."""
-
-    def __init__(self):
-        self.seen = []
-        rec = self
-
-        class Handler(DrainingHandler):
-            def log_message(self, *_args):
-                pass
-
-            def do_POST(self):
-                raw = self.rfile.read(int(self.headers["Content-Length"]))
-                body = json.loads(raw)
-                rec.seen.append({"path": self.path, "headers": list(self.headers.items()), "raw": raw, "body": body})
-                if not body.get("stream"):
-                    data = BASIC_JSON.encode()
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(data)))
-                    self.end_headers()
-                    self.wfile.write(data)
-                    return
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                try:
-                    self.wfile.write(_HEAD.encode())
-                    self.wfile.flush()
-                    time.sleep(HOLD_SECONDS)
-                    self.wfile.write(_TAIL.encode())
-                    self.wfile.flush()
-                except OSError:
-                    pass  # the gateway closed the connection while the tail was held back
 
         self.handler = Handler
 
@@ -208,8 +187,9 @@ def _point_at(entry, base_url):
     return entry
 
 
-def _anthropic_model(name, base_url):
-    """The template's own built-in anthropic entry for `name` (no pool), with only its baseUrl pointed at `base_url`."""
+@functools.cache
+def _rendered_anthropic_entry(name):
+    """The template's own built-in anthropic entry for `name` (no pool), rendered once per name."""
     with tempfile.TemporaryDirectory() as tmp:
         cfg, _ = _render_pool(
             Path(tmp),
@@ -218,7 +198,12 @@ def _anthropic_model(name, base_url):
         )
     names = [m["name"] for m in cfg["llm"]["models"]]
     assert names.count(name) == 1, names
-    return _point_at(cfg["llm"]["models"][names.index(name)], base_url)
+    return cfg["llm"]["models"][names.index(name)]
+
+
+def _anthropic_model(name, base_url):
+    """A copy of the template's own anthropic entry for `name`, with only its baseUrl pointed at `base_url`."""
+    return _point_at(copy.deepcopy(_rendered_anthropic_entry(name)), base_url)
 
 
 def _config(base_url, budget=None):
@@ -601,7 +586,7 @@ def test_a_pooled_stream_dropped_mid_reply_charges_the_budgets_as_observed(
     usage (input 15, output 5, total 20) is the likely pool charge, but the brackets do not pin it exactly. The
     full reply (36) was not charged on either budget. `transformed` puts the same stream_options transformation as
     the client-facing relay on the hidden pool entry (the D6 variant); it did not change any status."""
-    rec = HoldingRecorder()
+    rec = Recorder(hold=True)
     other = 1_000_000
     with serve(rec.handler, host="0.0.0.0") as url:
         cfg, env = _pool(

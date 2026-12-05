@@ -359,8 +359,9 @@ _agw_openrouter_problems: >-
     {%- set u = (m['upstream_model'] | default('', true)) | string -%}
     {%- set who = 'agw_models entry "' ~ n ~ '"' -%}
     {#- A glob character in ANY served name is refused: a model name is a literal, and a pattern in it would
-        be read as one by whatever matches names against allow-lists. -#}
-    {%- if p != 'openrouter' and (n is search('[*?\\[\\]]'))
+        be read as one by whatever matches names against allow-lists. OpenRouter names are checked below, and an
+        Anthropic name is held to its model-id pattern in _agw_anthropic_problems, which has no glob character. -#}
+    {%- if p not in ['openrouter', 'anthropic'] and (n is search('[*?\\[\\]]'))
            and out.append(who ~ ': a model name must not contain a glob character (* ? [ ])') -%}{%- endif -%}
     {%- if p not in ['', 'openrouter', 'anthropic']
            and out.append(who ~ ': provider "' ~ p ~ '" is not supported; the values are openrouter and anthropic, omit it for the vLLM upstream') -%}{%- endif -%}

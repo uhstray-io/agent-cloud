@@ -1209,6 +1209,7 @@
       ansible.builtin.set_fact:
         _verify_client: "{{ _vc }}"
         _verify_models: "{{ _vm | reject('in', _paid) | list + _vm | select('in', _paid) | list }}"
+        _verify_paid: "{{ _paid }}"
         _verify_url: "{{ _agwp_base }}"
       vars:
         _vc: "{{ agw_verify_client | default(_verify_default) }}"
@@ -1218,9 +1219,7 @@
         _an: >-
           {{ agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'anthropic')
              | map(attribute='name') | list }}
-        _paid: >-
-          {{ agw_models | selectattr('provider', 'defined') | selectattr('provider', 'in', ['openrouter', 'anthropic'])
-             | map(attribute='name') | list }}
+        _paid: "{{ _orn + _an }}"
         _vm: >-
           {{ ((agw_client_policies | default({}))[_vc] | default({})).allowed_models
              | default(agw_models | map(attribute='name') | list)
@@ -1240,16 +1239,12 @@
     # whose first model is a paid one, OpenRouter or Anthropic, so the default completion never spends tokens.
     - name: "Keyed probes: the identity may use a model that is not an OpenRouter one"
       ansible.builtin.assert:
-        that: _verify_models[0] not in _paid
+        that: _verify_models[0] not in _verify_paid
         fail_msg: >-
-          {{ _verify_client }} is allowed only OpenRouter models and Anthropic models, which are a paid OpenRouter
-          or Anthropic model each, and the verify does not spend tokens on its default completion; set
-          agw_verify_client to an identity that may use a vLLM model.
+          {{ _verify_client }} is allowed only OpenRouter models or Anthropic models, both paid per token, and the
+          verify does not spend tokens on its default completion; set agw_verify_client to an identity that may
+          use a vLLM model.
         quiet: true
-      vars:
-        _paid: >-
-          {{ agw_models | selectattr('provider', 'defined') | selectattr('provider', 'in', ['openrouter', 'anthropic'])
-             | map(attribute='name') | list }}
       when:
         - not ansible_check_mode
         - _verify_client | length > 0
