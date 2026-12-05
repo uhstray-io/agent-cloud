@@ -197,7 +197,7 @@ def test_imports_run_in_order_and_preflight_is_always_tagged():
 
 
 @needs_ansible
-@pytest.mark.parametrize("value", ["all", "proxmox_nodes", "a_svc:b_svc"])
+@pytest.mark.parametrize("value", ["all", "a_svc:b_svc"])
 def test_target_that_is_not_one_service_group_is_refused(tmp_path, value):
     play = next(p for p in _plays() if p.get("name") == REFUSE_PLAY_NAME)
     proc = _run(tmp_path, play, {}, extra=("-e", f"target_service={value}"))

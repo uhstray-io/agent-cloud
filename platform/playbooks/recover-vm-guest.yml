@@ -264,7 +264,8 @@
       when: not ansible_check_mode
 
     # The reset is a Proxmox task; its UPID is in _reset.json.data. A VM that was already running
-    # passes the wait below at once, so the task's own exit status is read here. Bounded by retries.
+    # passes the wait below at once, so the task's own exit status is read here. Bounded like that wait
+    # (30 x 5 s), so a reset that takes longer than a minute is not failed early.
     # No visible task prints _reset_task or _reset whole (docs/MISTAKES.md 4.6).
     - name: "Wait for the reset task to finish"
       ansible.builtin.uri:
@@ -274,7 +275,7 @@
       until: >-
         (_reset_task is succeeded) and ((_reset_task.json.data.status | default('')) == 'stopped')
       retries: 30
-      delay: 2
+      delay: 5
       changed_when: false
       check_mode: false
       no_log: true

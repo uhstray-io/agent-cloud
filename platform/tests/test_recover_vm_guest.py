@@ -33,6 +33,8 @@ SSH_PLAY = PLAYS[4]
 # The honest declaration (synthetic): one host, vmid 101, named svc-a, on node pve1. The live cluster agrees.
 HONEST = {
     "target_service": "svc-a",
+    # An unfilled optional survey field may arrive as "": the play's own default(..., true) must still pick the
+    # one host, which the honest test proves because no _decl_host is given here.
     "target_host": "",
     "confirm_recover": "101",
     "_group_hosts": ["svc-a-1"],
@@ -165,14 +167,6 @@ def test_the_honest_declaration_passes_every_declaration_check(tmp_path):
 
 
 @needs_ansible
-def test_a_one_host_group_with_an_empty_target_host_passes_the_declaration_check(tmp_path):
-    # An unfilled optional survey field arrives as "": the play's own default must still pick the one host.
-    rc, out = run_play(tmp_path, _honest(target_host="", _group_hosts=["svc-a-1"]),
-                       [find_task("Require an explicit target_host when the service declares more than one")])
-    assert rc == 0, out
-
-
-@needs_ansible
 def test_a_reset_task_that_finished_ok_passes_the_exit_status_check(tmp_path):
     result = {"json": {"data": {"status": "stopped", "exitstatus": "OK"}}}
     rc, out = run_play(tmp_path, _honest(_reset_task=result),
@@ -212,7 +206,7 @@ def test_a_confirm_for_the_wrong_vmid_is_refused(tmp_path, forge):
 
 @needs_ansible
 def test_an_empty_group_with_no_declared_host_is_refused(tmp_path):
-    rc, out = run_play(tmp_path, _honest(_group_hosts=[], _decl_host=""),
+    rc, out = run_play(tmp_path, _honest(_group_hosts=[]),
                        [find_task("Require an explicit target_host when the service declares more than one")])
     assert rc != 0 and "declares 0 host(s)" in out, out
 
@@ -234,7 +228,7 @@ def test_two_declared_hosts_with_their_own_target_host_pass(tmp_path):
 @needs_ansible
 def test_a_target_host_outside_the_service_group_is_refused(tmp_path):
     rc, out = run_play(tmp_path,
-                       _honest(_group_hosts=["svc-a-1", "svc-a-2"], target_host="other-1", _decl_host="other-1"),
+                       _honest(_group_hosts=["svc-a-1", "svc-a-2"], target_host="other-1"),
                        [find_task("Require an explicit target_host when the service declares more than one")])
     assert rc != 0 and "pass -e target_host=" in out, out
 
