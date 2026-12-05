@@ -1678,6 +1678,25 @@ templates:
         type: string
         required: true
 
+  # Writes the boot fsck repair kernel parameter (fsck.repair=yes, through the grub drop-in
+  # /etc/default/grub.d/90-agent-cloud-fsck.cfg) onto ONE existing host or every host of a <name>_svc
+  # group, then runs update-grub. Never reboots: the parameter takes effect at the next boot.
+  # Dev-bound; check mode writes nothing. Same two-line drop-in as the VM template's autoinstall.
+  - name: Converge Boot fsck Repair (Dev)
+    playbook: platform/playbooks/converge-boot-fsck-repair.yml
+    repository: agent-cloud dev
+    survey_vars:
+      - name: target_service
+        title: "Target group"
+        description: "Inventory group of the host (e.g. agentgateway_svc); a group of exactly one host is the intended use"
+        type: string
+        required: true
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "The exact dev commit the change was reviewed at; any other checkout is refused"
+        type: string
+        required: true
+
   # The setup half of systemd-enablement: linger + podman's user boot unit (rootless), the
   # system podman-restart.service (rootful) or docker.service (Docker). Boot settings only;
   # restarts nothing, so it is safe on a running service. Verify Service Persistence checks it.

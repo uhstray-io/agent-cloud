@@ -1,0 +1,149 @@
+---
+# converge-boot-fsck-repair.yml — write the boot fsck repair kernel parameter onto ONE existing host:
+# the grub drop-in /etc/default/grub.d/90-agent-cloud-fsck.cfg, then update-grub. Dev-bound, from the
+# Semaphore template "Converge Boot fsck Repair (Dev)" or the command line.
+#
+# Why this exists: a VM's boot fsck ran with -a, exited 4 and dropped to the (initramfs) prompt; a
+# manual `fsck.ext4 -fy` fixed it. The readings this playbook relies on:
+#   1. Ubuntu noble initramfs-tools 0.142ubuntu25: init:233-234 maps the kernel parameter
+#      fsck.repair=yes to fsckfix=y, and scripts/functions:901-909 then passes -y instead of -a.
+#      Read by the coordinator from the noble source tarball, 2026-12-05. NOT YET PROVEN on a real boot.
+#   2. Ubuntu 24.04 grub2-common 2.12-1ubuntu7.3: /usr/sbin/grub-mkconfig:160-169 sources
+#      /etc/default/grub, then each /etc/default/grub.d/*.cfg as shell; /usr/sbin/update-grub is
+#      `exec grub-mkconfig -o /boot/grub/grub.cfg "$@"`. Read by the owner in a throwaway ubuntu:24.04
+#      container, 2026-12-05. So the drop-in line appends the parameter to the kernel command line.
+#
+# What it changes: the drop-in (mode 0644, two lines, the same two lines the VM template's autoinstall
+# writes in platform/hypervisor/proxmox/cloud-init/autoinstall-user-data.yml, which a test keeps equal),
+# and then update-grub when the drop-in changed or grub.cfg does not yet hold fsck.repair=yes.
+#
+# What it does NOT do: it never reboots. The parameter takes effect at the next boot; a host not yet
+# rebooted is not a failure, and the debug line says so. To verify after the next boot, run
+# `cat /proc/cmdline` on the host and look for fsck.repair=yes.
+#
+# Check mode (--check) writes nothing and runs no update-grub. Idempotent: a second run changes nothing.
+#
+# Usage (Semaphore template "Converge Boot fsck Repair (Dev)", or the command line):
+#   -e target_service=<name>_svc   (a group of exactly one host, or the run changes every host in it)
+
+# An extra var outranks every value this playbook computes, so refuse any that sets an
+# internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+  tags: [always]
+
+# Pre-flight under every tag (MISTAKES 2.21): a run over no hosts would otherwise pass.
+- name: "Pre-flight"
+  ansible.builtin.import_playbook: preflight-target-group.yml
+  tags: [always]
+  vars:
+    preflight_group: "{{ target_service }}"
+    preflight_group_expected: "{{ target_service }}"
+
+- name: "Reviewed checkout"
+  ansible.builtin.import_playbook: require-reviewed-checkout.yml
+
+- name: "Converge the boot fsck repair drop-in"
+  hosts: "{{ target_service | default('__converge_boot_fsck_no_target__') }}"
+  gather_facts: false
+  become: true
+  vars:
+    # Public names, so a test inventory can point the play at a temporary directory and file.
+    boot_fsck_grub_dir: /etc/default/grub.d
+    boot_fsck_grub_cfg: /boot/grub/grub.cfg
+    _drop_in_path: "{{ boot_fsck_grub_dir }}/90-agent-cloud-fsck.cfg"
+
+    # Extra var names of this launch. An extra var outranks the inventory, so the paths this play
+    # writes must come from the play alone.
+    _extra_names: "{{ '' | extra_var_names }}"
+    _refused_extra_names: "{{ ['boot_fsck_grub_dir', 'boot_fsck_grub_cfg'] | intersect(_extra_names) }}"
+
+  tasks:
+    # First, so the sudo password is in place before any privileged task (a play that escalates
+    # must open with it: platform/tests/suite/become_password_resolution.rs). It writes nothing.
+    - name: "Resolve the sudo password through OpenBao"
+      ansible.builtin.include_tasks: tasks/resolve-become-password.yml
+
+    # Before anything is written: refuse the grub paths as extra vars.
+    - name: "Refuse extra vars that set the grub paths"
+      ansible.builtin.assert:
+        that: _refused_extra_names | length == 0
+        fail_msg: >-
+          Refusing: {{ _refused_extra_names | join(', ') }} passed as extra vars. The grub paths
+          come from this playbook alone; remove those extra vars.
+        quiet: true
+
+    - name: "Ensure the grub drop-in directory"
+      ansible.builtin.file:
+        path: "{{ boot_fsck_grub_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: "Write the fsck repair drop-in"
+      ansible.builtin.copy:
+        dest: "{{ _drop_in_path }}"
+        mode: "0644"
+        content: |
+          # agent-cloud: the boot fsck repairs (-y) instead of stopping at the initramfs prompt (converge-boot-fsck-repair.yml)
+          GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT fsck.repair=yes"
+      register: _drop_in
+
+    # Read-only, also under check mode. grep exits 1 when the count is 0, so only rc above 1 is an error.
+    - name: "Read whether grub.cfg already holds the parameter"
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -c
+          - fsck.repair=yes
+          - "{{ boot_fsck_grub_cfg }}"
+      register: _grub_before
+      check_mode: false
+      changed_when: false
+      failed_when: _grub_before.rc > 1
+
+    # Regenerates grub.cfg only when the drop-in changed or grub.cfg lacks the parameter, so a run
+    # after a failed update-grub converges. Under check mode the command module itself skips this
+    # task (it does not execute the command), so no check-mode guard is needed here.
+    - name: "Regenerate grub.cfg"
+      ansible.builtin.command:
+        argv:
+          - update-grub
+      when: _drop_in is changed or (_grub_before.stdout | int) == 0
+
+    # Under check mode update-grub did not run, so grub.cfg still lacks the parameter: skip the check there.
+    - name: "Confirm grub.cfg holds the parameter"
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -c
+          - fsck.repair=yes
+          - "{{ boot_fsck_grub_cfg }}"
+      register: _grub_after
+      check_mode: false
+      changed_when: false
+      failed_when: _grub_after.rc > 1
+      when: not ansible_check_mode
+
+    - name: "Fail if grub.cfg still lacks the parameter"
+      ansible.builtin.assert:
+        that: (_grub_after.stdout | int) > 0
+        fail_msg: "update-grub ran but {{ boot_fsck_grub_cfg }} still lacks fsck.repair=yes."
+        quiet: true
+      when: not ansible_check_mode
+
+    # Reads the running kernel's command line. Before the next boot this is the old one, so a "no" is expected.
+    - name: "Read the running kernel command line"
+      ansible.builtin.command:
+        argv:
+          - cat
+          - /proc/cmdline
+      register: _cmdline
+      check_mode: false
+      changed_when: false
+
+    - name: "Report the drop-in and the parameter state"
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: drop-in {{ 'changed' if (_drop_in is changed) else 'unchanged' }};
+          fsck.repair=yes active now: {{ 'yes' if ('fsck.repair=yes' in _cmdline.stdout) else
+          'no (takes effect at next boot)' }}.
