@@ -436,8 +436,7 @@ fn deny_expression(all: &[Node]) -> Result<&str, String> {
 fn recovery_refuses_a_disabled_account_before_the_write() {
     let real = text::read(BLUEPRINT);
     refuses_unusable_before_write(&real).unwrap();
-    // The policy binding's attrs; `negate: false` and `enabled: true` also appear earlier in the file. The
-    // `failure_result: true` line makes an error in the account check deny (the engine uses it instead of dropping the stage).
+    // The policy binding's attrs; `negate: false` and `enabled: true` also appear earlier in the file.
     let attrs = "deny-unusable\n      order: 0\n    attrs:\n      negate: false\n      enabled: true\n      timeout: 30\n      failure_result: true";
     for (from, to) in [
         // The bound stage not a deny stage; the deny stage after the write, or before the new password is asked.
@@ -476,8 +475,8 @@ const PRE_FIX_EXPRESSION: &str = "user = request.user\ncurrent = ak_user_by(pk=u
 
 /// Runs the account check's expression under `python3` for one account state and returns (result, reloaded):
 /// `pk` is the restored user's key, `stored` the account's `is_active` in the database (`None`: no such account).
-/// `raises` makes `ak_user_by` (`"lookup"`) or `refresh_from_db` (`"reload"`) raise a `RuntimeError`. `Err` carries
-/// the child's output when it exits non-zero, which is what an expression does when it raises and nothing catches it.
+/// `raises` makes `ak_user_by` (`"lookup"`) or `refresh_from_db` (`"reload"`) raise `RuntimeError(<that name>)`. `Err`
+/// carries the child's output when it exits non-zero, which is what an expression does when it raises and nothing catches.
 fn run_deny_expression(
     expression: &str,
     pk: Option<i64>,
@@ -490,18 +489,9 @@ fn run_deny_expression(
     let stored = stored.map_or("None".to_owned(), |a| {
         if a { "True".into() } else { "False".into() }
     });
-    let lookup = if raises == Some("lookup") {
-        "    raise RuntimeError('lookup')\n"
-    } else {
-        ""
-    };
-    let reload = if raises == Some("reload") {
-        "        raise RuntimeError('reload')\n"
-    } else {
-        ""
-    };
+    let raises = raises.map_or("None".to_owned(), |r| format!("'{r}'"));
     let program = format!(
-        "class U:\n    def __init__(self, pk, active): self.pk, self.is_active, self.reloaded = pk, active, False\n    def refresh_from_db(self):\n{reload}        self.reloaded = True\nclass R: pass\nrequest = R()\nrequest.user = U({pk}, True)\nstored = {stored}\ndef ak_user_by(pk):\n{lookup}    return None if stored is None or pk != request.user.pk else U(pk, stored)\ndef check():\n{body}print(check(), request.user.reloaded)\n"
+        "class U:\n    def __init__(self, pk, active): self.pk, self.is_active, self.reloaded = pk, active, False\n    def refresh_from_db(self):\n        fail('reload')\n        self.reloaded = True\nclass R: pass\nrequest = R()\nrequest.user = U({pk}, True)\nstored = {stored}\nraises = {raises}\ndef fail(name):\n    if raises == name: raise RuntimeError(name)\ndef ak_user_by(pk):\n    fail('lookup')\n    return None if stored is None or pk != request.user.pk else U(pk, stored)\ndef check():\n{body}print(check(), request.user.reloaded)\n"
     );
     let mut cmd = process::scrubbed("python3", home.path());
     cmd.args(["-I", "-c", &program]);
@@ -536,20 +526,18 @@ fn the_account_check_denies_a_disabled_or_missing_account_and_reloads_an_active_
         );
     }
     // An error while the account is looked up, or reloaded, denies, even for an active account: the except returns True.
+    // Near miss: the pre-fix shape has no except, so the same raise ends the run with no result. Without a raise it
+    // answers as before the fix, so the failure comes from the raise alone.
+    assert_eq!(
+        run_deny_expression(PRE_FIX_EXPRESSION, Some(7), Some(true), None),
+        Ok((false, true))
+    );
     for raises in ["lookup", "reload"] {
         assert_eq!(
             run_deny_expression(expression, Some(7), Some(true), Some(raises)),
             Ok((true, false)),
             "an active account whose {raises} raises"
         );
-    }
-    // Near miss: the pre-fix shape has no except, so the raise ends the run and gives no result, which is not a deny
-    // either. Without a raise it still answers as before the fix, so the failure comes from the raise alone.
-    assert_eq!(
-        run_deny_expression(PRE_FIX_EXPRESSION, Some(7), Some(true), None),
-        Ok((false, true))
-    );
-    for raises in ["lookup", "reload"] {
         let err = run_deny_expression(PRE_FIX_EXPRESSION, Some(7), Some(true), Some(raises))
             .expect_err("the pre-fix check gave a result although its lookup or reload raised");
         assert!(
