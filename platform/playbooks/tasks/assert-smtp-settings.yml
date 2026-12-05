@@ -1,5 +1,6 @@
 ---
-# assert-smtp-settings.yml — refuse an SMTP setting that would send a service's mail token somewhere it must not go (AC-1124).
+# assert-smtp-settings.yml — refuse an SMTP setting that would send a service's mail token somewhere it must not go (AC-1124),
+# or a test mail to an address the inventory does not name (AC-1486).
 #
 # The services' outbound mail takes its host, port, login and sender from the inventory, and its token from
 # secret/services/smtp. Include this file first, in every play that renders those settings. It holds four rules:
@@ -20,7 +21,8 @@
 #      value renders afresh at each read, so a stored copy could differ from the value the work uses (docs/MISTAKES.md
 #      1.15). No task here handles a secret, so no task is no_log: the guard stays visible in the run output.
 #
-# Expects no variables. It reads only the extra-var names, `groups` and the five SMTP names. Do not include it with
+# Expects no variables. It reads only the extra-var names, `groups`, the five SMTP names and, by name only, the two
+# test-mail recipients. Do not include it with
 # `meta:`: an end_* inside an included task ends the CALLER's play, not this one. "Mail off" is expressed with `when:`.
 
 - name: "Refuse an SMTP setting given on the command line"

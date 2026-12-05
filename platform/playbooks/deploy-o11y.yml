@@ -2244,7 +2244,6 @@
                       settings:
                         addresses: "{{ o11y_alert_email | string | trim }}"
                         subject: agent-cloud production test mail
-          when: not ansible_check_mode
 
         - name: "Production test mail: send the test mail through Grafana's email receiver integration"
           ansible.builtin.command:
