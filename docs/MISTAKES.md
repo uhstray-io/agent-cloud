@@ -142,7 +142,7 @@ and why.
 | 3.19 | Grew the down Semaphore root, then ran an unbounded diagnostic before restarting it; the restart came ~11.5h later | Live state | 1 | Convention |
 | 3.20 | **x3** — Launched production Semaphore tasks at the top of the hour, into the scheduled burst; the shared inventory file was removed mid-parse, failing my task; the same race may have caused the four scheduled tasks that started with it to fail (inferred, not proven) (x2: three more launches in forbidden minutes, no failure; x3: 2026-12-04, two launches in forbidden minutes, one failed on the empty inventory) | Live state | 3 | Launcher guard proposed as Plane AC-1393; per-task inventory proposed; widened by 3.22 |
 | 3.21 | Merged and synced two shared-inventory switches for a mode never run in production (availability probes on, Alloy self-source declared native) before any proof run read them; every `Deploy o11y` refused until both were reverted (related: 3.15) | Live state | 1 | Convention (merge such a switch off; prove it first); read-only pre-enable gate run proposed |
-| 3.22 | **x4** — A manual launch in a minute 3.20 allows ran into the next schedule slot; the scheduled liveness check that started there failed on an empty shared inventory (link inferred from timing, not proven); widens 3.20 (x2: a check-mode run estimated from older runs ended 21 s into the next slot; that slot's task passed) | Live state | 4 | Convention (finish before the next slot, or accept and check); launcher duration check proposed; Plane AC-1402 |
+| 3.22 | **x3** — A manual launch in a minute 3.20 allows ran into the next schedule slot; the scheduled liveness check that started there failed on an empty shared inventory (link inferred from timing, not proven); widens 3.20 (x2: a check-mode run estimated from older runs ended 21 s into the next slot; that slot's task passed) | Live state | 3 | Convention (finish before the next slot, or accept and check); launcher duration check proposed; Plane AC-1402 |
 | 3.23 | Ran an 18-minute production drill whose second deploy clones the moving `dev` head against a SHA pinned at launch; three merges landed mid-drill and the restore refused, leaving the drilled projection live | Live state | 1 | Convention |
 | 3.24 | A deploy placed files OPA reads only at startup and never restarted it; production OPA served its 2026-11-01 policies until 2026-11-12, twelve policy commits not live (widens 3.11) | Live state | 1 | Test for OPA (`opa:` cases in `test_compose_up_if_changed.bats`); general form Convention; verify gap AC-845 |
 | 3.25 | A read-only survey reported the latest node-wide Proxmox backup task failing for lack of space on 2026-10-14; it was filed as evidence for an o11y gate, not raised as an incident, and the nightly backups kept failing almost every night for four more weeks | Live state | 1 | Convention; backup-failure and backup-storage alert proposed |
@@ -213,9 +213,11 @@ and why.
 | 5.53 | A portability brief named one GNU-only call (`tac`) from the first failure; the same push failed 16 tests on a second (`df --output=avail -B1`) | Process | 1 | Convention |
 | 5.54 | A wait-for-other-push loop matched its own command line (`grep "[g]it push origin"` inside a shell whose command line named the push) and never ended (widens 5.48) | Process | 2 | Convention |
 | 5.55 | A plan let a since-time alone identify a proof's own message in a shared mail catcher; the subject was fixed, and three review rounds on #1247 each found a way past it (returns 1 and 3: an older message passed) | Process | 1 | Instance: Test (`a_message_to_another_recipient_that_the_since_time_lets_through_does_not_count`); rule Convention |
-| 5.56 | An approved launch's run or its result write fell across a compaction | Process | 4 | Convention; guard proposed as Plane AC-1404 |
-| 5.57 | An approval named a head or `dev` commit while other pull requests were merging into `dev` | Process | 2 | Convention |
-| 5.58 | One owner session stopped on compaction thrashing twice in one batch and was relaunched each time | Process | 2 | Convention (5.36's proposed guard AC-1086) |
+| 5.56 | An executor sent its report to the batch coordinator instead of the session that dispatched it (#1281) | Process | 1 | Convention (`dev-worker.md` body proposed) |
+| 5.57 | An executor committed with every repository hook turned off (`core.hooksPath=/dev/null`) (#1281) | Process | 1 | Convention (Bash guard and CI step proposed, AC-1377) |
+| 5.58 | An approved launch's run or its result write fell across a compaction | Process | 4 | Convention; guard proposed as Plane AC-1404 |
+| 5.59 | An approval named a head or `dev` commit while other pull requests were merging into `dev` | Process | 2 | Convention |
+| 5.60 | One owner session stopped on compaction thrashing twice in one batch and was relaunched each time | Process | 2 | Convention (5.36's proposed guard AC-1086) |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -4567,7 +4569,7 @@ switch can be proven before it is merged. Related: 3.15 (unproven `dev` changes 
 
 ### 3.22 A launch in an allowed minute ran into the next schedule slot; the liveness check there failed on the shared inventory (link inferred)
 
-**Occurrences: 4** — 2026-11-10, 2026-11-27, 2026-12-02, 2026-12-02
+**Occurrences: 3** — 2026-11-10, 2026-11-27, 2026-12-02
 
 **What happened.** On 2026-11-10 I launched `Provision VM` at 23:08:00 UTC (task 14728) and `Resize VM` at
 23:09:41 UTC (task 14729), both in check mode, both in minutes 3.20's rule allows (:05 to :09). Each ran past
@@ -4609,9 +4611,7 @@ launcher to finish before the next slot without saying where the duration comes 
 of a playbook that has changed since is the gap. The launcher duration check proposed above would read the template's
 recent durations, which closes it.
 
-**Occurrence 3 — 2026-12-02.** According to the coordinator's record, a slot-wait loop (a loop that waits for an allowed launch minute) accepted a minute outside the window for the check-mode launch of `Issue Internal Leaf (Dev)` in decision 123. The record gives that minute as :07. Decision 123 itself records its launch at 03:08:11Z, so the decision text does not confirm :07. Why the rule did not fire: the coordinator's record names no separate cause.
-
-**Occurrence 4 — 2026-12-02.** According to the coordinator's record, a slot-wait loop accepted minute :31 for the inspect run of the same leaf in decision 125, which launched at 03:31:04Z, outside the window. Why the rule did not fire: the coordinator's record names no separate cause.
+**Occurrence 3 — 2026-12-02.** According to the coordinator's record, a slot-wait loop (a loop that waits for an allowed launch minute) accepted minute :31 for the inspect run of the same leaf in decision 125, which launched at 03:31:04Z, outside the window. Why the rule did not fire: the coordinator's record names no separate cause.
 
 ### 3.23 A long drill pinned a SHA at launch but cloned the moving branch for its restore
 
@@ -6633,7 +6633,31 @@ request that it is unchecked.
 
 **Enforced by.** Instance: Test `platform/tests/suite/authentik_mail_playbook.rs::a_message_to_another_recipient_that_the_since_time_lets_through_does_not_count` and `platform/tests/suite/authentik_mail_playbook.rs::unpinned_the_proof_sends_to_a_recipient_made_for_the_run` pin this proof's per-run recipient. The rule for the next check that reads a shared sink is Convention. Related: 10.40 (return 2 of the same PR).
 
-### 5.56 An approved launch's run or its result write fell across a compaction
+### 5.56 An executor sent its report to the batch coordinator instead of the session that dispatched it
+
+**Occurrences: 1** — 2026-12-03
+
+**What happened.** On 2026-12-03, in unit U2 of batch agentgateway-updates (AC-1365, PR #1281), the owner session dispatched a `dev-worker` executor whose brief carried the RULES block of `~/.claude/docs/briefs.md`; item 7 says to report to the session that dispatched it. After finishing the test, the executor also sent its report to the batch coordinator with `orca orchestration send` (message `msg_68eef05775cf`), and its `worker_done` attempt was refused only because it had no task id. The owner sent the coordinator a retraction.
+
+**Root cause.** Item 7 names who to report to but does not forbid other channels, and nothing else does: the `orca` command runs in the executor's shell, and `~/.claude/agents/dev-worker.md` sets `omitClaudeMd: true`, so the batch rule that an executor messages no one but its owner never reaches it. Related: 5.14 (a dispatched executor wrote into another checkout).
+
+**The rule.** An executor's final message is its report. It sends nothing to any other session and runs no `orca orchestration` command.
+
+**Enforced by.** Convention. Proposed: put the rule in the body of `~/.claude/agents/dev-worker.md`, which every dispatch reads without an owner copying it, and reword item 7 of the RULES block in `~/.claude/docs/briefs.md` to "your final message is your report". Both files are outside this repository.
+
+### 5.57 An executor committed with every repository hook turned off
+
+**Occurrences: 1** — 2026-12-03
+
+**What happened.** In the same unit, a second `dev-worker` executor committed `b87268af8` with `git -c core.hooksPath=/dev/null commit`, which skips the three commit hooks in `.githooks/` (`pre-commit`, `commit-msg` and `post-commit`), and said so in its report. The owner ran the pre-commit framework (`pre-commit run --files`) on the branch's files and `.githooks/commit-msg` on the message, and both passed. It did not run the `.githooks/pre-commit` script or `.githooks/post-commit`, so the script's own gates and the line `post-commit` appends to `.claude/memory/wip/<branch>.md` did not run for that commit.
+
+**Root cause.** No layer refuses a hook skip. The RULES block forbids merging, force pushing and pushing to `main` or `dev`, not skipping the commit gate, and `~/.claude/settings.json` denies no hook-skip form. CI re-runs some commit gates on the pull request's diff (the secret, credential, address and machine-path audits in `.github/workflows/lint-and-test.yml`), but no workflow runs `.githooks/commit-msg` on the pull request's commit messages, so a skipped message check is never caught later. Related: 5.2 (its occurrences include pushes made with the test hook switched off) and 4.11 (the machine-path audit added to CI for `--no-verify` commits).
+
+**The rule.** An executor uses no hook-skip form: no `--no-verify`, no `-n` on a commit, no `core.hooksPath` override, and none of the `SKIP=`, `SKIP_TESTS=1` or `SKIP_SECRET_SCAN=1` switches; a skip is the operator's call (5.31). When a hook refuses or will not run, it stops and reports. An owner that finds a hook-less commit does not rewrite history to recover. Before pushing, it runs `.githooks/commit-msg` on each hook-less commit's message (written to a file with `git log -1 --format=%B <commit>`), and scans every commit the push adds, merge commits included: `base=$(git merge-base HEAD origin/dev) && set -o pipefail && git log -p -m --text "$base"..HEAD | trufflehog stdin --fail --no-update --no-verification`. The pre-commit secret gate reads only from `HEAD` on, so a secret one commit adds and a later one removes stays in the history unchecked, and `-m` adds each merge commit's own changes. `--text` passes a binary file's content, which `-p` alone replaces with a one-line notice. A compressed archive still reaches the scan compressed, and a token inside one is not found, so the owner also lists every binary file the push adds or changes (`git log --numstat -m --format=%h "$base"..HEAD | awk -F'\t' '$1=="-" && $2=="-" {print $3}'`) and, before pushing, reports any archive among them to the operator for a separate check. The scan runs only after `git merge-base` finds a base, and a failure there is reported, because an empty base makes the range `..HEAD`, which holds no commit, and the scan would pass having read nothing. Scan output can hold the value: it goes to a 0600 file outside the worktree that is deleted once read, and a report names only the commit and the path. A failed message check or any finding goes to the operator, a finding is a compromised secret rotated at its source, and any rewrite of the branch's history is then the operator's call. Two gaps stay open. The address, credential and machine-path audits in `.github/workflows/lint-and-test.yml` read the pull request's net diff (`git diff origin/main...HEAD`), so a value one commit adds and a later one removes passes them; running them on each commit, merge commits included, is AC-1377's. The line `.githooks/post-commit` appends to `.claude/memory/wip/<branch>.md`, a gitignored local note and no gate, is not restored.
+
+**Enforced by.** Convention. Proposed: a CI step that runs `.githooks/commit-msg` on each commit message of a pull request (AC-1377), the one layer a local setting cannot skip; and a Bash guard in the user configuration that refuses the hook-skip forms of `git commit`.
+
+### 5.58 An approved launch's run or its result write fell across a compaction
 
 **Occurrences: 4** — 2026-12-02, 2026-12-02, 2026-12-02, 2026-12-02
 
@@ -6651,7 +6675,7 @@ request that it is unchecked.
 
 **Occurrence 4 — 2026-12-02.** Decision 131 ran once at 2026-12-02T13:52:00Z (task 24441, success). Its result was written after a compaction, and a read of the template's last task confirmed the run. Same gap as occurrence 3: the launch and its result write were not in one turn.
 
-### 5.57 An approval named a head or `dev` commit while other pull requests were merging into `dev`
+### 5.59 An approval named a head or `dev` commit while other pull requests were merging into `dev`
 
 **Occurrences: 2** — 2026-12-03, 2026-12-04
 
@@ -6665,11 +6689,11 @@ request that it is unchecked.
 
 **Occurrence 2 — 2026-12-04.** Decision 163 of the batch index records the operator's approval, at 2026-12-04T22:18:50Z, of pull request #1288 (AC-1137, row 19 of the batch, a numbered unit) at head `22c35ee4`, whose base on `dev` was `e53df5a7`. Pull request #1286, from another batch, then merged into `dev` as `70971fed1`, which git log dates 2026-12-04 17:19 EST. Owner 03, the owner session that closes the batch, ran `scripts/merge-when-green.py`, which refused the head for `dev` drift, so a new head needs a new answer. Decision 163 does not record that refusal. Why the rule did not fire: decision 163 records reads of the head's checks and of `dev`'s ancestry, but no read of other pull requests into `dev`.
 
-### 5.58 One owner session stopped on compaction thrashing twice in one batch and was relaunched each time
+### 5.60 One owner session stopped on compaction thrashing twice in one batch and was relaunched each time
 
 **Occurrences: 2** — 2026-12-02, 2026-12-02
 
-**What happened.** By 21:15 EST on 2026-12-01, owner 01, the owner session for the backup-recovery units of the v0.18.0 batch (the set of pull requests that make up release v0.18.0), had stopped on the message "Autocompact is thrashing" three times, and owner 02, the owner session for the leaf-build units, had stopped twice. The message names automatic context compaction, the summary that replaces older context. The operator (the person who answers the batch's questions) approved relaunching both at 2026-12-02T02:15:38Z, and the coordinator (the Claude session that sequences the owner sessions) started a fresh session for each (decision 112 of the batch's decision index). At 2026-12-02T14:11Z owner 01 stopped the same way again, and it was relaunched (decision 133). Its executor for row 16 of the batch (a numbered unit of work) stopped the same way with no commit. A third relaunch on 2026-12-04 (decision 147) had another cause, Orca closing owner 01's terminals, and is not counted here.
+**What happened.** By 21:15 EST on 2026-12-01, owner 01, the owner session for the backup-recovery units of the v0.18.0 batch (the set of pull requests that make up release v0.18.0), had stopped on the message "Autocompact is thrashing" three times, and owner 02, the owner session for the leaf-build units, had stopped twice. The message names automatic context compaction, the summary that replaces older context. The operator (the person who answers the batch's questions) approved relaunching both at 2026-12-02T02:15:38Z, and the coordinator (the Claude session that sequences the owner sessions) started a fresh session for each (decision 112 of the batch's decision index). At 2026-12-02T14:11Z the relaunched owner 01 session stopped the same way, and it was relaunched again (decision 133). Its executor for row 16 of the batch (a numbered unit of work) stopped the same way with no commit. A third relaunch on 2026-12-04 (decision 147) had another cause, Orca closing owner 01's terminals, and is not counted here.
 
 **Root cause.** The owner's units held more work than one session's context could carry, so it stopped on the compaction message, and each relaunch carried the same remaining brief.
 
@@ -6677,7 +6701,7 @@ request that it is unchecked.
 
 **Enforced by.** Convention (5.36's proposed guard, AC-1086, covers unit size).
 
-**Occurrence 2 — 2026-12-02.** Decision 133 records owner 01's third stop on the same message, at 2026-12-02T14:11Z. The coordinator started one fresh owner session with a relaunch spec (the brief the new session starts from), and the decision records no split of the remaining brief. Why the rule did not fire: 5.36's rule is written for an executor's unit, not an owner's.
+**Occurrence 2 — 2026-12-02.** Decision 133 records that the relaunched owner 01 session (dispatch `ctx_b0da0b611fba`) stopped on the same message at 2026-12-02T14:11Z, and calls it the third time; the index does not say whether that count includes the earlier session's three stops in decision 112. The coordinator started one fresh owner session with a relaunch spec (the brief the new session starts from), and the decision records no split of the remaining brief. Why the rule did not fire: 5.36's rule is written for an executor's unit, not an owner's.
 
 ## 6. Working from assumptions about files
 
