@@ -287,3 +287,9 @@ Superseded by L-033
 - **ACCEPTED:** the pull request titled with AC-1127 (unit 06 of batch proton-smtp, #1249).
 - **DERIVED:** Plane's `manage.py test_email` exits 0 when delivery fails: it catches the send exception and prints an `Error: Email could not be delivered` line instead (`apps/api/plane/db/management/commands/test_email.py`, makeplane/plane default branch, :64-67). A task that sends a test mail through it judges the exact line `Email successfully sent` in its output and then the delivery itself (the local catcher, or the relay), never the exit code alone.
 - **APPLIES TO:** any playbook or test under `platform/playbooks/` and `platform/tests/` that proves Plane's outbound mail by running its test-mail command (the local verify of `deploy-plane.yml` and the production test send, plan 29 unit S9).
+
+### L-048 · 2026-12-04 · o11y
+
+- **ACCEPTED:** #1250 (AC-1128, batch proton-smtp, unit S7).
+- **DERIVED:** Grafana 11.4.0 refuses to send an SMTP login over a connection without TLS: a send with `GF_SMTP_USER` set and `GF_SMTP_STARTTLS_POLICY=NoStartTLS` fails with "failed to send email: unencrypted connection" and never reaches the server. A Grafana mail path that runs without STARTTLS (the local-dev Mailpit catcher) must render no login at all, and the login lines must sit behind the same STARTTLS read as the policy line. Other services' SMTP clients may send a login over plain text, so a Mailpit proof that passes for one service does not show that Grafana's send works.
+- **APPLIES TO:** `platform/services/o11y/deployment/templates/env.j2` SMTP block; any service whose mail client is written in Go and that a local-dev plan sends through a catcher without TLS.
