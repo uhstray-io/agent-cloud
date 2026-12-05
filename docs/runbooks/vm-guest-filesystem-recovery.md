@@ -29,11 +29,13 @@ for it directly.
 
 Do these once per environment, before the first live launch of `Recover VM Guest (Dev)`:
 
-1. Run `Provision Seed Environment (Dev)` for the template `Recover VM Guest (Dev)`. That
-   template declares `isolated_environment`, and this step gives it its own environment. Its
-   survey variables are `seed_template`, `semaphore_project_id`, `semaphore_inventory_id`,
-   `semaphore_source_environment_id`, `seed_variant` and `seed_replace_auth`, as declared in
-   `platform/semaphore/templates.yml`.
+1. Run `Provision Seed Environment (Dev)` with `seed_template` set to `Recover VM Guest (Dev)`
+   and `seed_variant` set to `main`. That template declares `isolated_environment`, and this
+   step gives it its own environment. It is declared only as a `(Dev)` template, with no
+   `dev_variant`, so `seed_variant=dev` is refused (`platform/semaphore/provision-seed-environment.yml`)
+   and the full `(Dev)` name goes in `seed_template`. The other survey variables are
+   `semaphore_project_id`, `semaphore_inventory_id`, `semaphore_source_environment_id` and
+   `seed_replace_auth`, as declared in `platform/semaphore/templates.yml`.
 2. Run `Recover VM Guest (Dev)` in check mode. Check mode sends only GET requests, so it
    changes nothing on the VM.
 
@@ -48,8 +50,10 @@ Run the steps in this order. Each later step assumes the earlier one.
 1. `Diagnose VM Guest (Dev)`. This template is read-only. Set `target_service` to `<name>_svc`.
    It reads the guest through the Proxmox guest agent, with no SSH.
 2. `Recover VM Guest (Dev)`. This is a hard reset of the VM through the Proxmox `status/reset`
-   call. Set `target_service` and set `confirm_recover` to the declared vmid, which the
-   template requires with no default. The playbook refuses unless the live VM matches the
+   call. Set `target_service` to `<service>`, the bare name: the playbook appends `_svc`
+   itself, unlike `Diagnose VM Guest (Dev)`. Set `target_host` only when the group declares
+   more than one host. Set `confirm_recover` to the declared vmid, which the template requires
+   with no default. The playbook refuses unless the live VM matches the
    declared vmid, name and node, and it refuses unless the VM is running.
 3. If the service's containers did not come back, run the service's own deploy template.
    The recover playbook does not redeploy the service.
