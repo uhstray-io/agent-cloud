@@ -731,7 +731,7 @@
                  ~ (_recovery_flows_readback.stdout_lines | select('search', ' MISS ') | join(', ')) ~ ')']
                 if (_recovery_flows_readback.rc | default(0)) == 3 else [])
              + (['recovery flows read-back did not finish (exit ' ~ _recovery_flows_readback.rc ~ '): '
-                 ~ ((_recovery_flows_readback.stderr_lines | default([]))[-1:] | join(''))]
+                 ~ (_recovery_flows_readback.stderr_lines | last | default(''))]
                 if (_recovery_flows_readback.rc | default(0)) not in [0, 3] else []) }}
 
     # emit-step-result records ONE result per play (run_once), so the verdict covers every host.

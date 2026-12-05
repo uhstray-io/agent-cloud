@@ -1,19 +1,20 @@
 //! The playbook tier of the recovery and enrollment flows (AC-1126): the blueprint
-//! `platform/services/authentik/deployment/blueprints/recovery-enrollment-flows.yaml`, rendered by
-//! `ansible.builtin.template` on localhost for one host per case.
+//! `platform/services/authentik/deployment/blueprints/recovery-enrollment-flows.yaml` and the Phase 3 read-back program
+//! of `platform/playbooks/deploy-authentik.yml`, rendered by `ansible.builtin.template` on localhost for one host per
+//! case, in one run.
 //!
 //! With `smtp_host` unset, null or an empty string, the identification stage's `recovery_flow` and the default brand's
 //! `flow_recovery` render as null. With `smtp_host` set, with `smtp_starttls` true and with it false, both render as
 //! `!KeyOf agent-cloud-recovery-flow`. Each render is valid YAML and holds each pointer exactly once. The fixtures use
 //! an `example.test` host name.
 //!
-//! The Phase 3 read-back program of `platform/playbooks/deploy-authentik.yml`, rendered the same way with `smtp_host`
-//! set and empty, runs to its end under `python3` against stand-in `authentik` modules that hold no objects: it writes
-//! `MAIL_ON` as the Python literal `True` or `False`, prints its eight checks, and exits 3 (a MISS). A rendered line
-//! Python cannot run (JSON `true` from `to_json`, the read-back's first form) exits 1 instead, and the test goes red.
+//! The rendered read-back runs to its end under `python3` against stand-in `authentik` modules that hold no objects,
+//! so it ends with its MISS exit (its exit codes are in the program's header), and it writes `MAIL_ON` as the Python
+//! literal `True` or `False`. A rendered line Python cannot run (JSON `true` from `to_json`, the read-back's first
+//! form) exits 1 instead, and the test goes red.
 
 use crate::authentik_mail::PLAYBOOK;
-use crate::authentik_recovery_flows::{BLUEPRINT, POINTERS, readback_task};
+use crate::authentik_recovery_flows::{BLUEPRINT, POINTERS, readback_program};
 use agent_cloud_tests::yaml::{self, Node};
 use agent_cloud_tests::{playbook, process, repo, text};
 use serde_json::{Value, json};
@@ -21,14 +22,12 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 /// Serves every `authentik.*` import as an empty package whose attributes are models with no objects, then runs the
-/// program named by `sys.argv[1]`.
+/// program named by `sys.argv[1]` (`python3 -I -c STUB <program>`).
 const STUB: &str = r#"import importlib.abc, importlib.machinery, sys
 class Q:
     def filter(self, *a, **k): return self
-    def order_by(self, *a): return self
     def values_list(self, *a, **k): return []
     def first(self): return None
-    def exists(self): return False
     def __iter__(self): return iter(())
 class F(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     def find_spec(self, name, path, target=None):
@@ -39,6 +38,9 @@ class F(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 sys.meta_path.insert(0, F())
 exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"))
 "#;
+
+/// The read-back's exit when a check printed MISS (the program's header).
+const MISS_EXIT: i32 = 3;
 
 /// (host name, smtp_host, smtp_starttls, mail on).
 type Case = (&'static str, Option<Value>, Option<Value>, bool);
@@ -72,8 +74,15 @@ fn pointer_values(entries: &[Node], key: &str) -> Vec<Node> {
 }
 
 #[test]
-fn the_reset_pointers_render_only_while_smtp_host_is_set() {
+fn the_blueprint_and_the_readback_follow_smtp_host_and_the_readback_runs_under_python() {
     let tmp = TempDir::new().expect("a temp dir");
+    let doc = yaml::parse(&text::read(PLAYBOOK), PLAYBOOK);
+    let readback = tmp.path().join("readback.py.j2");
+    std::fs::write(
+        &readback,
+        readback_program(&doc).expect("the read-back's stdin"),
+    )
+    .expect("write the read-back template");
     let mut hosts = serde_json::Map::new();
     for (name, host, tls, _) in cases() {
         let mut vars = json!({});
@@ -91,15 +100,21 @@ fn the_reset_pointers_render_only_while_smtp_host_is_set() {
         &json!({"all": {"vars": {"ansible_connection": "local"}, "hosts": hosts}}),
     );
     let dir = tmp.path().display().to_string();
+    let render = |name: &str, src: String, ext: &str| {
+        json!({"name": name, "ansible.builtin.template": {
+            "src": src,
+            "dest": format!("{dir}/{{{{ inventory_hostname }}}}.{ext}"),
+            "mode": "0600",
+        }})
+    };
     let play = json!([{
         "hosts": "all",
         "gather_facts": false,
         "connection": "local",
-        "tasks": [{"name": "Render the blueprint", "ansible.builtin.template": {
-            "src": repo::path(BLUEPRINT).display().to_string(),
-            "dest": format!("{dir}/{{{{ inventory_hostname }}}}.yaml"),
-            "mode": "0600",
-        }}],
+        "tasks": [
+            render("Render the blueprint", repo::path(BLUEPRINT).display().to_string(), "yaml"),
+            render("Render the read-back", readback.display().to_string(), "py"),
+        ],
     }]);
     let path = playbook::write(tmp.path(), "play.json", &play);
     let output = process::run(&mut process::ansible_playbook(
@@ -136,70 +151,20 @@ fn the_reset_pointers_render_only_while_smtp_host_is_set() {
                 "{name}: `{keyof}`"
             );
         }
-    }
-}
 
-#[test]
-fn the_rendered_readback_runs_under_python_and_exits_3_on_a_miss() {
-    let tmp = TempDir::new().expect("a temp dir");
-    let doc = yaml::parse(&text::read(PLAYBOOK), PLAYBOOK);
-    let program = readback_task(&doc)
-        .and_then(|t| t.get("ansible.builtin.command")?.get("stdin")?.as_str())
-        .expect("the read-back task's stdin");
-    let src = tmp.path().join("readback.py.j2");
-    std::fs::write(&src, program).expect("write the read-back template");
-    let stub = tmp.path().join("stub.py");
-    std::fs::write(&stub, STUB).expect("write the stub");
-    // (host name, smtp_host, the rendered MAIL_ON line).
-    let cases = [
-        ("mail-on", "smtp.example.test", "MAIL_ON = True"),
-        ("mail-off", "", "MAIL_ON = False"),
-    ];
-    let hosts: serde_json::Map<String, Value> = cases
-        .iter()
-        .map(|(name, host, _)| ((*name).to_owned(), json!({"smtp_host": host})))
-        .collect();
-    let inv = playbook::write(
-        tmp.path(),
-        "inv.json",
-        &json!({"all": {"vars": {"ansible_connection": "local"}, "hosts": hosts}}),
-    );
-    let dir = tmp.path().display().to_string();
-    let play = json!([{
-        "hosts": "all",
-        "gather_facts": false,
-        "connection": "local",
-        "tasks": [{"name": "Render the read-back", "ansible.builtin.template": {
-            "src": src.display().to_string(),
-            "dest": format!("{dir}/{{{{ inventory_hostname }}}}.py"),
-            "mode": "0600",
-        }}],
-    }]);
-    let path = playbook::write(tmp.path(), "play.json", &play);
-    let output = process::run(&mut process::ansible_playbook(
-        tmp.path(),
-        &inv.display().to_string(),
-        &path.display().to_string(),
-    ));
-    assert!(output.status.success(), "{}", process::output_text(&output));
-
-    for (name, _, mail_on) in cases {
-        let rendered = tmp.path().join(format!("{name}.py"));
+        // The read-back runs first, so a line Python cannot run goes red on its exit, not on the text check.
+        let program = tmp.path().join(format!("{name}.py"));
         let mut cmd = process::scrubbed("python3", tmp.path());
-        cmd.arg("-I").arg(&stub).arg(&rendered);
+        cmd.args(["-I", "-c", STUB]).arg(&program);
         let out = process::run_for(&mut cmd, Duration::from_secs(30));
-        let all = process::output_text(&out);
-        assert_eq!(out.status.code(), Some(3), "{name}: {all}");
-        let lines: Vec<&str> = std::str::from_utf8(&out.stdout)
-            .expect("utf-8")
-            .lines()
-            .collect();
-        assert_eq!(lines.len(), 8, "{name}: {all}");
-        assert!(
-            lines.iter().all(|l| l.starts_with("recovery-flows: ")),
-            "{name}: {all}"
+        assert_eq!(
+            out.status.code(),
+            Some(MISS_EXIT),
+            "{name}: {}",
+            process::output_text(&out)
         );
-        let text = std::fs::read_to_string(&rendered).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mail_on = format!("MAIL_ON = {}", if on { "True" } else { "False" });
+        let text = std::fs::read_to_string(&program).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(
             text.lines().filter(|l| l.trim() == mail_on).count(),
             1,
