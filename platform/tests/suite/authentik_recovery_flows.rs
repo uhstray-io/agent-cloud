@@ -15,7 +15,8 @@
 //! - The two live checkers of Phase 3 (verify-users, verify-oidc) are rendered by a template lookup onto the exec's
 //!   stdin and carry `check_mode: false`; no checker is handed over through /tmp (AC-1159).
 //! - The Phase 3 read-back runs its script with `ak shell -c`, only outside check mode, changes nothing, and registers a
-//!   `_`-prefixed name.
+//!   `_`-prefixed name. It exits 3 on a MISS, and the verdict judges exit 3 apart from any other non-zero exit (a
+//!   program that did not finish), so a crash never reads as a check result.
 //!
 //! Structural only: the files are read as text and as YAML. Each check is a function over text, and every check is fed
 //! a mutated copy of the real file that it must refuse. The playbook tier (authentik_recovery_flows_playbook.rs)
@@ -32,8 +33,13 @@ const MAIL_ON: &str = "(smtp_host | default('', true) | string) | length > 0";
 const READBACK: &str = "Recovery flows: read back the flows, stages and reset-link pointers";
 pub(crate) const POINTERS: [&str; 2] = ["recovery_flow", "flow_recovery"];
 const KEYOF: &str = "!KeyOf agent-cloud-recovery-flow";
-/// The verdict clause that judges the read-back's exit code (skipped in check mode, it counts as 0).
-const VERDICT: &str = "if (_recovery_flows_readback.rc | default(0)) != 0 else []) }}";
+/// The verdict clauses that judge the read-back's exit code (skipped in check mode, it counts as 0): 3 is a MISS, and
+/// any code but 0 and 3 is a program that did not finish, never read as a check result.
+const MISS_VERDICT: &str = "if (_recovery_flows_readback.rc | default(0)) == 3 else [])";
+const CRASH_VERDICT: &str =
+    "if (_recovery_flows_readback.rc | default(0)) not in [0, 3] else []) }}";
+/// The read-back's own exit for a MISS, distinct from Python's 1 for an uncaught error.
+const MISS_EXIT: &str = "sys.exit(3 if misses else 0)";
 
 type Check = Result<(), String>;
 
@@ -175,9 +181,9 @@ fn no_enrollment_link(blueprint: &str) -> Check {
 }
 
 /// The read-back task runs with `ak shell -c`, only outside check mode, changes nothing, registers a `_` name.
-fn readback_shape(playbook: &str) -> Check {
-    let doc = yaml::parse(playbook, PLAYBOOK);
-    let task = doc[0]
+/// The Phase 3 read-back task of the parsed playbook.
+pub(crate) fn readback_task(doc: &[Node]) -> Option<&Node> {
+    doc[0]
         .as_seq()
         .into_iter()
         .flatten()
@@ -190,7 +196,11 @@ fn readback_shape(playbook: &str) -> Check {
                 .and_then(Node::as_str)
                 .is_some_and(|n| n.starts_with(READBACK))
         })
-        .ok_or("no read-back task in Phase 3")?;
+}
+
+fn readback_shape(playbook: &str) -> Check {
+    let doc = yaml::parse(playbook, PLAYBOOK);
+    let task = readback_task(&doc).ok_or("no read-back task in Phase 3")?;
     let argv: Vec<&str> = task
         .get("ansible.builtin.command")
         .and_then(|c| c.get("argv"))
@@ -212,8 +222,16 @@ fn readback_shape(playbook: &str) -> Check {
     if task.get("failed_when") != Some(&Node::Bool(false)) {
         return Err("the read-back lacks failed_when: false".into());
     }
-    if !playbook.contains(VERDICT) {
-        return Err("the verdict does not judge the read-back's exit code".into());
+    if !playbook.contains(MISS_VERDICT) || !playbook.contains(CRASH_VERDICT) {
+        return Err("the verdict does not separate a MISS (exit 3) from any other exit".into());
+    }
+    let stdin = task
+        .get("ansible.builtin.command")
+        .and_then(|c| c.get("stdin"))
+        .and_then(Node::as_str)
+        .unwrap_or_default();
+    if !stdin.contains(MISS_EXIT) {
+        return Err(format!("the read-back does not end with `{MISS_EXIT}`"));
     }
     let register = task
         .get("register")
@@ -451,12 +469,25 @@ fn no_entry_links_an_enrollment_flow() {
 fn the_readback_is_read_only_and_skipped_in_check_mode() {
     let real = text::read(PLAYBOOK);
     readback_shape(&real).unwrap();
-    // The verdict that judges the read-back, dropped or reading another register.
-    for to in [
-        "else []) }}",
-        "if (_recovery_flows_readbac.rc | default(0)) != 0 else []) }}",
+    // The verdicts that judge the read-back, dropped, merged back into one, or reading another register.
+    for (from, to) in [
+        (MISS_VERDICT, "else [])"),
+        (
+            MISS_VERDICT,
+            "if (_recovery_flows_readback.rc | default(0)) != 0 else [])",
+        ),
+        (
+            MISS_VERDICT,
+            "if (_recovery_flows_readbac.rc | default(0)) == 3 else [])",
+        ),
+        (CRASH_VERDICT, "else []) }}"),
+        (
+            CRASH_VERDICT,
+            "if (_recovery_flows_readback.rc | default(0)) not in [0] else []) }}",
+        ),
+        (MISS_EXIT, "sys.exit(1 if misses else 0)"),
     ] {
-        refuses(readback_shape, &real, VERDICT, to);
+        refuses(readback_shape, &real, from, to);
     }
     let block = text::task_block(&real, READBACK);
     let mutate = |from: &str, to: &str| {

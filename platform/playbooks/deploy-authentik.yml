@@ -533,7 +533,8 @@
       ansible.builtin.command:
         argv: ["{{ _engine }}", exec, -i, authentik-server, ak, shell, -c, "import sys; exec(sys.stdin.read())"]
         stdin: |
-          # Exit codes: 0 every check passed; 1 at least one check printed MISS.
+          # Exit codes: 0 every check passed; 3 at least one check printed MISS. Any other code means the program did
+          # not finish (Python exits 1 on an uncaught error), and the verdict below never reads it as a check result.
           import sys
           from authentik.brands.models import Brand
           from authentik.flows.models import Flow, FlowStageBinding
@@ -541,7 +542,8 @@
           from authentik.stages.identification.models import IdentificationStage
           from authentik.stages.invitation.models import InvitationStage
 
-          MAIL_ON = {{ ((smtp_host | default('', true) | string) | length > 0) | to_json }}
+          # A Python literal, never to_json: JSON true is not a Python name (the read-back crashed with NameError).
+          MAIL_ON = {{ 'True' if ((smtp_host | default('', true) | string) | length > 0) else 'False' }}
           misses = []
 
           def check(name, ok):
@@ -569,11 +571,16 @@
           ident = IdentificationStage.objects.filter(name="default-authentication-identification").first()
           check("identification recovery_flow pointer", ident is not None and ident.recovery_flow == want)
           check("brand flow_recovery pointer", brand is not None and brand.flow_recovery == want)
-          sys.exit(1 if misses else 0)
+          sys.exit(3 if misses else 0)
       register: _recovery_flows_readback
       changed_when: false
       # Judged below with the blueprint and OIDC checks, so the step result names a miss.
       failed_when: false
+      when: not ansible_check_mode
+
+    - name: "Recovery flows: result"
+      ansible.builtin.debug:
+        var: _recovery_flows_readback.stdout_lines
       when: not ansible_check_mode
 
     # ── Outpost permissions (AC-1135): converge before the forward_auth probe ───
@@ -720,8 +727,12 @@
                ~ _users_verify.rc ~ ')'] if _users_verify.rc != 0 else [])
              + (['live OIDC redirect_uris do not match intent (verify-oidc exit ' ~ _oidc_verify.rc ~ ')']
                 if ((_do_oidc_verify | bool) and _oidc_verify.rc != 0) else [])
-             + (['recovery flows or reset-link pointers not as declared (read-back exit ' ~ _recovery_flows_readback.rc ~ ')']
-                if (_recovery_flows_readback.rc | default(0)) != 0 else []) }}
+             + (['recovery flows or reset-link pointers not as declared (read-back: '
+                 ~ (_recovery_flows_readback.stdout_lines | select('search', ' MISS ') | join(', ')) ~ ')']
+                if (_recovery_flows_readback.rc | default(0)) == 3 else [])
+             + (['recovery flows read-back did not finish (exit ' ~ _recovery_flows_readback.rc ~ '): '
+                 ~ ((_recovery_flows_readback.stderr_lines | default([]))[-1:] | join(''))]
+                if (_recovery_flows_readback.rc | default(0)) not in [0, 3] else []) }}
 
     # emit-step-result records ONE result per play (run_once), so the verdict covers every host.
     - name: "OIDC configuration: collect the verdict across the target group"
