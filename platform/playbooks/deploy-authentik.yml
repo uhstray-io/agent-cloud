@@ -563,11 +563,12 @@
           check("no identification stage links the enrollment flow",
                 enrollment is None or not IdentificationStage.objects.filter(enrollment_flow=enrollment).exists())
           brands = list(Brand.objects.filter(default=True))
-          check("exactly one default brand", len(brands) == 1)
+          brand = brands[0] if len(brands) == 1 else None
+          check("exactly one default brand", brand is not None)
           want = recovery if MAIL_ON else None
           ident = IdentificationStage.objects.filter(name="default-authentication-identification").first()
           check("identification recovery_flow pointer", ident is not None and ident.recovery_flow == want)
-          check("brand flow_recovery pointer", len(brands) == 1 and brands[0].flow_recovery == want)
+          check("brand flow_recovery pointer", brand is not None and brand.flow_recovery == want)
           sys.exit(1 if misses else 0)
       register: _recovery_flows_readback
       changed_when: false

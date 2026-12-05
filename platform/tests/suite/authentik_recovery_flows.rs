@@ -32,6 +32,8 @@ const MAIL_ON: &str = "(smtp_host | default('', true) | string) | length > 0";
 const READBACK: &str = "Recovery flows: read back the flows, stages and reset-link pointers";
 pub(crate) const POINTERS: [&str; 2] = ["recovery_flow", "flow_recovery"];
 const KEYOF: &str = "!KeyOf agent-cloud-recovery-flow";
+/// The verdict clause that judges the read-back's exit code (skipped in check mode, it counts as 0).
+const VERDICT: &str = "if (_recovery_flows_readback.rc | default(0)) != 0 else []) }}";
 
 type Check = Result<(), String>;
 
@@ -210,7 +212,7 @@ fn readback_shape(playbook: &str) -> Check {
     if task.get("failed_when") != Some(&Node::Bool(false)) {
         return Err("the read-back lacks failed_when: false".into());
     }
-    if !playbook.contains("if (_recovery_flows_readback.rc | default(0)) != 0 else []) }}") {
+    if !playbook.contains(VERDICT) {
         return Err("the verdict does not judge the read-back's exit code".into());
     }
     let register = task
@@ -454,11 +456,7 @@ fn the_readback_is_read_only_and_skipped_in_check_mode() {
         "else []) }}",
         "if (_recovery_flows_readbac.rc | default(0)) != 0 else []) }}",
     ] {
-        let from = "if (_recovery_flows_readback.rc | default(0)) != 0 else []) }}";
-        assert!(
-            readback_shape(&real.replacen(from, to, 1)).is_err(),
-            "accepted `{to}`"
-        );
+        refuses(readback_shape, &real, VERDICT, to);
     }
     let block = text::task_block(&real, READBACK);
     let mutate = |from: &str, to: &str| {
