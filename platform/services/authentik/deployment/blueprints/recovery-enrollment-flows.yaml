@@ -145,9 +145,9 @@ entries:
       # authentik/stages/email/stage.py `FlowToken.pickle`), and the user write saves that object whole
       # (authentik/stages/user_write/stage.py `user.save()`). True when that user is missing or disabled in the database
       # now; otherwise reload it, so the write saves the current account with only the new password. The check fails
-      # closed: an error while looking up or reloading the account also returns True, so the deny stage stays in the plan.
-      # The binding's failure_result covers an error the engine sees, and the except below covers one raised inside
-      # the expression itself.
+      # closed: an exception while looking up or reloading the account returns True, so the deny stage stays in the plan.
+      # An error outside the try reaches the engine as a PolicyException, which returns the binding's failure_result
+      # (authentik/policies/process.py); that is set true below.
       expression: |
         user = request.user
         try:
@@ -218,8 +218,8 @@ entries:
       re_evaluate_policies: true
       policy_engine_mode: any
       invalid_response_action: retry
-  # An error in the account check makes the engine use failure_result; true makes that error deny, so the deny stage
-  # stays in the plan rather than being dropped.
+  # An exception the account check does not catch itself reaches the engine as a PolicyException, and the engine then
+  # returns failure_result (default false, which drops the deny stage); true keeps the deny stage in the plan.
   - model: authentik_policies.policybinding
     identifiers:
       policy: !KeyOf agent-cloud-recovery-account-unusable
