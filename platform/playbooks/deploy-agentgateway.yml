@@ -37,6 +37,11 @@
 #                          provider: openrouter, else the deploy refuses. Every other identity is denied
 #                          them in config.yaml (allowedModels), because OpenRouter is billed per token. The key is
 #                          secret/services/agentgateway:openrouter_api_key (Seed OpenBao Key; never generated)
+#   agw_anthropic_identities / agw_anthropic_admins  who may call the Anthropic models (`provider: anthropic`, served by
+#                          the built-in anthropic provider, named by the Anthropic model id, no upstream_model), as a
+#                          union with the same rules as the OpenRouter one. Every other identity is denied them in
+#                          config.yaml (allowedModels). The key is secret/services/agentgateway:anthropic_api_key
+#                          (Seed OpenBao Key; never generated)
 #   agw_verify_openrouter  (default false) send ONE completion (max_tokens 8) to the first OpenRouter model
 #                          the verifying identity may use; off, the verify only checks the keyed listing
 #   agw_verify_json_schema (default true) send ONE schema-constrained completion (`response_format`
@@ -221,6 +226,23 @@
         that: _agw_openrouter_problems | length == 0
         fail_msg: >-
           The OpenRouter models cannot be rendered: {{ _agw_openrouter_problems | join('; ') }}.
+        quiet: true
+
+    # Anthropic models (agentgateway-anthropic task 2.4): the built-in provider, named by the model id, with a caller
+    # union that must not be empty. A missing anthropic_api_key is refused by manage-secrets before any value is written.
+    - name: "Refuse a malformed Anthropic declaration"
+      ansible.builtin.assert:
+        that: _agw_anthropic_problems | length == 0
+        fail_msg: >-
+          The Anthropic models cannot be rendered: {{ _agw_anthropic_problems | join('; ') }}.
+        quiet: true
+
+    # An identity's allowed_models are literal model names: a glob would be read as a pattern by the allow-list.
+    - name: "Refuse a glob in an identity's allowed models"
+      ansible.builtin.assert:
+        that: _agw_allowed_models_problems | length == 0
+        fail_msg: >-
+          An allowed_models list cannot be rendered: {{ _agw_allowed_models_problems | join('; ') }}.
         quiet: true
 
     # The MCP declaration (agentgateway-mcp tasks 3.2, 3.7, 3.8): an allowlist, refused before anything is
