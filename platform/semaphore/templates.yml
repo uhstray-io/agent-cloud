@@ -2505,6 +2505,18 @@ templates:
         type: string
         required: true
 
+  # agentgateway's root, grown into its 60G disk the same way (grow-agentgateway-root.yml); the disk was
+  # grown by hand in the Proxmox UI, and the site-config declaration must match it before Resize VM runs.
+  - name: Grow agentgateway Root (Dev)
+    playbook: platform/playbooks/grow-agentgateway-root.yml
+    repository: agent-cloud dev
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "The exact dev commit the grow was reviewed at; any other checkout is refused"
+        type: string
+        required: true
+
   # Plane's root, grown into its 64G disk the same way (grow-plane-root.yml); run after Provision VM.
   - name: Grow Plane Root (Dev)
     playbook: platform/playbooks/grow-plane-root.yml
