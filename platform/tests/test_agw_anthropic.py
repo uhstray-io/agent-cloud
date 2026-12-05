@@ -34,6 +34,7 @@ from test_agw_openrouter import (
     render_text,
 )
 from test_agw_stream_usage import IMAGE, _image_present
+from test_console_phase3_creds import _gw_body, _gw_client
 
 HAIKU = {"name": "claude-haiku-5-5", "provider": "anthropic", "pool_identity": "anthropic-pool"}
 OPUS = {"name": "claude-opus-5-5", "provider": "anthropic", "pool_identity": "anthropic-pool"}
@@ -513,3 +514,32 @@ def test_the_mcp_verify_never_asks_a_claude_model():
     assert _mcp_model([HAIKU, OPUS]) == ""
     policy = {"mcp-self": {"allowed_models": ["claude-opus-5-5", "gpt-oss-120b"]}}
     assert _mcp_model([HAIKU, OPUS, VLLM], policy) == "gpt-oss-120b"
+
+
+def test_an_identity_in_neither_union_is_listed_without_openrouter_or_claude_names(tmp_path):
+    # The console file drops both kinds for an identity outside both unions, as config.yaml.j2:156 does for the gateway.
+    gw = {"agw_clients": ["opencode", "stranger", "ws"], "agw_models": [VLLM, OR_MINI, HAIKU, OPUS],
+          "agw_openrouter_identities": ["opencode"], "agw_anthropic_identities": ["ws"]}
+    assert _gw_client(_gw_body(tmp_path, gw), "stranger")["allowed_models"] == ["gpt-oss-120b"]
+
+
+def test_an_anthropic_identity_keeps_the_claude_names(tmp_path):
+    # The Claude names are removed only for an identity outside agw_anthropic_identities (or admin-derived).
+    gw = {"agw_clients": ["opencode", "stranger", "ws"], "agw_models": [VLLM, OR_MINI, HAIKU, OPUS],
+          "agw_openrouter_identities": ["opencode"], "agw_anthropic_identities": ["ws"]}
+    assert _gw_client(_gw_body(tmp_path, gw), "ws")["allowed_models"] == sorted([*CLAUDE, "gpt-oss-120b"])
+
+
+def test_the_console_file_agrees_with_the_gateway_on_a_pooled_claude_model(tmp_path):
+    # Differential, the shape of test_the_console_file_agrees_with_the_gateways_own_render
+    # (platform/tests/test_console_phase3_creds.py:1321): the console's allowed lists against the gateway's own
+    # render of the same vars, here with the pooled Claude models that the template renders itself.
+    body = _gw_body(tmp_path, {"agw_clients": ["opencode", "ws", "anthropic-pool"], "agw_models": GOOD["agw_models"],
+                               "agw_anthropic_identities": ["ws"],
+                               "agw_client_policies": GOOD["agw_client_policies"]})
+    got = keys(render(tmp_path, **GOOD))
+    all_models = sorted(m["name"] for m in GOOD["agw_models"])
+    assert sorted(c["name"] for c in body["clients"]) == ["opencode", "ws"]
+    for client in body["clients"]:
+        assert sorted(got[client["name"]].get("allowedModels", all_models)) == client["allowed_models"], client
+    assert body["models"] == all_models
