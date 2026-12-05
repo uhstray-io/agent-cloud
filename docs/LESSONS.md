@@ -282,7 +282,7 @@ Superseded by L-033
 - **DERIVED:** `openspec validate <change>` checks a change in a worktree only when it runs from that worktree's `plan/development` directory. From the repository root it stops with "No OpenSpec root found", and `--store agent-cloud` reads the registered store, which is another checkout's `plan/development` at whatever branch that checkout is on: on 2026-12-03 it answered "Unknown item 'agentgateway-openrouter'" for a change this worktree holds. A brief or a check that validates a new or changed OpenSpec change runs `cd plan/development && openspec validate <change> --strict`.
 - **APPLIES TO:** every new or changed change under `plan/development/openspec/changes/`, and any brief, hook or CI step that validates one.
 
-### L-047 · 2026-12-04 · o11y
+### L-048 · 2026-12-04 · o11y
 
 - **ACCEPTED:** #1250 (AC-1128, batch proton-smtp, unit S7).
 - **DERIVED:** Grafana 11.4.0 refuses to send an SMTP login over a connection without TLS: a send with `GF_SMTP_USER` set and `GF_SMTP_STARTTLS_POLICY=NoStartTLS` fails with "failed to send email: unencrypted connection" and never reaches the server. A Grafana mail path that runs without STARTTLS (the local-dev Mailpit catcher) must render no login at all, and the login lines must sit behind the same STARTTLS read as the policy line. Other services' SMTP clients may send a login over plain text, so a Mailpit proof that passes for one service does not show that Grafana's send works.
