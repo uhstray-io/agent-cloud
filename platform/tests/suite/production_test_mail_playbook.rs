@@ -17,7 +17,7 @@
 //!   Output without `Email successfully sent` fails the run, and so do zero workers.
 //! - o11y: the Phase 3 block "Production test mail: send Grafana's receiver test to the inventory's alert address", taken
 //!   from `platform/playbooks/deploy-o11y.yml` unchanged, run in a wrapper play with a fake `podman` that answers the
-//!   receiver test. The same send, closed-gate and recipient runs hold, with the recipient `o11y_alert_email`; a receiver
+//!   receiver test. The same send run, the one closed-gate run and the recipient runs hold, with the recipient `o11y_alert_email`; a receiver
 //!   status other than `ok` fails the run.
 //!
 //! No real mail is sent by these tests. The fixtures use `example.test` addresses and no real address.
@@ -37,7 +37,7 @@ const O11Y_PLAY: &str = "Phase 3: Verify o11y";
 const O11Y_BLOCK: &str =
     "Production test mail: send Grafana's receiver test to the inventory's alert address";
 /// The three gates of every production block, in the order the playbooks write them: mail on, opted in, not local-dev.
-pub(crate) const GATES: [&str; 3] = [
+const GATES: [&str; 3] = [
     MAIL_ON,
     "mail_test_send | default(false) | bool",
     "not (groups['all'] | local_dev_inventory)",
@@ -48,9 +48,11 @@ const WORKER: &str = "plane-worker-1";
 
 static PLANE_PLAYS: LazyLock<Vec<Value>> = LazyLock::new(|| playbook::plays(PLANE));
 static O11Y_PLAYS: LazyLock<Vec<Value>> = LazyLock::new(|| playbook::plays(O11Y));
+static AUTHENTIK_PLAYS: LazyLock<Vec<Value>> =
+    LazyLock::new(|| playbook::plays(crate::authentik_mail::PLAYBOOK));
 
 /// The play named `name` of `plays`.
-pub(crate) fn play<'a>(plays: &'a [Value], name: &str) -> &'a Value {
+fn play<'a>(plays: &'a [Value], name: &str) -> &'a Value {
     plays
         .iter()
         .find(|p| p["name"] == name)
@@ -58,7 +60,7 @@ pub(crate) fn play<'a>(plays: &'a [Value], name: &str) -> &'a Value {
 }
 
 /// The task named `name` of `play`.
-pub(crate) fn task(play: &Value, name: &str) -> Value {
+fn task(play: &Value, name: &str) -> Value {
     play["tasks"]
         .as_array()
         .expect("the play has a task list")
@@ -75,14 +77,10 @@ pub(crate) fn task(play: &Value, name: &str) -> Value {
 /// `not ansible_check_mode`. Empty when it is as it must be.
 pub(crate) fn problems(block: &Value, recipient: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let when: Vec<&str> = block["when"]
-        .as_array()
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    let raw = block["when"].as_array().map_or(0, Vec::len);
-    if when != GATES || raw != GATES.len() {
+    if block["when"] != json!(GATES) {
         out.push(format!(
-            "the block's `when` is {when:?}, not exactly {GATES:?}"
+            "the block's `when` is {}, not exactly {GATES:?}",
+            block["when"]
         ));
     }
     let kids = block["block"].as_array().cloned().unwrap_or_default();
@@ -135,11 +133,10 @@ pub(crate) fn problems(block: &Value, recipient: &str) -> Vec<String> {
 
 /// The three production blocks, each with its recipient variable.
 fn blocks() -> Vec<(Value, &'static str)> {
-    let authentik = playbook::plays(crate::authentik_mail::PLAYBOOK);
     vec![
         (
             task(
-                play(&authentik, crate::authentik_mail::PHASE3),
+                play(&AUTHENTIK_PLAYS, crate::authentik_mail::PHASE3),
                 crate::authentik_mail::PROD,
             ),
             "smtp_test_recipient",
@@ -156,7 +153,7 @@ fn blocks() -> Vec<(Value, &'static str)> {
 }
 
 #[test]
-fn each_production_block_holds_its_gates_and_gates_every_command_on_a_real_run() {
+fn each_production_block_holds_its_gates() {
     for (block, recipient) in blocks() {
         assert_eq!(
             problems(&block, recipient),
