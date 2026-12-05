@@ -269,6 +269,7 @@ Other services need their own declared deployment and validation.
 | ERPNext | Tier-3 | implemented | slim local tier; login via Authentik OIDC |
 | NetBox | Tier-3 | legacy app-only helper | Podman app-tier script exists; local Docker setup is not established. Production is the current discovery-validation target; do not use the direct container-to-IPAM helper as a sanctioned discovery path |
 | Postiz | Tier-3 | local bring-up recorded | Separate `make local-deploy-postiz`; five-container base plus required search overlay. Local sign-in and API-key checks passed on 2026-09-05; scheduled publishing remains open (see the Postiz README) |
+| Mailpit | on demand | implemented | local mail catcher, not part of `make local-up`; deploy it with `make local-deploy-mailpit` first (see `docs/LOCAL-DEV.md`, "Mail catcher (Mailpit)") |
 
 ---
 

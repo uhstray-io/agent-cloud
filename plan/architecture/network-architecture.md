@@ -509,6 +509,11 @@ flowchart LR
   scrape, and requires the series to arrive [41]. The liveness watcher probes Grafana through the
   public front door, so the firewall needs no exception for it [42].
 
+- **Outbound mail goes straight from each sending service.** Authentik, Plane and Grafana send
+  through the SMTP submission service named by the site-config inventory (`smtp_host`, `smtp_port`),
+  with no relay in this repository. The shared guard `tasks/assert-smtp-settings.yml` refuses
+  STARTTLS off outside a local-dev inventory, and mail is off wherever `smtp_host` is not set.
+
 - **The launch gate is an HTTPS service, live in production since 2026-11-09.** It is the only identity that may ask Semaphore to launch a task for an agent. Its listener is HTTPS with an internal-CA server leaf, and its host admits connections on 8443 only from the skynet and console VMs. skynet's wiring to the gate is deployed. A skynet-initiated launch through the gate is proven in local-dev (OpenSpec change `skynet-launch-containment`, task 4.4) but not yet in production [54].
 
 ### 8. Provisioning: how a VM gets its address
@@ -563,6 +568,10 @@ flowchart LR
 The local zone is the RFC 6761 reserved name `agent-cloud.test`; `make local-dns-resolver` and
 `make local-tls-trust` wire the Mac to it, and `make local-https` optionally forwards 443 and 80 to
 Caddy's high ports [46][47].
+
+Local services send their mail to the Mailpit catcher at `mailpit:1025`, plain SMTP on the
+`local-dev` network; its web UI is at `mailpit.agent-cloud.test` (see `docs/LOCAL-DEV.md`, "Mail
+catcher (Mailpit)").
 
 ---
 
