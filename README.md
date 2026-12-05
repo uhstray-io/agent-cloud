@@ -116,7 +116,7 @@ agent-cloud/
       step-ca/            Internal CA (Smallstep; production has no ACME provisioner)
       caddy/              Reverse proxy
       authentik/          Central IdP / SSO (server+worker+Postgres+Redis)
-      mailpit/            Local-dev mail catcher (local-dev only)
+      mailpit/            Mail catcher (local-dev only)
       inference/          README only, no deployment
       honcho/             Memory API (api + deriver + pgvector + redis)
       o11y/               Live production observability: Grafana + Prometheus + Loki + Alloy

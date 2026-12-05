@@ -190,10 +190,10 @@ Merge order is unit order, with these dependencies. S3 follows S2. S4, S6 and S7
 ## As built (2026-12-05)
 
 - The local transport is decided: the catcher is plain SMTP, and `smtp_starttls: false` is set only on a local-dev inventory, which the guard enforces (`platform/playbooks/tasks/assert-smtp-settings.yml:52-61`).
-- `smtp_starttls` is a sixth inventory variable beside the five S3 lists (`platform/playbooks/tasks/assert-smtp-settings.yml:6`).
+- `smtp_starttls` is an inventory variable too, though S3's list above leaves it out; the guard reads it (`platform/playbooks/tasks/assert-smtp-settings.yml:6`).
 - Each local proof sends to a recipient made for its run; `mail_captured_since` is only a second condition (`platform/playbooks/tasks/assert-mail-captured.yml:22-28`).
 - The deploy reads the S5 flows back with `ak shell` inside `authentik-server`, not through the API (`platform/playbooks/deploy-authentik.yml:529-583`).
-- G3 was proven by hand on 2026-12-05 and is recorded in the description of `PR #1293`; no playbook repeats it.
+- G3 was proven by hand on 2026-12-05: a recovery mail for a throwaway account reached the catcher, and its link opened the new-password step (description of PR #1293, "Local proof"). No playbook repeats it.
 - The merged deploys send their test mail only on a local-dev inventory; production sends none (`platform/playbooks/deploy-authentik.yml:778-785`, `platform/playbooks/deploy-plane.yml:745-752`, `platform/playbooks/deploy-o11y.yml:2138-2144`). The sentence under "Production actions" that places the G4 production test sends inside the deploys' verify steps was written before this code; how S9 sends them is S9's to settle.
 
 ## Production actions

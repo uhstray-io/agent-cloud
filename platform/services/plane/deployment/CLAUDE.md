@@ -168,7 +168,7 @@ never matches. The worker joins `local-dev` in
 `compose.local.yml` so it can reach `mailpit:1025`.
 
 Only outbound mail is covered here. The inbound `email` service stays disabled by its profile.
-Mail is on only where the inventory sets `smtp_host`; production values live in site-config.
+Production values for these settings live in site-config.
 
 ## First run closes the instance
 
