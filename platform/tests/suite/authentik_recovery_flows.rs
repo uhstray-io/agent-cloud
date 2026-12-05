@@ -9,6 +9,7 @@
 //! - The enrollment flow's lowest-order binding binds an `authentik_stages_invitation.invitationstage` entry with
 //!   `continue_flow_without_invitation: false`.
 //! - No entry sets `enrollment_flow`.
+//! - The task "Blueprint verify: render the live-state checker" carries `check_mode: false` (AC-1159).
 //! - The Phase 3 read-back runs its script with `ak shell -c`, only outside check mode, changes nothing, and registers a
 //!   `_`-prefixed name.
 //!
@@ -349,6 +350,37 @@ fn the_readback_is_read_only_and_skipped_in_check_mode() {
         assert!(
             readback_shape(&mutate(from, to)).is_err(),
             "accepted `{from}` -> `{to}`"
+        );
+    }
+}
+
+const CHECKER: &str = "Blueprint verify: render the live-state checker";
+
+/// The checker render runs in check mode too (AC-1159), since the verify task after it runs there and reads its output.
+fn checker_renders_in_check_mode(playbook: &str) -> Check {
+    if !text::task_block(playbook, CHECKER)
+        .lines()
+        .any(|l| l == "      check_mode: false")
+    {
+        return Err(format!("`{CHECKER}` lacks check_mode: false"));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_account_checker_renders_in_check_mode() {
+    let real = text::read(PLAYBOOK);
+    checker_renders_in_check_mode(&real).unwrap();
+    let block = text::task_block(&real, CHECKER);
+    for to in [
+        "      check_mode: true",
+        "      # check_mode: false",
+        "        check_mode: false",
+    ] {
+        let mutated = real.replacen(&block, &block.replacen("      check_mode: false", to, 1), 1);
+        assert!(
+            checker_renders_in_check_mode(&mutated).is_err(),
+            "accepted `{to}`"
         );
     }
 }

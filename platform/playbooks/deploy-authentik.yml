@@ -697,6 +697,9 @@
         src: "{{ playbook_dir }}/../services/authentik/deployment/templates/verify-users.py.j2"
         dest: /tmp/verify-users.py
         mode: "0644"
+      # Rendered in check mode too (AC-1159): the next task reads this file, and a dry run would otherwise read a stale
+      # or missing copy.
+      check_mode: false
 
     - name: "Blueprint verify: custom blueprints applied, declared accounts present/absent"
       ansible.builtin.shell: "{{ _engine }} exec -i authentik-server python - < /tmp/verify-users.py"
