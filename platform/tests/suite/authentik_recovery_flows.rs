@@ -13,8 +13,9 @@
 //!   the default authentication flow; every prompt stage with a `password` field lists the image's
 //!   `default-password-change-password-policy` in `validation_policies`.
 //! - Between the recovery flow's new-password prompt and its user write, a deny stage evaluated only when the flow
-//!   reaches it carries an enabled, not negated binding of the account check, whose expression (run under `python3`)
-//!   is true for a missing or disabled account and reloads an active one.
+//!   reaches it carries an enabled, not negated binding of the account check with `failure_result: true`, whose
+//!   expression (run under `python3`) is true for a missing or disabled account, or when its lookup or reload raises,
+//!   and reloads an active one.
 //! - The two live checkers of Phase 3 (verify-users, verify-oidc) are rendered by a template lookup onto the exec's
 //!   stdin and carry `check_mode: false`; no checker is handed over through /tmp (AC-1159).
 //! - The Phase 3 read-back runs its script with `ak shell -c`, only outside check mode, changes nothing, and registers a
@@ -376,8 +377,9 @@ fn recovery_order<'a>(all: &'a [Node], stage: &str) -> Option<(i64, &'a Node)> {
 }
 
 /// Before the user write, the recovery flow reaches a deny stage whose binding is evaluated when the flow gets there
-/// (not on plan) and carries the account check: an enabled, not negated binding of an expression policy that is true
-/// for a missing or disabled account and reloads an active one (the blueprint's policy comment says why).
+/// (not on plan) and carries the account check: an enabled, not negated binding with `failure_result: true` of an
+/// expression policy that is true for a missing or disabled account and reloads an active one (the blueprint's policy
+/// comment says why).
 fn refuses_unusable_before_write(blueprint: &str) -> Check {
     let all = entries(blueprint);
     let (prompt, _) = recovery_order(&all, "agent-cloud-recovery-prompt-password")
