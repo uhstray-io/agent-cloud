@@ -142,7 +142,7 @@ and why.
 | 3.19 | Grew the down Semaphore root, then ran an unbounded diagnostic before restarting it; the restart came ~11.5h later | Live state | 1 | Convention |
 | 3.20 | **x3** — Launched production Semaphore tasks at the top of the hour, into the scheduled burst; the shared inventory file was removed mid-parse, failing my task; the same race may have caused the four scheduled tasks that started with it to fail (inferred, not proven) (x2: three more launches in forbidden minutes, no failure; x3: 2026-12-04, two launches in forbidden minutes, one failed on the empty inventory) | Live state | 3 | Launcher guard proposed as Plane AC-1393; per-task inventory proposed; widened by 3.22 |
 | 3.21 | Merged and synced two shared-inventory switches for a mode never run in production (availability probes on, Alloy self-source declared native) before any proof run read them; every `Deploy o11y` refused until both were reverted (related: 3.15) | Live state | 1 | Convention (merge such a switch off; prove it first); read-only pre-enable gate run proposed |
-| 3.22 | **x5** — A manual launch in a minute 3.20 allows ran into the next schedule slot; the scheduled liveness check that started there failed on an empty shared inventory (link inferred from timing, not proven); widens 3.20 (x2: a check-mode run estimated from older runs ended 21 s into the next slot; that slot's task passed) | Live state | 5 | Convention (finish before the next slot, or accept and check); launcher duration check proposed; Plane AC-1402 |
+| 3.22 | **x4** — A manual launch in a minute 3.20 allows ran into the next schedule slot; the scheduled liveness check that started there failed on an empty shared inventory (link inferred from timing, not proven); widens 3.20 (x2: a check-mode run estimated from older runs ended 21 s into the next slot; that slot's task passed) | Live state | 4 | Convention (finish before the next slot, or accept and check); launcher duration check proposed; Plane AC-1402 |
 | 3.23 | Ran an 18-minute production drill whose second deploy clones the moving `dev` head against a SHA pinned at launch; three merges landed mid-drill and the restore refused, leaving the drilled projection live | Live state | 1 | Convention |
 | 3.24 | A deploy placed files OPA reads only at startup and never restarted it; production OPA served its 2026-11-01 policies until 2026-11-12, twelve policy commits not live (widens 3.11) | Live state | 1 | Test for OPA (`opa:` cases in `test_compose_up_if_changed.bats`); general form Convention; verify gap AC-845 |
 | 3.25 | A read-only survey reported the latest node-wide Proxmox backup task failing for lack of space on 2026-10-14; it was filed as evidence for an o11y gate, not raised as an incident, and the nightly backups kept failing almost every night for four more weeks | Live state | 1 | Convention; backup-failure and backup-storage alert proposed |
@@ -4567,7 +4567,7 @@ switch can be proven before it is merged. Related: 3.15 (unproven `dev` changes 
 
 ### 3.22 A launch in an allowed minute ran into the next schedule slot; the liveness check there failed on the shared inventory (link inferred)
 
-**Occurrences: 5** — 2026-11-10, 2026-11-27, 2026-12-02, 2026-12-02, 2026-12-02
+**Occurrences: 4** — 2026-11-10, 2026-11-27, 2026-12-02, 2026-12-02
 
 **What happened.** On 2026-11-10 I launched `Provision VM` at 23:08:00 UTC (task 14728) and `Resize VM` at
 23:09:41 UTC (task 14729), both in check mode, both in minutes 3.20's rule allows (:05 to :09). Each ran past
@@ -4612,8 +4612,6 @@ recent durations, which closes it.
 **Occurrence 3 — 2026-12-02.** According to the coordinator's record, a slot-wait loop (a loop that waits for an allowed launch minute) accepted a minute outside the window for the check-mode launch of `Issue Internal Leaf (Dev)` in decision 123. The record gives that minute as :07. Decision 123 itself records its launch at 03:08:11Z, so the decision text does not confirm :07. Why the rule did not fire: the coordinator's record names no separate cause.
 
 **Occurrence 4 — 2026-12-02.** According to the coordinator's record, a slot-wait loop accepted minute :31 for the inspect run of the same leaf in decision 125, which launched at 03:31:04Z, outside the window. Why the rule did not fire: the coordinator's record names no separate cause.
-
-**Occurrence 5 — 2026-12-02.** According to the coordinator's record, a gate was started at :50 sharp. The record does not name the decision that holds that gate, and the batch index does not name one either, so the decision is not stated here. Why the rule did not fire: the coordinator's record names no separate cause.
 
 ### 3.23 A long drill pinned a SHA at launch but cloned the moving branch for its restore
 
