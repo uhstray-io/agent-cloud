@@ -2105,7 +2105,7 @@ contact = next(task for task in tasks if task['name'] == 'Read live Grafana cont
 count = next(task for task in tasks if task['name'] == 'Count only the intended contact point without its settings')
 assert contact['no_log'] is True and count['no_log'] is True
 count_contacts = compile_value(count['ansible.builtin.set_fact']['_o11y_contact_count'])
-contact_check = env.compile_expression(tasks[-1]['ansible.builtin.assert']['that'])
+contact_check = env.compile_expression(by_name['Require the o11y Discord contact point to match the alert gate']['ansible.builtin.assert']['that'])
 for contacts, expected in [
     ([{'uid': 'o11y_ops_discord'}], True),
     ([{'uid': 'other'}], False),
