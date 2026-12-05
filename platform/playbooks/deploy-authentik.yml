@@ -69,11 +69,14 @@
     # the first from the enabled set, the second from the administrator list.
     # retired-apps.yaml must stay here: a retired app's objects are removed only by its
     # state: absent entries, and those run only while the file is placed.
+    # recovery-enrollment-flows.yaml (AC-1126) declares the recovery and invitation-only enrollment flows on every
+    # instance, and sets the two reset-link pointers only while smtp_host is set (null otherwise).
     _shared_blueprints:
       - agent-cloud.yaml
       - platform-groups.yaml
       - platform-users.yaml
       - retired-apps.yaml
+      - recovery-enrollment-flows.yaml
     _authentik_tpls: "{{ playbook_dir }}/../services/authentik/deployment"
 
   tasks:
@@ -317,8 +320,9 @@
     # resolved at first-apply (the local default) freezes — that is exactly why the
     # prod semaphore provider stayed on the agent-cloud.test redirect_uri. Baking the
     # URL in makes the content differ per env, which re-triggers application.
-    # Blueprints with no Jinja render unchanged (verified: none use {{ }} / {% %}); the
-    # one that needs a loop (the administrators) is a template under templates/.
+    # Blueprints with no Jinja render unchanged. Some do use Jinja: plane-oidc.yaml reads
+    # inventory in its context, and recovery-enrollment-flows.yaml gates its reset pointers
+    # on smtp_host. The one that needs a loop (the administrators) is a template under templates/.
     - name: "Assemble active blueprints (shared + enabled apps) — rendered from inventory"
       ansible.builtin.template:
         src: "{{ _authentik_tpls }}/blueprints/{{ item }}"
@@ -460,7 +464,7 @@
       until: _ak_api.rc == 0
       check_mode: false
 
-    # ── Blueprints (AC-1346): the app blueprints, then the SSO bindings, in order ───
+    # ── Blueprints (AC-1346): the recovery flows (AC-1126), the app blueprints, then the SSO bindings, in order ───
     # The Authentik worker dispatches every custom blueprint at once when discovery runs, and the
     # file-name prefix orders nothing, so the bindings can fail on a provider that is not created
     # yet; a failed blueprint is retried only at the hourly discovery. This task applies each file
@@ -468,7 +472,7 @@
     # already successful with the same content hash is skipped, so a second deploy changes nothing.
     # The outpost probe below is the check that the result took effect (context/architecture.md).
     # Its exit codes are listed in its header.
-    - name: "Blueprints: apply the app blueprints, then the SSO bindings, in order (AC-1346)"
+    - name: "Blueprints: apply the app blueprints, then the SSO bindings, in order, after the recovery flows (AC-1346, AC-1126)"
       ansible.builtin.command:
         argv: ["{{ _engine }}", exec, -i, authentik-server, ak, shell, -c, "import sys; exec(sys.stdin.read())"]
         stdin: |
@@ -480,7 +484,7 @@
           from authentik.blueprints.models import BlueprintInstance
           from authentik.blueprints.v1.tasks import apply_blueprint
 
-          ORDER = {{ ((_enabled_apps | map('extract', authentik_app_catalog, 'file') | list) + ['zz-sso-bindings.yaml']) | map('regex_replace', '^', 'custom/') | list | to_json }}
+          ORDER = {{ (['recovery-enrollment-flows.yaml'] + (_enabled_apps | map('extract', authentik_app_catalog, 'file') | list) + ['zz-sso-bindings.yaml']) | map('regex_replace', '^', 'custom/') | list | to_json }}
           # Every row must exist before any apply: a retry after a partial apply would
           # otherwise print only "ok" and the task would report no change.
           rows = []
@@ -518,6 +522,53 @@
       until: _blueprint_order.rc != 75
       retries: 20
       delay: 6
+      when: not ansible_check_mode
+
+    # Read-back of recovery-enrollment-flows.yaml (AC-1126). Read-only: it saves nothing and sends no
+    # mail. The reset-link pointers must name the recovery flow while smtp_host is set and be empty
+    # otherwise, because removing a blueprint file leaves its objects in place.
+    - name: "Recovery flows: read back the flows, stages and reset-link pointers (AC-1126)"
+      ansible.builtin.command:
+        argv: ["{{ _engine }}", exec, -i, authentik-server, ak, shell, -c, "import sys; exec(sys.stdin.read())"]
+        stdin: |
+          # Exit codes: 0 every check passed; 1 at least one check printed MISS.
+          import sys
+          from authentik.brands.models import Brand
+          from authentik.flows.models import Flow, FlowStageBinding
+          from authentik.stages.email.models import EmailStage
+          from authentik.stages.identification.models import IdentificationStage
+          from authentik.stages.invitation.models import InvitationStage
+
+          MAIL_ON = {{ ((smtp_host | default('', true) | string) | length > 0) | to_json }}
+          misses = []
+
+          def check(name, ok):
+              print("recovery-flows: " + ("ok " if ok else "MISS ") + name)
+              if not ok:
+                  misses.append(name)
+
+          recovery = Flow.objects.filter(slug="agent-cloud-recovery").first()
+          enrollment = Flow.objects.filter(slug="agent-cloud-enrollment").first()
+          check("recovery flow designation", recovery is not None and recovery.designation == "recovery")
+          check("enrollment flow designation", enrollment is not None and enrollment.designation == "enrollment")
+          flows = [f for f in (recovery, enrollment) if f is not None]
+          bound = FlowStageBinding.objects.filter(target__in=flows).values_list("stage_id", flat=True)
+          emails = EmailStage.objects.filter(pk__in=list(bound))
+          check("email stages use global settings", emails.exists() and all(s.use_global_settings for s in emails))
+          first = FlowStageBinding.objects.filter(target=enrollment).order_by("order").first() if enrollment else None
+          invite = InvitationStage.objects.filter(pk=first.stage_id).first() if first else None
+          check("enrollment starts with a required invitation", invite is not None and invite.continue_flow_without_invitation is False)
+          check("no identification stage links the enrollment flow",
+                enrollment is None or not IdentificationStage.objects.filter(enrollment_flow=enrollment).exists())
+          brands = Brand.objects.filter(default=True)
+          check("exactly one default brand", brands.count() == 1)
+          want = recovery if MAIL_ON else None
+          ident = IdentificationStage.objects.filter(name="default-authentication-identification").first()
+          check("identification recovery_flow pointer", ident is not None and ident.recovery_flow == want)
+          check("brand flow_recovery pointer", brands.count() == 1 and brands.first().flow_recovery == want)
+          sys.exit(1 if misses else 0)
+      register: _recovery_flows_readback
+      changed_when: false
       when: not ansible_check_mode
 
     # ── Outpost permissions (AC-1135): converge before the forward_auth probe ───
