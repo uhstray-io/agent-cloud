@@ -35,7 +35,6 @@ HONEST = {
     "target_service": "svc-a",
     "target_host": "",
     "confirm_recover": "101",
-    "_decl_host": "svc-a-1",
     "_group_hosts": ["svc-a-1"],
     "_vmid": "101",
     "_name": "svc-a",
@@ -163,6 +162,33 @@ def test_the_reset_is_the_proxmox_status_reset_call():
 def test_the_honest_declaration_passes_every_declaration_check(tmp_path):
     rc, out = run_play(tmp_path, HONEST, [find_task(n) for n in DECLARATION_TASKS + LIVE_TASKS])
     assert rc == 0, out
+
+
+@needs_ansible
+def test_a_one_host_group_with_an_empty_target_host_passes_the_declaration_check(tmp_path):
+    # An unfilled optional survey field arrives as "": the play's own default must still pick the one host.
+    rc, out = run_play(tmp_path, _honest(target_host="", _group_hosts=["svc-a-1"]),
+                       [find_task("Require an explicit target_host when the service declares more than one")])
+    assert rc == 0, out
+
+
+@needs_ansible
+def test_a_reset_task_that_finished_ok_passes_the_exit_status_check(tmp_path):
+    result = {"json": {"data": {"status": "stopped", "exitstatus": "OK"}}}
+    rc, out = run_play(tmp_path, _honest(_reset_task=result),
+                       [find_task("Refuse: the reset task did not succeed")])
+    assert rc == 0, out
+
+
+@needs_ansible
+@pytest.mark.parametrize("data, shown", [
+    ({"status": "stopped", "exitstatus": "VM 101 not running"}, "VM 101 not running"),
+    ({"status": "stopped"}, "not reported"),
+])
+def test_a_reset_task_that_did_not_finish_ok_is_refused(tmp_path, data, shown):
+    rc, out = run_play(tmp_path, _honest(_reset_task={"json": {"data": data}}),
+                       [find_task("Refuse: the reset task did not succeed")])
+    assert rc != 0 and shown in out and "nothing was recovered" in out, out
 
 
 @needs_ansible

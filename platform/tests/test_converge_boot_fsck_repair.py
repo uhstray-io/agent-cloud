@@ -23,6 +23,7 @@ import re
 import stat
 from pathlib import Path
 
+import pytest
 import yaml
 from ansible_python import needs_ansible
 from harness_sandbox import fake_bin, run_playbook
@@ -34,6 +35,7 @@ TEMPLATES = ROOT / "platform/semaphore/templates.yml"
 FILTER_DIR = ROOT / "platform/playbooks/filter_plugins"
 HOST_PLAY_NAME = "Converge the boot fsck repair drop-in"
 COPY_TASK_NAME = "Write the fsck repair drop-in"
+REFUSE_PLAY_NAME = "Refuse a target that is not one service group"
 TEMPLATE_NAME = "Converge Boot fsck Repair (Dev)"
 DROP_IN_BODY = (
     "# agent-cloud: the boot fsck repairs (-y) instead of stopping at the initramfs prompt"
@@ -192,6 +194,22 @@ def test_imports_run_in_order_and_preflight_is_always_tagged():
         "preflight_group": "{{ target_service }}",
         "preflight_group_expected": "{{ target_service }}",
     }
+
+
+@needs_ansible
+@pytest.mark.parametrize("value", ["all", "proxmox_nodes", "a_svc:b_svc"])
+def test_target_that_is_not_one_service_group_is_refused(tmp_path, value):
+    play = next(p for p in _plays() if p.get("name") == REFUSE_PLAY_NAME)
+    proc = _run(tmp_path, play, {}, extra=("-e", f"target_service={value}"))
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert "target_service must be one <name>_svc group" in proc.stdout + proc.stderr
+
+
+@needs_ansible
+def test_one_service_group_passes_the_target_refusal(tmp_path):
+    play = next(p for p in _plays() if p.get("name") == REFUSE_PLAY_NAME)
+    proc = _run(tmp_path, play, {}, extra=("-e", "target_service=svc_a_svc"))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
 # --- the Semaphore template -----------------------------------------------------------------

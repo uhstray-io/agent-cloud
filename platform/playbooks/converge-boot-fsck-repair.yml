@@ -32,6 +32,19 @@
   ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
   tags: [always]
 
+# Refuse a target that is not one service group before any host is reached. The host pattern below
+# is the raw target_service, so `all` or `proxmox_nodes` would reach hosts that are not service VMs.
+# Same rule as install-qemu-guest-agent.yml.
+- name: "Refuse a target that is not one service group"
+  hosts: localhost
+  gather_facts: false
+  tags: [always]
+  tasks:
+    - name: "Require one service VM group, not a host pattern"
+      ansible.builtin.assert:
+        that: target_service | default('') is match('^[a-z0-9_]+_svc$')
+        fail_msg: "target_service must be one <name>_svc group (got '{{ target_service | default('') }}'); patterns such as 'all' or 'proxmox_nodes' reach hosts that are not service VMs."
+
 # Pre-flight under every tag (MISTAKES 2.21): a run over no hosts would otherwise pass.
 - name: "Pre-flight"
   ansible.builtin.import_playbook: preflight-target-group.yml

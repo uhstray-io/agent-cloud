@@ -84,7 +84,7 @@
     _refused_extra_names: "{{ ['vm_vmid', 'vm_name', 'vm_node', 'target_vmid', 'target_node'] | intersect(_extra_names) }}"
 
     _group_hosts: "{{ groups[target_service ~ '_svc'] | default([]) }}"
-    _decl_host: "{{ target_host | default(_group_hosts | first | default('')) }}"
+    _decl_host: "{{ target_host | default(_group_hosts | first | default(''), true) }}"
     _decl: "{{ hostvars[_decl_host] | default({}) }}"
     _vmid: "{{ _decl.vm_vmid | default('') }}"
     _name: "{{ _decl.vm_name | default(target_service) }}"
@@ -261,6 +261,34 @@
       register: _reset
       changed_when: _reset.json.data is defined
       no_log: true
+      when: not ansible_check_mode
+
+    # The reset is a Proxmox task; its UPID is in _reset.json.data. A VM that was already running
+    # passes the wait below at once, so the task's own exit status is read here. Bounded by retries.
+    # No visible task prints _reset_task or _reset whole (docs/MISTAKES.md 4.6).
+    - name: "Wait for the reset task to finish"
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/tasks/{{ _reset.json.data }}/status"
+        method: GET
+      register: _reset_task
+      until: >-
+        (_reset_task is succeeded) and ((_reset_task.json.data.status | default('')) == 'stopped')
+      retries: 30
+      delay: 2
+      changed_when: false
+      check_mode: false
+      no_log: true
+      when:
+        - not ansible_check_mode
+        - _reset.json.data is defined
+
+    - name: "Refuse: the reset task did not succeed"
+      ansible.builtin.assert:
+        that: (_reset_task.json.data.exitstatus | default('')) == 'OK'
+        fail_msg: >-
+          The Proxmox reset of vmid {{ _vmid }} ended with exit status
+          {{ _reset_task.json.data.exitstatus | default('not reported') }}; nothing was recovered.
+        quiet: true
       when: not ansible_check_mode
 
     - name: "Wait until the VM is running again and unlocked"
