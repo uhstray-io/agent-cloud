@@ -35,6 +35,7 @@ TEMPLATES = REPO / "platform/services/o11y/deployment/templates"
 CONTACT = TEMPLATES / "alert-contact.yml.j2"
 ENV = TEMPLATES / "env.j2"
 DEPLOY = REPO / "platform/playbooks/deploy-o11y.yml"
+CLEAN_DEPLOY = REPO / "platform/playbooks/clean-deploy-o11y.yml"
 GUARD_PATH = REPO / "platform/playbooks/tasks/assert-smtp-settings.yml"
 GUARD = "tasks/assert-smtp-settings.yml"
 PROFILE_GUARD = "tasks/assert-o11y-profile-pilot-operation.yml"
@@ -298,6 +299,13 @@ def test_profile_pilot_refusal_stays_the_first_task_of_phase_one():
     assert _phase("Phase 1:")["tasks"][0]["ansible.builtin.include_tasks"] == PROFILE_GUARD
 
 
+def test_clean_deploy_runs_the_smtp_guard_before_its_teardown():
+    clean = next(play for play in playbook_yaml.load(CLEAN_DEPLOY) if play.get("name") == "Clean o11y deployment")
+    includes = [task.get("ansible.builtin.include_tasks") for task in clean["tasks"]]
+    assert GUARD in includes, "Clean Deploy o11y never runs the SMTP guard"
+    assert includes.index(GUARD) < includes.index("tasks/clean-service.yml")
+
+
 def test_mail_on_expression_is_verbatim_wherever_mail_is_gated():
     for path in (GUARD_PATH, ENV, DEPLOY):
         assert MAIL_ON in path.read_text(encoding="utf-8"), path.name
@@ -487,7 +495,7 @@ COMMAND_KEYS = ("ansible.builtin.command", "ansible.builtin.shell", "command", "
 
 def _env_printing_inspects(plays):
     """Names of the visible tasks whose inspect prints the container environment, .env secrets included: an inspect
-    with no format flag, or a format that selects Config.Env."""
+    with no format flag, or a format that selects Config.Env or the whole Config object, which holds Env."""
     found = []
     for task in playbook_yaml.tasks(plays):
         for key in COMMAND_KEYS:
@@ -499,7 +507,8 @@ def _env_printing_inspects(plays):
             argv = command.get("argv") or command.get("cmd", "").split()
             text = " ".join(map(str, argv))
             formatted = any(arg in ("--format", "-f") or str(arg).startswith("--format=") for arg in argv)
-            if "inspect" in argv and (not formatted or "Config.Env" in text) and not task.get("no_log"):
+            prints_env = "Config.Env" in text or re.search(r"\.Config\b(?!\.)", text)
+            if "inspect" in argv and (not formatted or prints_env) and not task.get("no_log"):
                 found.append(task.get("name"))
     return found
 
@@ -510,10 +519,15 @@ def test_no_visible_container_inspect_in_the_deploy_prints_the_container_environ
     dry = next(task for task in playbook_yaml.tasks(plays)
                if task.get("name") == "Dry run: does o11y-grafana exist yet?")
     assert "{{ '{{' }}.Id{{ '}}' }}" in dry["ansible.builtin.command"]["argv"]
-    # Near misses: a bare inspect in a block, a shell one, and one whose format selects Config.Env are found; a
-    # no_log one is not.
+    # Near misses: a bare inspect in a block, a shell one, and ones whose format selects Config.Env or the whole
+    # Config object are found; a no_log one, an id-only format and a single Config field are not.
+    def inspect(name, fmt):
+        return {"name": name, "ansible.builtin.command": {"argv": ["podman", "inspect", "-f", fmt, "x"]}}
     bare = {"name": "bare", "ansible.builtin.command": {"argv": ["podman", "inspect", "o11y-grafana"]}}
     shell = {"name": "shell", "shell": "env=$(podman inspect o11y-grafana)"}
-    env = {"name": "env", "ansible.builtin.command": {"argv": ["podman", "inspect", "-f", "{{.Config.Env}}", "x"]}}
-    assert _env_printing_inspects([{"tasks": [{"block": [bare]}, shell, env]}]) == ["bare", "shell", "env"]
-    assert _env_printing_inspects([{"tasks": [{**bare, "no_log": True}]}]) == []
+    found = [bare, shell, inspect("env", "{{.Config.Env}}"), inspect("config", "{{.Config}}"),
+             inspect("config-json", "{{json .Config}}")]
+    assert _env_printing_inspects([{"tasks": [{"block": [found[0]]}, *found[1:]]}]) == [
+        "bare", "shell", "env", "config", "config-json"]
+    assert _env_printing_inspects([{"tasks": [{**bare, "no_log": True}, inspect("id", "{{.Id}}"),
+                                              inspect("image", "{{.Config.Image}}")]}]) == []
