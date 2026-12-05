@@ -9,8 +9,6 @@ play 2's first task. The run tests need ansible-playbook.
 
 from __future__ import annotations
 
-import os
-import subprocess
 from pathlib import Path
 
 import forgeries
@@ -18,6 +16,7 @@ import playbook_yaml
 import pytest
 import yaml
 from ansible_python import needs_ansible
+from harness_sandbox import run_playbook
 
 ROOT = Path(__file__).resolve().parents[2]
 PLAYBOOK = ROOT / "platform/playbooks/recover-vm-guest.yml"
@@ -31,17 +30,17 @@ PLAY_VARS = PLAYS[3]["vars"]
 RECOVER_PLAY = PLAYS[3]
 SSH_PLAY = PLAYS[4]
 
-# The honest declaration: one host, vmid 225, named plane, on node ariel. The live cluster agrees.
+# The honest declaration (synthetic): one host, vmid 101, named svc-a, on node pve1. The live cluster agrees.
 HONEST = {
-    "target_service": "plane",
+    "target_service": "svc-a",
     "target_host": "",
-    "confirm_recover": "225",
-    "_decl_host": "plane-1",
-    "_group_hosts": ["plane-1"],
-    "_vmid": "225",
-    "_name": "plane",
-    "_node": "ariel",
-    "_all": {"json": {"data": [{"vmid": 225, "name": "plane", "node": "ariel", "type": "qemu"}]}},
+    "confirm_recover": "101",
+    "_decl_host": "svc-a-1",
+    "_group_hosts": ["svc-a-1"],
+    "_vmid": "101",
+    "_name": "svc-a",
+    "_node": "pve1",
+    "_all": {"json": {"data": [{"vmid": 101, "name": "svc-a", "node": "pve1", "type": "qemu"}]}},
     "_cur": {"json": {"data": {"status": "running", "qmpstatus": "running", "lock": ""}}},
 }
 
@@ -76,18 +75,8 @@ def run_play(tmp_path, overrides, tasks, *, extra=(), filter_path=False):
             sort_keys=False,
         )
     )
-    env = {
-        "ANSIBLE_NOCOLOR": "1",
-        "PATH": os.environ["PATH"],
-        "ANSIBLE_LOCAL_TEMP": str(tmp_path),
-        "ANSIBLE_REMOTE_TEMP": str(tmp_path),
-    }
-    if filter_path:
-        env["ANSIBLE_FILTER_PLUGINS"] = str(FILTER_DIR)
-    proc = subprocess.run(
-        ["ansible-playbook", "-i", "localhost,", *extra, str(play_file)],
-        capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=180, check=False,
-    )
+    env = {"ANSIBLE_FILTER_PLUGINS": str(FILTER_DIR)} if filter_path else {}
+    proc = run_playbook(play_file, tmp_path, *extra, env=env)
     return proc.returncode, proc.stdout + proc.stderr
 
 
@@ -197,18 +186,18 @@ def test_a_run_with_no_confirm_is_refused(tmp_path):
     overrides = _honest()
     overrides.pop("confirm_recover")
     rc, out = run_play(tmp_path, overrides, [find_task("Require the run to NAME the vmid it resets")])
-    assert rc != 0 and "pass -e confirm_recover=225" in out, out
+    assert rc != 0 and "pass -e confirm_recover=101" in out, out
 
 
 @needs_ansible
 # The stateful form serves the honest value on its first read, and this assert reads confirm once, so
 # it cannot show the refusal. The plain and context forms both serve the wrong value at the check.
-@pytest.mark.parametrize("forge", [p for p in forgeries.templated_forgeries("confirm_recover", "225", "999")
+@pytest.mark.parametrize("forge", [p for p in forgeries.templated_forgeries("confirm_recover", "101", "999")
                                    if p.id != "stateful"])
 def test_a_confirm_for_the_wrong_vmid_is_refused(tmp_path, forge):
     rc, out = run_play(tmp_path, HONEST, [find_task("Require the run to NAME the vmid it resets")],
                        extra=["-e", forge(tmp_path)])
-    assert rc != 0 and "pass -e confirm_recover=225" in out, out
+    assert rc != 0 and "pass -e confirm_recover=101" in out, out
 
 
 @needs_ansible
@@ -220,14 +209,14 @@ def test_an_empty_group_with_no_declared_host_is_refused(tmp_path):
 
 @needs_ansible
 def test_two_declared_hosts_with_no_target_host_are_refused(tmp_path):
-    rc, out = run_play(tmp_path, _honest(_group_hosts=["plane-1", "plane-2"]),
+    rc, out = run_play(tmp_path, _honest(_group_hosts=["svc-a-1", "svc-a-2"]),
                        [find_task("Require an explicit target_host when the service declares more than one")])
     assert rc != 0 and "pass -e target_host=" in out, out
 
 
 @needs_ansible
 def test_two_declared_hosts_with_their_own_target_host_pass(tmp_path):
-    rc, out = run_play(tmp_path, _honest(_group_hosts=["plane-1", "plane-2"], target_host="plane-1"),
+    rc, out = run_play(tmp_path, _honest(_group_hosts=["svc-a-1", "svc-a-2"], target_host="svc-a-1"),
                        [find_task("Require an explicit target_host when the service declares more than one")])
     assert rc == 0, out
 
@@ -235,7 +224,7 @@ def test_two_declared_hosts_with_their_own_target_host_pass(tmp_path):
 @needs_ansible
 def test_a_target_host_outside_the_service_group_is_refused(tmp_path):
     rc, out = run_play(tmp_path,
-                       _honest(_group_hosts=["plane-1", "plane-2"], target_host="other-1", _decl_host="other-1"),
+                       _honest(_group_hosts=["svc-a-1", "svc-a-2"], target_host="other-1", _decl_host="other-1"),
                        [find_task("Require an explicit target_host when the service declares more than one")])
     assert rc != 0 and "pass -e target_host=" in out, out
 
@@ -256,8 +245,8 @@ def test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip(tmp_path):
 
 @needs_ansible
 @pytest.mark.parametrize("live", [
-    {"vmid": 225, "name": "other", "node": "ariel", "type": "qemu"},
-    {"vmid": 225, "name": "plane", "node": "apollo", "type": "qemu"},
+    {"vmid": 101, "name": "other", "node": "pve1", "type": "qemu"},
+    {"vmid": 101, "name": "svc-a", "node": "pve2", "type": "qemu"},
 ], ids=["name", "node"])
 def test_a_live_vm_that_does_not_match_the_declaration_is_refused(tmp_path, live):
     rc, out = run_play(tmp_path, _honest(_all={"json": {"data": [live]}}),

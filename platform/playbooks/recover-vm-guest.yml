@@ -107,6 +107,13 @@
       vars:
         _assert_bao_url: "{{ _bao_url }}"
 
+    # One OpenBao read for the whole play: a lookup left in play vars runs again at every use
+    # (every uri task's url and header). After the OpenBao transport check, before the first use.
+    - name: "Read the Proxmox API credentials once"
+      ansible.builtin.set_fact:
+        _pve_data: "{{ _pve_data }}"
+      no_log: true
+
     # The Proxmox token is destructive; it must not cross public cleartext either.
     # Certificate validation follows the inventory switch proxmox_validate_certs, off by default
     # because the cluster presents a self-signed certificate (as diagnose-vm-guest.yml reads it);
@@ -221,7 +228,7 @@
         url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/qemu/{{ _vmid }}/agent/ping"
         method: POST
         status_code: [200, 500]
-        timeout: 30
+        timeout: 5
       register: _pre_ping
       failed_when: false
       changed_when: false
@@ -415,6 +422,12 @@
             ssh_host_key_addr: "{{ _target_addr }}"
             ssh_host_key_port: "{{ _target_port }}"
 
+        - name: "Record whether the key and the pin are ready"
+          ansible.builtin.set_fact:
+            _key_ready: >-
+              {{ (_svc_key | length > 0) and (_probe_key.materialised | default(false) | bool)
+                 and (_probe_pin.pinned | default(false) | bool) }}
+
         - name: "Connect using the key ONLY (password auth refused, host key pinned)"
           ansible.builtin.command:
             argv:
@@ -447,18 +460,13 @@
           failed_when: false
           # Gated on the key and the pin existing: failed_when does not catch an
           # argument-templating failure, so an ungated probe would abort instead of reporting.
-          when:
-            - _svc_key | length > 0
-            - _probe_key.materialised | default(false) | bool
-            - _probe_pin.pinned | default(false) | bool
+          when: _key_ready | bool
           check_mode: false
 
         - name: "Refuse: the key did not log in to the recovered guest"
           ansible.builtin.assert:
             that:
-              - _svc_key | length > 0
-              - _probe_key.materialised | default(false) | bool
-              - _probe_pin.pinned | default(false) | bool
+              - _key_ready | bool
               - _keyprobe.rc | default(1) == 0
             fail_msg: >-
               {{ inventory_hostname }}: the SSH key did not log in (key present: {{ (_svc_key | length) > 0 }},

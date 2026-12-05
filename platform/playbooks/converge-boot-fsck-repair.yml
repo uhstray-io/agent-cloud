@@ -48,15 +48,11 @@
   gather_facts: false
   become: true
   vars:
-    # Public names, so a test inventory can point the play at a temporary directory and file.
-    boot_fsck_grub_dir: /etc/default/grub.d
-    boot_fsck_grub_cfg: /boot/grub/grub.cfg
-    _drop_in_path: "{{ boot_fsck_grub_dir }}/90-agent-cloud-fsck.cfg"
-
-    # Extra var names of this launch. An extra var outranks the inventory, so the paths this play
-    # writes must come from the play alone.
-    _extra_names: "{{ '' | extra_var_names }}"
-    _refused_extra_names: "{{ ['boot_fsck_grub_dir', 'boot_fsck_grub_cfg'] | intersect(_extra_names) }}"
+    # Underscore names: refuse-internal-extra-vars.yml refuses any launch that sets them, so the paths
+    # this play writes come from the play alone. A test overrides them as play vars.
+    _boot_fsck_grub_dir: /etc/default/grub.d
+    _boot_fsck_grub_cfg: /boot/grub/grub.cfg
+    _drop_in_path: "{{ _boot_fsck_grub_dir }}/90-agent-cloud-fsck.cfg"
 
   tasks:
     # First, so the sudo password is in place before any privileged task (a play that escalates
@@ -64,18 +60,9 @@
     - name: "Resolve the sudo password through OpenBao"
       ansible.builtin.include_tasks: tasks/resolve-become-password.yml
 
-    # Before anything is written: refuse the grub paths as extra vars.
-    - name: "Refuse extra vars that set the grub paths"
-      ansible.builtin.assert:
-        that: _refused_extra_names | length == 0
-        fail_msg: >-
-          Refusing: {{ _refused_extra_names | join(', ') }} passed as extra vars. The grub paths
-          come from this playbook alone; remove those extra vars.
-        quiet: true
-
     - name: "Ensure the grub drop-in directory"
       ansible.builtin.file:
-        path: "{{ boot_fsck_grub_dir }}"
+        path: "{{ _boot_fsck_grub_dir }}"
         state: directory
         mode: "0755"
 
@@ -95,7 +82,7 @@
           - grep
           - -c
           - fsck.repair=yes
-          - "{{ boot_fsck_grub_cfg }}"
+          - "{{ _boot_fsck_grub_cfg }}"
       register: _grub_before
       check_mode: false
       changed_when: false
@@ -109,27 +96,29 @@
         argv:
           - update-grub
       when: _drop_in is changed or (_grub_before.stdout | int) == 0
+      register: _update_grub
 
-    # Under check mode update-grub did not run, so grub.cfg still lacks the parameter: skip the check there.
+    # Only after update-grub ran: a converged run already read the parameter above, and under check
+    # mode update-grub did not run.
     - name: "Confirm grub.cfg holds the parameter"
       ansible.builtin.command:
         argv:
           - grep
           - -c
           - fsck.repair=yes
-          - "{{ boot_fsck_grub_cfg }}"
+          - "{{ _boot_fsck_grub_cfg }}"
       register: _grub_after
       check_mode: false
       changed_when: false
       failed_when: _grub_after.rc > 1
-      when: not ansible_check_mode
+      when: not ansible_check_mode and _update_grub is not skipped
 
     - name: "Fail if grub.cfg still lacks the parameter"
       ansible.builtin.assert:
         that: (_grub_after.stdout | int) > 0
-        fail_msg: "update-grub ran but {{ boot_fsck_grub_cfg }} still lacks fsck.repair=yes."
+        fail_msg: "update-grub ran but {{ _boot_fsck_grub_cfg }} still lacks fsck.repair=yes."
         quiet: true
-      when: not ansible_check_mode
+      when: not ansible_check_mode and _update_grub is not skipped
 
     # Reads the running kernel's command line. Before the next boot this is the old one, so a "no" is expected.
     - name: "Read the running kernel command line"
