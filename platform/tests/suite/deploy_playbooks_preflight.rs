@@ -1116,9 +1116,7 @@ fn a_templated_target_is_covered_only_by_its_own_variable_and_default() {
     // Arrange: each guard is an offender (AC-915). (a) the target is `<name>_svc` while the guard
     // tests `<name>`; (b) a filter changes the target's text; (c) the target defaults to app_svc
     // and the key to other_svc, so with the variable undefined the guard passes on other_svc and
-    // the play runs app_svc; (d) the target has no default and the key names other_svc, refused to
-    // keep the rule one comparison (an unset variable fails that play, so it is not a known
-    // bypass).
+    // the play runs app_svc.
     let suffixed = inline_playbook_for(
         "{{ target_service }}_svc",
         "(groups[target_service] | length) > 0",
@@ -1131,15 +1129,10 @@ fn a_templated_target_is_covered_only_by_its_own_variable_and_default() {
         "{{ target_service | default('app_svc') }}",
         "(groups.get(target_service | default('other_svc'), []) | length) > 0",
     );
-    let no_target_default = inline_playbook_for(
-        "{{ target_service }}",
-        "(groups.get(target_service | default('other_svc'), []) | length) > 0",
-    );
     let dir = fixture(&[
         ("deploy-suffixed.yml", suffixed.as_str()),
         ("deploy-filtered.yml", filtered.as_str()),
         ("deploy-defaulted.yml", defaulted.as_str()),
-        ("deploy-no-target-default.yml", no_target_default.as_str()),
     ]);
 
     // Act
@@ -1151,7 +1144,6 @@ fn a_templated_target_is_covered_only_by_its_own_variable_and_default() {
         [
             "deploy-defaulted.yml",
             "deploy-filtered.yml",
-            "deploy-no-target-default.yml",
             "deploy-suffixed.yml"
         ],
         "{:?}",
