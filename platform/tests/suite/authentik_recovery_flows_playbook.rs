@@ -7,13 +7,11 @@
 //! `!KeyOf agent-cloud-recovery-flow`. Each render is valid YAML and holds each pointer exactly once. The fixtures use
 //! an `example.test` host name.
 
+use crate::authentik_recovery_flows::{BLUEPRINT, POINTERS};
 use agent_cloud_tests::yaml::{self, Node};
 use agent_cloud_tests::{playbook, process, repo};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-
-const BLUEPRINT: &str =
-    "platform/services/authentik/deployment/blueprints/recovery-enrollment-flows.yaml";
 
 /// (host name, smtp_host, smtp_starttls, mail on).
 type Case = (&'static str, Option<Value>, Option<Value>, bool);
@@ -98,7 +96,7 @@ fn the_reset_pointers_render_only_while_smtp_host_is_set() {
         } else {
             Node::Null
         };
-        for key in ["recovery_flow", "flow_recovery"] {
+        for key in POINTERS {
             assert_eq!(
                 pointer_values(entries, key),
                 vec![want.clone()],

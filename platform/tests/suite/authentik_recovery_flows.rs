@@ -12,7 +12,8 @@
 //! - No binding of the recovery flow binds a user login stage, so a reset never signs anyone in past the MFA check of
 //!   the default authentication flow; every prompt stage with a `password` field lists the image's
 //!   `default-password-change-password-policy` in `validation_policies`.
-//! - The task "Blueprint verify: render the live-state checker" carries `check_mode: false` (AC-1159).
+//! - The two live checkers of Phase 3 (verify-users, verify-oidc) are rendered by a template lookup onto the exec's
+//!   stdin and carry `check_mode: false`; no checker is handed over through /tmp (AC-1159).
 //! - The Phase 3 read-back runs its script with `ak shell -c`, only outside check mode, changes nothing, and registers a
 //!   `_`-prefixed name.
 //!
@@ -24,12 +25,12 @@ use crate::authentik_mail::{PHASE3, PLAYBOOK};
 use agent_cloud_tests::text;
 use agent_cloud_tests::yaml::{self, Node};
 
-const BLUEPRINT: &str =
+pub(crate) const BLUEPRINT: &str =
     "platform/services/authentik/deployment/blueprints/recovery-enrollment-flows.yaml";
 const FILE: &str = "recovery-enrollment-flows.yaml";
 const MAIL_ON: &str = "(smtp_host | default('', true) | string) | length > 0";
 const READBACK: &str = "Recovery flows: read back the flows, stages and reset-link pointers";
-const POINTERS: [&str; 2] = ["recovery_flow", "flow_recovery"];
+pub(crate) const POINTERS: [&str; 2] = ["recovery_flow", "flow_recovery"];
 const KEYOF: &str = "!KeyOf agent-cloud-recovery-flow";
 
 type Check = Result<(), String>;
@@ -204,6 +205,13 @@ fn readback_shape(playbook: &str) -> Check {
     }
     if task.get("changed_when") != Some(&Node::Bool(false)) {
         return Err("the read-back lacks changed_when: false".into());
+    }
+    // A miss is judged in the verdict, so the oidc-config step result names it; skipped in check mode, it counts as 0.
+    if task.get("failed_when") != Some(&Node::Bool(false)) {
+        return Err("the read-back lacks failed_when: false".into());
+    }
+    if !playbook.contains("if (_recovery_flows_readback.rc | default(0)) != 0 else []) }}") {
+        return Err("the verdict does not judge the read-back's exit code".into());
     }
     let register = task
         .get("register")
@@ -441,6 +449,17 @@ fn no_entry_links_an_enrollment_flow() {
 fn the_readback_is_read_only_and_skipped_in_check_mode() {
     let real = text::read(PLAYBOOK);
     readback_shape(&real).unwrap();
+    // The verdict that judges the read-back, dropped or reading another register.
+    for to in [
+        "else []) }}",
+        "if (_recovery_flows_readbac.rc | default(0)) != 0 else []) }}",
+    ] {
+        let from = "if (_recovery_flows_readback.rc | default(0)) != 0 else []) }}";
+        assert!(
+            readback_shape(&real.replacen(from, to, 1)).is_err(),
+            "accepted `{to}`"
+        );
+    }
     let block = text::task_block(&real, READBACK);
     let mutate = |from: &str, to: &str| {
         assert!(
@@ -454,6 +473,7 @@ fn the_readback_is_read_only_and_skipped_in_check_mode() {
         ("      when: not ansible_check_mode", "      when: true"),
         ("      changed_when: false", "      changed_when: true"),
         ("register: _recovery", "register: recovery"),
+        ("      failed_when: false", "      failed_when: true"),
     ] {
         assert!(
             readback_shape(&mutate(from, to)).is_err(),
@@ -462,33 +482,62 @@ fn the_readback_is_read_only_and_skipped_in_check_mode() {
     }
 }
 
-const CHECKER: &str = "Blueprint verify: render the live-state checker";
+/// The two live checkers of Phase 3 and their templates (AC-1159).
+const CHECKERS: [(&str, &str); 2] = [
+    (
+        "Blueprint verify: custom blueprints applied, declared accounts present/absent",
+        "verify-users.py.j2",
+    ),
+    (
+        "Promotion verify (prod): live OIDC redirect_uris match intent",
+        "verify-oidc.py.j2",
+    ),
+];
 
-/// The checker render runs in check mode too (AC-1159), since the verify task after it runs there and reads its output.
-fn checker_renders_in_check_mode(playbook: &str) -> Check {
-    if !text::task_block(playbook, CHECKER)
-        .lines()
-        .any(|l| l == "      check_mode: false")
-    {
-        return Err(format!("`{CHECKER}` lacks check_mode: false"));
+/// Each live checker is rendered by a template lookup onto the exec's stdin and runs in check mode too, so a dry run
+/// runs this run's checker; nothing hands it over through a file under /tmp, which a template task skips under --check
+/// (AC-1159).
+fn checkers_render_onto_stdin(playbook: &str) -> Check {
+    if playbook.contains("/tmp/verify-") {
+        return Err("a checker is still handed over through /tmp".into());
+    }
+    for (name, template) in CHECKERS {
+        let block = text::task_block(playbook, name);
+        let stdin = format!(
+            "        stdin: \"{{{{ lookup('ansible.builtin.template', playbook_dir ~ \
+             '/../services/authentik/deployment/templates/{template}') }}}}\""
+        );
+        if !block.lines().any(|l| l == stdin) {
+            return Err(format!("`{name}` does not read {template} on stdin"));
+        }
+        if !block.lines().any(|l| l == "      check_mode: false") {
+            return Err(format!("`{name}` lacks check_mode: false"));
+        }
     }
     Ok(())
 }
 
 #[test]
-fn the_account_checker_renders_in_check_mode() {
+fn the_live_checkers_render_onto_stdin_in_check_mode() {
     let real = text::read(PLAYBOOK);
-    checker_renders_in_check_mode(&real).unwrap();
-    let block = text::task_block(&real, CHECKER);
-    for to in [
-        "      check_mode: true",
-        "      # check_mode: false",
-        "        check_mode: false",
-    ] {
-        let mutated = real.replacen(&block, &block.replacen("      check_mode: false", to, 1), 1);
-        assert!(
-            checker_renders_in_check_mode(&mutated).is_err(),
-            "accepted `{to}`"
-        );
+    checkers_render_onto_stdin(&real).unwrap();
+    for (name, template) in CHECKERS {
+        let block = text::task_block(&real, name);
+        for (from, to) in [
+            ("      check_mode: false", "      # check_mode: false"),
+            ("      check_mode: false", "        check_mode: false"),
+            (template, "verify-other.py.j2"),
+            (
+                "        stdin: ",
+                "        dest: /tmp/verify-users.py\n        stdin: ",
+            ),
+        ] {
+            assert!(block.contains(from), "`{from}` is not in `{name}`");
+            let mutated = real.replacen(&block, &block.replacen(from, to, 1), 1);
+            assert!(
+                checkers_render_onto_stdin(&mutated).is_err(),
+                "accepted `{from}` -> `{to}` in `{name}`"
+            );
+        }
     }
 }

@@ -32,7 +32,7 @@
 # entry with neither `user_fields` nor `sources` (authentik/stages/identification/api.py), so the entry carries
 # `user_fields: [email, username]`, the value /blueprints/default/flow-default-authentication-flow.yaml sets; any
 # other value would make the two blueprints rewrite each other. The default blueprints create the brand and the stage
-# with `state: created`, so they never write either pointer back. The two meta-apply entries at the top apply those
+# with `state: created`, so they never write either pointer back. The three meta-apply entries at the top apply those
 # default blueprints first, so on a fresh instance the brand, the stage and the password policy exist before this file
 # refers to them; a file name orders nothing (LESSONS L-038).
 #
@@ -147,7 +147,6 @@ entries:
       policy_engine_mode: any
       invalid_response_action: retry
   - model: authentik_flows.flowstagebinding
-    id: agent-cloud-recovery-binding-email
     identifiers:
       target: !KeyOf agent-cloud-recovery-flow
       stage: !KeyOf agent-cloud-recovery-email

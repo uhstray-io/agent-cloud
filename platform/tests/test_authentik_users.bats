@@ -514,11 +514,13 @@ PY_ORDER
   [ -f "$ver" ]
   # Rendered and executed inside the container, the same way as the OIDC check.
   assert_grep -q 'templates/verify-users.py.j2' "$dep"
-  assert_grep -qE 'exec -i authentik-server python - < /tmp/verify-users\.py' "$dep"
+  # On stdin, rendered by a template lookup: no /tmp hand-off a dry run would skip (AC-1159).
+  assert_grep -qF "stdin: \"{{ lookup('ansible.builtin.template', playbook_dir ~ '/../services/authentik/deployment/templates/verify-users.py.j2') }}\"" "$dep"
+  refute_grep -q '/tmp/verify-users.py' "$dep"
   # NOT gated on prod. The render and run tasks carry no `when:` — a local deploy
   # that creates nobody is just as wrong as a prod one.
   local blk
-  blk=$(awk '/^    - name: "Blueprint verify: render the live-state checker"/ { f = 1 }
+  blk=$(awk '/^    - name: "Blueprint verify: custom blueprints applied, declared accounts present\/absent"/ { f = 1 }
              f && /^    - name: "Blueprint verify: result"/ { exit }
              f { print }' "$dep")
   [ -n "$blk" ]
