@@ -212,6 +212,7 @@ and why.
 | 5.53 | A portability brief named one GNU-only call (`tac`) from the first failure; the same push failed 16 tests on a second (`df --output=avail -B1`) | Process | 1 | Convention |
 | 5.54 | A wait-for-other-push loop matched its own command line (`grep "[g]it push origin"` inside a shell whose command line named the push) and never ended (widens 5.48) | Process | 1 | Convention |
 | 5.55 | A plan let a since-time alone identify a proof's own message in a shared mail catcher; the subject was fixed, and three review rounds on #1247 each found a way past it (returns 1 and 3: an older message passed) | Process | 1 | Instance: Test (`a_message_to_another_recipient_that_the_since_time_lets_through_does_not_count`); rule Convention |
+| 5.56 | A check for other running pushes was chained to the push with `;`, so the push started while two other sessions' pushes ran | Process | 1 | Convention |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -6584,6 +6585,18 @@ request that it is unchecked.
 **The rule.** A check that finds its own message, record or event in a shared sink (a mail catcher, a chat channel, a log stream) matches on a value unique to the run that the message itself carries: a recipient, a subject marker or an ID the run chose. A time cutoff is a second condition, never the only one. A plan or brief for such a check names that value. When the sender fixes the subject, it names another field the run controls.
 
 **Enforced by.** Instance: Test `platform/tests/suite/authentik_mail_playbook.rs::a_message_to_another_recipient_that_the_since_time_lets_through_does_not_count` and `platform/tests/suite/authentik_mail_playbook.rs::unpinned_the_proof_sends_to_a_recipient_made_for_the_run` pin this proof's per-run recipient. The rule for the next check that reads a shared sink is Convention. Related: 10.40 (return 2 of the same PR).
+
+### 5.56 A check for other running pushes was chained to the push with `;`, so the push started anyway
+
+**Occurrences: 1** — 2026-12-04
+
+**What happened.** On 2026-12-04 at about 20:16 EST the owner of batch `proton-smtp` queue row 6 (#1249) had the coordinator's push word and an instruction to run `pgrep` first and wait if another push was running. It ran one background command: `pgrep -fl 'git push'; git push origin feat/plane-outbound-mail`. The `pgrep` found another session's push of `fix/survey-backup-storage-osd` already running, and a third session's push started soon after. The `;` ran the push regardless, so three pre-push hooks ran their suites at once. The owner saw the `pgrep` output about 15 minutes later, stopped its own push inside the hook (nothing had reached GitHub), and waited.
+
+**Root cause.** The check and the action were one command joined by `;`, which runs the second part whatever the first finds. Its result was printed into a background output file that nobody read before the push began, so it gated nothing.
+
+**The rule.** A check that decides whether a side-effecting command may run gates that command: either a separate step whose result is read before the command is issued, or one command in which a failed check stops the command (`if pgrep -f '^([^ ]*/)?git push( |$)' >/dev/null; then echo busy; exit 1; fi; git push ...`, matched as 5.54 says). Never `check; command`.
+
+**Enforced by.** Convention. Related: 5.48 and 5.54 (waiting for another session's push), 5.11 (a second push of the same branch, which the pre-push hook's branch lock now refuses; it does not cover a push of another branch).
 
 ## 6. Working from assumptions about files
 
