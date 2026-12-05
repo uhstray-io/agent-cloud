@@ -1653,6 +1653,31 @@ templates:
         type: string
         required: true
 
+  # Hard-resets ONE declared VM through Proxmox (status/reset), then proves SSH key-only login
+  # and reports the new boot id. Refuses unless the live VM matches the declaration on
+  # vmid+name+node and the launch types the vmid in confirm_recover. Its own isolated
+  # environment, as the other restore-guarded VM writers have (see Destroy VM).
+  - name: Recover VM Guest (Dev)
+    playbook: platform/playbooks/recover-vm-guest.yml
+    repository: agent-cloud dev
+    isolated_environment: Recover VM Guest inputs (Dev)
+    survey_vars:
+      - name: target_service
+        title: "Target service"
+        description: "Service whose <name>_svc group holds the declaration (e.g. agentgateway)"
+        type: string
+        required: true
+      - name: target_host
+        title: "Target host"
+        description: "Which declared host — REQUIRED when the group declares more than one"
+        type: string
+        required: false
+      - name: confirm_recover
+        title: "Confirm: vmid to recover"
+        description: "Type the declared vm_vmid. The VM is hard-reset. No default on purpose."
+        type: string
+        required: true
+
   # The setup half of systemd-enablement: linger + podman's user boot unit (rootless), the
   # system podman-restart.service (rootful) or docker.service (Docker). Boot settings only;
   # restarts nothing, so it is safe on a running service. Verify Service Persistence checks it.
