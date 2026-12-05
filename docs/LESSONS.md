@@ -293,3 +293,9 @@ Superseded by L-033
 - **ACCEPTED:** #1250 (AC-1128, batch proton-smtp, unit S7).
 - **DERIVED:** Grafana 11.4.0 refuses to send an SMTP login over a connection without TLS: a send with `GF_SMTP_USER` set and `GF_SMTP_STARTTLS_POLICY=NoStartTLS` fails with "failed to send email: unencrypted connection" and never reaches the server. A Grafana mail path that runs without STARTTLS (the local-dev Mailpit catcher) must render no login at all, and the login lines must sit behind the same STARTTLS read as the policy line. Other services' SMTP clients may send a login over plain text, so a Mailpit proof that passes for one service does not show that Grafana's send works.
 - **APPLIES TO:** `platform/services/o11y/deployment/templates/env.j2` SMTP block; any service whose mail client is written in Go and that a local-dev plan sends through a catcher without TLS.
+
+### L-049 · 2026-12-05 · playbooks
+
+- **ACCEPTED:** #1291 (AC-1419, batch agentgateway-updates, unit U9).
+- **DERIVED:** A Proxmox API write that answers with a task id (a UPID: `status/reset`, `migrate` and the other asynchronous calls) has only queued the work. The playbook polls `/nodes/<node>/tasks/<upid>/status` until `status` is `stopped` and refuses unless `exitstatus` is `OK` (`platform/playbooks/migrate-vm.yml:546-563`, `platform/playbooks/recover-vm-guest.yml:272-291`). A missing `exitstatus` is a refusal, never a default of `OK`.
+- **APPLIES TO:** every playbook under `platform/playbooks/` that calls a Proxmox endpoint returning a UPID, and the tests that stand in for that endpoint (each needs a case with an `exitstatus` other than `OK`, and one with none). Five checks in Destroy VM, Provision VM and Create VM Template still default a missing `exitstatus` to `OK`: AC-1450.
