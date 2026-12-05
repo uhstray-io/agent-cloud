@@ -1,0 +1,406 @@
+"""Anthropic models on the agentgateway (change: agentgateway-anthropic, tasks 2.8, 2.10 and 2.11).
+
+An `agw_models` entry with `provider: anthropic` is served by the gateway's built-in `anthropic`
+provider. Every such model sits behind a shared pool, so the client-facing entry is the pool relay
+and the entry that calls Anthropic is the hidden `pool/<name>` entry. The real vars file, the real
+guard tasks of deploy-agentgateway.yml and the real config and env templates run on localhost
+through harness_sandbox, so nothing is written outside the test's directory.
+
+What each test pins: an inventory without the provider renders as before; the shape of the hidden
+entry (the key is an env reference only, never in config.yaml) and of the pool relay; which
+identities may call the Anthropic models (the union of the explicit list and the admin-derived
+identities, the `legacy-shared` identity, the pool identity and the intersection with an existing
+allow-list); every refusal, with the exact list it produces; the deploy order of the two guard
+tasks; and, when the pinned image is present, that the render passes `--validate-only`.
+"""
+
+import json
+import subprocess
+
+import pytest
+from test_agw_admin_identities import PHASE1, SECRETS, _ansible, _task, admin
+from test_agw_openrouter import ENV_TEMPLATE, VLLM, _template, keys, render, render_text
+from test_agw_stream_usage import IMAGE, _image_present
+
+HAIKU = {"name": "claude-haiku-5-5", "provider": "anthropic", "pool_identity": "anthropic-pool"}
+OPUS = {"name": "claude-opus-5-5", "provider": "anthropic", "pool_identity": "anthropic-pool"}
+OR_MINI = {"name": "or-mini", "provider": "openrouter", "upstream_model": "openai/gpt-4o-mini"}
+# Synthetic values only: visibly fake, and no key-like shape a secret scanner would match.
+SYNTH_ANTHROPIC = "anthropic-synthetic-value-7f3a"
+SYNTH_VLLM = "vllm-synthetic-value-0a"
+SYNTH_POOL = "synthetic-pool-identity-9d"
+STORE = {
+    **SECRETS,
+    "openrouter_api_key": "openrouter-synthetic-value-91c4",
+    "anthropic_api_key": SYNTH_ANTHROPIC,
+    "client_ws": "synthetic-client-ws-5e",
+    "client_pi": "synthetic-client-pi-6a",
+    "client_opencode": "synthetic-client-opencode-3b",
+    "client_anthropic-pool": SYNTH_POOL,
+    "client_alice": "synthetic-client-alice-2c",
+}
+GOOD = {
+    "agw_models": [VLLM, HAIKU, OPUS],
+    "agw_clients": ["opencode", "ws", "anthropic-pool"],
+    "agw_anthropic_identities": ["ws"],
+    "agw_client_policies": {"anthropic-pool": {"tokens_per_hour": 100000000}},
+    "secrets": STORE,
+}
+CLAUDE = ["claude-haiku-5-5", "claude-opus-5-5"]
+POOL_CLAUDE = ["pool/claude-haiku-5-5", "pool/claude-opus-5-5"]
+GUARD_TASK = "Refuse a malformed Anthropic declaration"
+GLOB_TASK = "Refuse a glob in an identity's allowed models"
+PLACE_TASK = "Place the monorepo + ensure podman/compose"
+PROBLEM_LISTS = ["anthropic", "openrouter", "allowed", "effort", "pool"]
+
+
+def checks(tmp, host_vars: dict) -> dict:
+    """The vars file's refusal lists and secret declarations for one inventory."""
+    out = tmp / "checks.json"
+    expr = (
+        "{{ {'anthropic': _agw_anthropic_problems, 'openrouter': _agw_openrouter_problems, "
+        "'allowed': _agw_allowed_models_problems, 'effort': _agw_effort_map_problems, "
+        "'pool': _agw_pool_problems, 'defs': _secret_definitions, "
+        "'required': _required_existing_secrets} | to_json }}"
+    )
+    r = _ansible(tmp, host_vars, [{"ansible.builtin.copy": {"content": expr, "dest": str(out)}}])
+    assert r.returncode == 0, r.stdout + r.stderr
+    return json.loads(out.read_text())
+
+
+def refusals(tmp, host_vars: dict) -> list:
+    """Every refusal the five problem lists produce, in order."""
+    got = checks(tmp, host_vars)
+    return [p for k in PROBLEM_LISTS for p in got[k]]
+
+
+def env_text(tmp, **hv) -> str:
+    (tmp / "env").mkdir(exist_ok=True)
+    return _template(tmp / "env", ENV_TEMPLATE, ".env", **hv)
+
+
+def models_by_name(cfg: dict) -> dict:
+    return {m["name"]: m for m in cfg["llm"]["models"]}
+
+
+# -- Without an Anthropic model the deployment is what it was ---------------------------------------
+
+
+def test_no_anthropic_model_renders_no_trace_of_it(tmp_path):
+    text = render_text(tmp_path, agw_clients=["ws"])
+    assert "anthropic" not in text.lower()
+    assert "ANTHROPIC" not in env_text(tmp_path, agw_clients=["ws"])
+
+
+def test_declared_anthropic_callers_change_nothing_while_no_model_is_anthropic(tmp_path):
+    hv = {"agw_clients": ["ws"], "platform_admins": [admin("alice", "alice")]}
+    base = render_text(tmp_path, **hv)
+    d = tmp_path / "b"
+    d.mkdir()
+    again = render_text(d, **hv, agw_anthropic_identities=["ws"], agw_anthropic_admins=True)
+    assert again == base
+    assert "anthropic" not in again.lower()
+
+
+# -- Both models: the hidden pool entry and the relay ------------------------------------------------
+
+
+@pytest.mark.parametrize("model", [HAIKU, OPUS], ids=["haiku", "opus"])
+def test_the_hidden_pool_entry_calls_anthropic_with_an_env_reference_only(tmp_path, model):
+    models = models_by_name(render(tmp_path, **GOOD))
+    hidden = f"pool/{model['name']}"
+    assert models[hidden] == {
+        "name": hidden,
+        "provider": "anthropic",
+        "params": {
+            "baseUrl": "https://api.anthropic.com/v1",
+            "model": model["name"],
+            "apiKey": "$ANTHROPIC_API_KEY",
+        },
+    }
+
+
+@pytest.mark.parametrize("model", [HAIKU, OPUS], ids=["haiku", "opus"])
+def test_the_pool_relay_keeps_its_formats_and_transformation(tmp_path, model):
+    relay = models_by_name(render(tmp_path, **GOOD))[model["name"]]
+    assert relay["provider"] == {"custom": {"formats": [{"type": "completions"}, {"type": "responses"}]}}
+    assert relay["params"]["baseUrl"].startswith("http://127.0.0.1:") and relay["params"]["baseUrl"].endswith("/v1")
+    assert relay["params"]["model"] == f"pool/{model['name']}"
+    assert "transformation" in relay
+
+
+def test_the_key_is_never_written_into_the_config(tmp_path):
+    assert SYNTH_ANTHROPIC not in render_text(tmp_path, **GOOD)
+
+
+# -- Who may call the Anthropic models ----------------------------------------------------------------
+
+
+def test_a_caller_in_the_union_with_no_list_of_its_own_gets_every_model_but_the_pool_names(tmp_path):
+    got = keys(render(tmp_path, **GOOD))
+    assert got["ws"]["allowedModels"] == ["gpt-oss-120b", *CLAUDE]
+
+
+def test_a_caller_in_the_union_keeps_the_claude_names_in_its_own_list(tmp_path):
+    hv = {
+        **GOOD,
+        "agw_client_policies": {**GOOD["agw_client_policies"], "ws": {"allowed_models": ["gpt-oss-120b", *CLAUDE]}},
+    }
+    got = keys(render(tmp_path, **hv))
+    assert got["ws"]["allowedModels"] == ["gpt-oss-120b", *CLAUDE]
+
+
+def test_an_identity_in_neither_union_loses_the_claude_and_the_openrouter_names(tmp_path):
+    hv = {**GOOD, "agw_models": [VLLM, OR_MINI, HAIKU, OPUS], "agw_openrouter_identities": ["ws"]}
+    got = keys(render(tmp_path, **hv))
+    assert got["opencode"]["allowedModels"] == ["gpt-oss-120b"]
+    assert "or-mini" not in got["opencode"]["allowedModels"]
+
+
+def test_an_identity_with_its_own_list_keeps_the_names_it_may_use(tmp_path):
+    policies = {**GOOD["agw_client_policies"], "opencode": {"allowed_models": ["gpt-oss-120b", "or-mini", *CLAUDE]}}
+    hv = {
+        **GOOD,
+        "agw_models": [VLLM, OR_MINI, HAIKU, OPUS],
+        "agw_openrouter_identities": ["ws"],
+        "agw_client_policies": policies,
+    }
+    got = keys(render(tmp_path, **hv))
+    assert got["opencode"]["allowedModels"] == ["gpt-oss-120b"]
+
+
+def test_the_shared_key_identity_is_denied_the_claude_names(tmp_path):
+    hv = {**GOOD, "_legacy_shared_active": True, "legacy_shared_expires": "2999-01-01"}
+    got = keys(render(tmp_path, **hv))
+    assert got["legacy-shared"]["allowedModels"] == ["gpt-oss-120b"]
+
+
+def test_the_pool_identity_is_allowed_only_the_pool_names(tmp_path):
+    got = keys(render(tmp_path, **GOOD))
+    assert got["anthropic-pool"]["allowedModels"] == POOL_CLAUDE
+
+
+def test_the_admin_flag_defaults_off_and_adds_the_admin_identities_when_on(tmp_path):
+    hv = {**GOOD, "platform_admins": [admin("alice", "alice")]}
+    off = keys(render(tmp_path, **hv))
+    assert off["alice"]["allowedModels"] == ["gpt-oss-120b"]
+    d = tmp_path / "on"
+    d.mkdir()
+    on = keys(render(d, **{**hv, "agw_anthropic_admins": True}))
+    assert on["alice"]["allowedModels"] == ["gpt-oss-120b", *CLAUDE]
+
+
+# -- The secret --------------------------------------------------------------------------------------
+
+
+def test_the_anthropic_key_is_an_existing_secret_required_only_with_a_model(tmp_path):
+    got = checks(tmp_path, GOOD)
+    defs = {d["name"]: d for d in got["defs"]}
+    assert defs["anthropic_api_key"] == {"name": "anthropic_api_key", "type": "existing"}  # never generated
+    assert got["required"] == ["vllm_api_key", "anthropic_api_key"]
+    d = tmp_path / "without"
+    d.mkdir()
+    without = checks(d, {**GOOD, "agw_models": [VLLM], "agw_anthropic_identities": []})
+    assert "anthropic_api_key" not in [x["name"] for x in without["defs"]]
+    assert without["required"] == ["vllm_api_key"]
+
+
+def test_the_env_file_holds_the_key_only_while_an_anthropic_model_is_declared(tmp_path):
+    env = env_text(tmp_path, **GOOD)
+    assert f"ANTHROPIC_API_KEY={SYNTH_ANTHROPIC}\n" in env
+    d = tmp_path / "without"
+    d.mkdir()
+    assert "ANTHROPIC" not in env_text(d, **{**GOOD, "agw_models": [VLLM], "agw_anthropic_identities": []})
+
+
+# -- Refusals: each one produces exactly its message --------------------------------------------------
+
+
+def test_a_complete_declaration_has_no_refusal(tmp_path):
+    assert refusals(tmp_path, GOOD) == []
+
+
+REFUSALS = [
+    pytest.param(
+        {"agw_models": [VLLM, {**HAIKU, "name": "claude haiku"}]},
+        ['agw_models entry "claude haiku": the name must match ^[A-Za-z0-9][A-Za-z0-9._:-]*$ (an Anthropic model id)'],
+        id="name-outside-the-charset",
+    ),
+    pytest.param(
+        {"agw_models": [VLLM, {**HAIKU, "upstream_model": "x/y"}]},
+        [
+            'agw_models entry "claude-haiku-5-5": an Anthropic model takes no upstream_model; its name is sent to'
+            " Anthropic as declared"
+        ],
+        id="upstream-model",
+    ),
+    pytest.param(
+        {"agw_models": [VLLM, {k: v for k, v in HAIKU.items() if k != "pool_identity"}]},
+        [
+            'agw_models entry "claude-haiku-5-5": an Anthropic model must name a pool_identity, so every call is'
+            " charged to one shared hourly cap"
+        ],
+        id="no-pool-identity",
+    ),
+    pytest.param(
+        {"agw_models": [VLLM, HAIKU, HAIKU]},
+        [
+            'agw_models entry "claude-haiku-5-5": the name is declared more than once',
+            'agw_models entry "claude-haiku-5-5": the name is declared more than once',
+        ],
+        id="duplicated-name",
+    ),
+    pytest.param(
+        {"agw_anthropic_identities": []},
+        [
+            "no identity may call the Anthropic models: declare agw_anthropic_identities and/or set"
+            " agw_anthropic_admins with admin identities enabled (agw_admin_identities_enabled)"
+        ],
+        id="no-caller",
+    ),
+    pytest.param(
+        {"agw_anthropic_identities": "ws"},
+        [
+            "no identity may call the Anthropic models: declare agw_anthropic_identities and/or set"
+            " agw_anthropic_admins with admin identities enabled (agw_admin_identities_enabled)",
+            "agw_anthropic_identities must be a list of identity names",
+        ],
+        id="not-a-list",
+    ),
+    pytest.param(
+        {"agw_anthropic_identities": ["ws", "legacy-shared"]},
+        ['agw_anthropic_identities names "legacy-shared", an internal identity that is never granted Anthropic models'],
+        id="internal-identity",
+    ),
+    pytest.param(
+        {"agw_anthropic_identities": ["ws", "typo"]},
+        ['agw_anthropic_identities names "typo", which is not a declared gateway identity'],
+        id="undeclared-identity",
+    ),
+    pytest.param(
+        {"agw_anthropic_identities": ["ws", "anthropic-pool"]},
+        [
+            'agw_anthropic_identities names "anthropic-pool", an internal identity that is never granted Anthropic'
+            " models",
+            "agw_models entry claude-haiku-5-5: pool_identity anthropic-pool must not be in agw_anthropic_identities"
+            " (or admins when agw_anthropic_admins is true)",
+            "agw_models entry claude-opus-5-5: pool_identity anthropic-pool must not be in agw_anthropic_identities"
+            " (or admins when agw_anthropic_admins is true)",
+        ],
+        id="pool-identity-as-caller",
+    ),
+    pytest.param(
+        {"agw_models": [VLLM, {**HAIKU, "effort_map": {"high": "high"}}]},
+        [
+            'agw_models entry "claude-haiku-5-5": effort_map is refused on an Anthropic model (it is billed per token,'
+            " and no one asked to change those requests); remove effort_map"
+        ],
+        id="effort-map",
+    ),
+    pytest.param(
+        {"agw_models": [VLLM, {**HAIKU, "name": "claude-*"}]},
+        [
+            'agw_models entry "claude-*": the name must match ^[A-Za-z0-9][A-Za-z0-9._:-]*$ (an Anthropic model id)',
+            'agw_models entry "claude-*": a model name must not contain a glob character (* ? [ ])',
+        ],
+        id="glob-name-in-the-openrouter-check",
+    ),
+    pytest.param(
+        {"agw_models": [VLLM, {**HAIKU, "provider": "Anthropic"}]},
+        [
+            'agw_models entry "claude-haiku-5-5": provider "Anthropic" is not supported; the values are openrouter and'
+            " anthropic, omit it for the vLLM upstream"
+        ],
+        id="capitalised-provider",
+    ),
+    pytest.param(
+        {
+            "agw_client_policies": {
+                "anthropic-pool": {"tokens_per_hour": 100000000},
+                "ws": {"allowed_models": ["claude-*"]},
+            }
+        },
+        [
+            'agw_client_policies.ws.allowed_models names "claude-*", a glob pattern; list model names literally (no *'
+            " ? [ ])"
+        ],
+        id="glob-in-an-identitys-allowed-models",
+    ),
+]
+
+
+@pytest.mark.parametrize("change, expected", REFUSALS)
+def test_each_refusal_produces_exactly_its_message(tmp_path, change, expected):
+    assert refusals(tmp_path, {**GOOD, **change}) == expected
+
+
+# -- The deploy refuses before anything is rendered ---------------------------------------------------
+
+
+def test_the_two_guard_tasks_run_before_the_monorepo_is_placed(tmp_path):
+    names = [t.get("name") for t in PHASE1["tasks"]]
+    assert names.index(GUARD_TASK) < names.index(PLACE_TASK)
+    assert names.index(GLOB_TASK) < names.index(PLACE_TASK)
+
+
+@pytest.mark.parametrize(
+    "task, bad, message",
+    [
+        pytest.param(
+            GUARD_TASK,
+            {"agw_models": [VLLM, {**HAIKU, "upstream_model": "x/y"}]},
+            "takes no upstream_model",
+            id="guard",
+        ),
+        pytest.param(
+            GLOB_TASK,
+            {"agw_client_policies": {"ws": {"allowed_models": ["claude-*"]}}},
+            "a glob pattern",
+            id="glob",
+        ),
+    ],
+)
+def test_each_guard_task_refuses_its_declaration_and_passes_a_good_one(tmp_path, task, bad, message):
+    r = _ansible(tmp_path, {**GOOD, **bad}, [_task(PHASE1, task)])
+    assert r.returncode != 0 and message in r.stdout
+    d = tmp_path / "ok"
+    d.mkdir()
+    ok = _ansible(d, GOOD, [_task(PHASE1, task)])
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+
+
+# -- On the pinned image -----------------------------------------------------------------------------
+
+live = pytest.mark.skipif(not _image_present(), reason=f"podman or {IMAGE} not available")
+
+
+@live
+def test_the_render_passes_the_pinned_images_validator(tmp_path):
+    render(tmp_path, **GOOD)
+    env = tmp_path / "gateway.env"
+    env.write_text(
+        f"VLLM_API_KEY={SYNTH_VLLM}\n"
+        f"ANTHROPIC_API_KEY={SYNTH_ANTHROPIC}\n"
+        f"AGW_POOL_KEY_ANTHROPIC_POOL={SYNTH_POOL}\n"
+        "AGW_DATABASE_URL=postgresql://db/x\n"
+    )
+    r = subprocess.run(
+        [
+            "podman",
+            "run",
+            "--pull=never",
+            "--rm",
+            "--env-file",
+            str(env),
+            "-v",
+            f"{tmp_path / 'config.yaml'}:/config.yaml:ro",
+            IMAGE,
+            "--validate-only",
+            "-f",
+            "/config.yaml",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert r.returncode == 0 and "Configuration is valid" in (r.stdout + r.stderr), r.stdout + r.stderr
