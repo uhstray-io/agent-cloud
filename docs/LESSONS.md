@@ -296,12 +296,12 @@ Superseded by L-033
 
 ### L-049 · 2026-12-05 · platform
 
-- **ACCEPTED:** the pull request titled with AC-1126 (unit S5 of batch proton-smtp).
+- **ACCEPTED:** #1293 (AC-1126, unit S5 of batch proton-smtp).
 - **DERIVED:** An Authentik blueprint entry that changes one field of an object that already exists is applied as a partial update (`authentik/blueprints/v1/importer.py:313-314` in `ghcr.io/goauthentik/server:2024.12.3`), and the model serializer's `validate()` still runs on the attributes the entry lists, not on the stored object. The identification stage refuses an entry that lists neither `user_fields` nor `sources` (`authentik/stages/identification/api.py:15-22`), so an entry that only sets its `recovery_flow` fails. An entry that changes a field of a default object also carries every field that serializer's `validate()` reads, with the value the image's default blueprint sets, so the two blueprints do not rewrite each other. Prove such an entry with `Importer.from_string(...).apply()` inside `authentik.blueprints.v1.importer.transaction_rollback()` in the running image before relying on it.
 - **APPLIES TO:** every blueprint under `platform/services/authentik/deployment/blueprints/` and `platform/services/authentik/deployment/templates/` that updates an object an Authentik default blueprint creates (a default stage, flow or brand).
 
 ### L-050 · 2026-12-05 · platform
 
-- **ACCEPTED:** the pull request titled with AC-1126 (unit S5 of batch proton-smtp).
+- **ACCEPTED:** #1293 (AC-1126, unit S5 of batch proton-smtp).
 - **DERIVED:** In Authentik, MFA is checked by the authenticator-validate stage of the flow that signs a user in (`default-authentication-mfa-validation` in `/blueprints/default/flow-default-authentication-flow.yaml`). Any other flow that ends with a user login stage signs the user in without that check. The image's own recovery example (`/blueprints/example/flows-recovery-email-verification.yaml`) ends with one, so a reset link alone would sign a user in past MFA. A recovery or other non-authentication flow ends without a user login stage, or carries its own authenticator-validate stage before it.
 - **APPLIES TO:** every Authentik flow declared under `platform/services/authentik/deployment/` whose designation is not `authentication`, in particular recovery flows.
