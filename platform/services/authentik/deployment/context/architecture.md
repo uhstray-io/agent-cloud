@@ -233,8 +233,10 @@ nothing from Phase 3: its first test mail is the rollout's (unit S9). On the wor
 ## Password recovery and invitation-only enrollment (AC-1126)
 
 The shared blueprint `blueprints/recovery-enrollment-flows.yaml` declares two flows. The recovery flow, `agent-cloud-recovery`,
-asks for a user name or email address, mails a reset link that expires after 30 minutes, asks for the new password, saves it
-and logs the user in. The enrollment flow, `agent-cloud-enrollment`, starts with a required invitation, so nobody can sign
+asks for a user name or email address, mails a reset link that expires after 30 minutes, asks for the new password and saves
+it. It does not log the user in: the user then signs in through the default authentication flow, which checks their MFA
+devices, so a reset link alone never bypasses MFA. Both flows check a new password with the image's own
+`default-password-change-password-policy` (length and zxcvbn strength). The enrollment flow, `agent-cloud-enrollment`, starts with a required invitation, so nobody can sign
 themselves up. It then asks for the account details and creates the account inactive. A confirmation mail activates it, and the
 user is logged in. Both email stages use Authentik's global mail settings, the ones described in "Outbound mail" above. No login
 page links to the enrollment flow; an invitation link is the only way in.

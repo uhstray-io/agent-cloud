@@ -9,6 +9,9 @@
 //! - The enrollment flow's lowest-order binding binds an `authentik_stages_invitation.invitationstage` entry with
 //!   `continue_flow_without_invitation: false`.
 //! - No entry sets `enrollment_flow`.
+//! - No binding of the recovery flow binds a user login stage, so a reset never signs anyone in past the MFA check of
+//!   the default authentication flow; every prompt stage with a `password` field lists the image's
+//!   `default-password-change-password-policy` in `validation_policies`.
 //! - The task "Blueprint verify: render the live-state checker" carries `check_mode: false` (AC-1159).
 //! - The Phase 3 read-back runs its script with `ak shell -c`, only outside check mode, changes nothing, and registers a
 //!   `_`-prefixed name.
@@ -210,6 +213,111 @@ fn readback_shape(playbook: &str) -> Check {
         return Err(format!("the read-back registers `{register}`"));
     }
     Ok(())
+}
+
+const PASSWORD_POLICY: &str = "default-password-change-password-policy";
+
+/// The recovery flow binds no user login stage, and every prompt stage asking for a `password` field validates it
+/// with the image's password-change policy (`!Find [authentik_policies_password.passwordpolicy, [name, <policy>]]`;
+/// the reader drops the tag and keeps the sequence).
+fn recovery_safe(blueprint: &str) -> Check {
+    let all = entries(blueprint);
+    let by_id = |id: &str| {
+        all.iter()
+            .find(|e| e.get("id").and_then(Node::as_str) == Some(id))
+    };
+    for ids in all
+        .iter()
+        .filter(|e| model(e) == "authentik_flows.flowstagebinding")
+        .filter_map(|e| e.get("identifiers"))
+        .filter(|ids| ids.get("target").and_then(Node::as_str) == Some("agent-cloud-recovery-flow"))
+    {
+        let stage = ids.get("stage").and_then(Node::as_str).unwrap_or_default();
+        if by_id(stage).is_some_and(|s| model(s) == "authentik_stages_user_login.userloginstage") {
+            return Err(format!("the recovery flow binds the login stage {stage}"));
+        }
+    }
+    let want = Node::Seq(vec![
+        Node::Str("authentik_policies_password.passwordpolicy".into()),
+        Node::Seq(vec![
+            Node::Str("name".into()),
+            Node::Str(PASSWORD_POLICY.into()),
+        ]),
+    ]);
+    let mut checked = 0;
+    for stage in all
+        .iter()
+        .filter(|e| model(e) == "authentik_stages_prompt.promptstage")
+    {
+        let asks_password = attr(stage, "fields")
+            .and_then(Node::as_seq)
+            .into_iter()
+            .flatten()
+            .filter_map(Node::as_str)
+            .filter_map(by_id)
+            .any(|f| attr(f, "field_key").and_then(Node::as_str) == Some("password"));
+        if !asks_password {
+            continue;
+        }
+        checked += 1;
+        let listed = attr(stage, "validation_policies")
+            .and_then(Node::as_seq)
+            .is_some_and(|p| p.contains(&want));
+        if !listed {
+            let id = stage.get("id").and_then(Node::as_str).unwrap_or_default();
+            return Err(format!(
+                "prompt stage {id} does not validate with {PASSWORD_POLICY}"
+            ));
+        }
+    }
+    if checked != 2 {
+        return Err(format!(
+            "want 2 prompt stages asking for a password, found {checked}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn recovery_never_logs_in_and_new_passwords_meet_the_policy() {
+    let real = text::read(BLUEPRINT);
+    recovery_safe(&real).unwrap();
+    let login = "  - model: authentik_stages_user_login.userloginstage\n    id: agent-cloud-recovery-user-login\n    identifiers:\n      name: agent-cloud-recovery-user-login\n  - model: authentik_flows.flowstagebinding\n    identifiers:\n      target: !KeyOf agent-cloud-recovery-flow\n      stage: !KeyOf agent-cloud-recovery-user-login\n      order: 100\n";
+    // A login stage bound into the recovery flow.
+    refuses(
+        recovery_safe,
+        &real,
+        "  # ── Enrollment flow",
+        &format!("{login}  # ── Enrollment flow"),
+    );
+    // The policy missing from either prompt stage, or a different policy named.
+    let find = format!(
+        "        - !Find [authentik_policies_password.passwordpolicy, [name, {PASSWORD_POLICY}]]\n"
+    );
+    let recovery = format!(
+        "        - !KeyOf agent-cloud-recovery-field-password-repeat\n      validation_policies:\n{find}"
+    );
+    refuses(
+        recovery_safe,
+        &real,
+        &recovery,
+        "        - !KeyOf agent-cloud-recovery-field-password-repeat\n      validation_policies: []\n",
+    );
+    let enrollment = format!(
+        "        - !KeyOf agent-cloud-enrollment-field-password-repeat\n      validation_policies:\n{find}"
+    );
+    refuses(
+        recovery_safe,
+        &real,
+        &enrollment,
+        "        - !KeyOf agent-cloud-enrollment-field-password-repeat\n",
+    );
+    refuses(
+        recovery_safe,
+        &real,
+        &format!("[name, {PASSWORD_POLICY}]"),
+        "[name, default-password-change-password]",
+    );
 }
 
 #[track_caller]
