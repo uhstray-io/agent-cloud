@@ -276,7 +276,7 @@ Superseded by L-033
 - **DERIVED:** The Proxmox API reads a form-urlencoded key sent once as a plain string and a key sent more than once as an array (pve-http-server `decode_urlencoded`), and a parameter of type `array` refuses a plain string (pve-common `JSONSchema.pm`). ansible-core's `uri` with `body_format: form-urlencoded` sends a list as one key per element. So a playbook that passes an array parameter to the Proxmox API, such as `agent/exec`'s `command`, sends a list of at least two elements or a different body format, and its test fake answers a key sent once with Proxmox's array refusal, so a one-element list fails the real-run test (`platform/tests/test_diagnose_vm_guest.py`, `ARRAY_REFUSAL`). A one-element argv is refused with a parameter error, not run.
 - **APPLIES TO:** any playbook that calls a Proxmox API endpoint with an `array` parameter through `ansible.builtin.uri`, `agent/exec` first.
 
-### L-046 · 2026-12-04 · o11y
+### L-047 · 2026-12-04 · o11y
 
 - **ACCEPTED:** #1250 (AC-1128, batch proton-smtp, unit S7).
 - **DERIVED:** Grafana 11.4.0 refuses to send an SMTP login over a connection without TLS: a send with `GF_SMTP_USER` set and `GF_SMTP_STARTTLS_POLICY=NoStartTLS` fails with "failed to send email: unencrypted connection" and never reaches the server. A Grafana mail path that runs without STARTTLS (the local-dev Mailpit catcher) must render no login at all, and the login lines must sit behind the same STARTTLS read as the policy line. Other services' SMTP clients may send a login over plain text, so a Mailpit proof that passes for one service does not show that Grafana's send works.
