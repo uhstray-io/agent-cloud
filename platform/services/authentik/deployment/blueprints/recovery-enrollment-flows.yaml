@@ -11,11 +11,7 @@
 #    (`use_global_settings`, authentik/stages/email/models.py), which env.j2 writes only while mail is on. The email
 #    stage does not activate the account (`activate_user_on_success: false`). For an unknown user the email stage sends
 #    nothing (authentik/stages/email/stage.py, the recovery-flow check on a user with no primary key).
-#    The reset link restores the flow as it was when the mail was sent: the flow token stores the plan with the user
-#    object (authentik/stages/email/stage.py, `FlowToken.pickle`), and the user write saves that object whole
-#    (authentik/stages/user_write/stage.py, `user.save()`). So a deny stage, reached just before the write, refuses an
-#    account that is missing or disabled in the database by then; for an active account its policy reloads the user, so
-#    the write changes the new password and no stale field (CodeRabbit review 6201949910 on #1293).
+#    A deny stage just before the write refuses an account that is missing or disabled by then (see its policy below).
 #  - Flow `agent-cloud-enrollment` (designation enrollment): an invitation stage first, which cancels the flow when no
 #    invitation is given (`continue_flow_without_invitation: false`, authentik/stages/invitation/stage.py), then a
 #    prompt, user write (the account is created inactive), an email that activates it, login. The user is written
@@ -145,8 +141,10 @@ entries:
     identifiers:
       name: agent-cloud-recovery-account-unusable
     attrs:
-      # True when the user the reset link restored is missing or disabled in the database now. Otherwise reload that
-      # user, so the write below saves the current account with only the new password, and let the flow go on.
+      # The reset link restores the user as it was when the mail was sent (the flow token pickles the plan,
+      # authentik/stages/email/stage.py `FlowToken.pickle`), and the user write saves that object whole
+      # (authentik/stages/user_write/stage.py `user.save()`). True when that user is missing or disabled in the database
+      # now; otherwise reload it, so the write saves the current account with only the new password.
       expression: |
         user = request.user
         current = ak_user_by(pk=user.pk) if user.pk else None
