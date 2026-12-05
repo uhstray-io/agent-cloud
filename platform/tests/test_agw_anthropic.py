@@ -18,8 +18,21 @@ import json
 import subprocess
 
 import pytest
-from test_agw_admin_identities import PHASE1, SECRETS, _ansible, _task, admin
-from test_agw_openrouter import ENV_TEMPLATE, VLLM, _template, keys, render, render_text
+import yaml
+from test_agw_admin_identities import PHASE1, PHASE3, SECRETS, _ansible, _task, admin
+from test_agw_openrouter import (
+    CONFORMANCE,
+    ENV_TEMPLATE,
+    ISOLATION,
+    VLLM,
+    _mcp_model,
+    _templar,
+    _template,
+    keys,
+    picked,
+    render,
+    render_text,
+)
 from test_agw_stream_usage import IMAGE, _image_present
 
 HAIKU = {"name": "claude-haiku-5-5", "provider": "anthropic", "pool_identity": "anthropic-pool"}
@@ -404,3 +417,99 @@ def test_the_render_passes_the_pinned_images_validator(tmp_path):
         timeout=120,
     )
     assert r.returncode == 0 and "Configuration is valid" in (r.stdout + r.stderr), r.stdout + r.stderr
+
+
+# -- The verify, the opt-in completion and the probes never pick a Claude model ----------------------
+
+PICK_TASK = "Keyed probes: pick the verifying identity, its models and the gateway URL"
+NON_OR_TASK = "Keyed probes: the identity may use a model that is not an OpenRouter one"
+PICK_OR_TASK = "Keyed probes: pick the OpenRouter model for the opt-in completion"
+AN_PICK_TASK = "Keyed probes: pick an Anthropic model the verifying identity may not use"
+AN_PROBE_TASK = "A service identity is refused an Anthropic model"
+AN_KEEP_TASK = "Keyed probes: keep the Anthropic refusal's status, error code and bucket flag"
+AN_ASSERT_TASK = "Require the gateway to refuse an Anthropic model the identity may not use"
+
+
+def run_pick(tmp, host_vars: dict, tasks=(PICK_TASK,)) -> dict:
+    """The keys the pick tasks left behind: the verify's models and the opt-in's OpenRouter model."""
+    r = picked(tmp, host_vars, tasks)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return json.loads((tmp / "picked.json").read_text())
+
+
+def test_the_verify_orders_a_vllm_model_first_and_lists_claude_names_only_for_an_anthropic_caller(tmp_path):
+    hv = {
+        "agw_models": [HAIKU, OR_MINI, VLLM],
+        "agw_clients": ["ws", "opencode"],
+        "agw_anthropic_identities": ["ws"],
+        "agw_verify_client": "ws",
+    }
+    assert run_pick(tmp_path, hv)["models"] == ["gpt-oss-120b", "claude-haiku-5-5"]
+    d = tmp_path / "other"
+    d.mkdir()
+    assert run_pick(d, {**hv, "agw_verify_client": "opencode"})["models"] == ["gpt-oss-120b"]
+
+
+def test_the_not_a_paid_model_assert_fails_an_identity_allowed_only_claude_models(tmp_path):
+    hv = {
+        "agw_models": [VLLM, HAIKU, OPUS],
+        "agw_anthropic_identities": ["ws"],
+        "agw_verify_client": "ws",
+        "agw_client_policies": {"ws": {"allowed_models": CLAUDE}},
+    }
+    r = picked(tmp_path, hv, (PICK_TASK, NON_OR_TASK))
+    assert r.returncode != 0 and "allowed only OpenRouter models and Anthropic models" in r.stdout
+    d = tmp_path / "ok"
+    d.mkdir()
+    ok_hv = {**hv, "agw_client_policies": {"ws": {"allowed_models": ["gpt-oss-120b", *CLAUDE]}}}
+    ok = picked(d, ok_hv, (PICK_TASK, NON_OR_TASK))
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+
+
+def test_the_opt_in_completion_never_picks_a_claude_model(tmp_path):
+    both = {
+        "agw_models": [HAIKU, OR_MINI],
+        "agw_openrouter_identities": ["ws"],
+        "agw_anthropic_identities": ["ws"],
+        "agw_verify_client": "ws",
+        "agw_verify_openrouter": True,
+    }
+    assert run_pick(tmp_path, both, (PICK_TASK, PICK_OR_TASK))["or"] == "or-mini"
+    d = tmp_path / "claude-only"
+    d.mkdir()
+    claude_only = {**both, "agw_models": [HAIKU, OPUS], "agw_openrouter_identities": []}
+    assert run_pick(d, claude_only, (PICK_TASK, PICK_OR_TASK))["or"] == ""
+
+
+def test_the_anthropic_refusal_probe_expects_a_refusal_for_a_non_anthropic_identity_only():
+    probe = _task(PHASE3, AN_PROBE_TASK)
+    assert probe["vars"]["_agwp_status"] == [403, 429]  # only the gateway's refusal and its own bucket
+    assert probe["vars"]["_agwp_body"]["max_tokens"] == 8
+    assert probe["vars"]["_agwp_body"]["model"] == "{{ _verify_an_denied_model }}"
+    for name in (AN_PICK_TASK, AN_PROBE_TASK, AN_KEEP_TASK, AN_ASSERT_TASK):
+        when = _task(PHASE3, name)["when"]
+        assert "_verify_client not in (_agw_anthropic_identities | default([]))" in when, name
+        assert "_an_all | length > 0" in when, name
+
+
+def test_the_isolation_burst_and_control_never_pick_a_claude_model():
+    play = next(p for p in yaml.safe_load(ISOLATION.read_text()) if "_burst_models" in p.get("vars", {}))
+    names = ["_openrouter_names", "_burst_models", "_control_models"]
+    inputs = {"agw_models": [HAIKU, OR_MINI, VLLM, OPUS], "_burst": "b", "_control": "c"}
+    got = _templar(play, names, inputs)
+    assert got["_burst_models"] == ["gpt-oss-120b"] == got["_control_models"]
+    policy = {"agw_client_policies": {"b": {"allowed_models": ["claude-opus-5-5", "or-mini", "gpt-oss-120b"]}}}
+    assert _templar(play, names, {**inputs, **policy})["_burst_models"] == ["gpt-oss-120b"]
+
+
+def test_the_conformance_run_never_picks_a_claude_model():
+    play = next(p for p in yaml.safe_load(CONFORMANCE.read_text()) if "_client_models" in p.get("vars", {}))
+    inputs = {"agw_models": [HAIKU, OR_MINI, VLLM, OPUS], "_client": "ws", "agw_clients": ["ws"]}
+    assert _templar(play, ["_client_models"], inputs)["_client_models"] == ["gpt-oss-120b"]
+
+
+def test_the_mcp_verify_never_asks_a_claude_model():
+    assert _mcp_model([HAIKU, OPUS, VLLM]) == "gpt-oss-120b"
+    assert _mcp_model([HAIKU, OPUS]) == ""
+    policy = {"mcp-self": {"allowed_models": ["claude-opus-5-5", "gpt-oss-120b"]}}
+    assert _mcp_model([HAIKU, OPUS, VLLM], policy) == "gpt-oss-120b"

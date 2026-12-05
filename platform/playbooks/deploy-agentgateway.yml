@@ -1031,6 +1031,8 @@
     _legacy_shared_retired: "{{ (_legacy_expires | length > 0) and (_agw_today >= _legacy_expires) }}"
     # The OpenRouter model names the refusal probe below may ask for (agentgateway-openrouter).
     _or_all: "{{ agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'openrouter') | map(attribute='name') | list }}"
+    # The Anthropic model names the refusal probe below may ask for (agentgateway-anthropic).
+    _an_all: "{{ agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'anthropic') | map(attribute='name') | list }}"
 
   tasks:
     # Reuses Phase 1's host fact so both plays agree on one date; computed here only when this
@@ -1196,25 +1198,35 @@
     # order so `_verify_models[0]` is the same model every run; `intersect` is a set operation
     # whose order follows per-process hashing (test_no_first_of_set_operation.py).
     #
-    # OpenRouter models (agentgateway-openrouter) are in the list only for an identity allowed them
-    # (agw_openrouter_identities, or an admin identity with agw_openrouter_admins; the others are
-    # denied them by config.yaml), and come LAST, so `_verify_models[0]`, the model the default
-    # completion asks for, is never a paid OpenRouter one.
+    # Paid models are the OpenRouter ones (agentgateway-openrouter, billed per token on the operator's
+    # account) and the Anthropic ones (agentgateway-anthropic, billed per token through a shared pool).
+    # The list keeps a paid name only for an identity allowed it: OpenRouter for one in
+    # agw_openrouter_identities (or an admin with agw_openrouter_admins), Anthropic for one in
+    # agw_anthropic_identities (or an admin with agw_anthropic_admins); config.yaml denies the rest.
+    # Paid names come LAST, so `_verify_models[0]`, the model the default completion asks for, is never
+    # a paid one. Pinned by platform/tests/test_agw_anthropic.py (the verify tests).
     - name: "Keyed probes: pick the verifying identity, its models and the gateway URL"
       ansible.builtin.set_fact:
         _verify_client: "{{ _vc }}"
-        _verify_models: "{{ _vm | reject('in', _orn) | list + _vm | select('in', _orn) | list }}"
+        _verify_models: "{{ _vm | reject('in', _paid) | list + _vm | select('in', _paid) | list }}"
         _verify_url: "{{ _agwp_base }}"
       vars:
         _vc: "{{ agw_verify_client | default(_verify_default) }}"
         _orn: >-
           {{ agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'openrouter')
              | map(attribute='name') | list }}
+        _an: >-
+          {{ agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'anthropic')
+             | map(attribute='name') | list }}
+        _paid: >-
+          {{ agw_models | selectattr('provider', 'defined') | selectattr('provider', 'in', ['openrouter', 'anthropic'])
+             | map(attribute='name') | list }}
         _vm: >-
           {{ ((agw_client_policies | default({}))[_vc] | default({})).allowed_models
              | default(agw_models | map(attribute='name') | list)
              | select('in', agw_models | map(attribute='name') | list)
-             | reject('in', [] if _vc in (_agw_openrouter_identities | default([])) else _orn) | list }}
+             | reject('in', [] if _vc in (_agw_openrouter_identities | default([])) else _orn)
+             | reject('in', [] if _vc in (_agw_anthropic_identities | default([])) else _an) | list }}
 
     - name: "Keyed probes: the identity may use at least one declared model"
       ansible.builtin.assert:
@@ -1224,16 +1236,19 @@
         - not ansible_check_mode
         - _verify_client | length > 0
 
+    # The task name is pinned by platform/tests/test_agw_openrouter.py (NON_OR_TASK). It fails for an identity
+    # whose first model is a paid one, OpenRouter or Anthropic, so the default completion never spends tokens.
     - name: "Keyed probes: the identity may use a model that is not an OpenRouter one"
       ansible.builtin.assert:
-        that: _verify_models[0] not in _orn
+        that: _verify_models[0] not in _paid
         fail_msg: >-
-          {{ _verify_client }} is allowed only OpenRouter models, and the verify does not spend OpenRouter
-          tokens on its default completion; set agw_verify_client to an identity that may use a vLLM model.
+          {{ _verify_client }} is allowed only OpenRouter models and Anthropic models, which are a paid OpenRouter
+          or Anthropic model each, and the verify does not spend tokens on its default completion; set
+          agw_verify_client to an identity that may use a vLLM model.
         quiet: true
       vars:
-        _orn: >-
-          {{ agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'openrouter')
+        _paid: >-
+          {{ agw_models | selectattr('provider', 'defined') | selectattr('provider', 'in', ['openrouter', 'anthropic'])
              | map(attribute='name') | list }}
       when:
         - not ansible_check_mode
@@ -1639,6 +1654,72 @@
         - _verify_client not in (_agw_openrouter_identities | default([]))
         - _or_all | length > 0
 
+    # Every deploy (agentgateway-anthropic): the Anthropic twin of the OpenRouter refusal above. An identity NOT
+    # in agw_anthropic_identities (nor an admin with agw_anthropic_admins) must be refused an Anthropic model.
+    # The request is refused by the caller's allowedModels before the pool relay, so it reaches no upstream and
+    # costs nothing; the probe is pinned by platform/tests/test_agw_anthropic.py (the Anthropic refusal tests).
+    # The same rules as the OpenRouter refusal: 200 fails, a 429 counts only as the gateway's own request bucket
+    # with agw_verify_allow_unproven, and only the status, error code and bucket flag are kept.
+    - name: "Keyed probes: pick an Anthropic model the verifying identity may not use"
+      ansible.builtin.set_fact:
+        _verify_an_denied_model: "{{ _an_all | first }}"
+      when:
+        - not ansible_check_mode
+        - _verify_client | length > 0
+        - not (_verify_refused | bool)
+        - _verify_client not in (_agw_anthropic_identities | default([]))
+        - _an_all | length > 0
+
+    - name: "A service identity is refused an Anthropic model"
+      ansible.builtin.include_tasks: tasks/agw-probe.yml
+      vars:
+        _agwp_path: /v1/chat/completions
+        _agwp_method: POST
+        _agwp_status: [403, 429]
+        _agwp_timeout: 30
+        _agwp_key: "{{ _resolved['client_' ~ _verify_client] }}"
+        _agwp_body:
+          model: "{{ _verify_an_denied_model }}"
+          max_tokens: 8
+          messages: [{role: user, content: "Reply with one word: pong"}]
+      when:
+        - not ansible_check_mode
+        - _verify_client | length > 0
+        - not (_verify_refused | bool)
+        - _verify_client not in (_agw_anthropic_identities | default([]))
+        - _an_all | length > 0
+
+    - name: "Keyed probes: keep the Anthropic refusal's status, error code and bucket flag"
+      ansible.builtin.set_fact:
+        _keyed_an_refused: "{{ _agwp_out.status | int }}"
+        _keyed_an_refused_code: "{{ ((_agwp_out.json | default({}, true)).error | default({}, true)).code | default('', true) }}"
+        _keyed_an_refused_bucket: "{{ (_agwp_out.status | int) == 429 and (_agwp_out.content | default('') | trim) == 'rate limit exceeded' }}"
+      when:
+        - not ansible_check_mode
+        - _verify_client | length > 0
+        - not (_verify_refused | bool)
+        - _verify_client not in (_agw_anthropic_identities | default([]))
+        - _an_all | length > 0
+
+    - name: "Require the gateway to refuse an Anthropic model the identity may not use"
+      ansible.builtin.assert:
+        that: >-
+          ((_keyed_an_refused | int) == 403 and _keyed_an_refused_code == 'model_not_allowed')
+          or ((_keyed_an_refused_bucket | bool) and (agw_verify_allow_unproven | default(false) | bool))
+        fail_msg: >-
+          {% if _keyed_an_refused_bucket | bool %}{{ _verify_client }}'s Anthropic refusal probe was refused by
+          the gateway's own request bucket (HTTP 429), so the allow-list was not proven; rerun after the window,
+          or accept with agw_verify_allow_unproven=true.{% else %}{{ _verify_client }} is not allowed Anthropic
+          models, but a request for {{ _verify_an_denied_model }} answered HTTP {{ _keyed_an_refused }}{{ (' (' ~ _keyed_an_refused_code ~ ')') if _keyed_an_refused_code else '' }},
+          not the gateway's refusal (403 model_not_allowed): the allow-list did not hold or the gateway changed its refusal.{% endif %}
+        quiet: true
+      when:
+        - not ansible_check_mode
+        - _verify_client | length > 0
+        - not (_verify_refused | bool)
+        - _verify_client not in (_agw_anthropic_identities | default([]))
+        - _an_all | length > 0
+
     # ── MCP (agentgateway-mcp task 3.4) ─────────────────────────────────────────────────────────
     # agw_mcp_enabled true: a request with no key is 401 (answered before any target is contacted), an
     # authenticated `initialize` returns an MCP session, and `tools/list` shows at least one tool. The last
@@ -1801,7 +1882,7 @@
           {% set _mcp_allowed = ((agw_client_policies | default({})).get('mcp-self') or {}).get('allowed_models') or [] -%}
           {% set _mcp_names = agw_models | map(attribute='name') | list -%}
           {{ ((_mcp_names | select('in', _mcp_allowed) | list) if _mcp_allowed | length > 0 else _mcp_names)
-             | reject('in', agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'openrouter')
+             | reject('in', agw_models | selectattr('provider', 'defined') | selectattr('provider', 'in', ['openrouter', 'anthropic'])
                       | map(attribute='name') | list) | first | default('') }}
       when:
         - not ansible_check_mode
