@@ -1691,7 +1691,8 @@ fn chain_repo(files: &[(&str, &str)]) -> (TempDir, BTreeSet<String>) {
 #[test]
 fn chain_files_follows_imports_includes_and_playbook_dir_paths() {
     // Arrange: a imports b, b imports c; a commented import is not followed, nor a path with
-    // more lines after it, and a directive naming a directory is refused.
+    // more lines after it (with or without arguments before the line break), and a directive
+    // naming a directory is refused.
     let a = r#"# - import_playbook: z.yml
 - ansible.builtin.import_playbook: b.yml
 - hosts: all
@@ -1703,6 +1704,7 @@ fn chain_files_follows_imports_includes_and_playbook_dir_paths() {
     - command: "{{ playbook_dir }}/files/s.py"
       args: {chdir: "{{ playbook_dir }}/../infra/d"}
     - debug: {msg: "{{ playbook_dir }}/files/n.py\nrest"}
+    - debug: {msg: "{{ playbook_dir }}/files/m.py arg\nrest"}
 "#;
     let (root, tracked) = chain_repo(&[
         ("p/a.yml", a),
@@ -1714,6 +1716,7 @@ fn chain_files_follows_imports_includes_and_playbook_dir_paths() {
         ("p/tasks/v.yml", "- debug: {}\n"),
         ("p/files/s.py", ""),
         ("p/files/n.py", ""),
+        ("p/files/m.py", ""),
         ("infra/d/1.tf", ""),
         ("infra/d/2.tf", ""),
     ]);

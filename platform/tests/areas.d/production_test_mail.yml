@@ -1,7 +1,8 @@
-# The production test mail of Deploy Plane and Deploy o11y (AC-1486). The module reads both deploy playbooks and runs their
-# production test mail blocks through ansible-playbook, so a change to either playbook, or to a file their chains load,
-# selects it.
+# The production test mail of Deploy Authentik, Deploy Plane and Deploy o11y (AC-1486). The module reads the three deploy
+# playbooks and runs their production test mail blocks through ansible-playbook, so a change to any of them, or to a file
+# their chains load, selects it.
 paths:
+  - "platform/playbooks/deploy-authentik.yml"
   - "platform/playbooks/deploy-plane.yml"
   - "platform/playbooks/deploy-o11y.yml"
   # Files the deploy playbooks' chains load (lanes test every_file_a_playbook_chain_loads_selects_its_module).
