@@ -294,13 +294,25 @@ Superseded by L-033
 - **DERIVED:** Grafana 11.4.0 refuses to send an SMTP login over a connection without TLS: a send with `GF_SMTP_USER` set and `GF_SMTP_STARTTLS_POLICY=NoStartTLS` fails with "failed to send email: unencrypted connection" and never reaches the server. A Grafana mail path that runs without STARTTLS (the local-dev Mailpit catcher) must render no login at all, and the login lines must sit behind the same STARTTLS read as the policy line. Other services' SMTP clients may send a login over plain text, so a Mailpit proof that passes for one service does not show that Grafana's send works.
 - **APPLIES TO:** `platform/services/o11y/deployment/templates/env.j2` SMTP block; any service whose mail client is written in Go and that a local-dev plan sends through a catcher without TLS.
 
-### L-049 · 2026-12-04 · platform
+### L-049 · 2026-12-05 · platform
+
+- **ACCEPTED:** #1293 (AC-1126, unit S5 of batch proton-smtp).
+- **DERIVED:** An Authentik blueprint entry that changes one field of an object that already exists is applied as a partial update (`authentik/blueprints/v1/importer.py:313-314` in `ghcr.io/goauthentik/server:2024.12.3`), and the model serializer's `validate()` still runs on the attributes the entry lists, not on the stored object. The identification stage refuses an entry that lists neither `user_fields` nor `sources` (`authentik/stages/identification/api.py:15-22`), so an entry that only sets its `recovery_flow` fails. An entry that changes a field of a default object also carries every field that serializer's `validate()` reads, with the value the image's default blueprint sets, so the two blueprints do not rewrite each other. Prove such an entry with `Importer.from_string(...).apply()` inside `authentik.blueprints.v1.importer.transaction_rollback()` in the running image before relying on it.
+- **APPLIES TO:** every blueprint under `platform/services/authentik/deployment/blueprints/` and `platform/services/authentik/deployment/templates/` that updates an object an Authentik default blueprint creates (a default stage, flow or brand).
+
+### L-050 · 2026-12-05 · platform
+
+- **ACCEPTED:** #1293 (AC-1126, unit S5 of batch proton-smtp).
+- **DERIVED:** In Authentik, MFA is checked by the authenticator-validate stage of the flow that signs a user in (`default-authentication-mfa-validation` in `/blueprints/default/flow-default-authentication-flow.yaml`). Any other flow that ends with a user login stage signs the user in without that check. The image's own recovery example (`/blueprints/example/flows-recovery-email-verification.yaml`) ends with one, so a reset link alone would sign a user in past MFA. A recovery or other non-authentication flow that signs in an account that already exists ends without a user login stage, or carries its own authenticator-validate stage before it. An enrollment flow is the exception: its login stage signs in only the account it just created, which has no MFA device yet.
+- **APPLIES TO:** every Authentik flow declared under `platform/services/authentik/deployment/` whose designation is not `authentication`, in particular recovery flows.
+
+### L-051 · 2026-12-04 · platform
 
 - **ACCEPTED:** the pull request titled with AC-1414 (unit U3 of batch agentgateway-updates).
 - **DERIVED:** On agentgateway v1.5.0 only a `Preset` provider gets a default base URL (`crates/agentgateway/src/types/local.rs:1014-1023`); a `Builtin` provider such as `anthropic` (`:872-887`) gets none, so an `agw_models` entry served by a built-in provider renders its `params.baseUrl` explicitly, and an `https` base URL is what turns on backend TLS (`:1062-1064`). A design that leaves the base URL to the provider's default host is checked against `apply_provider_defaults` for that provider kind before it is written.
 - **APPLIES TO:** every new provider branch in `platform/services/agentgateway/deployment/templates/config.yaml.j2`, and the design of any change that serves a model through a built-in agentgateway provider.
 
-### L-050 · 2026-12-04 · tests
+### L-052 · 2026-12-04 · tests
 
 - **ACCEPTED:** the pull request titled with AC-1414 (unit U3 of batch agentgateway-updates).
 - **DERIVED:** A test of what a gateway charges when a caller drops a stream needs an upstream that holds the stream's tail back (write the first events, flush, and hold the rest until the caller has closed, with no `Content-Length`). An upstream that writes the whole stream in one write lets the gateway read all of it before the caller closes, and the test then measures a complete stream: with the hold-back set to 0 s, three of the four cases of `test_a_pooled_stream_dropped_mid_reply_charges_the_budgets_as_observed` changed outcome. Such a test also asserts that the caller received the first text before closing and that the upstream saw exactly one stream call.

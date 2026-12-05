@@ -17,7 +17,7 @@ paths:
 # authentik_outpost_perms joins the security set (`always`), because docs/MISTAKES.md 2.42 cites it; the paths
 # stay, so a change here is classified rather than unclassified (which runs everything).
 tiers:
-  static: [authentik_mail]
-  playbook: [authentik_mail_playbook]
+  static: [authentik_mail, authentik_recovery_flows]
+  playbook: [authentik_mail_playbook, authentik_recovery_flows_playbook]
 always:
   static: [authentik_outpost_perms]

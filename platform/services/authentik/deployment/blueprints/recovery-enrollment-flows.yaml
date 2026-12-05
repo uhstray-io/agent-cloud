@@ -1,0 +1,403 @@
+# Authentik blueprint: the password-recovery flow and the invitation-only enrollment flow (AC-1126).
+# Placed by deploy-authentik.yml on every instance (`_shared_blueprints`), rendered by ansible.builtin.template, so the
+# two mail conditions below are decided from inventory before Authentik reads the file.
+#
+# What it declares:
+#  - Flow `agent-cloud-recovery` (designation recovery): identification, an email with a reset link, a new password,
+#    user write (never creates a user). It ends there, with no login stage: the user then signs in through the default
+#    authentication flow, whose `default-authentication-mfa-validation` stage checks the user's MFA devices
+#    (/blueprints/default/flow-default-authentication-flow.yaml). A login stage here would sign the user in on the reset
+#    link alone and skip MFA. The email stage uses Authentik's global mail settings
+#    (`use_global_settings`, authentik/stages/email/models.py), which env.j2 writes only while mail is on. The email
+#    stage does not activate the account (`activate_user_on_success: false`). For an unknown user the email stage sends
+#    nothing (authentik/stages/email/stage.py, the recovery-flow check on a user with no primary key).
+#    A deny stage just before the write refuses an account that is missing or disabled by then (see its policy below).
+#  - Flow `agent-cloud-enrollment` (designation enrollment): an invitation stage first, which cancels the flow when no
+#    invitation is given (`continue_flow_without_invitation: false`, authentik/stages/invitation/stage.py), then a
+#    prompt, user write (the account is created inactive), an email that activates it, login. The user is written
+#    before the email stage, because the email token needs a saved user (authentik/stages/email/stage.py). No
+#    identification stage links this flow, so the sign-in page offers no self sign-up; an administrator creates the
+#    invitations.
+#  - Both new-password prompts are checked by the image's own `default-password-change-password-policy` (length and
+#    zxcvbn strength, /blueprints/default/flow-password-change.yaml), the policy Authentik's password-change flow uses.
+#
+# Why only the two reset pointers follow mail: the flows are always declared, because removing a blueprint file leaves
+# its objects (docs/MISTAKES.md 6.5), so the mail-off state is enforced by this file's content. The identification
+# stage's `recovery_flow` puts the reset link on the first sign-in screen (authentik/stages/identification/stage.py),
+# and the default brand's `flow_recovery` puts it on the password screen (authentik/stages/password/stage.py). While
+# mail is off a reset link would lead to an email that cannot be sent, so both pointers are set to the recovery flow
+# only while `smtp_host` is set, and are cleared (null) otherwise.
+#
+# The two pointer entries are partial updates of objects the default blueprints create: an existing object is updated
+# with only the listed attributes (authentik/blueprints/v1/importer.py). The identification stage serializer refuses an
+# entry with neither `user_fields` nor `sources` (authentik/stages/identification/api.py), so the entry carries
+# `user_fields: [email, username]`, the value /blueprints/default/flow-default-authentication-flow.yaml sets; any
+# other value would make the two blueprints rewrite each other. The default blueprints create the brand and the stage
+# with `state: created`, so they never write either pointer back. The three meta-apply entries at the top apply those
+# default blueprints first, so on a fresh instance the brand, the stage and the password policy exist before this file
+# refers to them; a file name orders nothing (LESSONS L-038).
+#
+# Sources: the Authentik 2024.12.3 image (ghcr.io/goauthentik/server:2024.12.3) under /authentik and /blueprints,
+# including /blueprints/example/flows-recovery-email-verification.yaml and
+# /blueprints/example/flows-enrollment-email-verification.yaml, which these two flows follow.
+version: 1
+metadata:
+  name: agent-cloud - recovery and enrollment flows
+entries:
+  - model: authentik_blueprints.metaapplyblueprint
+    attrs:
+      identifiers:
+        name: Default - Brand
+      required: false
+  - model: authentik_blueprints.metaapplyblueprint
+    attrs:
+      identifiers:
+        name: Default - Authentication flow
+      required: false
+  - model: authentik_blueprints.metaapplyblueprint
+    attrs:
+      identifiers:
+        name: Default - Password change flow
+      required: false
+
+  # ── Recovery flow ──────────────────────────────────────────────────────────
+  - model: authentik_flows.flow
+    id: agent-cloud-recovery-flow
+    identifiers:
+      slug: agent-cloud-recovery
+    attrs:
+      name: agent-cloud-recovery
+      title: Reset your password
+      designation: recovery
+      authentication: require_unauthenticated
+  - model: authentik_stages_prompt.prompt
+    id: agent-cloud-recovery-field-password
+    identifiers:
+      name: agent-cloud-recovery-field-password
+    attrs:
+      field_key: password
+      label: Password
+      type: password
+      required: true
+      placeholder: Password
+      order: 0
+      placeholder_expression: false
+  - model: authentik_stages_prompt.prompt
+    id: agent-cloud-recovery-field-password-repeat
+    identifiers:
+      name: agent-cloud-recovery-field-password-repeat
+    attrs:
+      field_key: password_repeat
+      label: Password (repeat)
+      type: password
+      required: true
+      placeholder: Password (repeat)
+      order: 1
+      placeholder_expression: false
+  - model: authentik_policies_expression.expressionpolicy
+    id: agent-cloud-recovery-skip-if-restored
+    identifiers:
+      name: agent-cloud-recovery-skip-if-restored
+    attrs:
+      expression: |
+        return bool(request.context.get('is_restored', True))
+  - model: authentik_stages_identification.identificationstage
+    id: agent-cloud-recovery-identification
+    identifiers:
+      name: agent-cloud-recovery-identification
+    attrs:
+      user_fields:
+        - email
+        - username
+      pretend_user_exists: true
+      show_matched_user: false
+  - model: authentik_stages_email.emailstage
+    id: agent-cloud-recovery-email
+    identifiers:
+      name: agent-cloud-recovery-email
+    attrs:
+      use_global_settings: true
+      token_expiry: 30
+      template: email/password_reset.html
+      activate_user_on_success: false
+  - model: authentik_stages_prompt.promptstage
+    id: agent-cloud-recovery-prompt-password
+    identifiers:
+      name: agent-cloud-recovery-prompt-password
+    attrs:
+      fields:
+        - !KeyOf agent-cloud-recovery-field-password
+        - !KeyOf agent-cloud-recovery-field-password-repeat
+      validation_policies:
+        - !Find [authentik_policies_password.passwordpolicy, [name, default-password-change-password-policy]]
+  - model: authentik_stages_user_write.userwritestage
+    id: agent-cloud-recovery-user-write
+    identifiers:
+      name: agent-cloud-recovery-user-write
+    attrs:
+      user_creation_mode: never_create
+  - model: authentik_policies_expression.expressionpolicy
+    id: agent-cloud-recovery-account-unusable
+    identifiers:
+      name: agent-cloud-recovery-account-unusable
+    attrs:
+      # The reset link restores the user as it was when the mail was sent (the flow token pickles the plan,
+      # authentik/stages/email/stage.py `FlowToken.pickle`), and the user write saves that object whole
+      # (authentik/stages/user_write/stage.py `user.save()`). True when that user is missing or disabled in the database
+      # now; otherwise reload it, so the write saves the current account with only the new password.
+      expression: |
+        user = request.user
+        current = ak_user_by(pk=user.pk) if user.pk else None
+        if current is None or not current.is_active:
+            return True
+        user.refresh_from_db()
+        return False
+  - model: authentik_stages_deny.denystage
+    id: agent-cloud-recovery-deny-unusable
+    identifiers:
+      name: agent-cloud-recovery-deny-unusable
+    attrs:
+      deny_message: This account cannot reset its password. Contact an administrator.
+  - model: authentik_flows.flowstagebinding
+    id: agent-cloud-recovery-binding-identification
+    identifiers:
+      target: !KeyOf agent-cloud-recovery-flow
+      stage: !KeyOf agent-cloud-recovery-identification
+      order: 10
+    attrs:
+      evaluate_on_plan: true
+      re_evaluate_policies: true
+      policy_engine_mode: any
+      invalid_response_action: retry
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf agent-cloud-recovery-flow
+      stage: !KeyOf agent-cloud-recovery-email
+      order: 20
+    attrs:
+      evaluate_on_plan: true
+      re_evaluate_policies: true
+      policy_engine_mode: any
+      invalid_response_action: retry
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf agent-cloud-recovery-flow
+      stage: !KeyOf agent-cloud-recovery-prompt-password
+      order: 30
+    attrs:
+      evaluate_on_plan: true
+      re_evaluate_policies: false
+      policy_engine_mode: any
+      invalid_response_action: retry
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf agent-cloud-recovery-flow
+      stage: !KeyOf agent-cloud-recovery-user-write
+      order: 40
+    attrs:
+      evaluate_on_plan: true
+      re_evaluate_policies: false
+      policy_engine_mode: any
+      invalid_response_action: retry
+  # Evaluated only when the flow reaches it (not on plan, when no user is known yet): the deny stage stays in the plan
+  # when its policy is true, and is dropped otherwise, so an active account goes on to the write.
+  - model: authentik_flows.flowstagebinding
+    id: agent-cloud-recovery-binding-deny-unusable
+    identifiers:
+      target: !KeyOf agent-cloud-recovery-flow
+      stage: !KeyOf agent-cloud-recovery-deny-unusable
+      order: 35
+    attrs:
+      evaluate_on_plan: false
+      re_evaluate_policies: true
+      policy_engine_mode: any
+      invalid_response_action: retry
+  - model: authentik_policies.policybinding
+    identifiers:
+      policy: !KeyOf agent-cloud-recovery-account-unusable
+      target: !KeyOf agent-cloud-recovery-binding-deny-unusable
+      order: 0
+    attrs:
+      negate: false
+      enabled: true
+      timeout: 30
+  # The image example binds this policy to the identification binding and declares its binding to the email binding
+  # `state: absent`; the effective result is the one binding below.
+  - model: authentik_policies.policybinding
+    identifiers:
+      policy: !KeyOf agent-cloud-recovery-skip-if-restored
+      target: !KeyOf agent-cloud-recovery-binding-identification
+      order: 0
+    attrs:
+      negate: false
+      enabled: true
+      timeout: 30
+
+  # ── Enrollment flow (invitation only) ──────────────────────────────────────
+  - model: authentik_flows.flow
+    id: agent-cloud-enrollment-flow
+    identifiers:
+      slug: agent-cloud-enrollment
+    attrs:
+      name: agent-cloud-enrollment
+      title: Create your account
+      designation: enrollment
+      authentication: require_unauthenticated
+  - model: authentik_stages_invitation.invitationstage
+    id: agent-cloud-enrollment-invitation
+    identifiers:
+      name: agent-cloud-enrollment-invitation
+    attrs:
+      continue_flow_without_invitation: false
+  - model: authentik_stages_prompt.prompt
+    id: agent-cloud-enrollment-field-username
+    identifiers:
+      name: agent-cloud-enrollment-field-username
+    attrs:
+      field_key: username
+      label: Username
+      type: username
+      required: true
+      placeholder: Username
+      placeholder_expression: false
+      order: 0
+  - model: authentik_stages_prompt.prompt
+    id: agent-cloud-enrollment-field-name
+    identifiers:
+      name: agent-cloud-enrollment-field-name
+    attrs:
+      field_key: name
+      label: Name
+      type: text
+      required: true
+      placeholder: Name
+      placeholder_expression: false
+      order: 1
+  - model: authentik_stages_prompt.prompt
+    id: agent-cloud-enrollment-field-email
+    identifiers:
+      name: agent-cloud-enrollment-field-email
+    attrs:
+      field_key: email
+      label: Email
+      type: email
+      required: true
+      placeholder: Email
+      placeholder_expression: false
+      order: 2
+  - model: authentik_stages_prompt.prompt
+    id: agent-cloud-enrollment-field-password
+    identifiers:
+      name: agent-cloud-enrollment-field-password
+    attrs:
+      field_key: password
+      label: Password
+      type: password
+      required: true
+      placeholder: Password
+      placeholder_expression: false
+      order: 3
+  - model: authentik_stages_prompt.prompt
+    id: agent-cloud-enrollment-field-password-repeat
+    identifiers:
+      name: agent-cloud-enrollment-field-password-repeat
+    attrs:
+      field_key: password_repeat
+      label: Password (repeat)
+      type: password
+      required: true
+      placeholder: Password (repeat)
+      placeholder_expression: false
+      order: 4
+  - model: authentik_stages_prompt.promptstage
+    id: agent-cloud-enrollment-prompt
+    identifiers:
+      name: agent-cloud-enrollment-prompt
+    attrs:
+      fields:
+        - !KeyOf agent-cloud-enrollment-field-username
+        - !KeyOf agent-cloud-enrollment-field-name
+        - !KeyOf agent-cloud-enrollment-field-email
+        - !KeyOf agent-cloud-enrollment-field-password
+        - !KeyOf agent-cloud-enrollment-field-password-repeat
+      validation_policies:
+        - !Find [authentik_policies_password.passwordpolicy, [name, default-password-change-password-policy]]
+  - model: authentik_stages_user_write.userwritestage
+    id: agent-cloud-enrollment-user-write
+    identifiers:
+      name: agent-cloud-enrollment-user-write
+    attrs:
+      user_creation_mode: always_create
+      create_users_as_inactive: true
+  - model: authentik_stages_email.emailstage
+    id: agent-cloud-enrollment-email
+    identifiers:
+      name: agent-cloud-enrollment-email
+    attrs:
+      use_global_settings: true
+      template: email/account_confirmation.html
+      activate_user_on_success: true
+  - model: authentik_stages_user_login.userloginstage
+    id: agent-cloud-enrollment-user-login
+    identifiers:
+      name: agent-cloud-enrollment-user-login
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf agent-cloud-enrollment-flow
+      stage: !KeyOf agent-cloud-enrollment-invitation
+      order: 10
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf agent-cloud-enrollment-flow
+      stage: !KeyOf agent-cloud-enrollment-prompt
+      order: 20
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf agent-cloud-enrollment-flow
+      stage: !KeyOf agent-cloud-enrollment-user-write
+      order: 30
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf agent-cloud-enrollment-flow
+      stage: !KeyOf agent-cloud-enrollment-email
+      order: 40
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf agent-cloud-enrollment-flow
+      stage: !KeyOf agent-cloud-enrollment-user-login
+      order: 100
+
+  # ── Reset pointers: set only while mail is on, cleared otherwise ───────────
+  # Last, because `!KeyOf` resolves only an id declared earlier in this file. Mail is on when `smtp_host` is set and
+  # not empty, the same expression as platform/playbooks/tasks/assert-smtp-settings.yml. The condition sits on comment
+  # lines, so this file is valid YAML before it is rendered; the `+` keeps the newline after each tag, so the rendered
+  # entries start on their own lines. Exactly one of the two pairs below is rendered.
+  # {% if (smtp_host | default('', true) | string) | length > 0 +%}
+  - model: authentik_stages_identification.identificationstage
+    identifiers:
+      name: default-authentication-identification
+    attrs:
+      user_fields:
+        - email
+        - username
+      recovery_flow: !KeyOf agent-cloud-recovery-flow
+  - model: authentik_brands.brand
+    identifiers:
+      default: true
+    attrs:
+      flow_recovery: !KeyOf agent-cloud-recovery-flow
+  # {% else +%}
+  - model: authentik_stages_identification.identificationstage
+    identifiers:
+      name: default-authentication-identification
+    attrs:
+      user_fields:
+        - email
+        - username
+      recovery_flow: null
+  - model: authentik_brands.brand
+    identifiers:
+      default: true
+    attrs:
+      flow_recovery: null
+  # {% endif +%}

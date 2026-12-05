@@ -230,6 +230,25 @@ sender's domain, because the catcher is shared and the subject is fixed. It then
 recipient with the subject `authentik Test-Email`, created at or after the time taken just before the send. A dry run sends nothing. Production sends
 nothing from Phase 3: its first test mail is the rollout's (unit S9). On the workstation-direct genesis path, which runs before the mail catcher is deployed and passes `local_compose_cmd`, the proof is skipped with one debug line. Nothing reruns it afterwards on its own: Deploy mailpit (Local), then Deploy Authentik (Local), proves the mail.
 
+## Password recovery and invitation-only enrollment (AC-1126)
+
+The shared blueprint `blueprints/recovery-enrollment-flows.yaml` declares two flows. The recovery flow, `agent-cloud-recovery`,
+asks for a user name or email address, mails a reset link that expires after 30 minutes, asks for the new password and saves
+it. It does not log the user in: the user then signs in through the default authentication flow, which checks their MFA
+devices, so a reset link alone never bypasses MFA. A deny stage just before the write refuses an account that was deleted
+or disabled after the mail was sent, and for an active account the write changes only the password. Both flows check a new
+password with the image's own `default-password-change-password-policy` (length and zxcvbn strength). The enrollment flow, `agent-cloud-enrollment`, starts with a required invitation, so nobody can sign
+themselves up. It then asks for the account details and creates the account inactive. A confirmation mail activates it, and the
+user is logged in. Both email stages use Authentik's global mail settings, the ones described in "Outbound mail" above. No login
+page links to the enrollment flow; an invitation link is the only way in.
+
+The reset link appears only while mail is on, that is while `smtp_host` is set. The blueprint is a Jinja template: with mail on,
+it points the default identification stage's `recovery_flow` and the default brand's `flow_recovery` at the recovery flow; with
+mail off it sets both to null, so the login page offers no reset link that could never be delivered. Phase 3 applies this
+blueprint before the others, then reads back both flows, their stages and both pointers, and fails the deploy on any mismatch.
+`platform/tests/suite/authentik_recovery_flows.rs` checks the blueprint and the playbook statically, and
+`platform/tests/suite/authentik_recovery_flows_playbook.rs` renders the blueprint with mail on and off.
+
 ## Files
 
 | File | Role |
