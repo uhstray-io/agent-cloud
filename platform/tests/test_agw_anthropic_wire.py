@@ -16,12 +16,17 @@ other OpenAI routes, direct and through a shared pool; and a shared pool's budge
 answer is a result: each negative check asserts the exact status and the exact recorder call count.
 """
 
+import functools
 import json
+import socket
 import subprocess
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
@@ -108,13 +113,27 @@ data: {"type":"message_stop"            }
 TEXT = json.loads(BASIC_JSON)["content"][0]["text"]
 
 
+HOLD_TIMEOUT = 30.0  # the longest a holding Recorder waits for its release before it writes the tail anyway
+_EVENTS = STREAM_SSE.split("\n\n")  # the last item is "", because the fixture ends with a blank line
+_CUT = next(i for i, ev in enumerate(_EVENTS) if ev.startswith("event: content_block_delta")) + 1
+_HEAD = "\n\n".join(_EVENTS[:_CUT]) + "\n\n"  # message_start, content_block_start and the first text delta
+_TAIL = "\n\n".join(_EVENTS[_CUT:])  # the rest of the stream, ending with the blank line after message_stop
+
+
 class Recorder:
     """Answers each POST with the Messages reply: the SSE stream when the body asks for one, the whole reply
     otherwise. Every call is kept whole: the path, the header pairs with duplicates, the raw body bytes and the
-    parsed body."""
+    parsed body.
 
-    def __init__(self):
+    With `hold`, a stream is held back: the SSE events up to and including the first content_block_delta are
+    written and flushed, then the recorder waits until the test sets `release` (at most HOLD_TIMEOUT), then
+    writes the rest, with no Content-Length. The test sets `release` only after its client has closed, so the
+    client has left before the usage in message_delta exists, however slowly the run goes. A write that fails
+    because the gateway already closed is ignored."""
+
+    def __init__(self, hold=False):
         self.seen = []
+        self.release = threading.Event()
         rec = self
 
         class Handler(DrainingHandler):
@@ -125,6 +144,20 @@ class Recorder:
                 raw = self.rfile.read(int(self.headers["Content-Length"]))
                 body = json.loads(raw)
                 rec.seen.append({"path": self.path, "headers": list(self.headers.items()), "raw": raw, "body": body})
+                if body.get("stream") and hold:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    try:
+                        self.wfile.write(_HEAD.encode())
+                        self.wfile.flush()
+                        rec.release.wait(HOLD_TIMEOUT)
+                        self.wfile.write(_TAIL.encode())
+                        self.wfile.flush()
+                    except OSError:
+                        pass  # the gateway closed the connection while the tail was held back
+                    return
                 if body.get("stream"):
                     data, kind = STREAM_SSE.encode(), "text/event-stream"
                 else:
@@ -138,18 +171,42 @@ class Recorder:
         self.handler = Handler
 
 
+# Synthetic only: env.j2 reads secrets.anthropic_api_key, and the rendered value is never a real key.
+ANTHROPIC_SYNTH = "anthropic-synthetic-value-wire"
+
+
 def _base(url):
     """The gateway reaches the recorder through the container's host alias, on the recorder's port."""
     return f"http://host.containers.internal:{urlsplit(url).port}/v1"
 
 
+def _point_at(entry, base_url):
+    """Points one rendered anthropic entry at `base_url`. The template's own baseUrl must be the public Anthropic
+    origin (platform/services/agentgateway/deployment/templates/config.yaml.j2, the `provider: anthropic` branch);
+    only that value is replaced, so the key stays the template's env reference."""
+    assert entry["params"]["baseUrl"] == "https://api.anthropic.com/v1", entry
+    entry["params"]["baseUrl"] = base_url
+    return entry
+
+
+@functools.cache
+def _rendered_anthropic_entry(name):
+    """The template's own built-in anthropic entry for `name` (no pool), rendered once per name and kept as JSON
+    text, so no caller can change the cached copy."""
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg, _ = _render_pool(
+            Path(tmp),
+            agw_models=[{"name": name, "provider": "anthropic"}],
+            secrets={**BASE["secrets"], "anthropic_api_key": ANTHROPIC_SYNTH},
+        )
+    names = [m["name"] for m in cfg["llm"]["models"]]
+    assert names.count(name) == 1, names
+    return json.dumps(cfg["llm"]["models"][names.index(name)])
+
+
 def _anthropic_model(name, base_url):
-    """One built-in anthropic model entry, pointed at `base_url`, with the key as an env reference."""
-    return {
-        "name": name,
-        "provider": "anthropic",
-        "params": {"baseUrl": base_url, "model": MODEL, "apiKey": "$ANTHROPIC_API_KEY"},
-    }
+    """A copy of the template's own anthropic entry for `name`, with only its baseUrl pointed at `base_url`."""
+    return _point_at(json.loads(_rendered_anthropic_entry(name)), base_url)
 
 
 def _config(base_url, budget=None):
@@ -440,22 +497,27 @@ def test_the_responses_and_completions_routes_for_the_anthropic_model_as_observe
     assert [c["path"] for c in rec.seen] == ["/v1/completions"], rec.seen
 
 
-def _pool(tmp_path, url):
-    """A shared pool (test_agw_model_pool._render, real template) with a 10-token pool budget, whose hidden
-    `pool/` entry is replaced by hand with the built-in anthropic provider, because the template has no anthropic
-    branch. The client-facing entry stays the template's relay. Returns the config and the container env."""
+def _pool(tmp_path, url, pool_budget=10, caller_budget=None):
+    """A shared pool (test_agw_model_pool._render, real template) with a 10-token pool budget by default. The template
+    renders the hidden `pool/` entry itself, as the built-in anthropic provider, and that entry is kept: only its
+    baseUrl is pointed at the recorder. The client-facing entry stays the template's relay. With `caller_budget`, the
+    caller `opencode` gets its own hourly figure too. Returns the config and the container env."""
+    policies = {"anthropic-pool": {"tokens_per_hour": pool_budget}}
+    if caller_budget is not None:
+        policies["opencode"] = {"tokens_per_hour": caller_budget}
     cfg, _ = _render_pool(
         tmp_path,
-        agw_models=[{"name": MODEL, "pool_identity": "anthropic-pool"}],
+        agw_models=[{"name": MODEL, "provider": "anthropic", "pool_identity": "anthropic-pool"}],
         agw_clients=["opencode", "anthropic-pool"],
-        agw_client_policies={"anthropic-pool": {"tokens_per_hour": 10}},
+        agw_anthropic_identities=["opencode"],
+        agw_client_policies=policies,
         _legacy_shared_active=False,
-        secrets={**BASE["secrets"], "client_anthropic-pool": POOL_KEY},
+        secrets={**BASE["secrets"], "client_anthropic-pool": POOL_KEY, "anthropic_api_key": ANTHROPIC_SYNTH},
     )
     cfg["config"]["database"] = BUDGET_DB
     names = [m["name"] for m in cfg["llm"]["models"]]
     assert names.count(f"pool/{MODEL}") == 1, names
-    cfg["llm"]["models"][names.index(f"pool/{MODEL}")] = _anthropic_model(f"pool/{MODEL}", _base(url))
+    _point_at(cfg["llm"]["models"][names.index(f"pool/{MODEL}")], _base(url))
     return cfg, {"AGW_POOL_KEY_ANTHROPIC_POOL": POOL_KEY, **ENV}
 
 
@@ -493,3 +555,57 @@ def test_the_responses_and_completions_routes_through_the_pool_as_observed(tmp_p
             status, raw = _first_answer(port, _chat(), OPENCODE_KEY)
     assert (r1, r2, n) == (400, 403, 0), (r1, r2, n, [c["path"] for c in rec.seen])
     assert status == 200, raw
+
+
+def _stream_then_disconnect(port, key, rec):
+    """Send a streamed chat as `key`, read until the first answer text arrives, drop the connection, wait for
+    the gateway to settle, then release `rec`'s held tail (see Recorder)."""
+    body = json.dumps(_chat(stream=True)).encode()
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+        s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: gw\r\nContent-Type: application/json\r\n"
+                  + f"Authorization: Bearer {key}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+        buf = b""
+        while b"Hi there" not in buf:
+            chunk = s.recv(4096)
+            assert chunk, buf  # the answer must keep coming until the first text arrives
+            buf += chunk
+    time.sleep(1.5)  # no outside signal shows the settlement; the caller's next request's status shows the charge
+    rec.release.set()
+
+
+@live
+@pytest.mark.parametrize(("kind", "limit", "transformed", "expected"), [
+    ("caller", 19, False, 200), ("caller", 35, False, 200), ("pool", 19, False, 429), ("pool", 35, False, 200),
+    ("caller", 19, True, 200), ("caller", 35, True, 200), ("pool", 19, True, 429), ("pool", 35, True, 200),
+])
+def test_a_pooled_stream_dropped_mid_reply_charges_the_budgets_as_observed(
+    tmp_path, kind, limit, transformed, expected
+):
+    """Claim h: a pooled streamed call is dropped after the first text delta. The recorder sees exactly one stream
+    call, and the caller has received "Hi there" before it closes. The budget under test is set to `limit`, the
+    other to 1,000,000. Then one non-streamed call as the same caller is answered with `expected`: 200 if the budget
+    passed the charge, 429 if it refused, and a 429 never reaches the recorder. Observed bands, from the brackets of
+    19 and 35: the caller budget charge is at most 19 (both limits pass); the pool budget charge is at least 20 and
+    at most 35 (19 refuses, 35 passes). The stream reached the caller's first text and the recorder's message_start
+    usage (input 15, output 5, total 20) is the likely pool charge, but the brackets do not pin it exactly. The
+    full reply (36) was not charged on either budget. `transformed` puts the same stream_options transformation as
+    the client-facing relay on the hidden pool entry (the D6 variant); it did not change any status."""
+    rec = Recorder(hold=True)
+    other = 1_000_000
+    with serve(rec.handler, host="0.0.0.0") as url:
+        cfg, env = _pool(
+            tmp_path,
+            url,
+            pool_budget=limit if kind == "pool" else other,
+            caller_budget=limit if kind == "caller" else other,
+        )
+        if transformed:
+            relay = next(m for m in cfg["llm"]["models"] if m["name"] == MODEL)
+            hidden = next(m for m in cfg["llm"]["models"] if m["name"] == f"pool/{MODEL}")
+            hidden["transformation"] = relay["transformation"]
+        with _running(tmp_path, cfg, env) as port:
+            _stream_then_disconnect(port, OPENCODE_KEY, rec)
+            assert [c["body"].get("stream") for c in rec.seen] == [True], rec.seen
+            status, raw = _send(port, "/v1/chat/completions", _chat(), OPENCODE_KEY)
+    assert status == expected, (status, raw)
+    assert len(rec.seen) == (2 if expected == 200 else 1), [c["body"].get("stream") for c in rec.seen]

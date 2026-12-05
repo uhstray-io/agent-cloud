@@ -32,7 +32,7 @@ and why.
 |---|---------|-------|-------|-------------|
 | 1.1 | Claimed a value was copied verbatim when it had been retyped through a string literal | Unverified claim | 1 | Convention + test |
 | 1.2 | Asserted a config gap that did not exist, without reading the file — **x13** (2026-12-02: a coordinator recorded that Authentik never retries a failed blueprint, unread; discovery retries it hourly; 2026-11-28: called two CA bundle writes different files without reading the shared task; 2026-11-18: called two modified test files deleted from a name-only diff; 2026-11-18: called a port's weakened comparisons copied from deleted originals, unread; 2026-11-17, recorded late: said a rule was absent after searching only the repository) | Unverified claim | 13 | Convention + loader test; hook proposed (count ≥ 3) |
-| 1.3 | Reported a background job as successful when its exit code had been masked by a pipe — **x5** | Unverified claim | 5 | Test for committed scripts (`test_scripts_set_pipefail.bats` + ratchet); agent side Convention (operator PreToolUse hook outside repo) |
+| 1.3 | Reported a background job as successful when its exit code had been masked by a pipe — **x6** | Unverified claim | 6 | Test for committed scripts (`test_scripts_set_pipefail.bats` + ratchet); agent side Convention (operator PreToolUse hook outside repo) |
 | 1.4 | **x2** — Guessed a resource id instead of reading the one the create call returned (x2: reported Semaphore task ids from memory, one guessed, one mistyped) | Unverified claim | 2 | Convention |
 | 1.5 | **x2** — Claimed per-job containerisation as an enforced control; a job that asked for nothing ran on the host | Unverified claim | 2 | Test (runner containerisation); Convention (occurrence 2, launch containment) |
 | 1.6 | Called a host addressless from one ARP sweep; it was up and answering, the sweep lost the race — **x2** (widened by 1.19) | Unverified claim | 2 | Convention |
@@ -214,6 +214,7 @@ and why.
 | 5.55 | A plan let a since-time alone identify a proof's own message in a shared mail catcher; the subject was fixed, and three review rounds on #1247 each found a way past it (returns 1 and 3: an older message passed) | Process | 1 | Instance: Test (`a_message_to_another_recipient_that_the_since_time_lets_through_does_not_count`); rule Convention |
 | 5.56 | An executor sent its report to the batch coordinator instead of the session that dispatched it (#1281) | Process | 1 | Convention (`dev-worker.md` body proposed) |
 | 5.57 | An executor committed with every repository hook turned off (`core.hooksPath=/dev/null`) (#1281) | Process | 1 | Convention (Bash guard and CI step proposed, AC-1377) |
+| 5.58 | Two executors working in an owner's worktree compacted, were handed the owner's brief by the compaction hook, followed it and stopped (AC-1414) | Process | 1 | Convention (hook fix proposed, batch decision 49) |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -444,7 +445,7 @@ reading it (1.28). A claim about a deleted file is checked with `git show <paren
 
 ### 1.3 A masked exit code reported as success
 
-**Occurrences: 5** — (first undated), 2026-09-25, 2026-09-28, 2026-09-29, 2026-09-29
+**Occurrences: 6** — (first undated), 2026-09-25, 2026-09-28, 2026-09-29, 2026-09-29, 2026-12-04
 
 **What happened.** Ran `make local-bootstrap 2>&1 | tail -60` in the background.
 The pipeline's exit status is `tail`'s, so the harness reported "exit code 0"
@@ -504,6 +505,7 @@ command list; until then, `ruff check .; echo rc=$?` is the form.
 
 **Enforcement moved — 2026-11-13.** The BATS test this entry's narrative cites was ported to the Rust suite (plan 24): `platform/tests/suite/local_netbox.rs::verify_service_persistence_selects_containers_by_deploy_dir`.
 
+**Occurrence 6 — 2026-12-04.** In unit U3 of batch agentgateway-updates (AC-1414), before amending a commit I ran `uv run pytest <two test files> -q -n auto 2>&1 | tail -2 && git add ... && git commit --amend`. The tail printed "2 failed, 133 passed", but the `&&` chain read `tail`'s exit status, so the amend went through with two failing tests. It was seen in the printed summary within a minute; the file was restored from the previous commit and the tests were rerun with `set -o pipefail` before the amend was redone. Nothing was pushed. Why the rule did not fire: the agent-side hook in the Status paragraph refused `git commit ... | tail` earlier in the same session, but it did not treat `uv run pytest` as a status-bearing command, so a test run piped into `tail` and chained into a commit passed it.
 
 ### 1.4 Guessed a resource id rather than reading the one just returned
 
@@ -6614,6 +6616,18 @@ request that it is unchecked.
 **The rule.** An executor uses no hook-skip form: no `--no-verify`, no `-n` on a commit, no `core.hooksPath` override, and none of the `SKIP=`, `SKIP_TESTS=1` or `SKIP_SECRET_SCAN=1` switches; a skip is the operator's call (5.31). When a hook refuses or will not run, it stops and reports. An owner that finds a hook-less commit does not rewrite history to recover. Before pushing, it runs `.githooks/commit-msg` on each hook-less commit's message (written to a file with `git log -1 --format=%B <commit>`), and scans every commit the push adds, merge commits included: `base=$(git merge-base HEAD origin/dev) && set -o pipefail && git log -p -m --text "$base"..HEAD | trufflehog stdin --fail --no-update --no-verification`. The pre-commit secret gate reads only from `HEAD` on, so a secret one commit adds and a later one removes stays in the history unchecked, and `-m` adds each merge commit's own changes. `--text` passes a binary file's content, which `-p` alone replaces with a one-line notice. A compressed archive still reaches the scan compressed, and a token inside one is not found, so the owner also lists every binary file the push adds or changes (`git log --numstat -m --format=%h "$base"..HEAD | awk -F'\t' '$1=="-" && $2=="-" {print $3}'`) and, before pushing, reports any archive among them to the operator for a separate check. The scan runs only after `git merge-base` finds a base, and a failure there is reported, because an empty base makes the range `..HEAD`, which holds no commit, and the scan would pass having read nothing. Scan output can hold the value: it goes to a 0600 file outside the worktree that is deleted once read, and a report names only the commit and the path. A failed message check or any finding goes to the operator, a finding is a compromised secret rotated at its source, and any rewrite of the branch's history is then the operator's call. Two gaps stay open. The address, credential and machine-path audits in `.github/workflows/lint-and-test.yml` read the pull request's net diff (`git diff origin/main...HEAD`), so a value one commit adds and a later one removes passes them; running them on each commit, merge commits included, is AC-1377's. The line `.githooks/post-commit` appends to `.claude/memory/wip/<branch>.md`, a gitignored local note and no gate, is not restored.
 
 **Enforced by.** Convention. Proposed: a CI step that runs `.githooks/commit-msg` on each commit message of a pull request (AC-1377), the one layer a local setting cannot skip; and a Bash guard in the user configuration that refuses the hook-skip forms of `git commit`.
+
+### 5.58 Executors working in an owner's worktree were handed the owner's brief at compaction
+
+**Occurrences: 1** — 2026-12-04
+
+**What happened.** On 2026-12-04, in unit U3 of batch agentgateway-updates (AC-1414), the owner session dispatched `dev-worker` executors in its own worktree. Two of them, E2 (the render build) and E3 (the render tests), compacted partway through. After the compaction each one read `03-u3-anthropic-build.md`, the owner's brief for the whole unit, instead of the brief it had been sent. E2 had run 36 minutes; it stopped with unfinished edits, and the owner finished the work by hand. E3 stopped after writing an untested file. It reported that the owner brief asked it to open and merge a pull request, which its own brief forbade. E3's brief had already said "do not read any brief file under `~/orca`".
+
+**Root cause.** The `compact-instructions` hook (`~/.claude/hooks/compact-instructions`, header lines 8-15), which Claude Code runs at every compaction, prints every queue row whose owner worktree holds the session's working directory, together with that row's brief. It decides by working directory alone and has no check for a subagent: `grep -nE 'agent_id|agent_type|subagent'` finds nothing in it. An executor working in the owner's worktree therefore receives the owner's brief as its compaction instructions. A line in the executor's own brief does not outrank the instructions printed at compaction.
+
+**The rule.** An executor's brief is the only brief it follows. The compaction hook must not hand the owner's brief to a subagent. Until it is fixed, every executor brief carries a BRIEF LOSS section: never read any file under `~/orca`; if the brief's steps and done-when are no longer held word for word, stop and report `brief lost`. Where the work allows, the executor runs in a worktree that is not an owner worktree in any queue.
+
+**Enforced by.** Convention. Proposed (batch decision 49): `compact-instructions` skips the queue-row and brief listing when the hook input carries `agent_id`. The hook is in claude-config, outside this repository.
 
 ## 6. Working from assumptions about files
 

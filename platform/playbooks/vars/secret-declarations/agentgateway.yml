@@ -196,6 +196,8 @@ _agw_pool_problems: >-
              and out.append(who ~ ' is reserved for an internal identity') -%}{%- endif -%}
       {%- if p in (agw_openrouter_identities | default([]))
              and out.append(who ~ ' must not be in agw_openrouter_identities') -%}{%- endif -%}
+      {%- if p in _agw_anthropic_identities
+             and out.append(who ~ ' must not be in agw_anthropic_identities (or admins when agw_anthropic_admins is true)') -%}{%- endif -%}
       {%- if p == verify_id
              and out.append(who ~ ' is the identity the deploy verifies with; list it after a caller identity in agw_clients or set agw_verify_client') -%}{%- endif -%}
       {%- if not ((pol.get('tokens_per_hour', '') | string) is match('^[1-9][0-9]*$'))
@@ -286,6 +288,30 @@ _agw_openrouter_identities: >-
     {%- endfor -%}
   {%- endif -%}
   {{ out }}
+# Anthropic models (agentgateway-anthropic task 2.4): an `agw_models` entry with `provider: anthropic` is served by the
+# gateway's built-in `anthropic` provider, named by the Anthropic model id. Entries without it are untouched.
+_agw_anthropic_models: >-
+  {%- set out = [] -%}
+  {%- for m in agw_models | default([]) -%}
+    {%- if (m['provider'] | default('', true)) == 'anthropic' and out.append(m) -%}{%- endif -%}
+  {%- endfor -%}
+  {{ out }}
+# Who may call Anthropic models: the explicit `agw_anthropic_identities` list, plus, when `agw_anthropic_admins` is
+# true (default false), every admin-derived identity. The same union shape as the OpenRouter one, each name once.
+_agw_anthropic_identities: >-
+  {%- set out = [] -%}
+  {%- if agw_anthropic_identities is defined and agw_anthropic_identities is sequence
+         and agw_anthropic_identities is not string and agw_anthropic_identities is not mapping -%}
+    {%- for i in agw_anthropic_identities -%}
+      {%- if i not in out and out.append(i) -%}{%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {%- if agw_anthropic_admins | default(false) | bool -%}
+    {%- for a in _agw_admin_identities -%}
+      {%- if a['name'] not in out and out.append(a['name']) -%}{%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {{ out }}
 # Identities the gateway renders for itself, never as a person or a client: `legacy-shared` (the shared
 # vLLM key, config.yaml.j2) and `mcp-self` (the MCP target's own call), plus every shared-pool identity
 # (`_agw_pool_identities`: an agw_clients entry the gateway presents to itself, never handed out). OpenRouter
@@ -302,8 +328,11 @@ _agw_effort_map_problems: >-
   {%- for m in agw_models | default([]) if m['effort_map'] is defined -%}
     {%- set em = m['effort_map'] -%}
     {%- set who = 'agw_models entry "' ~ (m['name'] | default('', true)) ~ '"' -%}
-    {%- if (m['provider'] | default('', true)) == 'openrouter' -%}
-      {%- if out.append(who ~ ': effort_map is refused on an OpenRouter model (OpenRouter is billed per token, and no one asked to change those requests); remove effort_map') -%}{%- endif -%}
+    {%- if (m['provider'] | default('', true)) in ['openrouter', 'anthropic'] -%}
+      {%- if (m['provider'] | string) == 'openrouter'
+             and out.append(who ~ ': effort_map is refused on an OpenRouter model (OpenRouter is billed per token, and no one asked to change those requests); remove effort_map') -%}{%- endif -%}
+      {%- if (m['provider'] | string) == 'anthropic'
+             and out.append(who ~ ': effort_map is refused on an Anthropic model (it is billed per token, and no one asked to change those requests); remove effort_map') -%}{%- endif -%}
     {%- elif em is not mapping -%}
       {%- if out.append(who ~ ': effort_map must be a mapping from the client value to the value sent') -%}{%- endif -%}
     {%- elif em | length == 0 -%}
@@ -330,11 +359,11 @@ _agw_openrouter_problems: >-
     {%- set u = (m['upstream_model'] | default('', true)) | string -%}
     {%- set who = 'agw_models entry "' ~ n ~ '"' -%}
     {#- A glob character in ANY served name is refused: a model name is a literal, and a pattern in it would
-        be read as one by whatever matches names against allow-lists. -#}
-    {%- if p != 'openrouter' and (n is search('[*?\\[\\]]'))
+        be read as one by whatever matches names against allow-lists (OpenRouter and Anthropic names have their own). -#}
+    {%- if p not in ['openrouter', 'anthropic'] and (n is search('[*?\\[\\]]'))
            and out.append(who ~ ': a model name must not contain a glob character (* ? [ ])') -%}{%- endif -%}
-    {%- if p not in ['', 'openrouter']
-           and out.append(who ~ ': provider "' ~ p ~ '" is not supported; the only value is openrouter, omit it for the vLLM upstream') -%}{%- endif -%}
+    {%- if p not in ['', 'openrouter', 'anthropic']
+           and out.append(who ~ ': provider "' ~ p ~ '" is not supported; the values are openrouter and anthropic, omit it for the vLLM upstream') -%}{%- endif -%}
     {%- if p == 'openrouter' -%}
       {%- if ('*' in n or '*' in u)
              and out.append(who ~ ': an OpenRouter model must be named explicitly, never a wildcard (it is billed per token)') -%}{%- endif -%}
@@ -362,6 +391,58 @@ _agw_openrouter_problems: >-
     {%- endif -%}
   {%- endif -%}
   {{ out }}
+# What is wrong with the Anthropic declaration (agentgateway-anthropic task 2.4), one sentence per problem, empty when
+# nothing is. deploy-agentgateway.yml refuses a non-empty list before any restart or store write. Names only. An
+# Anthropic model takes no upstream_model (its name is the model id sent as declared), is named once, sits behind a
+# shared pool that every Anthropic model names (pool_identity, batch decision 45; design.md D3), and needs at least
+# one identity allowed to call it.
+_agw_anthropic_problems: >-
+  {%- set out = [] -%}
+  {%- for m in _agw_anthropic_models -%}
+    {%- set n = (m['name'] | default('', true)) | string -%}
+    {%- set who = 'agw_models entry "' ~ n ~ '"' -%}
+    {%- if not (n is match('^[A-Za-z0-9][A-Za-z0-9._:-]*$'))
+           and out.append(who ~ ': the name must match ^[A-Za-z0-9][A-Za-z0-9._:-]*$ (an Anthropic model id)') -%}{%- endif -%}
+    {%- if (m['upstream_model'] | default('', true)) | string != ''
+           and out.append(who ~ ': an Anthropic model takes no upstream_model; its name is sent to Anthropic as declared') -%}{%- endif -%}
+    {%- if m['pool_identity'] is not defined
+           and out.append(who ~ ': an Anthropic model must name a pool_identity, so every call is charged to one shared hourly cap') -%}{%- endif -%}
+    {%- if (agw_models | selectattr('name', 'equalto', n) | list | length) > 1
+           and out.append(who ~ ': the name is declared more than once') -%}{%- endif -%}
+  {%- endfor -%}
+  {%- if (_agw_anthropic_models | selectattr('pool_identity', 'defined') | map(attribute='pool_identity') | unique | list | length) > 1
+         and out.append('every Anthropic model must name the same pool_identity, so one shared hourly cap bounds their spend') -%}{%- endif -%}
+  {%- if _agw_anthropic_models | length > 0 -%}
+    {%- if _agw_anthropic_identities | length == 0
+           and out.append('no identity may call the Anthropic models: declare agw_anthropic_identities and/or set '
+                          ~ 'agw_anthropic_admins with admin identities enabled (agw_admin_identities_enabled)') -%}{%- endif -%}
+    {%- if agw_anthropic_identities is defined and (agw_anthropic_identities is string or agw_anthropic_identities is mapping or agw_anthropic_identities is not sequence)
+           and out.append('agw_anthropic_identities must be a list of identity names') -%}{%- endif -%}
+    {%- if agw_anthropic_identities is defined and agw_anthropic_identities is sequence and agw_anthropic_identities is not string and agw_anthropic_identities is not mapping -%}
+      {%- for i in agw_anthropic_identities -%}
+        {%- if i in _agw_internal_identities
+               and out.append('agw_anthropic_identities names "' ~ i ~ '", an internal identity that is never granted Anthropic models') -%}{%- endif -%}
+        {%- if i not in agw_identities and i not in _agw_internal_identities
+               and out.append('agw_anthropic_identities names "' ~ i ~ '", which is not a declared gateway identity') -%}{%- endif -%}
+      {%- endfor -%}
+    {%- endif -%}
+  {%- endif -%}
+  {{ out }}
+# What is wrong with an identity's allowed_models (agw_client_policies.<name>.allowed_models): each is a list of literal
+# model names, so a glob character (* ? [ ]) in one is refused, as it is in a served name. One sentence per problem, empty
+# when nothing is. The deploy refuses a non-empty list before anything is rendered.
+_agw_allowed_models_problems: >-
+  {%- set out = [] -%}
+  {%- for name, pol in (agw_client_policies | default({})).items() -%}
+    {%- set am = pol.get('allowed_models') if pol is mapping else none -%}
+    {%- if am is not none and am is iterable and am is not string and am is not mapping -%}
+      {%- for n in am -%}
+        {%- if (n | string) is search('[*?\\[\\]]')
+               and out.append('agw_client_policies.' ~ name ~ '.allowed_models names "' ~ (n | string) ~ '", a glob pattern; list model names literally (no * ? [ ])') -%}{%- endif -%}
+      {%- endfor -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {{ out }}
 # agw_db_password: the gateway's own Postgres (budget usage only) — generated
 # once, reused; a new value would orphan the existing data directory.
 # agw_oidc_cookie_seed: random seed the env template hashes into the 64-hex
@@ -371,6 +452,7 @@ _secret_definitions: >-
       {'name': 'agw_db_password', 'type': 'random', 'length': 32},
       {'name': 'agw_oidc_cookie_seed', 'type': 'random', 'length': 48}]
      + ([{'name': 'openrouter_api_key', 'type': 'existing'}] if _agw_openrouter_models | length > 0 else [])
+     + ([{'name': 'anthropic_api_key', 'type': 'existing'}] if _agw_anthropic_models | length > 0 else [])
      + _client_defs }}
 # The upstream key must be present unless the inventory declares an upstream that takes none
 # (agw_upstream_requires_key: false, LM Studio without authentication). The OpenRouter key
@@ -380,4 +462,5 @@ _secret_definitions: >-
 # this list at deploy time and check-secrets reads it, so both agree with the deploy's own assert.
 _required_existing_secrets: >-
   {{ (['vllm_api_key'] if agw_upstream_requires_key | default(true) | bool else [])
-     + (['openrouter_api_key'] if _agw_openrouter_models | length > 0 else []) }}
+     + (['openrouter_api_key'] if _agw_openrouter_models | length > 0 else [])
+     + (['anthropic_api_key'] if _agw_anthropic_models | length > 0 else []) }}

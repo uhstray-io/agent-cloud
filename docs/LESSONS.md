@@ -293,3 +293,15 @@ Superseded by L-033
 - **ACCEPTED:** #1250 (AC-1128, batch proton-smtp, unit S7).
 - **DERIVED:** Grafana 11.4.0 refuses to send an SMTP login over a connection without TLS: a send with `GF_SMTP_USER` set and `GF_SMTP_STARTTLS_POLICY=NoStartTLS` fails with "failed to send email: unencrypted connection" and never reaches the server. A Grafana mail path that runs without STARTTLS (the local-dev Mailpit catcher) must render no login at all, and the login lines must sit behind the same STARTTLS read as the policy line. Other services' SMTP clients may send a login over plain text, so a Mailpit proof that passes for one service does not show that Grafana's send works.
 - **APPLIES TO:** `platform/services/o11y/deployment/templates/env.j2` SMTP block; any service whose mail client is written in Go and that a local-dev plan sends through a catcher without TLS.
+
+### L-049 · 2026-12-04 · platform
+
+- **ACCEPTED:** the pull request titled with AC-1414 (unit U3 of batch agentgateway-updates).
+- **DERIVED:** On agentgateway v1.5.0 only a `Preset` provider gets a default base URL (`crates/agentgateway/src/types/local.rs:1014-1023`); a `Builtin` provider such as `anthropic` (`:872-887`) gets none, so an `agw_models` entry served by a built-in provider renders its `params.baseUrl` explicitly, and an `https` base URL is what turns on backend TLS (`:1062-1064`). A design that leaves the base URL to the provider's default host is checked against `apply_provider_defaults` for that provider kind before it is written.
+- **APPLIES TO:** every new provider branch in `platform/services/agentgateway/deployment/templates/config.yaml.j2`, and the design of any change that serves a model through a built-in agentgateway provider.
+
+### L-050 · 2026-12-04 · tests
+
+- **ACCEPTED:** the pull request titled with AC-1414 (unit U3 of batch agentgateway-updates).
+- **DERIVED:** A test of what a gateway charges when a caller drops a stream needs an upstream that holds the stream's tail back (write the first events, flush, and hold the rest until the caller has closed, with no `Content-Length`). An upstream that writes the whole stream in one write lets the gateway read all of it before the caller closes, and the test then measures a complete stream: with the hold-back set to 0 s, three of the four cases of `test_a_pooled_stream_dropped_mid_reply_charges_the_budgets_as_observed` changed outcome. Such a test also asserts that the caller received the first text before closing and that the upstream saw exactly one stream call.
+- **APPLIES TO:** live tests under `platform/tests/` that measure budget or usage charging on a dropped or interrupted stream.
