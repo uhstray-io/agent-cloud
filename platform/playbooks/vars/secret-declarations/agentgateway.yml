@@ -435,6 +435,10 @@ _agw_allowed_models_problems: >-
   {%- set out = [] -%}
   {%- for name, pol in (agw_client_policies | default({})).items() -%}
     {%- set am = pol.get('allowed_models') if pol is mapping else none -%}
+    {#- A string or mapping is refused outright: config.yaml.j2 renders the string "*" as the list ["*"], a wildcard
+        (test_agw_anthropic.py, refusal case allowed-models-not-a-list). -#}
+    {%- if am is not none and (am is string or am is mapping or am is not iterable)
+           and out.append('agw_client_policies.' ~ name ~ '.allowed_models must be a list of model names') -%}{%- endif -%}
     {%- if am is not none and am is iterable and am is not string and am is not mapping -%}
       {%- for n in am -%}
         {%- if (n | string) is search('[*?\\[\\]]')

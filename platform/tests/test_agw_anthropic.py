@@ -358,6 +358,16 @@ REFUSALS = [
         ],
         id="glob-in-an-identitys-allowed-models",
     ),
+    pytest.param(
+        {
+            "agw_client_policies": {
+                "anthropic-pool": {"tokens_per_hour": 100000000},
+                "ws": {"allowed_models": "*"},
+            }
+        },
+        ["agw_client_policies.ws.allowed_models must be a list of model names"],
+        id="allowed-models-not-a-list",
+    ),
 ]
 
 
