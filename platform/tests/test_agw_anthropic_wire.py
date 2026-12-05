@@ -17,6 +17,7 @@ answer is a result: each negative check asserts the exact status and the exact r
 """
 
 import json
+import socket
 import subprocess
 import time
 import urllib.error
@@ -134,6 +135,55 @@ class Recorder:
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
+
+        self.handler = Handler
+
+
+HOLD_SECONDS = 3.0  # how long HoldingRecorder pauses inside a stream, before the tail of the reply
+_EVENTS = STREAM_SSE.split("\n\n")  # the last item is "", because the fixture ends with a blank line
+_CUT = next(i for i, ev in enumerate(_EVENTS) if ev.startswith("event: content_block_delta")) + 1
+_HEAD = "\n\n".join(_EVENTS[:_CUT]) + "\n\n"  # message_start, content_block_start and the first text delta
+_TAIL = "\n\n".join(_EVENTS[_CUT:])  # the rest of the stream, ending with the blank line after message_stop
+
+
+class HoldingRecorder:
+    """As Recorder, but a stream is held back. The SSE events up to and including the first content_block_delta
+    are written and flushed, then the recorder sleeps HOLD_SECONDS, then writes the rest. A client that closes
+    after the first delta has therefore left before the usage in message_delta exists. A write that fails
+    because the gateway already closed is ignored."""
+
+    def __init__(self):
+        self.seen = []
+        rec = self
+
+        class Handler(DrainingHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers["Content-Length"]))
+                body = json.loads(raw)
+                rec.seen.append({"path": self.path, "headers": list(self.headers.items()), "raw": raw, "body": body})
+                if not body.get("stream"):
+                    data = BASIC_JSON.encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                try:
+                    self.wfile.write(_HEAD.encode())
+                    self.wfile.flush()
+                    time.sleep(HOLD_SECONDS)
+                    self.wfile.write(_TAIL.encode())
+                    self.wfile.flush()
+                except OSError:
+                    pass  # the gateway closed the connection while the tail was held back
 
         self.handler = Handler
 
@@ -440,15 +490,19 @@ def test_the_responses_and_completions_routes_for_the_anthropic_model_as_observe
     assert [c["path"] for c in rec.seen] == ["/v1/completions"], rec.seen
 
 
-def _pool(tmp_path, url):
-    """A shared pool (test_agw_model_pool._render, real template) with a 10-token pool budget, whose hidden
+def _pool(tmp_path, url, pool_budget=10, caller_budget=None):
+    """A shared pool (test_agw_model_pool._render, real template) with a 10-token pool budget by default, whose hidden
     `pool/` entry is replaced by hand with the built-in anthropic provider, because the template has no anthropic
-    branch. The client-facing entry stays the template's relay. Returns the config and the container env."""
+    branch. The client-facing entry stays the template's relay. With `caller_budget`, the caller `opencode` gets its
+    own hourly figure too. Returns the config and the container env."""
+    policies = {"anthropic-pool": {"tokens_per_hour": pool_budget}}
+    if caller_budget is not None:
+        policies["opencode"] = {"tokens_per_hour": caller_budget}
     cfg, _ = _render_pool(
         tmp_path,
         agw_models=[{"name": MODEL, "pool_identity": "anthropic-pool"}],
         agw_clients=["opencode", "anthropic-pool"],
-        agw_client_policies={"anthropic-pool": {"tokens_per_hour": 10}},
+        agw_client_policies=policies,
         _legacy_shared_active=False,
         secrets={**BASE["secrets"], "client_anthropic-pool": POOL_KEY},
     )
@@ -493,3 +547,56 @@ def test_the_responses_and_completions_routes_through_the_pool_as_observed(tmp_p
             status, raw = _first_answer(port, _chat(), OPENCODE_KEY)
     assert (r1, r2, n) == (400, 403, 0), (r1, r2, n, [c["path"] for c in rec.seen])
     assert status == 200, raw
+
+
+def _stream_then_disconnect(port, key):
+    """Send a streamed chat as `key`, read until the first answer text arrives, then drop the connection. The
+    recorder holds the rest of the stream back for HOLD_SECONDS, so the close comes before the usage events."""
+    body = json.dumps(_chat(stream=True)).encode()
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+        s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: gw\r\nContent-Type: application/json\r\n"
+                  + f"Authorization: Bearer {key}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+        buf = b""
+        while b"Hi there" not in buf:
+            chunk = s.recv(4096)
+            assert chunk, buf  # the answer must keep coming until the first text arrives
+            buf += chunk
+    time.sleep(1.5)  # the gateway notices the close and settles the request
+
+
+@live
+@pytest.mark.parametrize(("kind", "limit", "transformed", "expected"), [
+    ("caller", 19, False, 200), ("caller", 35, False, 200), ("pool", 19, False, 429), ("pool", 35, False, 200),
+    ("caller", 19, True, 200), ("caller", 35, True, 200), ("pool", 19, True, 429), ("pool", 35, True, 200),
+])
+def test_a_pooled_stream_dropped_mid_reply_charges_the_budgets_as_observed(
+    tmp_path, kind, limit, transformed, expected
+):
+    """Claim h: a pooled streamed call is dropped after the first text delta. The recorder sees exactly one stream
+    call, and the caller has received "Hi there" before it closes. The budget under test is set to `limit`, the
+    other to 1,000,000. Then one non-streamed call as the same caller is answered with `expected`: 200 if the budget
+    passed the charge, 429 if it refused, and a 429 never reaches the recorder. Observed bands, from the brackets of
+    19 and 35: the caller budget charge is at most 19 (both limits pass); the pool budget charge is at least 20 and
+    at most 35 (19 refuses, 35 passes). The stream reached the caller's first text and the recorder's message_start
+    usage (input 15, output 5, total 20) is the likely pool charge, but the brackets do not pin it exactly. The
+    full reply (36) was not charged on either budget. `transformed` puts the same stream_options transformation as
+    the client-facing relay on the hidden pool entry (the D6 variant); it did not change any status."""
+    rec = HoldingRecorder()
+    other = 1_000_000
+    with serve(rec.handler, host="0.0.0.0") as url:
+        cfg, env = _pool(
+            tmp_path,
+            url,
+            pool_budget=limit if kind == "pool" else other,
+            caller_budget=limit if kind == "caller" else other,
+        )
+        if transformed:
+            relay = next(m for m in cfg["llm"]["models"] if m["name"] == MODEL)
+            hidden = next(m for m in cfg["llm"]["models"] if m["name"] == f"pool/{MODEL}")
+            hidden["transformation"] = relay["transformation"]
+        with _running(tmp_path, cfg, env) as port:
+            _stream_then_disconnect(port, OPENCODE_KEY)
+            assert [c["body"].get("stream") for c in rec.seen] == [True], rec.seen
+            status, raw = _send(port, "/v1/chat/completions", _chat(), OPENCODE_KEY)
+    assert status == expected, (status, raw)
+    assert len(rec.seen) == (2 if expected == 200 else 1), [c["body"].get("stream") for c in rec.seen]
