@@ -394,7 +394,8 @@ _agw_openrouter_problems: >-
 # What is wrong with the Anthropic declaration (agentgateway-anthropic task 2.4), one sentence per problem, empty when
 # nothing is. deploy-agentgateway.yml refuses a non-empty list before any restart or store write. Names only. An
 # Anthropic model takes no upstream_model (its name is the model id sent as declared), is named once, sits behind a
-# shared pool (pool_identity, batch decision 45), and needs at least one identity allowed to call it.
+# shared pool that every Anthropic model names (pool_identity, batch decision 45; design.md D3), and needs at least
+# one identity allowed to call it.
 _agw_anthropic_problems: >-
   {%- set out = [] -%}
   {%- for m in _agw_anthropic_models -%}
@@ -409,6 +410,8 @@ _agw_anthropic_problems: >-
     {%- if (agw_models | selectattr('name', 'equalto', n) | list | length) > 1
            and out.append(who ~ ': the name is declared more than once') -%}{%- endif -%}
   {%- endfor -%}
+  {%- if (_agw_anthropic_models | selectattr('pool_identity', 'defined') | map(attribute='pool_identity') | unique | list | length) > 1
+         and out.append('every Anthropic model must name the same pool_identity, so one shared hourly cap bounds their spend') -%}{%- endif -%}
   {%- if _agw_anthropic_models | length > 0 -%}
     {%- if _agw_anthropic_identities | length == 0
            and out.append('no identity may call the Anthropic models: declare agw_anthropic_identities and/or set '

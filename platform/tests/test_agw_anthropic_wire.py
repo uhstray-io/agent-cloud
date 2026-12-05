@@ -21,6 +21,7 @@ import json
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -112,7 +113,7 @@ data: {"type":"message_stop"            }
 TEXT = json.loads(BASIC_JSON)["content"][0]["text"]
 
 
-HOLD_SECONDS = 3.0  # how long a holding Recorder pauses inside a stream, before the tail of the reply
+HOLD_TIMEOUT = 30.0  # the longest a holding Recorder waits for its release before it writes the tail anyway
 _EVENTS = STREAM_SSE.split("\n\n")  # the last item is "", because the fixture ends with a blank line
 _CUT = next(i for i, ev in enumerate(_EVENTS) if ev.startswith("event: content_block_delta")) + 1
 _HEAD = "\n\n".join(_EVENTS[:_CUT]) + "\n\n"  # message_start, content_block_start and the first text delta
@@ -125,12 +126,14 @@ class Recorder:
     parsed body.
 
     With `hold`, a stream is held back: the SSE events up to and including the first content_block_delta are
-    written and flushed, then the recorder sleeps HOLD_SECONDS, then writes the rest, with no Content-Length. A
-    client that closes after the first delta has therefore left before the usage in message_delta exists. A write
-    that fails because the gateway already closed is ignored."""
+    written and flushed, then the recorder waits until the test sets `release` (at most HOLD_TIMEOUT), then
+    writes the rest, with no Content-Length. The test sets `release` only after its client has closed, so the
+    client has left before the usage in message_delta exists, however slowly the run goes. A write that fails
+    because the gateway already closed is ignored."""
 
     def __init__(self, hold=False):
         self.seen = []
+        self.release = threading.Event()
         rec = self
 
         class Handler(DrainingHandler):
@@ -149,7 +152,7 @@ class Recorder:
                     try:
                         self.wfile.write(_HEAD.encode())
                         self.wfile.flush()
-                        time.sleep(HOLD_SECONDS)
+                        rec.release.wait(HOLD_TIMEOUT)
                         self.wfile.write(_TAIL.encode())
                         self.wfile.flush()
                     except OSError:
@@ -556,7 +559,8 @@ def test_the_responses_and_completions_routes_through_the_pool_as_observed(tmp_p
 
 def _stream_then_disconnect(port, key):
     """Send a streamed chat as `key`, read until the first answer text arrives, then drop the connection. The
-    recorder holds the rest of the stream back for HOLD_SECONDS, so the close comes before the usage events."""
+    recorder holds the rest of the stream back until the caller sets its release, after this returns, so the
+    close comes before the usage events."""
     body = json.dumps(_chat(stream=True)).encode()
     with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
         s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: gw\r\nContent-Type: application/json\r\n"
@@ -566,7 +570,9 @@ def _stream_then_disconnect(port, key):
             chunk = s.recv(4096)
             assert chunk, buf  # the answer must keep coming until the first text arrives
             buf += chunk
-    time.sleep(1.5)  # the gateway notices the close and settles the request
+    # The gateway notices the close and settles the request. Nothing outside the gateway shows the settlement:
+    # the charge is visible only through the status of the caller's next request, which the test asserts.
+    time.sleep(1.5)
 
 
 @live
@@ -601,6 +607,7 @@ def test_a_pooled_stream_dropped_mid_reply_charges_the_budgets_as_observed(
             hidden["transformation"] = relay["transformation"]
         with _running(tmp_path, cfg, env) as port:
             _stream_then_disconnect(port, OPENCODE_KEY)
+            rec.release.set()  # the client has closed and the request has settled: let the tail go
             assert [c["body"].get("stream") for c in rec.seen] == [True], rec.seen
             status, raw = _send(port, "/v1/chat/completions", _chat(), OPENCODE_KEY)
     assert status == expected, (status, raw)

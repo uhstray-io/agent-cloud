@@ -387,10 +387,33 @@ PY
   assert_grep -qF '.allowed_models' "$PLAYBOOK"
   assert_grep -qF 'model: "{{ _verify_models[0] }}"' "$PLAYBOOK"
   assert_grep -qF '(_keyed_models.status | default(-1) | int) == 429' "$PLAYBOOK"
-  # Only the gateway's own refusal body counts; a 429 relayed from the upstream fails. Four checks on
-  # the keyed /v1 requests (listing, completion, OpenRouter and Anthropic refusal probes), and three on
-  # the MCP initialize, tool listing and model call.
-  [ "$(grep -cF "| trim) == 'rate limit exceeded'" "$PLAYBOOK")" -eq 7 ]
+  # Only the gateway's own refusal body counts; a 429 relayed from the upstream fails. One check in
+  # each task that reads a keyed /v1 answer (listing, completion, OpenRouter and Anthropic refusal
+  # probes) and in each that reads an MCP answer (initialize, tool listing, model call), and nowhere else.
+  python3 - "$PLAYBOOK" <<'PY'
+import sys, yaml
+def walk(tasks):
+    for t in tasks or []:
+        yield t
+        for k in ("block", "rescue", "always"):
+            yield from walk(t.get(k))
+found = {}
+for play in yaml.safe_load(open(sys.argv[1])):
+    for t in walk(play.get("tasks")):
+        own = {k: v for k, v in t.items() if k not in ("block", "rescue", "always")}
+        n = str(own).count("| trim) == 'rate limit exceeded'")
+        if n:
+            found[t.get("name")] = n
+assert found == {
+    "Keyed probes: note a policy refusal": 1,
+    "Keyed probes: note a policy refusal of the completion": 1,
+    "Keyed probes: keep the refusal's status, error code and bucket flag": 1,
+    "Keyed probes: keep the Anthropic refusal's status, error code and bucket flag": 1,
+    "MCP: keep the initialize response": 1,
+    "MCP: keep the tool listing": 1,
+    "MCP: keep the model call's response": 1,
+}, found
+PY
   assert_grep -qF 'round-trip was NOT proven on this run' "$PLAYBOOK"
   # An unproven round-trip fails the deploy unless the operator accepts it, and that refusal
   # runs before the completion assert it would otherwise skip.

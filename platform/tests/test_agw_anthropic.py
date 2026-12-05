@@ -263,6 +263,18 @@ REFUSALS = [
         id="no-pool-identity",
     ),
     pytest.param(
+        {
+            "agw_models": [VLLM, HAIKU, {**OPUS, "pool_identity": "synthetic-second-pool"}],
+            "agw_clients": ["opencode", "ws", "anthropic-pool", "synthetic-second-pool"],
+            "agw_client_policies": {
+                "anthropic-pool": {"tokens_per_hour": 100000000},
+                "synthetic-second-pool": {"tokens_per_hour": 100000000},
+            },
+        },
+        ["every Anthropic model must name the same pool_identity, so one shared hourly cap bounds their spend"],
+        id="two-pool-identities",
+    ),
+    pytest.param(
         {"agw_models": [VLLM, HAIKU, HAIKU]},
         [
             'agw_models entry "claude-haiku-5-5": the name is declared more than once',
@@ -571,3 +583,13 @@ def test_anthropic_admins_extends_the_console_list_to_the_admin_overlap(tmp_path
     off = _gw_client(_gw_body(tmp_path, {**base, "agw_anthropic_admins": False}), "ops-user")
     assert on["allowed_models"] == sorted([*CLAUDE, "gpt-oss-120b"])
     assert off["allowed_models"] == ["gpt-oss-120b"]
+
+
+def test_the_deploy_result_is_not_verified_when_the_anthropic_refusal_was_only_bucket_limited():
+    """A request-bucket 429 on the Anthropic refusal probe is accepted only as unproven
+    (deploy-agentgateway.yml, the Anthropic refusal assert), so the recorded result must not claim it."""
+    verified = _task(PHASE3, "Gather this host's service-deploy result")["ansible.builtin.set_fact"][
+        "_service_deploy_result"
+    ]["verified"]
+    assert "not (_keyed_an_refused_bucket | default(false) | bool)" in verified
+    assert "not (_keyed_or_refused_bucket | default(false) | bool)" in verified

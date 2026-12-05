@@ -165,7 +165,8 @@ costs on Anthropic's side.
   100,000,000 tokens an hour, which replaces the 50,000,000 approved before P5 showed that the gateway
   charges cache read and cache write tokens as well.
 - **Every Anthropic model behind the pool.** Settled by batch index decision 45: an Anthropic entry without
-  `pool_identity` is refused at deploy time, so every call is charged to the shared pool.
+  `pool_identity` is refused at deploy time, and so are Anthropic entries that name different pool
+  identities, so every call is charged to the one shared pool.
 - **A spec for the pool itself.** The pool's two-entry shape (P10) is written down only in a comment in
   `config.yaml.j2`, and no spec states it. This change's spec names it for the Anthropic models alone.
 

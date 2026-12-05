@@ -17,7 +17,10 @@ hold a per-identity key and never the upstream credential, the per-identity toke
 the identity label stays on metrics and logs.
 
 Per-token billing means spend must be opt-in at two levels, per model and per identity, and must be
-capped by one shared pool. A typo or a wildcard must not open a paid route to every client.
+charged to one shared pool. A typo or a wildcard must not open a paid route to every client. The pool
+cap does not bound what a stream dropped mid-reply costs on Anthropic's side, because the gateway
+charges such a stream only part of what Anthropic bills (`design.md`, "Known limit"; batch decision 48
+ships this as a recorded limit, and AC-1422 tracks the fix).
 
 ## What changes
 
