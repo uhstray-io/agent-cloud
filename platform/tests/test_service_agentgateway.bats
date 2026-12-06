@@ -315,8 +315,8 @@ PY
 
 @test "agentgateway: playbook verifies through the one probe path, asserts the 401, puts no key on an argv" {
   # Every gateway probe outside Caddy is tasks/agw-probe.yml (task 6.1a). The client key reaches
-  # exactly nine tasks (the keyed /v1 listing, completion and schema-constrained completion, the
-  # opt-in OpenRouter completion, the OpenRouter refusal probe, and the four keyed MCP probes), all includes of that file, and inside it
+  # exactly ten tasks (the keyed /v1 listing, completion and schema-constrained completion, the
+  # opt-in OpenRouter completion, the OpenRouter and Anthropic refusal probes, and the four keyed MCP probes), all includes of that file, and inside it
   # only a no_log `uri` header: no command or shell task ever sees it (a shell probe put it on wget's
   # argv, PR 221 Codex review).
   PROBE="$REPO_ROOT/platform/playbooks/tasks/agw-probe.yml"
@@ -327,8 +327,9 @@ def walk(tasks):
         yield t
         for k in ("block", "rescue", "always"):
             yield from walk(t.get(k))
+plays = yaml.safe_load(open(sys.argv[1]))
 keyed = []
-for play in yaml.safe_load(open(sys.argv[1])):
+for play in plays:
     for t in walk(play.get("tasks")):
         body = {k: v for k, v in t.items() if k not in ("name", "when")}
         if "_resolved['client_" in str(body):
@@ -339,6 +340,7 @@ assert [t.get("name") for t in keyed] == [
     "An enrolled identity completes one schema-constrained request through the upstream",
     "An enrolled identity completes one OpenRouter request (opt-in)",
     "A service identity is refused an OpenRouter model",
+    "A service identity is refused an Anthropic model",
     "MCP: an enrolled identity initialises a session",
     "MCP: an enrolled identity lists the tools",
     "MCP: an enrolled identity makes one model call through the chat tool",
@@ -347,6 +349,25 @@ assert [t.get("name") for t in keyed] == [
 for t in keyed:
     assert t.get("ansible.builtin.include_tasks") == "tasks/agw-probe.yml", t.get("name")
     assert "_resolved['client_" in t["vars"]["_agwp_key"], t.get("name")
+# Only the gateway's own refusal body counts; a 429 relayed from the upstream fails. One check in
+# each task that reads a keyed /v1 answer (listing, completion, OpenRouter and Anthropic refusal
+# probes) and in each that reads an MCP answer (initialize, tool listing, model call), and nowhere else.
+found = {}
+for play in plays:
+    for t in walk(play.get("tasks")):
+        own = {k: v for k, v in t.items() if k not in ("block", "rescue", "always")}
+        n = str(own).count("| trim) == 'rate limit exceeded'")
+        if n:
+            found[t.get("name")] = n
+assert found == {
+    "Keyed probes: note a policy refusal": 1,
+    "Keyed probes: note a policy refusal of the completion": 1,
+    "Keyed probes: keep the refusal's status, error code and bucket flag": 1,
+    "Keyed probes: keep the Anthropic refusal's status, error code and bucket flag": 1,
+    "MCP: keep the initialize response": 1,
+    "MCP: keep the tool listing": 1,
+    "MCP: keep the model call's response": 1,
+}, found
 probe = yaml.safe_load(open(sys.argv[2]))
 assert not any(k in t for t in probe for k in ("ansible.builtin.command", "ansible.builtin.shell"))
 call = next(t for t in probe if "ansible.builtin.uri" in t)
@@ -386,10 +407,6 @@ PY
   assert_grep -qF '.allowed_models' "$PLAYBOOK"
   assert_grep -qF 'model: "{{ _verify_models[0] }}"' "$PLAYBOOK"
   assert_grep -qF '(_keyed_models.status | default(-1) | int) == 429' "$PLAYBOOK"
-  # Only the gateway's own refusal body counts; a 429 relayed from the upstream fails. Three checks on
-  # the keyed /v1 requests (listing, completion, OpenRouter refusal probe), and the same on the MCP
-  # initialize, tool listing and model call.
-  [ "$(grep -cF "| trim) == 'rate limit exceeded'" "$PLAYBOOK")" -eq 6 ]
   assert_grep -qF 'round-trip was NOT proven on this run' "$PLAYBOOK"
   # An unproven round-trip fails the deploy unless the operator accepts it, and that refusal
   # runs before the completion assert it would otherwise skip.

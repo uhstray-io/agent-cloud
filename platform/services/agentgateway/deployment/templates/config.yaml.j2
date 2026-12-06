@@ -67,6 +67,20 @@
         if (agw_openrouter_admins | default(false) | bool) else []))
      | reject('in', ['mcp-self', 'legacy-shared']) | list %}
 {% set _all_names = agw_models | map(attribute='name') | list %}
+{# Anthropic models (agentgateway-anthropic): an agw_models entry with `provider: anthropic` is served by the
+   gateway's built-in `anthropic` provider, not the vLLM upstream and not a custom provider. Its name is the
+   Anthropic model id and is sent to Anthropic as declared (the deploy refuses upstream_model on it). It is
+   denied to every identity outside _an_ids, the union of
+   agw_anthropic_identities and, with agw_anthropic_admins true, the admin-derived identities. Each key
+   entry's allowedModels below drops these names for it (starting from the list the OpenRouter rule above
+   left, so an identity in neither union loses both kinds). With no Anthropic model declared, `_an_names` is
+   empty and this changes nothing. The two identities this file renders for itself are never in the union. #}
+{% set _an_names = agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'anthropic')
+     | map(attribute='name') | list %}
+{% set _an_ids = ((agw_anthropic_identities | default([]))
+     + ((_agw_admin_identities | default([]) | map(attribute='name') | list)
+        if (agw_anthropic_admins | default(false) | bool) else []))
+     | reject('in', ['mcp-self', 'legacy-shared']) | list %}
 {# Budget tiers: agw_tier_tokens_per_hour maps a tier name (admin, developer, business) to an hourly
    token figure. An identity derived from platform_admins is tier `admin`; any other identity joins a
    tier with agw_client_policies.<name>.tier. An identity's budget is its own tokens_per_hour, else its
@@ -139,6 +153,11 @@
 {% set _has_am = true %}
 {% set _am = (_am if _pol.allowed_models is defined else _all_names) | reject('in', _or_names) | list %}
 {% endif %}
+{# agentgateway-anthropic: chains on the OpenRouter drop above (not an elif), so an identity outside both unions loses both kinds. #}
+{% if _an_names and c not in _an_ids %}
+{% set _am = (_am if _has_am else _all_names) | reject('in', _an_names) | list %}
+{% set _has_am = true %}
+{% endif %}
 {% if c in _pool_ids %}
 {% set _has_am = true %}
 {% set _am = _pooled | selectattr('pool_identity', 'equalto', c) | map(attribute='name') | map('regex_replace', '^', _pool_prefix) | list %}
@@ -188,6 +207,10 @@
 {% if _or_names and 'legacy-shared' not in _or_ids %}
 {% set _has_am = true %}
 {% set _am = (_am if _lp.allowed_models is defined else _all_names) | reject('in', _or_names) | list %}
+{% endif %}
+{% if _an_names and 'legacy-shared' not in _an_ids %}
+{% set _am = (_am if _has_am else _all_names) | reject('in', _an_names) | list %}
+{% set _has_am = true %}
 {% endif %}
 {% if _pool_names %}
 {% set _am = (_am if _has_am else _all_names) | reject('in', _pool_names) | list %}
@@ -412,6 +435,25 @@ llm:
     # same CEL shape otherwise (chat only, a client's other stream_options keys kept).
     transformation:
       stream_options: 'has(llmRequest.messages) && has(llmRequest.stream) && llmRequest.stream == true ? (has(llmRequest.stream_options) && type(llmRequest.stream_options) == map ? llmRequest.stream_options : {}).merge({"include_usage": true}) : llmRequest.stream_options'
+{% elif (m.provider | default('')) == 'anthropic' %}
+  # Anthropic model (agentgateway-anthropic): the gateway's built-in `anthropic` provider, which translates an
+  # OpenAI chat request to a Messages call itself, so this entry lists no `formats`. Every Anthropic model sits
+  # behind a shared pool (the deploy refuses one without pool_identity), so this is the hidden `pool/<name>` entry;
+  # the client-facing name is the pool relay above. params.model is the Anthropic model id, sent as declared (the
+  # deploy refuses an upstream_model on this entry). The base URL is rendered because in agentgateway v1.5.0
+  # crates/agentgateway/src/types/local.rs, apply_provider_defaults (:1013-1023) fills a base URL only for a Preset
+  # provider (:1020-1022) and `anthropic` is a Builtin one (:872-875, :887), while apply_base_url (:1026-1066) turns
+  # an https base URL into the host override, the path prefix and default backend TLS (:1062-1064). No
+  # `transformation`: a stream the caller drops mid-reply is charged only the usage Anthropic sent before the drop,
+  # with or without the streamed-usage transformation (platform/tests/test_agw_anthropic_wire.py,
+  # test_a_pooled_stream_dropped_mid_reply_charges_the_budgets_as_observed; the fix is tracked as AC-1422). The
+  # key is an env reference expanded by the gateway from the 0600 .env; this file holds no credential.
+  - name: {{ _mname }}
+    provider: anthropic
+    params:
+      baseUrl: https://api.anthropic.com/v1
+      model: {{ m.name }}
+      apiKey: $ANTHROPIC_API_KEY
 {% else %}
   # The gateway's model name equals the upstream's served name unless
   # `upstream_model` remaps it (e.g. a short client name for a longer served name).
