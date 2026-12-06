@@ -45,6 +45,9 @@ const GATES: [&str; 3] = [
 /// The recipient of the production runs.
 pub(crate) const RECIPIENT: &str = "ops@example.test";
 const WORKER: &str = "plane-worker-1";
+/// A recipient naming an environment variable the test runner sets (`LANG=C`): expanded on the target, it would read
+/// `ops+C@example.test`, so the mail would go to another address.
+const DOLLAR_RECIPIENT: &str = "ops+$LANG@example.test";
 
 static PLANE_PLAYS: LazyLock<Vec<Value>> = LazyLock::new(|| playbook::plays(PLANE));
 static O11Y_PLAYS: LazyLock<Vec<Value>> = LazyLock::new(|| playbook::plays(O11Y));
@@ -550,4 +553,42 @@ fn o11y_fails_when_a_receiver_status_is_not_ok() {
         r.out
     );
     assert!(!r.out.contains("SENTINEL reached"), "{}", r.out);
+}
+
+#[test]
+fn plane_sends_a_recipient_holding_a_dollar_unchanged() {
+    let r = run_plane(&Case {
+        hosts: vec![("plane-prod", Some(json!(DOLLAR_RECIPIENT)))],
+        ..plane_case()
+    });
+    assert!(r.ok, "{}", r.out);
+    assert_eq!(
+        r.execs,
+        vec![format!(
+            "exec {WORKER} python manage.py test_email {DOLLAR_RECIPIENT}"
+        )],
+        "{}",
+        r.out
+    );
+}
+
+#[test]
+fn o11y_sends_a_recipient_holding_a_dollar_unchanged() {
+    let r = run_o11y(&Case {
+        hosts: vec![("o11y-prod", Some(json!(DOLLAR_RECIPIENT)))],
+        ..o11y_case()
+    });
+    assert!(r.ok, "{}", r.out);
+    assert_eq!(r.execs.len(), 1, "{:?} {}", r.execs, r.out);
+    let sent = &r.execs[0];
+    let body: Value =
+        serde_json::from_str(&sent[sent.find("{\"receivers\"").expect("the request body")..])
+            .expect("the request body is JSON");
+    assert_eq!(
+        body["receivers"][0]["grafana_managed_receiver_configs"][0]["settings"]["addresses"],
+        DOLLAR_RECIPIENT,
+        "{sent}"
+    );
+    // The container's shell, not Ansible, resolves the admin password: the script reaches it unexpanded.
+    assert!(sent.contains("\"$GF_SECURITY_ADMIN_PASSWORD\""), "{sent}");
 }

@@ -1556,10 +1556,12 @@ fn tracked_at(path: &str, tracked: &BTreeSet<String>) -> Vec<String> {
 }
 
 /// A one-line string that is `{{ playbook_dir }}/<path>`, optionally followed by arguments; the
-/// path, up to the first whitespace, is captured. A `script` cmd is the script's path followed by
-/// its arguments (no tracked path holds a space). A string with a line after it is not a path.
+/// path, up to the first whitespace, is the first capture and the arguments the second. A `script`
+/// cmd is the script's path followed by its arguments (no tracked path holds a space). A string
+/// with a line after it is not a path.
 static PLAYBOOK_DIR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\{\{\s*playbook_dir\s*\}\}/(\S+)(?:[ \t][^\n]*)?$").expect("the pattern compiles")
+    Regex::new(r"^\{\{\s*playbook_dir\s*\}\}/(\S+)(?:[ \t]([^\n]*))?$")
+        .expect("the pattern compiles")
 });
 
 /// Every file the playbook `start` loads (itself included): `import_playbook` targets walked
@@ -1612,7 +1614,22 @@ fn chain_files(
             }
         }
         for s in yaml::strings(&doc, false) {
-            if let Some(tail) = PLAYBOOK_DIR.captures(s).map(|c| c[1].to_owned()) {
+            if let Some(c) = PLAYBOOK_DIR.captures(s) {
+                // Arguments that name another `playbook_dir` path would load a file the walk does
+                // not follow: the whole string is refused, as it was before arguments were read.
+                if c.get(2)
+                    .is_some_and(|args| args.as_str().contains("playbook_dir"))
+                {
+                    let tail = s[c.get(1).map_or(0, |m| m.start())..].to_owned();
+                    targets.push((
+                        tail,
+                        Some("a second playbook_dir path in its arguments"),
+                        false,
+                        true,
+                    ));
+                    continue;
+                }
+                let tail = c[1].to_owned();
                 let why = tail
                     .contains(['{', '}', '(', ')'])
                     .then_some("a templated or computed path");
@@ -1753,6 +1770,32 @@ fn chain_files_reads_a_script_cmd_up_to_its_arguments() {
     // Assert: the script is loaded, and the arguments are not read as part of its path.
     assert!(files.contains("p/files/s.py"), "{files:?}");
     assert!(refusals.is_empty(), "{refusals:?}");
+}
+
+#[test]
+fn chain_files_refuses_a_second_playbook_dir_path_in_a_script_cmd() {
+    // Arrange: a `script` cmd whose arguments name a second tracked file through `playbook_dir`. Reading only the
+    // first path would drop the second one silently, so the whole string is refused, as it was before arguments
+    // were read (`docs/MISTAKES.md`, the entry for this regression).
+    let content =
+        "- script:\n    cmd: \"{{ playbook_dir }}/files/s.py {{ playbook_dir }}/files/c.yml\"\n";
+    let (root, tracked) = chain_repo(&[
+        ("p/a.yml", content),
+        ("p/files/s.py", ""),
+        ("p/files/c.yml", ""),
+    ]);
+
+    // Act
+    let (files, refusals) = chain_files(root.path(), "p/a.yml", &tracked);
+
+    // Assert: one refusal on the cmd line naming the whole string, and neither file is loaded.
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert_eq!(
+        (refusals[0].line, refusals[0].target.as_str()),
+        (2, "files/s.py {{ playbook_dir }}/files/c.yml"),
+        "{refusals:?}"
+    );
+    assert_eq!(files, BTreeSet::from(["p/a.yml".to_owned()]), "{files:?}");
 }
 
 #[test]

@@ -2259,6 +2259,9 @@
                 http://127.0.0.1:3000/api/alertmanager/grafana/config/api/v1/receivers/test -d "$1"
               - sh
               - "{{ _o11y_prod_mail_body | to_json }}"
+            # The body (and its recipient) reaches the container unchanged: by default the command module expands
+            # $NAME in each argument. The container's shell still resolves $GF_SECURITY_ADMIN_PASSWORD in the script.
+            expand_argument_vars: false
           register: _o11y_prod_mail_test
           changed_when: false
           no_log: true

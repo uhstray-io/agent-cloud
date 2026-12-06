@@ -858,6 +858,8 @@
               - manage.py
               - test_email
               - "{{ smtp_test_recipient | string | trim }}"
+            # The recipient reaches Plane unchanged: by default the command module expands $NAME in each argument.
+            expand_argument_vars: false
           register: _plane_prod_test_mail
           changed_when: false
           failed_when: _plane_prod_test_mail.rc != 0 or 'Email successfully sent' not in _plane_prod_test_mail.stdout_lines
