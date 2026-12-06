@@ -13,6 +13,7 @@ import json
 import re
 import subprocess
 import sys
+from itertools import takewhile
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlencode
 
@@ -105,17 +106,15 @@ class GitHub:
             raise Refusal("SHA-bound merge command returned an error; read PR state before retrying") from error
 
     def _git(self, failure, *args):
-        # Every local-git read: an argv list run in this checkout, recorded in calls; a failure is the caller's refusal.
-        command = ["git", "-C", str(self.repo_root), *args]
-        self.calls.append(command)
-        try:
-            return subprocess.run(command, capture_output=True, text=True, check=True).stdout
-        except (OSError, subprocess.CalledProcessError, UnicodeDecodeError) as error:
-            raise Refusal(failure) from error
+        # Every local-git read whose only good exit status is 0; a failure is the caller's refusal.
+        code, out = self._git_status(failure, *args)
+        if code:
+            raise Refusal(failure)
+        return out
 
     def _git_status(self, failure, *args):
-        # A local-git read whose exit status carries meaning (merge-base --is-ancestor, merge-tree): returns the
-        # status and stdout for the caller to check. Only a git that cannot run, or unreadable output, refuses here.
+        # The one local-git primitive: an argv list run in this checkout, recorded in calls, returning the exit status
+        # and stdout for the caller to judge. Only a git that cannot run, or unreadable output, refuses here.
         command = ["git", "-C", str(self.repo_root), *args]
         self.calls.append(command)
         try:
@@ -125,74 +124,55 @@ class GitHub:
         return result.returncode, result.stdout
 
     def kept_history(self, kept_sha, head_sha, dev_sha):
-        # Which kept-review case the history of --head is (plan/development/dev-merge-guard.md "Kept review"),
-        # read from local git only; dev_drift has already fetched --head. None is case (a): no merge on --head's
-        # first-parent chain since kept_sha. A dict is case (b): the newest such merge, the dev commit it brought
-        # in, the files a merge of that commit into kept_sha conflicts on, and the files --head differs from that
-        # merge in. Any exit status or output not listed here refuses.
+        # Which kept-review case --head's history is (plan/development/dev-merge-guard.md "Kept review"), read from
+        # local git only; dev_drift has already fetched --head. None is case (a). A dict is case (b). Any exit status
+        # or output the plan does not list refuses.
         failed = f"Kept review: git failed in {self.repo_root}"
 
-        def status(*args):
-            return self._git_status(failed, *args)
-
-        def unexpected(step, code):
-            return Refusal(f"Kept review: git {step} exited {code}, which the guard does not expect")
+        def run(step, *args, ok=(0,)):
+            code, out = self._git_status(failed, *args)
+            if code not in ok:
+                raise Refusal(f"Kept review: git {step} exited {code}, which the guard does not expect")
+            return code, out
 
         for name, commit in (("--kept-review-from", kept_sha), ("--head", head_sha)):
-            code, out = status("rev-parse", "--verify", "--end-of-options", f"{commit}^{{commit}}")
+            code, out = self._git_status(failed, "rev-parse", "--verify", "--end-of-options", f"{commit}^{{commit}}")
             if code != 0 or out.strip() != commit:
                 raise Refusal(f"Kept review: {name} {commit[:12]} is not a commit in {self.repo_root}; a shallow "
                               "checkout lacks it")
-        code, _ = status("merge-base", "--is-ancestor", kept_sha, head_sha)
-        if code == 1:
+        if run("merge-base --is-ancestor", "merge-base", "--is-ancestor", kept_sha, head_sha, ok=(0, 1))[0] == 1:
             raise Refusal("Kept review: --kept-review-from is not an ancestor of --head")
-        if code != 0:
-            raise unexpected("merge-base --is-ancestor", code)
-        code, out = status("rev-list", "--first-parent", "--merges", f"{kept_sha}..{head_sha}")
-        if code != 0:
-            raise unexpected("rev-list --merges", code)
-        merges = out.split()
-        if not merges:
+        # The newest merge on --head's first-parent chain since kept_sha, with its parents on the same line.
+        _, out = run("rev-list --merges", "rev-list", "--first-parent", "--merges", "--parents",
+                     f"{kept_sha}..{head_sha}")
+        if not out.strip():
             return None
-        merge = merges[0]
-        code, out = status("rev-list", "--parents", "-n", "1", merge)
-        parents = out.split()
-        if code != 0 or len(parents) != 3 or parents[0] != merge:
-            raise Refusal(f"Kept review: merge {merge[:12]} does not have exactly two parents")
-        base_commit = parents[2]
-        code, _ = status("merge-base", "--is-ancestor", base_commit, dev_sha)
-        if code == 1:
+        fields = out.split("\n")[0].split()
+        if len(fields) != 3:
+            raise Refusal(f"Kept review: merge {fields[0][:12]} does not have exactly two parents")
+        merge, base_commit = fields[0], fields[2]
+        if run("merge-base --is-ancestor", "merge-base", "--is-ancestor", base_commit, dev_sha, ok=(0, 1))[0] == 1:
             raise Refusal(f"Kept review: commit {base_commit[:12]} merged by {merge[:12]} is not on dev")
-        if code != 0:
-            raise unexpected("merge-base --is-ancestor", code)
         # merge-tree exits 1 both for conflicts and for a revision it cannot read (with empty stdout), so the exit
         # status alone does not tell a conflict; the tree id line and the conflicted names must agree with it.
-        code, out = status("merge-tree", "--write-tree", "--name-only", kept_sha, base_commit)
+        code, out = self._git_status(failed, "merge-tree", "--write-tree", "--name-only", kept_sha, base_commit)
         lines = out.split("\n")
         tree = lines[0]
-        if code not in (0, 1) or not SHA.fullmatch(tree):
+        if (code not in (0, 1) or not SHA.fullmatch(tree)
+                or self._git_status(failed, "cat-file", "-t", tree) != (0, "tree\n")):
             raise Refusal("Kept review: git merge-tree did not write a result tree")
-        kind = self._git_status(failed, "cat-file", "-t", tree)
-        if kind != (0, "tree\n"):
-            raise Refusal("Kept review: git merge-tree did not write a result tree")
-        conflicts = []
-        for line in lines[1:]:
-            if not line:
-                break
-            conflicts.append(line)
+        conflicts = list(takewhile(bool, lines[1:]))
         if (code == 0) != (not conflicts):
-            raise unexpected("merge-tree", code)
+            raise Refusal(f"Kept review: git merge-tree exited {code}, which the guard does not expect")
         if any(path not in KEPT_REVIEW_FILES for path in conflicts):
             raise Refusal(f"Kept review: merging {base_commit[:12]} into --kept-review-from conflicts on files "
                           "other than docs/LESSONS.md and docs/MISTAKES.md")
-        code, out = status("diff", "--name-only", "--no-renames", tree, head_sha)
-        if code != 0:
-            raise unexpected("diff", code)
-        changed = [path for path in out.split("\n") if path]
-        if any(path not in KEPT_REVIEW_FILES for path in changed):
+        _, out = run("diff", "diff", "--name-only", "--no-renames", tree, head_sha)
+        files = [path for path in out.split("\n") if path]
+        if any(path not in KEPT_REVIEW_FILES for path in files):
             raise Refusal(f"Kept review: files other than docs/LESSONS.md and docs/MISTAKES.md differ between "
                           f"--head and the merge of {base_commit[:12]} into --kept-review-from")
-        return {"merge": merge, "base_commit": base_commit, "conflicts": conflicts, "changed": changed}
+        return {"merge": merge, "base_commit": base_commit, "conflicts": conflicts, "files": files}
 
     def release_budget(self, extra_files):
         # The one local-git read of the intake. It updates this checkout's remote-tracking refs and its release
@@ -998,8 +978,7 @@ def kept_review(api, number, sha, kept_sha, latest, file_records, dev_sha):
                           "--kept-review-from")
         kept = {"from": kept_sha, "case": "a", "files": [f["filename"] for f in files]}
     else:
-        kept = {"from": kept_sha, "case": "b", "files": history["changed"], "merge": history["merge"],
-                "base_commit": history["base_commit"], "conflicts": history["conflicts"]}
+        kept = {"from": kept_sha, "case": "b", **history}
     for record in file_records:
         # Both names, as changed_files reads them: a rename away from docs/LESSONS.md removes the base's lessons.
         if "docs/LESSONS.md" in (record.get("filename"), record.get("previous_filename")):

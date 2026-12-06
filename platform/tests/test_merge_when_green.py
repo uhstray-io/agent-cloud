@@ -2527,7 +2527,7 @@ KEPT_URL = "https://github.com/uhstray-io/agent-cloud/pull/532#pullrequestreview
 MERGE = "7" * 40
 DEV_COMMIT = "6" * 40
 CASE_B = {"merge": MERGE, "base_commit": DEV_COMMIT, "conflicts": ["docs/LESSONS.md"],
-          "changed": ["docs/LESSONS.md"]}
+          "files": ["docs/LESSONS.md"]}
 
 
 def kept_review_api():
@@ -2754,7 +2754,7 @@ class KeptHistoryGitTests(GitOriginFixture, unittest.TestCase):
         merge_sha = self.merge(dev_sha)
         commit_file(self.seed, "docs/LESSONS.md", "lesson 1\nlesson 2\n", "docs: lesson 2")
         self.assertEqual(self.history(), {"merge": merge_sha, "base_commit": dev_sha, "conflicts": [],
-                                          "changed": ["docs/LESSONS.md"]})
+                                          "files": ["docs/LESSONS.md"]})
 
     def test_merge_with_resolved_lessons_conflict_passes(self):
         commit_file(self.seed, "docs/LESSONS.md", "lesson 1\nfeature lesson\n", "docs: feature lesson")
@@ -2767,7 +2767,7 @@ class KeptHistoryGitTests(GitOriginFixture, unittest.TestCase):
         result = self.history(head)
         self.assertEqual(result["base_commit"], dev_sha)
         self.assertEqual(result["conflicts"], ["docs/LESSONS.md"])
-        self.assertEqual(result["changed"], ["docs/LESSONS.md"])
+        self.assertEqual(result["files"], ["docs/LESSONS.md"])
 
     def test_no_merge_is_case_a(self):
         commit_file(self.seed, "docs/LESSONS.md", "lesson 1\nlesson 2\n", "docs: lesson 2")
@@ -2823,6 +2823,15 @@ class KeptHistoryGitTests(GitOriginFixture, unittest.TestCase):
         with self.assertRaisesRegex(guard.Refusal, "differ between --head and the merge"):
             self.history()
 
+    def stub_git(self, answer):
+        # Replace GitHub._git_status: answer(code, out, args) sees real git's result and returns the one to use.
+        original = self.github._git_status
+
+        def stubbed(failure, *args):
+            return answer(*original(failure, *args), args)
+
+        self.github._git_status = stubbed
+
     def test_missing_reviewed_commit_refuses(self):
         # merge-tree exits 1 with empty stdout for a revision it cannot read; the guard must not read that as a
         # conflict. rev-parse --verify refuses first, as in a shallow checkout that lacks the commit.
@@ -2834,14 +2843,7 @@ class KeptHistoryGitTests(GitOriginFixture, unittest.TestCase):
         # The exit-1-for-a-bad-revision trap, reached past rev-parse: merge-tree answers 1 with empty stdout.
         dev_sha = self.dev_commit("other.py", "w = 4\n")
         self.merge(dev_sha)
-        original = self.github._git_status
-
-        def broken(failure, *args):
-            if args[0] == "merge-tree":
-                return 1, ""
-            return original(failure, *args)
-
-        self.github._git_status = broken
+        self.stub_git(lambda code, out, args: (1, "") if args[0] == "merge-tree" else (code, out))
         with self.assertRaisesRegex(guard.Refusal, "did not write a result tree"):
             self.history()
 
@@ -2849,12 +2851,10 @@ class KeptHistoryGitTests(GitOriginFixture, unittest.TestCase):
         # Each answer below names a tree or an object to git, but is not a tree id written by merge-tree.
         dev_sha = self.dev_commit("other.py", "w = 4\n")
         self.merge(dev_sha)
-        original = self.github._git_status
         for first in ("HEAD^{tree}", dev_sha):
-            def stubbed(failure, *args, first=first):
-                return (0, first + "\n") if args[0] == "merge-tree" else original(failure, *args)
-
-            self.github._git_status = stubbed
+            self.github = guard.GitHub(repo_root=self.seed)
+            self.stub_git(lambda code, out, args, first=first:
+                          (0, first + "\n") if args[0] == "merge-tree" else (code, out))
             with self.subTest(first=first), self.assertRaisesRegex(guard.Refusal, "did not write a result tree"):
                 self.history()
 
@@ -2869,25 +2869,20 @@ class KeptHistoryGitTests(GitOriginFixture, unittest.TestCase):
         # Statuses real git gives only for a broken repository, stubbed per step after rev-parse passed.
         dev_sha = self.dev_commit("other.py", "w = 4\n")
         self.merge(dev_sha)
-        original = self.github._git_status
         steps = ((("merge-base", "--is-ancestor", self.reviewed), "merge-base --is-ancestor exited 128"),
                  (("rev-list", "--first-parent"), "rev-list --merges exited 128"),
-                 (("rev-list", "--parents"), "exactly two parents"),
                  (("diff",), "git diff exited 128"))
         for prefix, message in steps:
-            def stubbed(failure, *args, prefix=prefix):
-                return (128, "") if args[:len(prefix)] == prefix else original(failure, *args)
-
-            self.github._git_status = stubbed
+            self.github = guard.GitHub(repo_root=self.seed)
+            self.stub_git(lambda code, out, args, prefix=prefix:
+                          (128, "") if args[:len(prefix)] == prefix else (code, out))
             with self.subTest(step=prefix), self.assertRaisesRegex(guard.Refusal, message):
                 self.history()
-        # rev-list --parents with its real, well-formed output: once with exit 128, once naming another commit first.
-        for change in (lambda code, out: (128, out), lambda code, out: (code, "0" * 40 + out[40:])):
-            def parents(failure, *args, change=change):
-                code, out = original(failure, *args)
-                return change(code, out) if args[:2] == ("rev-list", "--parents") else (code, out)
-
-            self.github._git_status = parents
+        # The merge line of rev-list --parents with a third parent added, and with its second parent dropped.
+        for change in (lambda out: out.replace("\n", " " + "0" * 40 + "\n", 1), lambda out: out[:81] + out[122:]):
+            self.github = guard.GitHub(repo_root=self.seed)
+            self.stub_git(lambda code, out, args, change=change:
+                          (code, change(out)) if args[:2] == ("rev-list", "--first-parent") else (code, out))
             with self.subTest(change=change), self.assertRaisesRegex(guard.Refusal, "exactly two parents"):
                 self.history()
 
@@ -2905,13 +2900,7 @@ class KeptHistoryGitTests(GitOriginFixture, unittest.TestCase):
     def test_merge_tree_exit_status_must_match_conflicts(self):
         dev_sha = self.dev_commit("other.py", "w = 4\n")
         self.merge(dev_sha)
-        original = self.github._git_status
-
-        def lying(failure, *args):
-            code, out = original(failure, *args)
-            return (1, out) if args[0] == "merge-tree" else (code, out)
-
-        self.github._git_status = lying
+        self.stub_git(lambda code, out, args: (1, out) if args[0] == "merge-tree" else (code, out))
         with self.assertRaisesRegex(guard.Refusal, "merge-tree exited 1"):
             self.history()
 
