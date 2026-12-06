@@ -185,6 +185,9 @@ class FakeGitHub:
             HEAD: CURRENT_WORKFLOW,
         }
         self.tree_overrides = {}
+        # A kept review (--kept-review-from): the PR's commits and the comparison of the earlier commit with HEAD.
+        self.pr_commits = [{"sha": HEAD}]
+        self.compare = None
 
     def api(self, endpoint, fields=()):
         self.calls.append((endpoint, tuple(fields)))
@@ -238,6 +241,10 @@ class FakeGitHub:
             }}}}}
         if endpoint == f"repos/{guard.REPO}/git/ref/heads/dev":
             return {"ref": "refs/heads/dev", "object": {"sha": self.dev_tip, "type": "commit"}}
+        if endpoint == f"repos/{guard.REPO}/pulls/{PR}/commits":
+            return self.pr_commits
+        if endpoint.startswith(f"repos/{guard.REPO}/compare/"):
+            return self.compare
         raise AssertionError(endpoint)
 
     @property
@@ -2501,6 +2508,155 @@ class OwnerCheckReceiptTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assert_refused(self.owner_api(conversation_comment(10, body, "reviewer"), owner_check("author")),
                                     NO_RETURN_MESSAGE)
+
+
+
+KEPT = "9" * 40
+KEPT_URL = "https://github.com/uhstray-io/agent-cloud/pull/532#pullrequestreview-2"
+
+
+def kept_review_api():
+    # Shaped like PR #1298: no approval on the head, an approval on the earlier commit, one commit adding a
+    # docs/LESSONS.md line since it, and a PR file record for docs/LESSONS.md with 6 additions and 0 deletions.
+    api = FakeGitHub()
+    api.reviews = [{"user": {"login": "reviewer"}, "state": "APPROVED", "commit_id": KEPT,
+                    "submitted_at": "2026-10-10T12:00:00Z", "html_url": KEPT_URL}]
+    api.pr_commits = [{"sha": KEPT}, {"sha": HEAD}]
+    api.compare = {"status": "ahead", "ahead_by": 1, "behind_by": 0,
+                   "files": [{"filename": "docs/LESSONS.md", "status": "modified", "additions": 1, "deletions": 1}]}
+    api.file_pages = [[{"filename": "docs/LESSONS.md", "status": "modified", "additions": 6, "deletions": 0}]]
+    return api
+
+
+def kept_endpoints(api):
+    return [endpoint for endpoint, _ in api.calls
+            if endpoint.startswith(f"repos/{guard.REPO}/compare/") or endpoint.endswith(f"pulls/{PR}/commits")]
+
+
+class KeptReviewTests(unittest.TestCase):
+    def run_kept(self, api, *extra):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = guard.main(["--pr", str(PR), "--head", HEAD, "--kept-review-from", KEPT, *extra], api)
+        return code, out.getvalue(), err.getvalue()
+
+    def assert_refused(self, api, fragment):
+        code, _, err = self.run_kept(api)
+        self.assertEqual(code, 1)
+        self.assertIn("Kept review:", err)
+        self.assertIn(fragment, err)
+
+    def test_approval_on_earlier_commit_passes_when_only_lessons_changed(self):
+        api = kept_review_api()
+        code, out, _ = self.run_kept(api)
+        self.assertEqual(code, 0)
+        self.assertIn("approval=kept-review", out)
+        self.assertIn(f"approval on {KEPT} kept by --head: {KEPT_URL}", out)
+        self.assertIn(f"files changed since {KEPT}: docs/LESSONS.md", out)
+        self.assertIn(f"MISTAKES: the operator reads the docs/MISTAKES.md diff since {KEPT}", out)
+        evidence = guard.validate(api, PR, HEAD, None, kept_review_from=KEPT)
+        self.assertEqual(evidence["approval"], "kept-review")
+        self.assertEqual(evidence["approvals"], [KEPT_URL])
+        self.assertEqual(evidence["kept_review"], {"from": KEPT, "files": ["docs/LESSONS.md"]})
+
+    def test_mistakes_and_lessons_together_pass(self):
+        api = kept_review_api()
+        api.compare["files"].append({"filename": "docs/MISTAKES.md", "status": "modified"})
+        self.assertEqual(self.run_kept(api)[0], 0)
+
+    def test_no_approval_on_kept_commit_refuses(self):
+        api = kept_review_api()
+        api.reviews[0]["commit_id"] = "8" * 40
+        self.assert_refused(api, "no standing independent approval")
+
+    def test_kept_commit_not_in_pr_refuses(self):
+        api = kept_review_api()
+        api.pr_commits = [{"sha": HEAD}]
+        self.assert_refused(api, "not a commit of this PR")
+
+    def test_malformed_commit_list_refuses(self):
+        api = kept_review_api()
+        api.pr_commits = [{"sha": None}]
+        self.assert_refused(api, "commit list is incomplete")
+
+    def test_head_behind_kept_commit_refuses(self):
+        api = kept_review_api()
+        api.compare["behind_by"] = 1
+        self.assert_refused(api, "not strictly ahead")
+
+    def test_compare_status_not_ahead_refuses(self):
+        api = kept_review_api()
+        api.compare["status"] = "diverged"
+        self.assert_refused(api, "not strictly ahead")
+
+    def test_third_file_refuses(self):
+        api = kept_review_api()
+        api.compare["files"] += [{"filename": "docs/MISTAKES.md", "status": "modified"},
+                                 {"filename": "docs/LESSONS.md", "status": "modified"}]
+        self.assert_refused(api, "files other than")
+
+    def test_non_doc_file_refuses(self):
+        api = kept_review_api()
+        api.compare["files"].append({"filename": "scripts/merge-when-green.py", "status": "modified"})
+        self.assert_refused(api, "files other than")
+
+    def test_renamed_file_refuses(self):
+        api = kept_review_api()
+        api.compare["files"] = [{"filename": "docs/LESSONS.md", "status": "renamed",
+                                 "previous_filename": "docs/OLD.md"}]
+        self.assert_refused(api, "files other than")
+        api = kept_review_api()
+        api.compare["files"] = [{"filename": "docs/LESSONS.md", "status": "renamed"}]
+        self.assert_refused(api, "files other than")
+
+    def test_pr_lessons_deletion_refuses(self):
+        api = kept_review_api()
+        api.file_pages[0][0]["deletions"] = 1
+        self.assert_refused(api, "removes or changes a line")
+        api = kept_review_api()
+        api.file_pages[0][0]["deletions"] = False
+        self.assert_refused(api, "no deletion count")
+
+    def test_malformed_compare_refuses(self):
+        for compare in (["files"], {"status": "ahead", "behind_by": False, "files": []},
+                        {"status": "ahead", "behind_by": 0, "files": None},
+                        {"status": "ahead", "behind_by": 0, "files": ["docs/LESSONS.md"]}):
+            api = kept_review_api()
+            api.compare = compare
+            self.assert_refused(api, "comparison of --kept-review-from with --head is incomplete")
+
+    def test_changes_requested_still_refuses_first(self):
+        api = kept_review_api()
+        api.reviews.append({"user": {"login": "other"}, "state": "CHANGES_REQUESTED", "commit_id": KEPT,
+                            "submitted_at": "2026-10-10T13:00:00Z"})
+        code, _, err = self.run_kept(api)
+        self.assertEqual(code, 1)
+        self.assertIn("changes-requested", err)
+
+    def test_approval_on_head_ignores_flag(self):
+        api = FakeGitHub()
+        code, out, _ = self.run_kept(api)
+        self.assertEqual(code, 0)
+        self.assertIn("approval=GitHub", out)
+        self.assertNotIn("KEPT REVIEW", out)
+        self.assertEqual(kept_endpoints(api), [])
+
+    def test_flag_absent_makes_no_kept_review_call(self):
+        api = FakeGitHub()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(guard.main(["--pr", str(PR), "--head", HEAD], api), 0)
+        self.assertEqual(kept_endpoints(api), [])
+        api = kept_review_api()
+        run_refusal(self, api, "No independent approval is bound to --head")
+        self.assertEqual(kept_endpoints(api), [])
+
+    def test_parser_rejects_bad_flag_use(self):
+        for extra in (["--kept-review-from", KEPT[:12]], ["--kept-review-from", HEAD],
+                      ["--kept-review-from", KEPT, "--review-receipt", "receipt.json"]):
+            api = kept_review_api()
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit_:
+                guard.main(["--pr", str(PR), "--head", HEAD, *extra], api)
+            self.assertEqual(exit_.exception.code, 2)
+            self.assertEqual(api.calls, [])
 
 
 if __name__ == "__main__":
