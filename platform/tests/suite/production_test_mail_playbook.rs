@@ -76,7 +76,8 @@ fn task(play: &Value, name: &str) -> Value {
 /// The problems with a production block whose recipient variable is `recipient`: a `when` other than exactly [`GATES`];
 /// a first task that is not an assert that `recipient` is not blank, with no `when` and a failure message naming
 /// `recipient`; a second task that is not a debug gated on `ansible_check_mode`; no task calling the engine
-/// (`ansible.builtin.command`), or one not gated on `not ansible_check_mode`; a last task that is not a debug gated on
+/// (`ansible.builtin.command`), or one not gated on `not ansible_check_mode`; an `exec` command (the send, which carries
+/// the recipient) without `expand_argument_vars: false`; a last task that is not a debug gated on
 /// `not ansible_check_mode`. Empty when it is as it must be.
 pub(crate) fn problems(block: &Value, recipient: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -124,10 +125,17 @@ pub(crate) fn problems(block: &Value, recipient: &str) -> Vec<String> {
         out.push("the block calls no command".to_owned());
     }
     for k in commands {
+        let name = k["name"].as_str().unwrap_or("a command");
         if k["when"] != json!("not ansible_check_mode") {
+            out.push(format!("`{name}` is not gated on `not ansible_check_mode`"));
+        }
+        let command = &k["ansible.builtin.command"];
+        let execs = command["argv"]
+            .as_array()
+            .is_some_and(|argv| argv.contains(&json!("exec")));
+        if execs && command["expand_argument_vars"] != json!(false) {
             out.push(format!(
-                "`{}` is not gated on `not ansible_check_mode`",
-                k["name"].as_str().unwrap_or("a command")
+                "`{name}` does not set `expand_argument_vars: false`: a `$` in the recipient would be expanded"
             ));
         }
     }
@@ -196,6 +204,20 @@ fn the_production_check_refuses_each_break_it_guards_against() {
                     &ungated,
                     &format!("command {at} without its check-mode gate"),
                 );
+                if block["block"][at]["ansible.builtin.command"]["argv"]
+                    .as_array()
+                    .is_some_and(|argv| argv.contains(&json!("exec")))
+                {
+                    let mut expanding = block.clone();
+                    expanding["block"][at]["ansible.builtin.command"]
+                        .as_object_mut()
+                        .expect("a command")
+                        .remove("expand_argument_vars");
+                    refused(
+                        &expanding,
+                        &format!("command {at} without `expand_argument_vars: false`"),
+                    );
+                }
             }
         }
         let mut gated_assert = block.clone();
@@ -283,6 +305,12 @@ fn receivers(statuses: &[&str]) -> String {
         .collect();
     json!({"receivers": [{"name": "agent-cloud-ops", "grafana_managed_receiver_configs": configs}]})
         .to_string()
+}
+
+/// The JSON request body of an o11y engine call recorded as `sent`.
+fn o11y_request_body(sent: &str) -> Value {
+    serde_json::from_str(&sent[sent.find("{\"receivers\"").expect("the request body")..])
+        .expect("the request body is JSON")
 }
 
 fn o11y_case() -> Case {
@@ -499,9 +527,7 @@ fn o11y_with_every_gate_open_sends_one_receiver_test_to_the_alert_address() {
     assert_eq!(r.execs.len(), 1, "{:?} {}", r.execs, r.out);
     let sent = &r.execs[0];
     assert!(sent.starts_with("exec o11y-grafana sh -c "), "{sent}");
-    let body: Value =
-        serde_json::from_str(&sent[sent.find("{\"receivers\"").expect("the request body")..])
-            .expect("the request body is JSON");
+    let body = o11y_request_body(sent);
     let settings = &body["receivers"][0]["grafana_managed_receiver_configs"][0];
     assert_eq!(settings["type"], "email");
     assert_eq!(settings["settings"]["addresses"], RECIPIENT);
@@ -581,9 +607,7 @@ fn o11y_sends_a_recipient_holding_a_dollar_unchanged() {
     assert!(r.ok, "{}", r.out);
     assert_eq!(r.execs.len(), 1, "{:?} {}", r.execs, r.out);
     let sent = &r.execs[0];
-    let body: Value =
-        serde_json::from_str(&sent[sent.find("{\"receivers\"").expect("the request body")..])
-            .expect("the request body is JSON");
+    let body = o11y_request_body(sent);
     assert_eq!(
         body["receivers"][0]["grafana_managed_receiver_configs"][0]["settings"]["addresses"],
         DOLLAR_RECIPIENT,

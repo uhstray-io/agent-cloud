@@ -3872,6 +3872,10 @@ else the arguments part now swallows. The base's refusal of any `{` after the pr
 and give each class a test: accepted on purpose (the input the change is for), or still refused. Read the base's
 refusals as properties even when no test names them, and keep each one, or name its removal in the PR.
 
+Here the removal is named: a script path followed by templated arguments is now accepted on purpose
+(`chain_files_reads_a_script_cmd_up_to_its_arguments`), and a second `playbook_dir` path in the arguments is still
+refused.
+
 **Enforced by.** Test for this pattern: `chain_files_refuses_a_second_playbook_dir_path_in_a_script_cmd` in
 `platform/tests/suite/lanes.rs`, red on the regressed pattern. The class: Convention.
 

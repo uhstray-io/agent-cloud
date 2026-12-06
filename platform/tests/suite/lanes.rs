@@ -1617,22 +1617,22 @@ fn chain_files(
             if let Some(c) = PLAYBOOK_DIR.captures(s) {
                 // Arguments that name another `playbook_dir` path would load a file the walk does
                 // not follow: the whole string is refused, as it was before arguments were read.
-                if c.get(2)
-                    .is_some_and(|args| args.as_str().contains("playbook_dir"))
+                let (tail, why) = if c
+                    .get(2)
+                    .is_some_and(|a| a.as_str().contains("playbook_dir"))
                 {
-                    let tail = s[c.get(1).map_or(0, |m| m.start())..].to_owned();
-                    targets.push((
-                        tail,
+                    let start = c.get(1).expect("the path group always matches").start();
+                    (
+                        s[start..].to_owned(),
                         Some("a second playbook_dir path in its arguments"),
-                        false,
-                        true,
-                    ));
-                    continue;
-                }
-                let tail = c[1].to_owned();
-                let why = tail
-                    .contains(['{', '}', '(', ')'])
-                    .then_some("a templated or computed path");
+                    )
+                } else {
+                    let tail = c[1].to_owned();
+                    let why = tail
+                        .contains(['{', '}', '(', ')'])
+                        .then_some("a templated or computed path");
+                    (tail, why)
+                };
                 targets.push((tail, why, false, true));
             }
         }
