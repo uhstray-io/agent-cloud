@@ -39,6 +39,7 @@
 //! | genesis sources the Caddy edge ports from the declaration, not literals | `genesis_sources_the_caddy_edge_ports_from_the_declaration_not_literals` |
 //! | seed: an existing path gets only its missing spec keys, through bao-merge-keys | `seed_merges_only_the_keys_an_existing_path_is_missing` |
 //! | seed: a path that does not exist is still created whole, on 404 only | `seed_creates_an_absent_path_whole_and_only_on_404` |
+//! | seed runs before the genesis deploys; the API-token task runs after them (AC-1125) | `the_seed_runs_before_the_genesis_deploys_and_the_api_token_task_after_them` |
 
 use agent_cloud_tests::process;
 use agent_cloud_tests::repo;
@@ -682,4 +683,35 @@ fn seed_creates_an_absent_path_whole_and_only_on_404() {
         "the seed does not check for a 404"
     );
     assert_eq!(method, Some("POST"));
+}
+
+#[test]
+fn the_seed_runs_before_the_genesis_deploys_and_the_api_token_task_after_them() {
+    // Arrange
+    let tasks = repo::tasks(BOOTSTRAP);
+    let genesis = position_named(&tasks, "Genesis-deploy the secure foundation");
+
+    // Act + Assert: Deploy Authentik's shared read of secret/services/smtp needs the seed to have run first, so each
+    // seed task is named once and comes before the genesis deploys.
+    for seed in [
+        "Check existing service secrets",
+        "Seed LOCAL_FAKE secrets for absent services",
+        "Work out the seed keys each existing path is missing",
+        "Merge the seed keys an existing path is missing",
+    ] {
+        let named = tasks.iter().filter(|t| name_contains(t, seed)).count();
+        assert_eq!(named, 1, "`{seed}` must name exactly one task");
+        let at = position_named(&tasks, seed);
+        assert!(
+            at < genesis,
+            "`{seed}` runs at task {at}, after the genesis deploys at task {genesis}"
+        );
+    }
+
+    // The controller's API token needs the Semaphore token from Stage 3, so it stays after the genesis deploys.
+    let token = position_named(&tasks, "Store the local controller's API token");
+    assert!(
+        token > genesis,
+        "the API-token task runs at task {token}, before the genesis deploys at task {genesis}"
+    );
 }

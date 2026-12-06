@@ -22,37 +22,53 @@ setup() {
   IMAGE="docker.io/library/python@sha256:b18b261e1b4974b4f321451ad5251ded85abb22c2b8b262da527dda1d031ab30"
 }
 
-# ── bootstrap: the local Semaphore has openssl (decision 1) ───────────────────────────────────────────────────────
+# ── bootstrap: the local Semaphore has the runner tools (decision 1) ──────────────────────────────────────────────
 
-@test "launch-gate local: the local Semaphore install step adds openssl beside podman, each guarded so a warm re-run adds nothing" {
+# The local Semaphore's install step: the one lookup of the install task. It prints the task's full
+# ansible.builtin.command string, and each test extracts the sh -c text from that string itself.
+step_command() {
   python3 - "$BOOTSTRAP" <<'PY'
 import sys, yaml
 tasks = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))[0]["tasks"]
-[task] = [t for t in tasks if isinstance(t, dict) and str(t.get("name", "")).startswith("Install podman and openssl inside Semaphore")]
-cmd = task["ansible.builtin.command"]
-assert "--user root" in cmd, cmd
-assert "command -v podman >/dev/null || apk add --no-cache podman" in cmd, cmd
-assert "command -v openssl >/dev/null || apk add --no-cache openssl" in cmd, cmd
+[task] = [t for t in tasks if isinstance(t, dict) and str(t.get("name", "")).startswith("Install the runner tools inside Semaphore")]
+print(task["ansible.builtin.command"])
 PY
 }
 
-@test "launch-gate local: a failed podman install fails the step even when openssl is already present" {
-  # Run the step's own shell script against a PATH holding only a stub apk that fails for podman and an openssl
-  # that is "present": the guard order must not let the openssl half's success hide the podman failure.
-  local inner stub="$BATS_TEST_TMPDIR/bin"
-  inner="$(python3 - "$BOOTSTRAP" <<'PY'
-import re, sys, yaml
-tasks = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))[0]["tasks"]
-[task] = [t for t in tasks if isinstance(t, dict) and str(t.get("name", "")).startswith("Install podman and openssl inside Semaphore")]
-print(re.search(r'sh -c\s+"(.*)"\s*$', task["ansible.builtin.command"], re.S).group(1))
+@test "launch-gate local: the local Semaphore install step loops over podman, openssl and sshpass, each guarded so a warm re-run adds nothing" {
+  local cmd
+  cmd="$(step_command)"
+  python3 - "$cmd" <<'PY'
+import re, sys
+cmd = sys.argv[1]
+assert "--user root" in cmd, cmd
+script = re.search(r'sh -c\s+"(.*)"\s*$', cmd, re.S).group(1)
+assert script.startswith("set -e; "), script
+assert re.search(r"for t in podman openssl sshpass; do command -v \$t >/dev/null \|\| apk add --no-cache \$t; done$", script), script
+PY
+}
+
+@test "launch-gate local: a failed install of each runner tool fails the step, with the other two tools present" {
+  # For each tool: stubs of the other two are present, the tool is absent, and apk fails only for that tool.
+  # The step's own script must exit non-zero, so a failed install cannot pass by the status of a later clause.
+  local cmd inner tool other stub
+  cmd="$(step_command)"
+  inner="$(python3 - "$cmd" <<'PY'
+import re, sys
+print(re.search(r'sh -c\s+"(.*)"\s*$', sys.argv[1], re.S).group(1))
 PY
 )"
-  mkdir -p "$stub"
-  printf '#!/bin/sh\ncase "$*" in *podman*) exit 1;; esac\nexit 0\n' > "$stub/apk"
-  printf '#!/bin/sh\nexit 0\n' > "$stub/openssl"
-  chmod +x "$stub/apk" "$stub/openssl"
-  run env PATH="$stub" /bin/sh -c "$inner"
-  [ "$status" -ne 0 ]
+  for tool in podman openssl sshpass; do
+    stub="$BATS_TEST_TMPDIR/bin-$tool"
+    mkdir -p "$stub"
+    for other in podman openssl sshpass; do
+      [ "$other" = "$tool" ] || printf '#!/bin/sh\nexit 0\n' > "$stub/$other"
+    done
+    printf '#!/bin/sh\ncase "$*" in *%s*) exit 1;; esac\nexit 0\n' "$tool" > "$stub/apk"
+    chmod +x "$stub"/*
+    run env PATH="$stub" /bin/sh -c "$inner"
+    [ "$status" -ne 0 ]
+  done
 }
 
 # ── bootstrap: the local inventory declares launch_gate_svc (decision 2) ──────────────────────────────────────────

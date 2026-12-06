@@ -191,6 +191,8 @@ that change's `tasks.md`.
 | Roll back | `Rollback Inference Route` with `mode=gateway-config` (put the last live config back, gateway stays in the path), `mode=direct` (publish the vLLM key as `direct_<name>` copies and point the route at vLLM) or `mode=restore` (point back at the gateway, retire the copies once rotated). A previous config on the other side of `agw_mcp_enabled` is refused or drops `/mcp`; redeploy that flag state instead | `platform/playbooks/rollback-inference-route.yml`; "Rollback across the flag" |
 | Serve an OpenRouter model | Add an `agw_models` entry `{ name, provider: openrouter, upstream_model: <vendor/model> }` and deploy. Name who may call it with `agw_openrouter_identities` and, to include every admin-derived identity, `agw_openrouter_admins: true`; the deploy refuses an empty union. `-e agw_verify_openrouter=true` adds one 8-token completion to the verify | "OpenRouter models" |
 | Seed the OpenRouter key | `Seed OpenBao Key` with `bao_path=services/agentgateway` and `bao_key=openrouter_api_key`; the value arrives as the `BAO_VALUE` environment secret, staged with `scripts/semaphore-seed-input.py`, never as an extra var. Required only while an OpenRouter model is declared; the deploy refuses its absence | `platform/playbooks/seed-openbao-key.yml` header; "OpenRouter models" |
+| Serve an Anthropic model | Add an `agw_models` entry `{ name: <Anthropic id>, provider: anthropic, pool_identity: anthropic-pool }` and deploy, with `anthropic-pool` declared in `agw_clients`. Name who may call it with `agw_anthropic_identities` and, to include every admin-derived identity, `agw_anthropic_admins: true`. The deploy refuses an empty union and an entry without `pool_identity` | "Anthropic models" |
+| Seed the Anthropic key | `Seed OpenBao Key` with `bao_path=services/agentgateway` and `bao_key=anthropic_api_key`; the value arrives as the `BAO_VALUE` environment secret, staged with `scripts/semaphore-seed-input.py`, never as an extra var. Required only while an Anthropic model is declared | "Anthropic models" |
 
 ## Virtual-key lifecycle (aligned with vLLM's single key)
 
@@ -346,6 +348,92 @@ agw_openrouter_admins: false          # true: also every admin-derived identity 
   OpenRouter model (`agw_conformance_model` still names one explicitly). `mcp-self` and
   `legacy-shared` can never be granted OpenRouter models, and a glob character in any model name is
   refused.
+
+## Anthropic models (change `agentgateway-anthropic`)
+
+An `agw_models` entry with `provider: anthropic` is served by agentgateway's built-in `anthropic` provider,
+behind the same per-identity keys and budgets as the other models. Entries without `provider` render exactly
+as before. Every Anthropic model sits behind the shared pool identity `anthropic-pool`, so each one renders as
+the client-facing pool relay and a hidden `pool/<name>` entry that calls Anthropic.
+
+```yaml
+agw_models:
+  - { name: claude-haiku-5-5, provider: anthropic, pool_identity: anthropic-pool }  # name is the Anthropic id
+  - { name: claude-opus-5-5, provider: anthropic, pool_identity: anthropic-pool }
+agw_anthropic_identities: [skynet]   # who may call the Anthropic models
+agw_anthropic_admins: false          # true: also every admin-derived identity (default false)
+agw_client_policies:
+  anthropic-pool:
+    tokens_per_hour: 100000000       # one shared hourly budget for both models
+```
+
+- **Provider.** `name` is what clients send, and `params.model` is the same Anthropic model id. The hidden
+  `pool/<name>` entry renders `provider: anthropic`, `params.baseUrl: https://api.anthropic.com/v1`,
+  `params.model` and `params.apiKey: $ANTHROPIC_API_KEY`, with no `formats` and no `transformation`. The
+  client-facing entry is the pool relay and keeps its `formats` and `transformation`
+  (`platform/services/agentgateway/deployment/templates/config.yaml.j2:438-456`; pinned by
+  `platform/tests/test_agw_anthropic.py`, tests `test_the_hidden_pool_entry_calls_anthropic_with_an_env_reference_only`
+  and `test_the_pool_relay_keeps_its_formats_and_transformation`).
+  - *Why `baseUrl` is rendered:* in v1.5.0 a default base URL is given only to `Preset` providers, and
+    `anthropic` is a `Builtin` provider (`crates/agentgateway/src/types/local.rs:1014-1023` and `:872-887`).
+    The host is therefore named in the render. An `https` base URL becomes backend TLS (`:1062-1064`).
+- **Key.** `secret/services/agentgateway:anthropic_api_key`, an `existing` secret like
+  `openrouter_api_key`: seeded with `Seed OpenBao Key`, never generated. It is declared and required only while
+  an Anthropic model is declared. It is rendered into the 0600 `.env` as `ANTHROPIC_API_KEY`, and `config.yaml`
+  references it as `$ANTHROPIC_API_KEY`; the config holds no credential.
+- **Callers.** The union is the explicit `agw_anthropic_identities` list plus, with `agw_anthropic_admins: true`
+  (default false), every admin-derived identity. The deploy refuses an empty union. `legacy-shared` and
+  `mcp-self` are never granted these models (`config.yaml.j2`, the `_an_ids` filter). The deploy refuses the
+  pool identity in `agw_anthropic_identities` (`platform/playbooks/vars/secret-declarations/agentgateway.yml:199-200`).
+  An identity in the union keeps its own `allowed_models` as declared. An identity outside the union loses the
+  Anthropic names from its `allowedModels`, starting from its own allow-list or, with none, from every declared
+  model. A glob character in any identity's `allowed_models` is refused by the deploy task "Refuse a glob in an
+  identity's allowed models".
+- **Pool.** Every Anthropic model must name a `pool_identity`, and the deploy refuses one without it. Both
+  models share `anthropic-pool`, which must be declared in `agw_clients` and needs
+  `agw_client_policies.anthropic-pool.tokens_per_hour`; the figure is 100,000,000 (batch index decision 20,
+  which replaces 50,000,000). The pool rules are at `platform/playbooks/vars/secret-declarations/agentgateway.yml:179-214`.
+- **Budget charging.** For a non-streamed reply, a per-key budget is charged input, output, cache read and cache
+  write tokens together, which is more than the total the caller's usage shows (`design.md`, P5). P5 was measured
+  with the model not pooled, so the charge through the pool is not proven here (`design.md`, "Not proven here").
+  A streamed cache count is not proven either (task 2.14). A caller
+  who drops a stream mid-reply is charged about the `message_start` usage only, while Anthropic bills the whole
+  reply. The fix is tracked as AC-1422 (`design.md`, "Known limit"). The pool cap does not limit what a dropped
+  stream costs on Anthropic's side.
+- **max_tokens.** No default is rendered. When a request has no `max_tokens`, the gateway adds 4096 to the
+  translated Messages request (`design.md`, P4). A caller that needs a longer reply sends its own `max_tokens`.
+- **Routes.** Chat completions only. `/v1/responses` is refused with HTTP 400, and `/v1/completions` is refused
+  with HTTP 403 `model_not_allowed` through the pool. Neither reaches Anthropic (`design.md`, P8, P9).
+- **Verify.** The keyed `/v1/models` listing includes the Claude names only for an identity that may use them.
+  The default completion never picks an OpenRouter or Anthropic model. When the verifying identity is not an
+  Anthropic caller, the verify sends one `max_tokens: 8` chat request for a Claude model and requires HTTP 403
+  `model_not_allowed`. The gateway refuses it on the caller's allow-list, before the pool relay, so nothing
+  reaches Anthropic. `-e agw_verify_openrouter=true` stays OpenRouter-only. The Dispatch Console's gateway file
+  lists Claude names only for identities that may call them (`_console_gw_anthropic_identities`,
+  `_console_gw_anthropic_admins` in `platform/playbooks/deploy-console.yml`).
+
+## Reasoning effort map (Plane AC-1364)
+
+An `agw_models` entry may carry `effort_map`, a mapping from the reasoning effort a client sends to the
+effort the gateway forwards to vLLM, for example `{ name: qwen, effort_map: { medium: high, max: xhigh } }`.
+The template rewrites two places per request, both on the vLLM branch only: `reasoning_effort` (chat
+and Responses) and `reasoning.effort` on any request whose `reasoning` is a map (the Responses shape; a
+chat request carrying one is rewritten the same way). A string outside the map is
+left as sent, and a request without the field gets no new field. A `null`, list, map or number
+effort is in no map; what the upstream receives for each, per route, is pinned on the image by
+`test_responses_effort_is_mapped_on_both_fields` and `test_a_malformed_effort_never_drops_the_forced_stream_usage`
+in `platform/tests/test_agw_effort_map.py`. An entry without `effort_map` renders
+byte-for-byte as before. The pooled relay entry and OpenRouter entries get nothing: a pooled entry's relay
+forwards the value as sent, and its inner `pool/<name>` entry maps it once.
+
+- **Refused.** The deploy refuses `effort_map` on `provider: openrouter`, a value that is not a mapping,
+  an empty mapping, and any key or value outside `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
+  `max`, `off`. The refusal names the entry (task "Refuse a malformed reasoning effort map", list
+  `_agw_effort_map_problems`), before anything is rendered.
+- **Quote `off`.** YAML 1.1 loads an unquoted `off` as boolean `false`, so write `'off'` in the inventory.
+- **Legacy route not rewritten.** agentgateway v1.5.0 does not transform `/v1/completions`, and the
+  recording test shows the upstream sees `/v1/v1/completions` with the field unchanged. This is tracked as
+  AC-1366.
 
 ## skynet orchestration route (workflow task 3.3, render half)
 

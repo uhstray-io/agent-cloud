@@ -1,0 +1,514 @@
+---
+# recover-vm-guest.yml — Hard-reset ONE declared VM through Proxmox, then prove the guest
+# answers again over SSH with its key, and report its new boot id.
+#
+# Why it exists: a VM whose root ext4 filesystem failed answered the guest-agent ping but
+# the SSH connection reset before its banner, and guest-agent exec failed too. The only
+# recovery was the Proxmox UI Reset button plus a manual fsck. No playbook reset a guest
+# from the Proxmox side. This is that playbook: the reset is a Proxmox API call, bound to
+# the declared identity, so it is reproducible and refuses the wrong VM.
+#
+# Usage (Semaphore template "Recover VM Guest (Dev)", or the command line):
+#   -e target_service=<name> -e target_host=<host>   (target_host only when the group declares more than one)
+#   -e confirm_recover=<vm_vmid>                     (must equal the declared vm_vmid; no default)
+#
+# Identity: the declaration is the host in the `<target_service>_svc` group (vm_vmid,
+# vm_name, vm_node). The live VM must MATCH it on vmid AND name AND node, or nothing
+# happens (docs/MISTAKES.md 3.6). Extra vars that name the VM identity (vm_vmid, vm_name,
+# vm_node, target_vmid, target_node) are refused before any OpenBao or Proxmox request,
+# because an extra var outranks the inventory (docs/MISTAKES.md L-039).
+#
+# Steps: refuse identity extra vars → restore-target guard → find the live VM → refuse
+# when it is absent or is not the declared VM → read its status → refuse unless it is
+# running (a stopped VM is started by hand, never reset) → real run only: record the guest
+# agent ping status → refresh the guard → POST status/reset → wait until running → wait for
+# the guest agent to answer → play 2: SSH to the declared host with the key ONLY, host key
+# pinned, and report the new boot id.
+#
+# Check mode (--check): only GET requests are sent. The guest-agent ping is a POST, so it
+# is skipped under check mode, and the reset POST is skipped too. Play 2 then stops at the
+# first host after the debug line that says it would prove SSH.
+#
+# What it does NOT do: it does not redeploy the service (AGENTS.md Critical Deployment Rule
+# 3), and it does not run or configure fsck. If the guest still fails after the reset, play 2
+# fails and the guest must be repaired by hand through the Proxmox console.
+#
+# Secrets: the Proxmox token and the SSH key cross only in `no_log` tasks. The uri results
+# carry the token in their headers, so no task here prints one whole (docs/MISTAKES.md 4.6).
+
+# An extra var outranks every value this playbook computes, so refuse any that sets an
+# internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+  tags: [always]
+
+- name: Preflight the fixed restore-target OpenBao destination before any credential lookup
+  ansible.builtin.import_playbook: preflight-o11y-restore-target-inputs.yml
+  tags: [always]
+
+# The preflight import carries `tags: [always]` on purpose: a run that selects a subset of
+# tags must still run the preflight (docs/MISTAKES.md 2.21).
+- name: "Pre-flight"
+  ansible.builtin.import_playbook: preflight-target-group.yml
+  tags: [always]
+  vars:
+    preflight_group: "{{ target_service ~ '_svc' }}"
+    preflight_group_expected: "{{ target_service ~ '_svc' }}"
+
+- name: "Recover a declared VM guest"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  module_defaults:
+    ansible.builtin.uri:
+      validate_certs: "{{ proxmox_validate_certs | default(false) | bool }}"
+      headers:
+        Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+  vars:
+    _openbao_hosts: "{{ groups['openbao_svc'] | default([]) }}"
+    _openbao_host: "{{ (_openbao_hosts | first) | default('') if (_openbao_hosts | length == 1) else '' }}"
+    _bao_url: "{{ hostvars[_openbao_host].service_url | default('') if _openbao_host else '' }}"
+    _bao_role_id: "{{ lookup('env', 'BAO_ROLE_ID') }}"
+    _bao_secret_id: "{{ lookup('env', 'BAO_SECRET_ID') }}"
+    _pve_data: "{{ lookup('community.hashi_vault.hashi_vault',
+      'secret/data/services/proxmox',
+      url=_bao_url, auth_method='approle',
+      role_id=_bao_role_id, secret_id=_bao_secret_id) }}"
+    _pve_host: "{{ _pve_data.url | default('') }}"
+    _pve_token_id: "{{ _pve_data.token_id | default('') }}"
+    _pve_secret: "{{ _pve_data.api_token }}"
+
+    # Extra var names of this launch. Launch rights are runner rights, so the VM's identity
+    # must come from the inventory alone (docs/MISTAKES.md L-039).
+    _extra_names: "{{ '' | extra_var_names }}"
+    _refused_extra_names: "{{ ['vm_vmid', 'vm_name', 'vm_node', 'target_vmid', 'target_node'] | intersect(_extra_names) }}"
+
+    _group_hosts: "{{ groups[target_service ~ '_svc'] | default([]) }}"
+    _decl_host: "{{ target_host | default(_group_hosts | first | default(''), true) }}"
+    _decl: "{{ hostvars[_decl_host] | default({}) }}"
+    _vmid: "{{ _decl.vm_vmid | default('') }}"
+    _name: "{{ _decl.vm_name | default(target_service) }}"
+    _node: "{{ _decl.vm_node | default('') }}"
+
+  tasks:
+    # Refused before the first OpenBao or Proxmox request (the vars above are lazy, so this
+    # assert must be the first task that reads them).
+    - name: "Refuse extra vars that name the VM identity"
+      ansible.builtin.assert:
+        that: _refused_extra_names | length == 0
+        fail_msg: >-
+          Refusing: {{ _refused_extra_names | join(', ') }} passed as extra vars. The VM's
+          identity comes from its inventory declaration alone; remove those extra vars.
+        quiet: true
+
+    # The AppRole secret_id and the Proxmox token cross this connection.
+    - name: "Refuse a cleartext OpenBao endpoint"
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ _bao_url }}"
+
+    # One OpenBao read for the whole play: a lookup left in play vars runs again at every use
+    # (every uri task's url and header). After the OpenBao transport check, before the first use.
+    - name: "Read the Proxmox API credentials once"
+      ansible.builtin.set_fact:
+        _pve_data: "{{ _pve_data }}"
+      no_log: true
+
+    # The Proxmox token is destructive; it must not cross public cleartext either.
+    # Certificate validation follows the inventory switch proxmox_validate_certs, off by default
+    # because the cluster presents a self-signed certificate (as diagnose-vm-guest.yml reads it);
+    # pinning the cluster CA is a platform-wide follow-up.
+    - name: "Refuse a cleartext Proxmox endpoint"
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ _pve_host }}"
+        _assert_url_label: "Proxmox"
+
+    # The token id names a real Proxmox user, so it comes from the store, never a default.
+    - name: "Require the stored Proxmox token id"
+      ansible.builtin.assert:
+        that: _pve_token_id | length > 0
+        fail_msg: >-
+          secret/services/proxmox has no token_id. Store the Proxmox API token id
+          (<user>@<realm>!<token-name>) beside api_token; there is no built-in default.
+
+    - name: "Require an explicit target_host when the service declares more than one"
+      ansible.builtin.assert:
+        that:
+          - (_group_hosts | length) <= 1 or (target_host | default('') | length > 0)
+          - _decl_host | length > 0
+          # target_host may only name a host OF THIS SERVICE, so a caller cannot reset
+          # another service's VM through its own declaration.
+          - _decl_host in _group_hosts
+        fail_msg: >-
+          {{ target_service }}_svc declares {{ _group_hosts | length }} host(s)
+          ({{ _group_hosts | join(', ') }}); pass -e target_host=<one of those names>.
+
+    - name: "Require a complete declaration (vm_vmid, vm_name, vm_node)"
+      ansible.builtin.assert:
+        that:
+          - _vmid | string | length > 0
+          - _name | length > 0
+          - _node | length > 0
+        fail_msg: "Declaration '{{ _decl_host }}' lacks vm_vmid/vm_name/vm_node; nothing to recover safely."
+
+    # No default on purpose: the launch must type the declared vmid, every time.
+    - name: "Require the run to NAME the vmid it resets"
+      ansible.builtin.assert:
+        that: (confirm_recover | default('') | string) == (_vmid | string)
+        fail_msg: >-
+          Refusing: pass -e confirm_recover={{ _vmid }} to hard-reset '{{ _name }}' (vmid
+          {{ _vmid }} on {{ _node }}). The VM is hard-reset; the launch must say which VM.
+
+    # Before the first Proxmox read, as every VM writer does (docs/MISTAKES.md 2.21).
+    - name: "Guard declared VMID before any recovery workflow side effect"
+      ansible.builtin.include_tasks: tasks/guard-o11y-restore-target.yml
+      vars:
+        _o11y_restore_target_guard_candidates: ["{{ _vmid }}"]
+      tags: [always]
+
+    - name: "Find the live VM by vmid"
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/cluster/resources?type=vm"
+        method: GET
+      register: _all
+      check_mode: false
+      no_log: true
+
+    - name: "Resolve the live record"
+      ansible.builtin.set_fact:
+        _live: "{{ _all.json.data | selectattr('vmid', 'equalto', _vmid | int) | list | first | default({}) }}"
+
+    # Unlike destroy, an absent VM is a failure: there is nothing to recover, and the
+    # declaration or the cluster is wrong, which a person must look at.
+    - name: "Refuse: the vmid is not in the cluster"
+      ansible.builtin.assert:
+        that: _live | length > 0
+        fail_msg: "vmid {{ _vmid }} does not exist in the cluster; there is no VM to recover. Check the declaration."
+
+    - name: "Refuse to reset a VM that is not the declared one"
+      ansible.builtin.assert:
+        that:
+          - (_live.name | default('')) == _name
+          - (_live.node | default('')) == _node
+        fail_msg: >-
+          vmid {{ _vmid }} is '{{ _live.name | default('?') }}' on '{{ _live.node | default('?') }}',
+          not '{{ _name }}' on '{{ _node }}'. Refusing: this is somebody else's VM.
+
+    - name: "Read the live VM status"
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/qemu/{{ _vmid }}/status/current"
+        method: GET
+      register: _cur
+      check_mode: false
+      no_log: true
+
+    # Only a running VM is reset. A stopped VM is started by hand; this playbook never starts one.
+    - name: "Refuse to reset a VM that is not running"
+      ansible.builtin.assert:
+        that: (_cur.json.data.status | default('')) == 'running'
+        fail_msg: >-
+          '{{ _name }}' (vmid {{ _vmid }}) is {{ _cur.json.data.status | default('unknown') }}, not running.
+          Start it through Proxmox first; this playbook only resets a running VM.
+
+    # Selected fields only: the registered uri result carries the token in its headers.
+    - name: "Report the live status before the reset"
+      ansible.builtin.debug:
+        msg: >-
+          '{{ _name }}' (vmid {{ _vmid }}) on {{ _node }}: status={{ _cur.json.data.status | default('?') }},
+          qmpstatus={{ _cur.json.data.qmpstatus | default('?') }},
+          uptime={{ _cur.json.data.uptime | default('?') }}s,
+          lock={{ _cur.json.data.lock | default('none') }}.
+
+    # Recorded for the report only; a ping that fails does not stop the reset, because a
+    # guest that does not answer the agent is the very case this playbook exists for.
+    # Skipped under check mode: it is a POST, and check mode sends only GETs.
+    - name: "Ping the guest agent before the reset (status code only)"
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/qemu/{{ _vmid }}/agent/ping"
+        method: POST
+        status_code: [200, 500]
+        timeout: 5
+      register: _pre_ping
+      failed_when: false
+      changed_when: false
+      no_log: true
+      when: not ansible_check_mode
+
+    - name: "Report the guest agent ping before the reset"
+      ansible.builtin.debug:
+        msg: "Guest agent ping before the reset: HTTP {{ _pre_ping.status }}."
+      when: not ansible_check_mode
+
+    - name: "Refresh reserved-target guard before the reset"
+      ansible.builtin.include_tasks: tasks/guard-o11y-restore-target.yml
+      vars:
+        _o11y_restore_target_guard_candidates: ["{{ _vmid }}"]
+      tags: [always]
+
+    - name: "Dry run: report the planned reset"
+      ansible.builtin.debug:
+        msg: >-
+          check mode: VM {{ _vmid }} ('{{ _name }}') on {{ _node }} would be hard-reset (status/reset),
+          then the guest agent would be awaited and SSH proved in the next play. Nothing was changed.
+      when: ansible_check_mode
+
+    - name: "Hard-reset the VM (Proxmox reset, the same as the UI Reset button)"
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/qemu/{{ _vmid }}/status/reset"
+        method: POST
+        status_code: [200]
+      register: _reset
+      changed_when: _reset.json.data is defined
+      no_log: true
+      when: not ansible_check_mode
+
+    # The reset is a Proxmox task; its UPID is in _reset.json.data. A VM that was already running
+    # passes the wait below at once, so the task's own exit status is read here. Bounded like that wait
+    # (30 x 5 s), so a reset that takes longer than a minute is not failed early.
+    # No visible task prints _reset_task or _reset whole (docs/MISTAKES.md 4.6).
+    - name: "Wait for the reset task to finish"
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/tasks/{{ _reset.json.data }}/status"
+        method: GET
+      register: _reset_task
+      until: >-
+        (_reset_task is succeeded) and ((_reset_task.json.data.status | default('')) == 'stopped')
+      retries: 30
+      delay: 5
+      changed_when: false
+      check_mode: false
+      no_log: true
+      when:
+        - not ansible_check_mode
+        - _reset.json.data is defined
+
+    - name: "Refuse: the reset task did not succeed"
+      ansible.builtin.assert:
+        that: (_reset_task.json.data.exitstatus | default('')) == 'OK'
+        fail_msg: >-
+          The Proxmox reset of vmid {{ _vmid }} ended with exit status
+          {{ _reset_task.json.data.exitstatus | default('not reported') }}; nothing was recovered.
+        quiet: true
+      when: not ansible_check_mode
+
+    - name: "Wait until the VM is running again and unlocked"
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/qemu/{{ _vmid }}/status/current"
+        method: GET
+      register: _after_reset
+      until: >-
+        (_after_reset is succeeded) and (_after_reset.json.data.status == 'running') and
+        ((_after_reset.json.data.lock | default('')) == '')
+      retries: 30
+      delay: 5
+      changed_when: false
+      check_mode: false
+      no_log: true
+      when: not ansible_check_mode
+
+    # The guest must answer the agent again before SSH is tried. Its own boot runs the
+    # filesystem check; this wait lets that finish.
+    - name: "Wait for the guest agent to answer after the reset"
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/qemu/{{ _vmid }}/agent/ping"
+        method: POST
+        status_code: [200, 500]
+        timeout: 30
+      register: _agent
+      until: _agent.status | default(0) == 200
+      retries: 60
+      delay: 10
+      failed_when: false
+      changed_when: false
+      no_log: true
+      when: not ansible_check_mode
+
+    - name: "Refuse: the guest agent did not answer after the reset"
+      ansible.builtin.assert:
+        that: _agent.status | default(0) == 200
+        fail_msg: >-
+          '{{ _name }}' (vmid {{ _vmid }}) was reset but its guest agent did not answer within
+          the wait. The guest may not have booted: check its console in the Proxmox UI, repair
+          it by hand there, then run this template again.
+      when: not ansible_check_mode
+
+    # Play 2 names its host from this fact; play 1 is skipped by --limit in some launches,
+    # which is why play 2 asserts it first (docs/MISTAKES.md L-017).
+    - name: "Hand the declared host to the SSH proof"
+      ansible.builtin.set_fact:
+        _recover_decl_host: "{{ _decl_host }}"
+
+- name: "Prove SSH key login to the recovered guest"
+  hosts: "{{ (target_service | default('__recover_vm_guest_no_target__')) ~ '_svc' }}"
+  gather_facts: false
+  become: false
+  vars:
+    _openbao_hosts: "{{ groups['openbao_svc'] | default([]) }}"
+    _openbao_host: "{{ (_openbao_hosts | first) | default('') if (_openbao_hosts | length == 1) else '' }}"
+    _bao_url: "{{ hostvars[_openbao_host].service_url | default('') if _openbao_host else '' }}"
+    _bao_role_id: "{{ lookup('env', 'BAO_ROLE_ID') }}"
+    _bao_secret_id: "{{ lookup('env', 'BAO_SECRET_ID') }}"
+    _target_addr: "{{ hostvars[inventory_hostname].ansible_host | default(inventory_hostname, true) }}"
+    _target_user: "{{ hostvars[inventory_hostname].ansible_user | default('', true) }}"
+    _target_port: "{{ hostvars[inventory_hostname].ansible_port | default(22, true) }}"
+    _probe_service: "{{ hostvars[inventory_hostname].service_name | default('', true) }}"
+  tasks:
+    # No `when`: if play 1 did not run, this must fail, not skip (docs/MISTAKES.md L-017).
+    - name: "Assert the declared host from play 1 is known"
+      ansible.builtin.assert:
+        that:
+          - hostvars['localhost']._recover_decl_host is defined
+          - (hostvars['localhost']._recover_decl_host | string | length) > 0
+        fail_msg: "The recovery play did not name a declared host; nothing to prove."
+        quiet: true
+
+    - name: "Stop this host unless it is the one play 1 reset"
+      ansible.builtin.meta: end_host
+      when: inventory_hostname != hostvars['localhost']._recover_decl_host
+
+    - name: "Dry run: report the planned SSH proof"
+      ansible.builtin.debug:
+        msg: "check mode: would prove SSH key login to {{ inventory_hostname }} and report its new boot id. Nothing was contacted."
+      when: ansible_check_mode
+
+    - name: "Dry run: stop this host"
+      ansible.builtin.meta: end_host
+      when: ansible_check_mode
+
+    # The guest may take a while to finish booting; the agent answered before SSH is tried.
+    - name: "Wait for the SSH connection to the recovered guest"
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+
+    # Ping with ignore_unreachable, so a host that cannot be reached fails here as a
+    # clean failure instead of aborting the play before `always:` can run (docs/MISTAKES.md L-036).
+    - name: "Reach the recovered guest with the working connection"
+      ansible.builtin.ping:
+      register: _recover_ping
+      ignore_unreachable: true
+
+    - name: "Fail when the recovered guest is unreachable"
+      ansible.builtin.fail:
+        msg: "{{ inventory_hostname }} did not answer the Ansible connection after the reset; the SSH proof cannot run."
+      when: _recover_ping is unreachable
+
+    - name: "Read the new boot identity"
+      ansible.builtin.shell: cat /proc/sys/kernel/random/boot_id 2>/dev/null || who -b
+      register: _recover_boot
+      changed_when: false
+      check_mode: false
+
+    - name: "Require the connection parameters for the key-only probe"
+      ansible.builtin.assert:
+        that:
+          - (_target_user | trim | length) > 0
+          - (_target_addr | trim | length) > 0
+        fail_msg: "{{ inventory_hostname }} has no ansible_user or address; the key-only probe cannot form its login."
+
+    # The key-only probe runs from the controller, with password and keyboard-interactive
+    # login refused, so success can only come from the key. The key is read and used only
+    # in no_log tasks; the scratch directory it lives in is removed in `always:`.
+    - name: "Key-only SSH proof"
+      delegate_to: localhost
+      become: false
+      block:
+        - name: "Require the service name that names the SSH key"
+          ansible.builtin.assert:
+            that: _probe_service | length > 0
+            fail_msg: "{{ inventory_hostname }} declares no service_name, so there is no SSH key to try."
+
+        # The AppRole secret_id crosses this connection to fetch the probe key.
+        - name: "Refuse a cleartext OpenBao endpoint before the key fetch"
+          ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+          vars:
+            _assert_bao_url: "{{ _bao_url }}"
+
+        - name: "Fetch the per-service private key from the secret store"
+          ansible.builtin.set_fact:
+            _svc_key: >-
+              {{ lookup('community.hashi_vault.hashi_vault',
+                   'secret/data/services/ssh/' ~ _probe_service ~ ':private_key',
+                   url=_bao_url, auth_method='approle',
+                   role_id=_bao_role_id, secret_id=_bao_secret_id,
+                   errors='ignore') | default('', true) }}
+          no_log: true
+
+        - name: "Materialise the key for the probe (runner-side, 0600)"
+          ansible.builtin.include_tasks: tasks/materialise-ssh-key.yml
+          vars:
+            ssh_key_content: "{{ _svc_key }}"
+            ssh_key_result_var: _probe_key
+            ssh_key_allow_empty: true
+
+        # Pin the host identity before connecting, so an on-path server cannot accept the
+        # probe key in the guest's place (the shared task explains what the pin proves).
+        - name: "Pin the target's SSH host key read over the existing connection"
+          ansible.builtin.include_tasks: tasks/pin-ssh-host-key.yml
+          vars:
+            ssh_key_result_var: _probe_key
+            ssh_host_key_result_var: _probe_pin
+            ssh_host_key_addr: "{{ _target_addr }}"
+            ssh_host_key_port: "{{ _target_port }}"
+
+        - name: "Record whether the key and the pin are ready"
+          ansible.builtin.set_fact:
+            _key_ready: >-
+              {{ (_svc_key | length > 0) and (_probe_key.materialised | default(false) | bool)
+                 and (_probe_pin.pinned | default(false) | bool) }}
+
+        - name: "Connect using the key ONLY (password auth refused, host key pinned)"
+          ansible.builtin.command:
+            argv:
+              - ssh
+              - -i
+              - "{{ _probe_key.key }}"
+              - -o
+              - BatchMode=yes
+              - -o
+              - PreferredAuthentications=publickey
+              - -o
+              - PubkeyAuthentication=yes
+              - -o
+              - PasswordAuthentication=no
+              - -o
+              - KbdInteractiveAuthentication=no
+              # yes, not accept-new: an unknown or changed host key must FAIL the probe.
+              - -o
+              - StrictHostKeyChecking=yes
+              - -o
+              - "UserKnownHostsFile={{ _probe_key.known_hosts }}"
+              - -o
+              - ConnectTimeout=10
+              - -p
+              - "{{ _target_port }}"
+              - "{{ _target_user }}@{{ _target_addr }}"
+              - "echo key-auth-ok"
+          register: _keyprobe
+          changed_when: false
+          failed_when: false
+          # Gated on the key and the pin existing: failed_when does not catch an
+          # argument-templating failure, so an ungated probe would abort instead of reporting.
+          when: _key_ready | bool
+          check_mode: false
+
+        - name: "Refuse: the key did not log in to the recovered guest"
+          ansible.builtin.assert:
+            that:
+              - _key_ready | bool
+              - _keyprobe.rc | default(1) == 0
+            fail_msg: >-
+              {{ inventory_hostname }}: the SSH key did not log in (key present: {{ (_svc_key | length) > 0 }},
+              host key pinned: {{ _probe_pin.pinned | default(false) }}, probe exit: {{ _keyprobe.rc | default('not run') }}).
+              The guest answers the agent but not key login; check its SSH service and root filesystem.
+      always:
+        - name: "Remove the probe key and its pinned known_hosts"
+          ansible.builtin.include_tasks: tasks/remove-ssh-key.yml
+          vars:
+            ssh_key_result_var: _probe_key
+
+    - name: "Report the recovered guest"
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} recovered: new boot id {{ _recover_boot.stdout | default('?') | trim }};
+          key-auth-ok.

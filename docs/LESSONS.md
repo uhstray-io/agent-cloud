@@ -52,6 +52,8 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 - **DERIVED:** A vmid that this cluster does not know is "gone" only on a storage no other cluster can write to: node-local storage, or CephFS on this cluster's own Ceph (no monitor list). On shared NFS, CIFS, PBS or an external CephFS the vmid may be another cluster's guest, and a storage whose sharing is unknown counts as shared. Work that deletes by "guest no longer exists" restricts itself the same way, or needs the operator to declare each pair. That no client outside this cluster's storage configuration mounts its own CephFS comes from the operator (operator, 2026-11-18), not from a Proxmox or Ceph read: no read the run makes shows such a mount, so the work states it as an assumption the operator confirms.
 - **APPLIES TO:** playbooks that remove or prune Proxmox volumes because their guest is missing.
 
+Superseded by L-033
+
 ### L-009 · 2026-11-18 · tests
 
 - **ACCEPTED:** #1186 (AC-949).
@@ -189,3 +191,141 @@ Constraints learned from accepted work, one per entry, newest last, so the next 
 - **ACCEPTED:** #1257 (AC-1042).
 - **DERIVED:** A connection variable that a play sets with `set_fact` on a host stays with that host: a task delegated from it to another host connects with the other host's own user and key, on ansible-core 2.20.8 and 2.21.0 (`platform/tests/test_connect_with_host_key.py:226-235`, a real issuance through a logging ssh). The same variable in play, block or task `vars:` written through `hostvars[inventory_hostname]` is templated for the delegated task too and hands it the first host's key; the fault drill relies on that on purpose (`platform/playbooks/o11y-fault-drill.yml:390-399`, proven by `platform/tests/test_o11y_fault_drill.py:357`). So a per-host connection key that delegated steps must not inherit is set by `set_fact` on the host, and a connection that a delegated step must use is set in that task's `vars:`.
 - **APPLIES TO:** playbooks under `platform/playbooks/` that set `ansible_ssh_private_key_file`, `ansible_user` or other connection variables for some hosts and delegate tasks from them (`tasks/connect-with-host-key.yml`, issuance and renewal, the o11y fault drill).
+
+### L-032 · 2026-11-29 · playbooks
+
+- **ACCEPTED:** #1258 (AC-1003, with AC-981).
+- **DERIVED:** A Proxmox storage's `shared` flag says the storage is the same on every node only for the types Proxmox shares by itself: pve-storage `src/PVE/Storage/Plugin.pm` `@SHARED_STORAGE` (iscsi, nfs, cifs, rbd, cephfs, iscsidirect, zfs, drbd, pbs, nvmeof), for which `parse_config` sets it. For any other type, `dir` included, `storage_info` reports what the operator wrote in `storage.cfg`, so `shared` there is the operator's word. Code that drops a node from an identity or a confirmation because a storage is shared checks the type against that list first (`platform/playbooks/files/cleanup_backup_archives.py` `SHARED_TYPES`), and keeps the node otherwise.
+- **APPLIES TO:** playbooks and helpers under `platform/playbooks/` that read `nodes/<node>/storage` or `storage` and decide by `shared` (the backup cleanup, survey and retention).
+
+### L-033 · 2026-11-29 · playbooks
+
+- **ACCEPTED:** #1263 (AC-1004). Supersedes L-008.
+- **DERIVED:** No Proxmox read shows that another cluster cannot write to a storage. A `dir` storage on a network share mounted by one node reports `shared` 0, and two storage IDs can expose one backup directory (AC-1004). So "node-local, or this cluster's own CephFS" does not establish that a missing vmid's archive is ours. Work that deletes because a guest no longer exists does so only on storages the operator names as exclusive to this cluster in inventory (`proxmox_backup_exclusive_storages`, refused as an extra var), and counts every other storage's archives without deleting them. An undeclared list deletes no such archive at all.
+- **APPLIES TO:** playbooks and helpers under `platform/playbooks/` that remove or prune Proxmox volumes because their guest is missing.
+
+### L-034 · 2026-11-29 · playbooks
+
+- **ACCEPTED:** #1259 (AC-1136).
+- **DERIVED:** `ansible.builtin.file` with `state: directory` and a `mode` sets that mode on a directory that already exists, on every run, not only when it creates it: without its new input, `tasks/distribute-ca-root.yml` turns a pre-made `0700` bundle directory into `0755` (`platform/tests/test_distribute_ca_root.py`, the `default` case of `test_an_existing_private_bundle_directory_is_left_alone_only_with_keep_dir_mode`). Issuance makes a leaf's certificates directory under `umask 077`, so it is `0700` (`platform/playbooks/tasks/issue-internal-leaf.yml`, "Generate the key and the certificate request on the consumer"). So a shared task that writes a file into a directory another step or another team created passes no mode for that directory, unless the task owns the directory: the bundle task's `_ca_bundle_keep_dir_mode` leaves the mode alone, and its default keeps the old `0755` for the callers that own their `certs/` directory.
+- **APPLIES TO:** shared tasks under `platform/playbooks/tasks/` that create or ensure a directory before writing into it (`distribute-ca-root.yml`, `mint-internal-cert.yml`, `issue-internal-leaf.yml`), and their callers on certificates-only hosts.
+
+### L-035 · 2026-11-30 · playbooks
+
+- **ACCEPTED:** the pull request titled with AC-1313 (production-internal-ca task 10.3).
+- **DERIVED:** A TLS proof that ends at the client's handshake does not show that the server accepted a client certificate. Under TLS 1.3 the client's handshake ends before the server judges the certificate it presented, so `wrap_socket` returns, and the server's certificate is readable, for a client the server is about to refuse; a foreign-CA leaf then shows as an alert on the next read (`platform/tests/test_renew_node_leaves.py`, `test_a_client_leaf_of_a_foreign_ca_is_an_error`: the alert comes inside the handshake under TLS 1.2 and after it under 1.3). So a proof that a listener accepts a client leaf sends a request and reads the answer, and it has a control: the same request without the leaf must be refused, because a listener that ignores client certificates answers both (`platform/playbooks/tasks/prove-node-server-leaf.yml`, `platform/playbooks/tasks/prove-gateway-upstream.yml`). A proof that only reads the served serial is kept off listeners that demand a certificate.
+- **APPLIES TO:** playbooks and tasks under `platform/playbooks/` that prove mutual TLS, and any new proof class of `renew-internal-certs.yml`.
+
+### L-036 · 2026-11-30 · playbooks
+
+- **ACCEPTED:** the pull request titled with AC-1337 (unit U13b of batch v0.18.0).
+- **DERIVED:** Ansible skips a block's `rescue:` and `always:` for a host that goes UNREACHABLE (ansible-core 2.20.8 drops the host from the play), so a cleanup in `always:` does not run for a host that never answered, and a later cleanup play does not run when every host of the play is unreachable. A block that writes something the run must remove (a runner-local key file, a temporary credential) reaches the host before anything else, with a task that sets `ignore_unreachable: true` and registers its result, followed by a `fail` when the result `is unreachable`: the host stays in the play, the failure is an ordinary one, and `always:` runs (`platform/playbooks/tasks/connect-with-host-key.yml`, `platform/tests/test_connect_with_host_key.py`). Use `ansible.builtin.ping` for that first reach, because it runs in check mode and `raw` and `wait_for_connection` are skipped there. This covers a host lost at its first connection only: a host lost at a later task in the block still skips `always:`.
+- **APPLIES TO:** playbooks and tasks under `platform/playbooks/` that materialise a key or credential on the runner and remove it in `always:` (`tasks/materialise-ssh-key.yml` callers, `tasks/connect-with-host-key.yml` callers).
+
+### L-037 · 2026-11-30 · playbooks
+
+- **ACCEPTED:** the pull request titled with AC-1149 (batch v0.18.0, unit U16c).
+- **DERIVED:** Proxmox runs a connection test inside every create and update of a metric server, and the write is refused when that test fails: `POST` and `PUT` `/cluster/metrics/server/{id}` both call `test_connection` before saving (pve-manager `PVE/API2/Cluster/MetricServer.pm`, `master`, :178 and :252), and the OpenTelemetry plugin's test posts an empty metrics payload to the declared URL with the certificate checked by host name (`PVE/Status/OpenTelemetry.pm`, :665-670). So a declared metric server can be written only after its receiver answers from the cluster: the receiver's listener is deployed, the node trusts the receiver's CA and resolves its name, and the receiver's firewall admits the node. A plan that converges a metric server orders its real run after those steps, and a dry run cannot show that the write will succeed.
+- **APPLIES TO:** `platform/playbooks/converge-proxmox-metric-server.yml` and any later converge of a Proxmox metric server, and the order of production runs that bring up the o11y Proxmox listener.
+
+### L-038 · 2026-12-02 · playbooks
+
+- **ACCEPTED:** the pull request titled with AC-1346 (batch proton-smtp, unit 11).
+- **DERIVED:** A blueprint file's name does not order when Authentik applies it: the `zz-` prefix on the SSO bindings blueprint did not keep it from running before the app blueprints that create the providers it `!Find`s, and Authentik tries a failed blueprint again only at its next discovery, which the worker schedules hourly (`/authentik/blueprints/settings.py:9-10` in the deployed image). A deploy that needs one blueprint applied after another applies them itself, in that order, in-process (`authentik.blueprints.v1.tasks.apply_blueprint` through `ak shell -c`), and skips a blueprint whose stored status is `successful` with the current file's sha512 as its last applied hash, so a second deploy changes nothing.
+- **APPLIES TO:** `platform/playbooks/deploy-authentik.yml`, and any Authentik blueprint that refers to an object another blueprint file creates.
+
+### L-039 · 2026-12-04 · playbooks
+
+- **ACCEPTED:** the pull request titled with AC-1363 (batch agentgateway-updates, unit U0).
+- **DERIVED:** `platform/playbooks/vars/declared-vm.yml` is the resolver for the VM-writing playbooks, not a general way to name a VM: it takes the bare service name and appends `_svc`, and it lets `target_host`, `target_vmid` and `target_node` from the launch win over the inventory. A playbook whose VM must come from the inventory alone reads the one host's `vm_vmid` and `vm_node` from `hostvars`, and refuses those five names when `'' | extra_var_names` lists them, because an extra var outranks the inventory.
+- **APPLIES TO:** any playbook that selects a Proxmox VM from inventory without launch overrides.
+
+### L-040 · 2026-12-04 · playbooks
+
+- **ACCEPTED:** the pull request titled with AC-1363 (batch agentgateway-updates, unit U0).
+- **DERIVED:** In a Proxmox `access/permissions` reply, a privilege is held when its key is present; the value is only the propagate flag (`platform/playbooks/files/cleanup_backup_archives.py`, `missing_privileges`). A check that filters on the value treats a held, non-propagating privilege as missing.
+- **APPLIES TO:** any playbook or helper that reads `GET /api2/json/access/permissions`.
+
+### L-041 · 2026-12-04 · agentgateway
+
+- **ACCEPTED:** the pull request titled with AC-1364 (batch agentgateway-updates, unit U1).
+- **DERIVED:** On agentgateway v1.5.0 a per-model `transformation` in `config.yaml.j2` changes only requests on the routes the gateway parses as an LLM format: `/v1/chat/completions` and `/v1/responses` are transformed, while legacy `/v1/completions` is passed through with its body untouched and its path appended to the model's `baseUrl`, so a `baseUrl` ending in `/v1` sends it to `/v1/v1/completions` (`platform/tests/test_agw_effort_map.py`, `test_legacy_completions_is_not_rewritten_by_v1_5_0`; tracked as AC-1366). So a change that relies on rewriting a request body, or on forcing a field such as `stream_options`, names the routes it covers and proves each one live on the pinned image; it never assumes the legacy completions route is covered.
+- **APPLIES TO:** `platform/services/agentgateway/deployment/templates/config.yaml.j2` model `transformation` keys, and any plan that rewrites or forces a request field at the gateway.
+
+### L-042 · 2026-12-04 · process
+
+- **ACCEPTED:** #1284 (AC-1380, batch agentgateway-updates, unit U8).
+- **DERIVED:** When a pull request into `dev` merges after one review round that asked for changes and one correction, `scripts/merge-when-green.py` accepts the corrected head without a new approving review only through an owner-check receipt (`"verdict": "OWNER_CHECK"`), and it reads the evidence for that receipt from the pull request's comments by the exact forms in `plan/development/dev-merge-guard.md`, Owner-check receipt. So a plan or brief that ends in a correction and an owner check has the round's result posted as a pull request conversation comment in its form, by any account, and the owner check posted after it, in its form, from the pull request author's account and naming the final head; a result kept only as a GitHub review, a reworded first line or a short SHA leaves the guard nothing to accept.
+- **APPLIES TO:** owner sessions and briefs that close a pull request into `dev` after one review round and one correction; the review-round and owner-check comments they post.
+
+### L-043 · 2026-11-28 · playbooks
+
+- **ACCEPTED:** #1247 (AC-1125).
+- **DERIVED:** On the pinned Authentik image (2024.12.3), flow mail is sent by the worker, and `ak test_email` sends from whichever container runs it; both were read in the running local Authentik on 2026-11-28 for this unit. So a mail proof runs `ak test_email` in `authentik-worker` (`platform/playbooks/deploy-authentik.yml:678`), and the local overlay joins the worker to the network the catcher is on (`platform/services/authentik/deployment/compose.local.yml:31`). A send from `authentik-server` would pass while the worker that sends enrollment and recovery mail cannot reach the catcher.
+- **APPLIES TO:** Authentik's mail settings, its local compose overlay and any check that proves Authentik mail, such as the enrollment and recovery flows of plan 29 unit S5.
+
+### L-044 · 2026-12-04 · playbooks
+
+- **ACCEPTED:** the pull request titled with AC-1151 (batch v0.18.0, unit U16e, row 18).
+- **DERIVED:** A play that pins an SSH host key for an Ansible connection sets `ansible_host_key_checking: true` on that host as well as `ansible_ssh_common_args` with `-o StrictHostKeyChecking=yes -o UserKnownHostsFile=<file>`. Semaphore runs Ansible with host-key checking off, and then the ssh connection plugin puts `-o StrictHostKeyChecking=no` before the common arguments (ansible-core 2.20.8 `plugins/connection/ssh.py:877-879`, common arguments at `:925`), and ssh keeps the first value of an option. A host variable outranks the environment setting (`config/manager.py:587-590` before `:620-624`). Without the host variable the pin is silently ignored (`platform/playbooks/bootstrap-proxmox-node-trust.yml`).
+- **APPLIES TO:** any playbook that connects as an Ansible host with a pinned host key or with a password, under Semaphore.
+
+### L-045 · 2026-12-04 · playbooks
+
+- **ACCEPTED:** the pull request titled with AC-1363 that records each guest-agent exec submit's status (batch agentgateway-updates, unit U0, decision 27).
+- **DERIVED:** The Proxmox API reads a form-urlencoded key sent once as a plain string and a key sent more than once as an array (pve-http-server `decode_urlencoded`), and a parameter of type `array` refuses a plain string (pve-common `JSONSchema.pm`). ansible-core's `uri` with `body_format: form-urlencoded` sends a list as one key per element. So a playbook that passes an array parameter to the Proxmox API, such as `agent/exec`'s `command`, sends a list of at least two elements or a different body format, and its test fake answers a key sent once with Proxmox's array refusal, so a one-element list fails the real-run test (`platform/tests/test_diagnose_vm_guest.py`, `ARRAY_REFUSAL`). A one-element argv is refused with a parameter error, not run.
+- **APPLIES TO:** any playbook that calls a Proxmox API endpoint with an `array` parameter through `ansible.builtin.uri`, `agent/exec` first.
+
+### L-046 · 2026-12-04 · docs
+
+- **ACCEPTED:** #1281 (AC-1365).
+- **DERIVED:** `openspec validate <change>` checks a change in a worktree only when it runs from that worktree's `plan/development` directory. From the repository root it stops with "No OpenSpec root found", and `--store agent-cloud` reads the registered store, which is another checkout's `plan/development` at whatever branch that checkout is on: on 2026-12-03 it answered "Unknown item 'agentgateway-openrouter'" for a change this worktree holds. A brief or a check that validates a new or changed OpenSpec change runs `cd plan/development && openspec validate <change> --strict`.
+- **APPLIES TO:** every new or changed change under `plan/development/openspec/changes/`, and any brief, hook or CI step that validates one.
+
+### L-047 · 2026-12-04 · playbooks
+
+- **ACCEPTED:** the pull request titled with AC-1127 (unit 06 of batch proton-smtp, #1249).
+- **DERIVED:** Plane's `manage.py test_email` exits 0 when delivery fails: it catches the send exception and prints an `Error: Email could not be delivered` line instead (`apps/api/plane/db/management/commands/test_email.py`, makeplane/plane default branch, :64-67). A task that sends a test mail through it judges the exact line `Email successfully sent` in its output and then the delivery itself (the local catcher, or the relay), never the exit code alone.
+- **APPLIES TO:** any playbook or test under `platform/playbooks/` and `platform/tests/` that proves Plane's outbound mail by running its test-mail command (the local verify of `deploy-plane.yml` and the production test send, plan 29 unit S9).
+
+### L-048 · 2026-12-04 · o11y
+
+- **ACCEPTED:** #1250 (AC-1128, batch proton-smtp, unit S7).
+- **DERIVED:** Grafana 11.4.0 refuses to send an SMTP login over a connection without TLS: a send with `GF_SMTP_USER` set and `GF_SMTP_STARTTLS_POLICY=NoStartTLS` fails with "failed to send email: unencrypted connection" and never reaches the server. A Grafana mail path that runs without STARTTLS (the local-dev Mailpit catcher) must render no login at all, and the login lines must sit behind the same STARTTLS read as the policy line. Other services' SMTP clients may send a login over plain text, so a Mailpit proof that passes for one service does not show that Grafana's send works.
+- **APPLIES TO:** `platform/services/o11y/deployment/templates/env.j2` SMTP block; any service whose mail client is written in Go and that a local-dev plan sends through a catcher without TLS.
+
+### L-049 · 2026-12-05 · platform
+
+- **ACCEPTED:** #1293 (AC-1126, unit S5 of batch proton-smtp).
+- **DERIVED:** An Authentik blueprint entry that changes one field of an object that already exists is applied as a partial update (`authentik/blueprints/v1/importer.py:313-314` in `ghcr.io/goauthentik/server:2024.12.3`), and the model serializer's `validate()` still runs on the attributes the entry lists, not on the stored object. The identification stage refuses an entry that lists neither `user_fields` nor `sources` (`authentik/stages/identification/api.py:15-22`), so an entry that only sets its `recovery_flow` fails. An entry that changes a field of a default object also carries every field that serializer's `validate()` reads, with the value the image's default blueprint sets, so the two blueprints do not rewrite each other. Prove such an entry with `Importer.from_string(...).apply()` inside `authentik.blueprints.v1.importer.transaction_rollback()` in the running image before relying on it.
+- **APPLIES TO:** every blueprint under `platform/services/authentik/deployment/blueprints/` and `platform/services/authentik/deployment/templates/` that updates an object an Authentik default blueprint creates (a default stage, flow or brand).
+
+### L-050 · 2026-12-05 · platform
+
+- **ACCEPTED:** #1293 (AC-1126, unit S5 of batch proton-smtp).
+- **DERIVED:** In Authentik, MFA is checked by the authenticator-validate stage of the flow that signs a user in (`default-authentication-mfa-validation` in `/blueprints/default/flow-default-authentication-flow.yaml`). Any other flow that ends with a user login stage signs the user in without that check. The image's own recovery example (`/blueprints/example/flows-recovery-email-verification.yaml`) ends with one, so a reset link alone would sign a user in past MFA. A recovery or other non-authentication flow that signs in an account that already exists ends without a user login stage, or carries its own authenticator-validate stage before it. An enrollment flow is the exception: its login stage signs in only the account it just created, which has no MFA device yet.
+- **APPLIES TO:** every Authentik flow declared under `platform/services/authentik/deployment/` whose designation is not `authentication`, in particular recovery flows.
+
+### L-051 · 2026-12-04 · platform
+
+- **ACCEPTED:** the pull request titled with AC-1414 (unit U3 of batch agentgateway-updates).
+- **DERIVED:** On agentgateway v1.5.0 only a `Preset` provider gets a default base URL (`crates/agentgateway/src/types/local.rs:1014-1023`); a `Builtin` provider such as `anthropic` (`:872-887`) gets none, so an `agw_models` entry served by a built-in provider renders its `params.baseUrl` explicitly, and an `https` base URL is what turns on backend TLS (`:1062-1064`). A design that leaves the base URL to the provider's default host is checked against `apply_provider_defaults` for that provider kind before it is written.
+- **APPLIES TO:** every new provider branch in `platform/services/agentgateway/deployment/templates/config.yaml.j2`, and the design of any change that serves a model through a built-in agentgateway provider.
+
+### L-052 · 2026-12-04 · tests
+
+- **ACCEPTED:** the pull request titled with AC-1414 (unit U3 of batch agentgateway-updates).
+- **DERIVED:** A test of what a gateway charges when a caller drops a stream needs an upstream that holds the stream's tail back (write the first events, flush, and hold the rest until the caller has closed, with no `Content-Length`). An upstream that writes the whole stream in one write lets the gateway read all of it before the caller closes, and the test then measures a complete stream: with the hold-back set to 0 s, three of the four cases of `test_a_pooled_stream_dropped_mid_reply_charges_the_budgets_as_observed` changed outcome. Such a test also asserts that the caller received the first text before closing and that the upstream saw exactly one stream call.
+- **APPLIES TO:** live tests under `platform/tests/` that measure budget or usage charging on a dropped or interrupted stream.
+
+### L-053 · 2026-12-05 · playbooks
+
+- **ACCEPTED:** #1291 (AC-1419, batch agentgateway-updates, unit U9).
+- **DERIVED:** A Proxmox API write that answers with a task id (a UPID: `status/reset`, `migrate` and the other asynchronous calls) has only queued the work. The playbook polls `/nodes/<node>/tasks/<upid>/status` until `status` is `stopped` and refuses unless `exitstatus` is `OK` (`platform/playbooks/migrate-vm.yml:546-563`, `platform/playbooks/recover-vm-guest.yml:272-291`). A missing `exitstatus` is a refusal, never a default of `OK`.
+- **APPLIES TO:** every playbook under `platform/playbooks/` that calls a Proxmox endpoint returning a UPID, and the tests that stand in for that endpoint (each needs a case with an `exitstatus` other than `OK`, and one with none). Five checks in Destroy VM, Provision VM and Create VM Template still default a missing `exitstatus` to `OK`: AC-1450.
+
+### L-054 · 2026-12-05 · platform
+
+- **ACCEPTED:** #1298 (AC-1453, unit 17 of batch proton-smtp), which makes the recovery flow's account check deny when it errors.
+- **DERIVED:** In Authentik, a `PolicyException` that a policy raises is answered with the policy binding's `failure_result`, and every exception raised while an expression policy runs becomes one: the base evaluator calls `handle_error` (`/authentik/lib/expression/evaluator.py:220-227` in `ghcr.io/goauthentik/server:2024.12.3`), the policy evaluator turns it into a `PolicyException` (`/authentik/policies/expression/evaluator.py:56-58`), and the policy process returns the binding's `failure_result` for it (`/authentik/policies/process.py:95-103`). `failure_result` defaults to false (`/authentik/policies/models.py:98-99`). So a binding whose passing result keeps a protective stage in the plan, such as a deny stage or a stage that must not be skipped, sets `failure_result: true`; otherwise any error in its policy drops that stage. `failure_result` is used as the final result, without the binding's `negate` (`/authentik/policies/process.py:83-87` inverts only a result the policy returned), so a negated binding also sets the value that keeps the stage, not its inverse. A test that only runs the expression outside Authentik cannot show this, so the binding's `failure_result` is asserted on the blueprint itself.
+- **APPLIES TO:** every policy binding in a blueprint under `platform/services/authentik/deployment/` whose target is a flow-stage binding, in particular bindings that gate a deny stage.

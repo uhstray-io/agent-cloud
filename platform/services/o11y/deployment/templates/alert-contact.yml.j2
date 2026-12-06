@@ -1,11 +1,22 @@
 # Grafana resolves this variable from its OpenBao-rendered .env at startup.
 # The webhook value never enters this provisioned file or the repository.
+{# AC-1128: one gate per known receiver uid. A uid is rendered when its gate holds and named in deleteContactPoints
+   otherwise, because Grafana keeps a receiver that is only dropped from contactPoints. The canary flag is read first,
+   so the drill canary and the baseline restore never evaluate a mail variable. #}
+{% set _discord_on = o11y_alerts_enabled | default(false) | bool %}
+{% set _email_on = (not (o11y_canary_preserve_env | default(false) | bool)) and _discord_on
+   and ((smtp_host | default('', true) | string) | length > 0)
+   and ((o11y_alert_email | default('', true) | string | trim) | length > 0) %}
+{% set _gates = [{'uid': 'o11y_ops_discord', 'on': _discord_on}, {'uid': 'o11y_ops_email', 'on': _email_on}] %}
+{% set _rendered = _gates | selectattr('on') | map(attribute='uid') | list %}
+{% set _deleted = _gates | rejectattr('on') | map(attribute='uid') | list %}
 apiVersion: 1
-{% if o11y_alerts_enabled | default(false) | bool %}
+{% if _rendered %}
 contactPoints:
   - orgId: 1
     name: agent-cloud-ops
     receivers:
+{% if 'o11y_ops_discord' in _rendered %}
       - uid: o11y_ops_discord
         type: discord
         settings:
@@ -16,8 +27,19 @@ contactPoints:
             {{ end }}
             {{ template "default.message" . }}
 {% endraw %}
-{% else %}
+{% endif %}
+{% if 'o11y_ops_email' in _rendered %}
+      - uid: o11y_ops_email
+        type: email
+        settings:
+{# Grafana expands $NAME in provisioned receiver settings (os.ExpandEnv); $$ is its literal dollar. #}
+          addresses: {{ o11y_alert_email | string | trim | replace('$', '$$') | to_json }}
+{% endif %}
+{% endif %}
+{% if _deleted %}
 deleteContactPoints:
+{% for _uid in _deleted %}
   - orgId: 1
-    uid: o11y_ops_discord
+    uid: {{ _uid }}
+{% endfor %}
 {% endif %}

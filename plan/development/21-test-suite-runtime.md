@@ -57,7 +57,7 @@ Two more forgery families are **not** in the by-name class and keep all three sp
 | Gate probe 5 × 3 s | `platform/playbooks/deploy-console.yml:486-488` | ~15 s | The failing branch of `test_console_phase3_creds.py:1655` |
 | Stub streaming delays | `platform/tests/test_agw_conformance.py:89` (`first_delay=0.4`, `gap=0.1`) | ~3.6 s per conformance run, derived | Four thinking streams per run (`conformance.sh:517-518` × 2 targets); only the timing tests need real delays |
 
-`renew-internal-certs.yml` already shows the fix: its retry knobs are public (`renew_proof_retries`, `renew_proof_delay`), and `test_renew_internal_certs.py:518` sets them to 2 and 1.
+`renew-internal-certs.yml` already shows the fix: its retry knobs are public (`renew_proof_retries`, `renew_proof_delay`), and `test_renew_internal_certs.py:519` sets them to 2 and 1.
 
 ### F3. Single tests that set a job's floor
 

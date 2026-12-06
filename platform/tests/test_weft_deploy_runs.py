@@ -219,6 +219,21 @@ def test_the_first_deploy_to_a_host_with_no_env_reaches_up(host):
     assert (host / "github-record").exists()
 
 
+@pytest.mark.parametrize("avail, deploys", [("8192", True), ("-8192", False)], ids=["room", "negative"])
+def test_the_free_space_is_read_with_its_sign(host, avail, deploys):
+    # GNU df prints a negative available count once reserved blocks are in use. Read without its
+    # sign, -8192 became 8 MiB free and the backup ran into a full disk.
+    df = host / "bin/df"
+    df.write_text("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\n"
+                  f"echo '/dev/sda1 958192 950000 {avail} 101% /srv'\n")
+    df.chmod(0o755)
+    proc, log = _deploy(host, _release(NEW, "a"))
+    assert (proc.returncode == 0) is deploys, proc.stdout[-4000:]
+    assert len(_ups(log)) == (1 if deploys else 0), log
+    if not deploys:
+        assert "not enough for the backup copy" in proc.stdout, proc.stdout[-4000:]
+
+
 def test_a_workspace_holds_no_call_port_while_calls_are_off_on_the_rack(host):
     # weft D578: every weft name is proxied by Cloudflare, which carries no UDP, so live calls are
     # off on the rack until a media route is chosen. A [voice] table would start weft-voice and tell

@@ -910,6 +910,65 @@ expiry rules read the newest `remaining_seconds` within two days, so the value c
 run interval stale, and the two-day window outlasts the 36-hour silence, so a stopped run
 raises the silent alert before its expiry series disappears.
 
+## Grafana SMTP and the alert email receiver (AC-1128)
+
+Grafana sends its alert email with the platform's SMTP settings (plan 29). The inventory
+names the host, port, login and sender: `smtp_host`, `smtp_port`, `smtp_username`,
+`smtp_from_address` and `smtp_starttls`. The receiver's address is `o11y_alert_email`. The
+token is `grafana_smtp_token` in OpenBao `secret/services/smtp`, and this deploy only reads
+it.
+
+**Mail on** means `smtp_host` is set to a non-blank value. This is the same gate that
+`tasks/assert-smtp-settings.yml` uses. While mail is on, `env.j2` renders six lines:
+`GF_SMTP_ENABLED=true`, `GF_SMTP_HOST` (the host and port), `GF_SMTP_USER`,
+`GF_SMTP_PASSWORD` (the token), `GF_SMTP_FROM_ADDRESS` and `GF_SMTP_STARTTLS_POLICY`. The
+policy is `MandatoryStartTLS`, or `NoStartTLS` when `smtp_starttls` is false.
+With `NoStartTLS`, which the guard allows only on a local-dev inventory, `GF_SMTP_USER` and
+`GF_SMTP_PASSWORD` are left out. Grafana 11.4.0 refuses to send a login over an unencrypted
+connection ("failed to send email: unencrypted connection"), so it sends without one; the
+local Mailpit accepts that. The block does
+not depend on `o11y_alerts_enabled`. Phase 1 reads `grafana_smtp_token` through
+`_shared_reads` only while mail is on, so a mail-off deploy never reads the token.
+
+**The contact file.** `templates/alert-contact.yml.j2` is the one definition of which
+receivers exist. It renders each known uid on its own gate and lists every other known
+uid in `deleteContactPoints`:
+
+| Uid | Rendered when | Otherwise |
+|---|---|---|
+| `o11y_ops_discord` | `o11y_alerts_enabled` is true | deleted |
+| `o11y_ops_email` (type `email`, `addresses` = `o11y_alert_email`) | alerts on, mail on, `o11y_alert_email` non-blank, and not the drill canary (`o11y_canary_preserve_env`) | deleted |
+
+Grafana expands `$NAME` references in provisioned receiver settings, so the template writes each `$` of `o11y_alert_email` as `$$`, Grafana's literal dollar.
+
+The canary flag is read first in the email gate, so the canary and the baseline restore
+render this file without evaluating a mail variable. Each known uid sits in exactly one of
+the two lists. Grafana 11.4.0 behaves as follows, as measured on throwaway containers: a
+receiver dropped from `contactPoints` survives a reload, so the `deleteContactPoints` entry
+is what removes it, and deleting an absent uid is accepted.
+
+**Verify.** The deploy's verify block reads `contact.yml` back. The rendered and deleted
+uids must together be exactly `o11y_ops_discord` and `o11y_ops_email`, each once. Each
+rendered uid must be live exactly once in Grafana, and each deleted uid must be live
+nowhere. The match is exact, so `o11y_ops_email2` does not count as the email receiver.
+The live contact points are read in a `no_log` task; the asserts read only the uid lists.
+
+**Local test send.** On a local-dev inventory, with mail on and not a dry run, the deploy
+sends one test mail through Grafana's test-receivers API. The recipient is
+`o11y-verify@<zone>` and the subject is a per-run marker. The mail goes to the local Mailpit
+catcher on `mailpit:1025`. Each receiver must report `ok`, and `tasks/assert-mail-captured.yml`
+must then find the marker in the catcher's API at `http://mailpit:8025`. Production sends
+nothing in this step. Grafana's test API answers HTTP 200 when every receiver delivers and
+207 with `status: failed` when one does not. The request uses `curl -fsS`, so a 4xx or 5xx
+fails the step, and a 207 is decided by the `status` values in its body.
+
+**Inventories.** The local-dev inventory sets `smtp_host` (to `mailpit`) and `o11y_alert_email`
+(to a `.test` address), so a local deploy renders the `GF_SMTP_*` lines and sends the test mail.
+It leaves `o11y_alerts_enabled` off, so a local deploy deletes the email receiver as it deletes
+the Discord one. The production inventory leaves the five SMTP names and `o11y_alert_email`
+commented out. No inventory in this change turns mail on. A production deploy with `smtp_host` unset renders
+no SMTP line, reads no SMTP token, and deletes the email receiver.
+
 ## Local alert-delivery canary
 
 After `Seed o11y Alert Webhook (Dev)` stores the approved webhook in OpenBao,
@@ -1611,9 +1670,16 @@ Three steps happen outside this deploy, in lane order:
 2. Apply Firewall, admitting the Proxmox nodes to TCP on the listener port, 4319 by default.
 3. Deploy o11y.
 
-The Proxmox metric server, which declares this listener as the plugin's destination, is a later unit
-(AC-1149). Trust of the internal CA on each Proxmox node is AC-1151. Until both exist, no storage metrics
-arrive, and `o11y_proxmox_storage_metrics_absent` fires.
+The Proxmox metric server, which declares this listener as the plugin's destination, is held by
+`platform/playbooks/converge-proxmox-metric-server.yml` (Converge Proxmox Metric Server (Dev), AC-1149). Its
+order is: deploy this listener first; then trust of the internal CA on each Proxmox node and resolution of the
+server name (Bootstrap Proxmox Node Trust (Dev) and Converge Proxmox Node Trust (Dev)); then the firewall admitting the Proxmox nodes on the port; then the converge, dry run
+first and the real run with the sha256 the dry run printed. Proxmox runs a connection test on every write, so the
+converge fails until the listener answers. Until the converge runs, no storage metrics arrive, and
+`o11y_proxmox_storage_metrics_absent` fires once a declared storage has reported nothing for 30 minutes and that
+has held for 5 minutes (`templates/alerts.yml.j2`). The rule is not rendered at all while
+`o11y_otlp_http_tls_enabled` is off. When it is rendered, it is paused, and no warning arrives, unless
+`o11y_alerts_enabled` is true, `local_mode` is off and no `o11y_alert_canary_service` is declared.
 
 To turn the listener off, take the leaf away before its declaration. While an `o11y-otlp-http-server` leaf stays
 declared with `o11y_otlp_http_tls_enabled` off, the daily Renew Internal Certs run refuses with "Nothing was
@@ -1627,6 +1693,35 @@ issued" and renews no leaf. Do these steps in order:
 3. Deploy o11y. The alert rules are withdrawn when the switch is off.
 
 Run step 2 right after step 1. While the leaf is still declared with the switch on, the daily Renew Internal Certs run issues it again, so if a renewal runs between the two steps, repeat step 1 before step 2.
+
+### Proxmox backup job notifications
+
+The same listener also accepts OTLP logs at `/v1/logs`. Proxmox sends each backup (`vzdump`) notification there as
+one log record, through the notification webhook that `platform/playbooks/converge-proxmox-notification-webhook.yml`
+(Converge Proxmox Notification Webhook (Dev), AC-1150) converges. The record body is the notification title, and its
+attributes are `proxmox_job_id`, `proxmox_hostname`, and `proxmox_severity`. Proxmox sets the severity to `error`
+when a backup failed and to `info` otherwise, and it sets a job id only for scheduled runs, so a "Run now" backup
+arrives with no job id.
+
+Alloy writes these records to Loki with the labels `service`, `proxmox_severity`, `proxmox_hostname`, and
+`proxmox_job_id`. It always sets `service` to `proxmox/backup-jobs`, so a sender cannot choose its own service
+label. As for the storage metrics, the host firewall's admit-list is the only sender control.
+
+The `proxmox-backup-jobs` alert group renders only while `o11y_otlp_http_tls_enabled` is on:
+
+- `o11y_proxmox_backup_job_failed` (critical) fires when any job reported `proxmox_severity="error"` in the last
+  24 hours, labelled with the job id and node.
+- `o11y_proxmox_backup_results_absent` (warning) fires when a declared job has sent no notification within its
+  allowed silence. It renders only when `o11y_proxmox_backup_jobs` is non-empty.
+
+`o11y_proxmox_backup_jobs` is an optional site-config list, empty by default. Each entry is
+`{id: <proxmox-backup-job-id>, max_silence_hours: <hours>}`. The id follows the same character rule as a storage
+ID, and `max_silence_hours` is a whole number from 1 to 744. The deploy refuses other values before any file or
+container change. It also refuses a `max_silence_hours` longer than `o11y_loki_retention` (default `7d`, written as a
+whole number followed by `h`, `d`, `w` or `y`), because the alert would fire once Loki dropped the last notification. Set the silence a little longer than the job's schedule interval, for example 26 hours for a
+daily job. Each declared job must have its `notification-mode` set to `notification-system`, or Proxmox does not
+route its result to the webhook. With the switch off, both rules are listed under `deleteRules`; with the list
+empty, only the absence rule is.
 
 ## Receiver-host journal collector positions volume
 

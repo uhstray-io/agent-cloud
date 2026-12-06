@@ -182,6 +182,20 @@ to guess a repair if the running image has no `build_user_permissions` or no
 and booleans only. This is a deploy-side convergence, not an upstream fix; the race was
 observed on the pinned image `ghcr.io/goauthentik/server:2024.12.3` in local-dev.
 
+## Blueprint apply order (AC-1346)
+
+The Authentik worker dispatches every custom blueprint at once when discovery runs, and the
+file-name prefix orders nothing. The SSO bindings blueprint (`custom/zz-sso-bindings.yaml`) references
+providers and applications that the app blueprints create, so applied in the same batch it can fail. A
+failed blueprint is retried only at the hourly discovery, which the deploy does not wait for. The deploy
+task `Blueprints: apply the app blueprints, then the SSO bindings, in order (AC-1346)` in Phase 3
+therefore applies each file in the Phase 1 order, the app blueprints first and the bindings last, in the
+server container through `ak shell -c`. It waits, up to 20 retries at 6 s, for a file the worker has not
+discovered yet. A blueprint that is already successful with the same content hash (sha512 of the file)
+is skipped, so a second deploy applies nothing. Under `--check` the task is skipped. The outpost
+permissions probe that follows is the check that the applied result took effect; the task does not read
+the state back itself.
+
 ## Dispatch Console directory reader (view-only)
 
 The console reads the user and group directory with `svc-console-directory`, a service
@@ -195,6 +209,45 @@ token (both lists must return 200), attempts a group create (must return 403), a
 is neither superuser nor in `platform-admins`. A token that can create a group fails the deploy, and
 the probe group it created is removed with the bootstrap token first. The role's two view permissions
 are pinned by the blueprint on every apply; the verify does not read the role's permission list back.
+
+## Outbound mail (plan 29, S4)
+
+The deploy renders Authentik's outbound mail settings only while `smtp_host` is set in the inventory. With it set,
+`templates/env.j2` writes seven `AUTHENTIK_EMAIL__*` settings. `HOST`, `PORT`, `USERNAME`, `FROM` and `USE_TLS` take the
+inventory's `smtp_host`, `smtp_port`, `smtp_username`, `smtp_from_address` and `smtp_starttls`. `TIMEOUT` is fixed at 10, and
+`PASSWORD` is Authentik's own token. Phase 1 reads that token from `secret/services/smtp:authentik_smtp_token` through
+`_shared_reads`, a `from_service: smtp` entry that is listed only while `smtp_host` is set, so a deploy with mail off reads no
+mail secret. `USE_TLS` is on unless `smtp_starttls` sets it false, and the SMTP guard allows false only on a local-dev
+inventory, because the local mail catcher is plain SMTP.
+
+The SMTP guard (`tasks/assert-smtp-settings.yml`) is the first task of Phase 1 and of Phase 3 in `deploy-authentik.yml`.
+`platform/tests/suite/smtp_guard_coverage.rs` fails any play that reads a mail setting without the guard first (AC-1192).
+
+The worker sends the mail, so `compose.local.yml` joins the worker to the `local-dev` network, which is how it reaches the local
+mail catcher. When `smtp_host` is set, on a local-dev inventory, a real run of Phase 3 (not check mode) runs `ak test_email`
+inside `authentik-worker`. The recipient is made for this run, `mail-proof-<time to the microsecond>-<random number>@` the
+sender's domain, because the catcher is shared and the subject is fixed. It then looks in the mail catcher for a message to that
+recipient with the subject `authentik Test-Email`, created at or after the time taken just before the send. A dry run sends nothing. Production sends
+nothing from Phase 3: its first test mail is the rollout's (unit S9). On the workstation-direct genesis path, which runs before the mail catcher is deployed and passes `local_compose_cmd`, the proof is skipped with one debug line. Nothing reruns it afterwards on its own: Deploy mailpit (Local), then Deploy Authentik (Local), proves the mail.
+
+## Password recovery and invitation-only enrollment (AC-1126)
+
+The shared blueprint `blueprints/recovery-enrollment-flows.yaml` declares two flows. The recovery flow, `agent-cloud-recovery`,
+asks for a user name or email address, mails a reset link that expires after 30 minutes, asks for the new password and saves
+it. It does not log the user in: the user then signs in through the default authentication flow, which checks their MFA
+devices, so a reset link alone never bypasses MFA. A deny stage just before the write refuses an account that was deleted
+or disabled after the mail was sent, and for an active account the write changes only the password. Both flows check a new
+password with the image's own `default-password-change-password-policy` (length and zxcvbn strength). The enrollment flow, `agent-cloud-enrollment`, starts with a required invitation, so nobody can sign
+themselves up. It then asks for the account details and creates the account inactive. A confirmation mail activates it, and the
+user is logged in. Both email stages use Authentik's global mail settings, the ones described in "Outbound mail" above. No login
+page links to the enrollment flow; an invitation link is the only way in.
+
+The reset link appears only while mail is on, that is while `smtp_host` is set. The blueprint is a Jinja template: with mail on,
+it points the default identification stage's `recovery_flow` and the default brand's `flow_recovery` at the recovery flow; with
+mail off it sets both to null, so the login page offers no reset link that could never be delivered. Phase 3 applies this
+blueprint before the others, then reads back both flows, their stages and both pointers, and fails the deploy on any mismatch.
+`platform/tests/suite/authentik_recovery_flows.rs` checks the blueprint and the playbook statically, and
+`platform/tests/suite/authentik_recovery_flows_playbook.rs` renders the blueprint with mail on and off.
 
 ## Files
 
