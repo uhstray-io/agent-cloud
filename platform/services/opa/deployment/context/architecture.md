@@ -94,7 +94,7 @@ Production OPA was deployed on 2026-10-29 (Semaphore task 10380); its checklist 
   widens what every admitted caller can reach, so it is a reviewed change to this file.
 - `agentcloud/agent_actions.rego` — per-agent action authorization; `deny` (e.g.
   destructive Semaphore templates without `human_approved`) takes precedence
-  over `allow`. It also refuses, for every agent, a Semaphore launch whose `settings` carry `mail_test_send` with any value but a false spelling, because a production test mail is sent only from an operator's launch.
+  over `allow`. It also refuses, for every agent, a Semaphore launch whose `settings` set `mail_test_send` to anything but a false spelling, so that only an operator's own launch may ask a deploy for a production test mail.
 - `agentcloud/workflow_agents_test.rego` — tests for the service-deployment workflow agents.
 - `agentcloud/ledger_rules_test.rego` — tests for the ledger rules (below).
 
