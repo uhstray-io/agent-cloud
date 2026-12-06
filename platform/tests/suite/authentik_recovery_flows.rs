@@ -13,8 +13,9 @@
 //!   the default authentication flow; every prompt stage with a `password` field lists the image's
 //!   `default-password-change-password-policy` in `validation_policies`.
 //! - Between the recovery flow's new-password prompt and its user write, a deny stage evaluated only when the flow
-//!   reaches it carries an enabled, not negated binding of the account check, whose expression (run under `python3`)
-//!   is true for a missing or disabled account and reloads an active one.
+//!   reaches it carries an enabled, not negated binding of the account check with `failure_result: true`, whose
+//!   expression (run under `python3`) is true for a missing or disabled account, or when its lookup or reload raises,
+//!   and reloads an active one.
 //! - The two live checkers of Phase 3 (verify-users, verify-oidc) are rendered by a template lookup onto the exec's
 //!   stdin and carry `check_mode: false`; no checker is handed over through /tmp (AC-1159).
 //! - The Phase 3 read-back runs its script with `ak shell -c`, only outside check mode, changes nothing, and registers a
@@ -376,8 +377,9 @@ fn recovery_order<'a>(all: &'a [Node], stage: &str) -> Option<(i64, &'a Node)> {
 }
 
 /// Before the user write, the recovery flow reaches a deny stage whose binding is evaluated when the flow gets there
-/// (not on plan) and carries the account check: an enabled, not negated binding of an expression policy that is true
-/// for a missing or disabled account and reloads an active one (the blueprint's policy comment says why).
+/// (not on plan) and carries the account check: an enabled, not negated binding with `failure_result: true` of an
+/// expression policy that is true for a missing or disabled account and reloads an active one (the blueprint's policy
+/// comment says why).
 fn refuses_unusable_before_write(blueprint: &str) -> Check {
     let all = entries(blueprint);
     let (prompt, _) = recovery_order(&all, "agent-cloud-recovery-prompt-password")
@@ -414,10 +416,11 @@ fn refuses_unusable_before_write(blueprint: &str) -> Check {
             })
             && attr(e, "negate") == Some(&Node::Bool(false))
             && attr(e, "enabled") == Some(&Node::Bool(true))
+            && attr(e, "failure_result") == Some(&Node::Bool(true))
     });
     if !bound {
         return Err(format!(
-            "`{DENY_POLICY}` is not bound, enabled and not negated, to the deny binding"
+            "`{DENY_POLICY}` is not bound, enabled, not negated, with failure_result true, to the deny binding"
         ));
     }
     deny_expression(&all).map(|_| ())
@@ -436,8 +439,7 @@ fn recovery_refuses_a_disabled_account_before_the_write() {
     let real = text::read(BLUEPRINT);
     refuses_unusable_before_write(&real).unwrap();
     // The policy binding's attrs; `negate: false` and `enabled: true` also appear earlier in the file.
-    let attrs =
-        "deny-unusable\n      order: 0\n    attrs:\n      negate: false\n      enabled: true";
+    let attrs = "deny-unusable\n      order: 0\n    attrs:\n      negate: false\n      enabled: true\n      timeout: 30\n      failure_result: true";
     for (from, to) in [
         // The bound stage not a deny stage; the deny stage after the write, or before the new password is asked.
         (
@@ -455,6 +457,12 @@ fn recovery_refuses_a_disabled_account_before_the_write() {
         // The policy binding negated, disabled, or bound elsewhere.
         (attrs, &attrs.replace("negate: false", "negate: true")),
         (attrs, &attrs.replace("enabled: true", "enabled: false")),
+        // An error in the check not made to deny: `failure_result` false, or the line absent (the engine's default).
+        (
+            attrs,
+            &attrs.replace("failure_result: true", "failure_result: false"),
+        ),
+        (attrs, &attrs.replace("\n      failure_result: true", "")),
         (
             "target: !KeyOf agent-cloud-recovery-binding-deny-unusable",
             "target: !KeyOf agent-cloud-recovery-binding-identification",
@@ -464,27 +472,40 @@ fn recovery_refuses_a_disabled_account_before_the_write() {
     }
 }
 
+/// The account check as it stood before the fix: no `try`, so an error raised inside it stops the expression.
+const PRE_FIX_EXPRESSION: &str = "user = request.user\ncurrent = ak_user_by(pk=user.pk) if user.pk else None\nif current is None or not current.is_active:\n    return True\nuser.refresh_from_db()\nreturn False";
+
 /// Runs the account check's expression under `python3` for one account state and returns (result, reloaded):
 /// `pk` is the restored user's key, `stored` the account's `is_active` in the database (`None`: no such account).
-fn run_deny_expression(expression: &str, pk: Option<i64>, stored: Option<bool>) -> (bool, bool) {
+/// `raises` makes `ak_user_by` (`"lookup"`) or `refresh_from_db` (`"reload"`) raise `RuntimeError(<that name>)`. `Err`
+/// carries the child's output when it exits non-zero, which is what an expression does when it raises and nothing catches.
+fn run_deny_expression(
+    expression: &str,
+    pk: Option<i64>,
+    stored: Option<bool>,
+    raises: Option<&str>,
+) -> Result<(bool, bool), String> {
     let home = tempfile::TempDir::new().expect("a temp dir");
     let body: String = expression.lines().map(|l| format!("    {l}\n")).collect();
     let pk = pk.map_or("None".to_owned(), |p| p.to_string());
     let stored = stored.map_or("None".to_owned(), |a| {
         if a { "True".into() } else { "False".into() }
     });
+    let raises = raises.map_or("None".to_owned(), |r| format!("'{r}'"));
     let program = format!(
-        "class U:\n    def __init__(self, pk, active): self.pk, self.is_active, self.reloaded = pk, active, False\n    def refresh_from_db(self): self.reloaded = True\nclass R: pass\nrequest = R()\nrequest.user = U({pk}, True)\nstored = {stored}\ndef ak_user_by(pk):\n    return None if stored is None or pk != request.user.pk else U(pk, stored)\ndef check():\n{body}print(check(), request.user.reloaded)\n"
+        "class U:\n    def __init__(self, pk, active): self.pk, self.is_active, self.reloaded = pk, active, False\n    def refresh_from_db(self):\n        fail('reload')\n        self.reloaded = True\nclass R: pass\nrequest = R()\nrequest.user = U({pk}, True)\nstored = {stored}\nraises = {raises}\ndef fail(name):\n    if raises == name: raise RuntimeError(name)\ndef ak_user_by(pk):\n    fail('lookup')\n    return None if stored is None or pk != request.user.pk else U(pk, stored)\ndef check():\n{body}print(check(), request.user.reloaded)\n"
     );
     let mut cmd = process::scrubbed("python3", home.path());
     cmd.args(["-I", "-c", &program]);
     let out = process::run_for(&mut cmd, Duration::from_secs(30));
-    assert!(out.status.success(), "{}", process::output_text(&out));
+    if !out.status.success() {
+        return Err(process::output_text(&out));
+    }
     match String::from_utf8_lossy(&out.stdout).trim() {
-        "True False" => (true, false),
-        "False True" => (false, true),
-        "True True" => (true, true),
-        "False False" => (false, false),
+        "True False" => Ok((true, false)),
+        "False True" => Ok((false, true)),
+        "True True" => Ok((true, true)),
+        "False False" => Ok((false, false)),
         other => panic!("unexpected output `{other}`"),
     }
 }
@@ -501,16 +522,36 @@ fn the_account_check_denies_a_disabled_or_missing_account_and_reloads_an_active_
         (None, Some(true), (true, false)),
     ] {
         assert_eq!(
-            run_deny_expression(expression, pk, stored),
-            want,
+            run_deny_expression(expression, pk, stored, None),
+            Ok(want),
             "pk {pk:?}, stored is_active {stored:?}"
+        );
+    }
+    // An error while the account is looked up, or reloaded, denies, even for an active account: the except returns True.
+    // Near miss: the pre-fix shape has no except, so the same raise ends the run with no result. Without a raise it
+    // answers as before the fix, so the failure comes from the raise alone.
+    assert_eq!(
+        run_deny_expression(PRE_FIX_EXPRESSION, Some(7), Some(true), None),
+        Ok((false, true))
+    );
+    for raises in ["lookup", "reload"] {
+        assert_eq!(
+            run_deny_expression(expression, Some(7), Some(true), Some(raises)),
+            Ok((true, false)),
+            "an active account whose {raises} raises"
+        );
+        let err = run_deny_expression(PRE_FIX_EXPRESSION, Some(7), Some(true), Some(raises))
+            .expect_err("the pre-fix check gave a result although its lookup or reload raised");
+        assert!(
+            err.contains(&format!("RuntimeError: {raises}")),
+            "the run failed for another reason: {err}"
         );
     }
     // The pre-fix shape: a check that trusts the restored object's own flag would let a disabled account through.
     let trusting = "return not request.user.is_active";
     assert_eq!(
-        run_deny_expression(trusting, Some(7), Some(false)),
-        (false, false)
+        run_deny_expression(trusting, Some(7), Some(false), None),
+        Ok((false, false))
     );
 }
 
