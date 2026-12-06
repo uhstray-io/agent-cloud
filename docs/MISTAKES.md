@@ -2266,7 +2266,7 @@ The proposal is AC-1336.
 
 **Root cause.** A negative claim was drawn from a search that could not establish it. A search for a missing path reports an error, not "no match", and the error was silenced, so a search that never ran looked the same as one that found nothing.
 
-**The rule.** A claim that a name is found nowhere comes from a search run from the repository root that reads the name as a literal string (`git grep -n -F -- <name>`, with `--untracked` added when the claim covers the worktree, not only committed files) and exits 1, with no error suppressed. An exit status other than 0 or 1 is a failed search, and a failed search supports no claim. This widens 1.19 from a host's state to a search of code and documents.
+**The rule.** A claim that a name is found nowhere comes from a search run from the repository root that reads the name as a literal string (`git grep -n -F -- <name>`) and exits 1, with no error suppressed. A claim that covers the worktree, not only committed files, also passes `--untracked`. An exit status other than 0 or 1 is a failed search, and a failed search supports no claim. This widens 1.19 from a host's state to a search of code and documents.
 
 **Enforced by.** Convention.
 

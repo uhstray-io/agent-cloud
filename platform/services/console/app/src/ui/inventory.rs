@@ -707,8 +707,8 @@ mod tests {
 
     #[test]
     fn a_printable_character_in_a_name_never_joins_two_row_keys() {
-        // A name can hold any printable character ("pve-01"); a key separator that one of them could be would let
-        // two rows share a key.
+        // A name can hold any printable ASCII character ("pve-01"); a key separator that one of them could be
+        // would let two rows share a key.
         for c in ' '..='~' {
             assert_ne!(
                 node_key(&format!("x{c}y"), "z", "b", 0),
