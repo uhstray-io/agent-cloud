@@ -185,6 +185,12 @@ class FakeGitHub:
             HEAD: CURRENT_WORKFLOW,
         }
         self.tree_overrides = {}
+        # A kept review (--kept-review-from): the PR's commits and the comparison of the earlier commit with HEAD.
+        self.pr_commits = [{"sha": HEAD}]
+        self.compare = None
+        # GitHub.kept_history: None is case (a); a dict is case (b); a Refusal is raised.
+        self.history = None
+        self.history_calls = []
 
     def api(self, endpoint, fields=()):
         self.calls.append((endpoint, tuple(fields)))
@@ -238,6 +244,10 @@ class FakeGitHub:
             }}}}}
         if endpoint == f"repos/{guard.REPO}/git/ref/heads/dev":
             return {"ref": "refs/heads/dev", "object": {"sha": self.dev_tip, "type": "commit"}}
+        if endpoint == f"repos/{guard.REPO}/pulls/{PR}/commits":
+            return self.pr_commits
+        if endpoint.startswith(f"repos/{guard.REPO}/compare/"):
+            return self.compare
         raise AssertionError(endpoint)
 
     @property
@@ -383,6 +393,12 @@ class FakeGitHub:
     def dev_drift(self, number, head_sha, dev_sha):
         self.drift_calls.append((number, head_sha, dev_sha))
         return self.drift
+
+    def kept_history(self, kept_sha, head_sha, dev_sha):
+        self.history_calls.append((kept_sha, head_sha, dev_sha))
+        if isinstance(self.history, guard.Refusal):
+            raise self.history
+        return self.history
 
 
 def run_refusal(test, api, expected="", *extra):
@@ -2501,6 +2517,405 @@ class OwnerCheckReceiptTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assert_refused(self.owner_api(conversation_comment(10, body, "reviewer"), owner_check("author")),
                                     NO_RETURN_MESSAGE)
+
+
+
+KEPT = "9" * 40
+KEPT_URL = "https://github.com/uhstray-io/agent-cloud/pull/532#pullrequestreview-2"
+
+
+MERGE = "7" * 40
+DEV_COMMIT = "6" * 40
+CASE_B = {"merge": MERGE, "base_commit": DEV_COMMIT, "conflicts": ["docs/LESSONS.md"],
+          "files": ["docs/LESSONS.md"]}
+
+
+def kept_review_api():
+    # Shaped like PR #1298: no approval on the head, an approval on the earlier commit, one commit adding a
+    # docs/LESSONS.md line since it, and a PR file record for docs/LESSONS.md with 6 additions and 0 deletions.
+    api = FakeGitHub()
+    api.reviews = [{"user": {"login": "reviewer"}, "state": "APPROVED", "commit_id": KEPT,
+                    "submitted_at": "2026-10-10T12:00:00Z", "html_url": KEPT_URL}]
+    api.pr_commits = [{"sha": KEPT}, {"sha": HEAD}]
+    api.compare = {"status": "ahead", "ahead_by": 1, "behind_by": 0,
+                   "files": [{"filename": "docs/LESSONS.md", "status": "modified", "additions": 1, "deletions": 1}]}
+    api.file_pages = [[{"filename": "docs/LESSONS.md", "status": "modified", "additions": 6, "deletions": 0}]]
+    return api
+
+
+def kept_endpoints(api):
+    return [endpoint for endpoint, _ in api.calls
+            if endpoint.startswith(f"repos/{guard.REPO}/compare/") or endpoint.endswith(f"pulls/{PR}/commits")]
+
+
+class KeptReviewTests(unittest.TestCase):
+    def run_kept(self, api):
+        return run_guard(api, "--kept-review-from", KEPT)
+
+    def assert_refused(self, api, fragment):
+        run_refusal(self, api, fragment, "--kept-review-from", KEPT)
+
+    def test_approval_on_earlier_commit_passes_when_only_lessons_changed(self):
+        api = kept_review_api()
+        code, out, _ = self.run_kept(api)
+        self.assertEqual(code, 0)
+        self.assertIn("approval=kept-review", out)
+        self.assertIn(f"approval on {KEPT} kept by --head: {KEPT_URL}", out)
+        self.assertIn(f"files changed since {KEPT}: docs/LESSONS.md", out)
+        self.assertIn(f"MISTAKES: the operator reads the docs/MISTAKES.md diff since {KEPT}", out)
+        evidence = guard.validate(api, PR, HEAD, None, kept_review_from=KEPT)
+        self.assertEqual(evidence["approval"], "kept-review")
+        self.assertEqual(evidence["approvals"], [KEPT_URL])
+        self.assertEqual(evidence["kept_review"], {"from": KEPT, "case": "a", "files": ["docs/LESSONS.md"]})
+
+    def test_mistakes_and_lessons_together_pass(self):
+        api = kept_review_api()
+        api.compare["files"].append({"filename": "docs/MISTAKES.md", "status": "modified"})
+        self.assertEqual(self.run_kept(api)[0], 0)
+
+    def test_no_approval_on_kept_commit_refuses(self):
+        api = kept_review_api()
+        api.reviews[0]["commit_id"] = "8" * 40
+        self.assert_refused(api, "no standing independent approval")
+
+    def test_kept_commit_not_in_pr_refuses(self):
+        api = kept_review_api()
+        api.pr_commits = [{"sha": HEAD}]
+        self.assert_refused(api, "not a commit of this PR")
+
+    def test_malformed_commit_list_refuses(self):
+        api = kept_review_api()
+        api.pr_commits = [{"sha": None}]
+        self.assert_refused(api, "commit list is incomplete")
+
+    def test_head_behind_kept_commit_refuses(self):
+        api = kept_review_api()
+        api.compare["behind_by"] = 1
+        self.assert_refused(api, "not strictly ahead")
+
+    def test_compare_status_not_ahead_refuses(self):
+        api = kept_review_api()
+        api.compare["status"] = "diverged"
+        self.assert_refused(api, "not strictly ahead")
+
+    def test_third_file_refuses(self):
+        api = kept_review_api()
+        api.compare["files"] += [{"filename": "docs/MISTAKES.md", "status": "modified"},
+                                 {"filename": "docs/LESSONS.md", "status": "modified"}]
+        self.assert_refused(api, "files other than")
+
+    def test_non_doc_file_refuses(self):
+        api = kept_review_api()
+        api.compare["files"].append({"filename": "scripts/merge-when-green.py", "status": "modified"})
+        self.assert_refused(api, "files other than")
+
+    def test_renamed_file_refuses(self):
+        api = kept_review_api()
+        api.compare["files"] = [{"filename": "docs/LESSONS.md", "status": "renamed",
+                                 "previous_filename": "docs/OLD.md"}]
+        self.assert_refused(api, "files other than")
+        api = kept_review_api()
+        api.compare["files"] = [{"filename": "docs/LESSONS.md", "status": "renamed"}]
+        self.assert_refused(api, "files other than")
+
+    def test_pr_lessons_deletion_refuses(self):
+        api = kept_review_api()
+        api.file_pages[0][0]["deletions"] = 1
+        self.assert_refused(api, "removes or changes a line")
+        api = kept_review_api()
+        api.file_pages[0][0]["deletions"] = False
+        self.assert_refused(api, "no deletion count")
+
+    def test_pr_renaming_lessons_away_refuses(self):
+        # The base's docs/LESSONS.md renamed to another path removes every base lesson, though the record's own
+        # filename is not docs/LESSONS.md and its deletions may be 0.
+        api = kept_review_api()
+        api.file_pages[0][0].update({"filename": "docs/ARCHIVE.md", "previous_filename": "docs/LESSONS.md",
+                                     "status": "renamed", "deletions": 0})
+        self.assert_refused(api, "is a rename")
+
+    def test_malformed_compare_refuses(self):
+        for compare in (["files"], {"status": "ahead", "behind_by": False, "files": []},
+                        {"status": "ahead", "behind_by": 0, "files": None},
+                        {"status": "ahead", "behind_by": 0, "files": ["docs/LESSONS.md"]}):
+            api = kept_review_api()
+            api.compare = compare
+            self.assert_refused(api, "comparison of --kept-review-from with --head is incomplete")
+
+    def test_changes_requested_still_refuses_first(self):
+        api = kept_review_api()
+        api.reviews.append({"user": {"login": "other"}, "state": "CHANGES_REQUESTED", "commit_id": KEPT,
+                            "submitted_at": "2026-10-10T13:00:00Z"})
+        code, _, err = self.run_kept(api)
+        self.assertEqual(code, 1)
+        self.assertIn("changes-requested", err)
+
+    def test_approval_on_head_ignores_flag(self):
+        api = FakeGitHub()
+        code, out, _ = self.run_kept(api)
+        self.assertEqual(code, 0)
+        self.assertIn("approval=GitHub", out)
+        self.assertNotIn("KEPT REVIEW", out)
+        self.assertEqual(kept_endpoints(api), [])
+
+    def test_flag_absent_makes_no_kept_review_call(self):
+        api = FakeGitHub()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(guard.main(["--pr", str(PR), "--head", HEAD], api), 0)
+        self.assertEqual(kept_endpoints(api), [])
+        api = kept_review_api()
+        run_refusal(self, api, "No independent approval is bound to --head")
+        self.assertEqual(kept_endpoints(api), [])
+
+    def test_case_a_reads_history_then_compares(self):
+        api = kept_review_api()
+        code, out, _ = self.run_kept(api)
+        self.assertEqual(code, 0)
+        self.assertIn(f"case (a), no merge on --head since {KEPT}", out)
+        self.assertEqual(api.history_calls[0], (KEPT, HEAD, api.dev_tip))
+        self.assertIn(f"repos/{guard.REPO}/compare/{KEPT}...{HEAD}", kept_endpoints(api))
+
+    def test_case_b_passes_without_compare(self):
+        api = kept_review_api()
+        api.compare = None
+        api.history = CASE_B
+        code, out, _ = self.run_kept(api)
+        self.assertEqual(code, 0)
+        self.assertIn(f"case (b), merge {MERGE} brought in dev commit {DEV_COMMIT}", out)
+        self.assertIn(f"files conflicting when {DEV_COMMIT} merges into {KEPT}: docs/LESSONS.md", out)
+        self.assertIn("files --head changes beyond that merge: docs/LESSONS.md", out)
+        self.assertEqual([e for e in kept_endpoints(api) if "/compare/" in e], [])
+        evidence = guard.validate(api, PR, HEAD, None, kept_review_from=KEPT)
+        self.assertEqual(evidence["kept_review"],
+                         {"from": KEPT, "case": "b", "files": ["docs/LESSONS.md"], "merge": MERGE,
+                          "base_commit": DEV_COMMIT, "conflicts": ["docs/LESSONS.md"]})
+
+    def test_case_b_pr_lessons_deletion_refuses(self):
+        api = kept_review_api()
+        api.history = CASE_B
+        api.file_pages[0][0]["deletions"] = 1
+        self.assert_refused(api, "removes or changes a line")
+
+    def test_case_b_kept_commit_not_in_pr_refuses(self):
+        api = kept_review_api()
+        api.history = CASE_B
+        api.pr_commits = [{"sha": HEAD}]
+        self.assert_refused(api, "not a commit of this PR")
+
+    def test_kept_history_refusal_propagates(self):
+        api = kept_review_api()
+        api.history = guard.Refusal("Kept review: history says no")
+        self.assert_refused(api, "history says no")
+        self.assertEqual(kept_endpoints(api), [])
+
+    def test_parser_rejects_bad_flag_use(self):
+        for extra in (["--kept-review-from", KEPT[:12]], ["--kept-review-from", HEAD],
+                      ["--kept-review-from", KEPT, "--review-receipt", "receipt.json"]):
+            api = kept_review_api()
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit_:
+                guard.main(["--pr", str(PR), "--head", HEAD, *extra], api)
+            self.assertEqual(exit_.exception.code, 2)
+            self.assertEqual(api.calls, [])
+
+
+class KeptHistoryGitTests(GitOriginFixture, unittest.TestCase):
+    # GitHub.kept_history against real repositories. The feature branch starts at dev's tip with commit R (the
+    # reviewed commit); dev then gains commit M; the branch merges M with --no-ff, giving head H.
+
+    def setUp(self):
+        super().setUp()
+        (self.seed / "docs").mkdir()
+        commit_file(self.seed, "docs/LESSONS.md", "lesson 1\n", "docs: lesson 1")
+        git(self.seed, "push", "-q", "origin", "dev")
+        git(self.seed, "checkout", "-q", "-b", "feature")
+        commit_file(self.seed, "feature.py", "z = 3\n", "feat: z")
+        self.reviewed = git_out(self.seed, "rev-parse", "HEAD")
+        self.github = guard.GitHub(repo_root=self.seed)
+
+    def dev_commit(self, name, text, subject="fix: dev"):
+        git(self.seed, "checkout", "-q", "dev")
+        commit_file(self.seed, name, text, subject)
+        sha = git_out(self.seed, "rev-parse", "HEAD")
+        git(self.seed, "checkout", "-q", "feature")
+        return sha
+
+    def merge(self, *commits):
+        subprocess.run(["git", "merge", "-q", "--no-ff", "-m", "Merge dev", *commits], cwd=self.seed,
+                       capture_output=True, text=True)
+        return git_out(self.seed, "rev-parse", "HEAD")
+
+    def history(self, head=None, dev=None):
+        head = head or git_out(self.seed, "rev-parse", "HEAD")
+        dev = dev or git_out(self.seed, "rev-parse", "dev")
+        return self.github.kept_history(self.reviewed, head, dev)
+
+    def test_clean_merge_then_lessons_change_passes(self):
+        dev_sha = self.dev_commit("other.py", "w = 4\n")
+        merge_sha = self.merge(dev_sha)
+        commit_file(self.seed, "docs/LESSONS.md", "lesson 1\nlesson 2\n", "docs: lesson 2")
+        self.assertEqual(self.history(), {"merge": merge_sha, "base_commit": dev_sha, "conflicts": [],
+                                          "files": ["docs/LESSONS.md"]})
+
+    def test_merge_with_resolved_lessons_conflict_passes(self):
+        commit_file(self.seed, "docs/LESSONS.md", "lesson 1\nfeature lesson\n", "docs: feature lesson")
+        self.reviewed = git_out(self.seed, "rev-parse", "HEAD")
+        dev_sha = self.dev_commit("docs/LESSONS.md", "lesson 1\ndev lesson\n")
+        self.merge(dev_sha)
+        # Committing the resolved file concludes the conflicted merge.
+        commit_file(self.seed, "docs/LESSONS.md", "lesson 1\nfeature lesson\ndev lesson\n", "Merge dev")
+        head = git_out(self.seed, "rev-parse", "HEAD")
+        result = self.history(head)
+        self.assertEqual(result["base_commit"], dev_sha)
+        self.assertEqual(result["conflicts"], ["docs/LESSONS.md"])
+        self.assertEqual(result["files"], ["docs/LESSONS.md"])
+
+    def test_no_merge_is_case_a(self):
+        commit_file(self.seed, "docs/LESSONS.md", "lesson 1\nlesson 2\n", "docs: lesson 2")
+        self.assertIsNone(self.history())
+
+    def test_reviewed_commit_not_an_ancestor_refuses(self):
+        git(self.seed, "checkout", "-q", "dev")
+        with self.assertRaisesRegex(guard.Refusal, "not an ancestor of --head"):
+            self.history()
+
+    def test_octopus_merge_refuses(self):
+        # side starts where the feature branch did, so the octopus keeps both heads as parents.
+        git(self.seed, "checkout", "-q", "-b", "side", "dev")
+        commit_file(self.seed, "side.py", "s = 5\n", "fix: side")
+        side = git_out(self.seed, "rev-parse", "HEAD")
+        dev_sha = self.dev_commit("other.py", "w = 4\n")
+        merged = self.merge(dev_sha, side)
+        self.assertEqual(len(git_out(self.seed, "rev-list", "--parents", "-n", "1", merged).split()), 4)
+        with self.assertRaisesRegex(guard.Refusal, "exactly two parents"):
+            self.history()
+
+    def test_merged_commit_not_on_dev_refuses(self):
+        git(self.seed, "checkout", "-q", "-b", "side", "dev")
+        commit_file(self.seed, "side.py", "s = 5\n", "fix: side")
+        side = git_out(self.seed, "rev-parse", "HEAD")
+        git(self.seed, "checkout", "-q", "feature")
+        self.merge(side)
+        with self.assertRaisesRegex(guard.Refusal, "is not on dev"):
+            self.history()
+
+    def test_older_dev_commit_merged_after_a_newer_one_refuses(self):
+        # The rollback shape: the branch merges the dev tip, then makes a merge whose second parent is an older dev
+        # commit and whose tree is the reviewed commit plus only that older commit. That tree omits the newer dev
+        # change, and GitHub's merge into dev, whose merge base is the newer commit, would revert it unreviewed.
+        older = self.dev_commit("other.py", "w = 4\n")
+        newer = self.dev_commit("app.py", "x = 9\n")
+        self.merge(newer)
+        updated = git_out(self.seed, "rev-parse", "HEAD")
+        tree = git_out(self.seed, "merge-tree", "--write-tree", self.reviewed, older)
+        rollback = git_out(self.seed, "commit-tree", tree, "-p", updated, "-p", older, "-m", "Merge older dev")
+        with self.assertRaisesRegex(guard.Refusal, "is not the merge base of --head and dev"):
+            self.history(head=rollback, dev=newer)
+
+    def test_conflict_in_a_code_file_refuses(self):
+        commit_file(self.seed, "app.py", "x = 2\n", "fix: feature x")
+        self.reviewed = git_out(self.seed, "rev-parse", "HEAD")
+        dev_sha = self.dev_commit("app.py", "x = 3\n")
+        self.merge(dev_sha)
+        # Committing the resolved file concludes the conflicted merge.
+        commit_file(self.seed, "app.py", "x = 3\n", "Merge dev")
+        with self.assertRaisesRegex(guard.Refusal, "conflicts on files other than"):
+            self.history()
+
+    def test_code_change_after_the_merge_refuses(self):
+        dev_sha = self.dev_commit("other.py", "w = 4\n")
+        self.merge(dev_sha)
+        commit_file(self.seed, "feature.py", "z = 4\n", "fix: z again")
+        with self.assertRaisesRegex(guard.Refusal, "differ between --head and the merge"):
+            self.history()
+
+    def test_code_change_inside_the_merge_commit_refuses(self):
+        dev_sha = self.dev_commit("other.py", "w = 4\n")
+        self.merge(dev_sha)
+        (self.seed / "feature.py").write_text("z = 9\n", encoding="utf-8")
+        git(self.seed, "commit", "-q", "-a", "--amend", "--no-edit")
+        with self.assertRaisesRegex(guard.Refusal, "differ between --head and the merge"):
+            self.history()
+
+    def stub_git(self, answer):
+        # Replace GitHub._git_status: answer(code, out, args) sees real git's result and returns the one to use.
+        original = self.github._git_status
+
+        def stubbed(failure, *args):
+            return answer(*original(failure, *args), args)
+
+        self.github._git_status = stubbed
+
+    def test_missing_reviewed_commit_refuses(self):
+        # merge-tree exits 1 with empty stdout for a revision it cannot read; the guard must not read that as a
+        # conflict. rev-parse --verify refuses first, as in a shallow checkout that lacks the commit.
+        self.reviewed = "0123456789abcdef0123456789abcdef01234567"
+        with self.assertRaisesRegex(guard.Refusal, "is not a commit in"):
+            self.history()
+
+    def test_merge_tree_exit_1_without_a_tree_refuses(self):
+        # The exit-1-for-a-bad-revision trap, reached past rev-parse: merge-tree answers 1 with empty stdout.
+        dev_sha = self.dev_commit("other.py", "w = 4\n")
+        self.merge(dev_sha)
+        self.stub_git(lambda code, out, args: (1, "") if args[0] == "merge-tree" else (code, out))
+        with self.assertRaisesRegex(guard.Refusal, "did not write a result tree"):
+            self.history()
+
+    def test_merge_tree_first_line_must_be_a_tree_id(self):
+        # Each answer below names a tree or an object to git, but is not a tree id written by merge-tree.
+        dev_sha = self.dev_commit("other.py", "w = 4\n")
+        self.merge(dev_sha)
+        for first in ("HEAD^{tree}", dev_sha):
+            self.github = guard.GitHub(repo_root=self.seed)
+            self.stub_git(lambda code, out, args, first=first:
+                          (0, first + "\n") if args[0] == "merge-tree" else (code, out))
+            with self.subTest(first=first), self.assertRaisesRegex(guard.Refusal, "did not write a result tree"):
+                self.history()
+
+    def test_unreadable_dev_tip_refuses(self):
+        # merge-base --is-ancestor exits 128 on an object it cannot read; that is neither "on dev" nor "not on dev".
+        dev_sha = self.dev_commit("other.py", "w = 4\n")
+        self.merge(dev_sha)
+        with self.assertRaisesRegex(guard.Refusal, "merge-base --is-ancestor exited 128"):
+            self.history(dev="0" * 40)
+
+    def test_unexpected_exit_status_of_each_step_refuses(self):
+        # Statuses real git gives only for a broken repository, stubbed per step after rev-parse passed.
+        dev_sha = self.dev_commit("other.py", "w = 4\n")
+        self.merge(dev_sha)
+        steps = ((("merge-base", "--is-ancestor", self.reviewed), "merge-base --is-ancestor exited 128"),
+                 (("rev-list", "--first-parent"), "rev-list --merges exited 128"),
+                 (("diff",), "git diff exited 128"))
+        for prefix, message in steps:
+            self.github = guard.GitHub(repo_root=self.seed)
+            self.stub_git(lambda code, out, args, prefix=prefix:
+                          (128, "") if args[:len(prefix)] == prefix else (code, out))
+            with self.subTest(step=prefix), self.assertRaisesRegex(guard.Refusal, message):
+                self.history()
+        # The merge line of rev-list --parents with a third parent added, and with its second parent dropped.
+        for change in (lambda out: out.replace("\n", " " + "0" * 40 + "\n", 1), lambda out: out[:81] + out[122:]):
+            self.github = guard.GitHub(repo_root=self.seed)
+            self.stub_git(lambda code, out, args, change=change:
+                          (code, change(out)) if args[:2] == ("rev-list", "--first-parent") else (code, out))
+            with self.subTest(change=change), self.assertRaisesRegex(guard.Refusal, "exactly two parents"):
+                self.history()
+
+    def test_shallow_checkout_lacking_the_reviewed_commit_refuses(self):
+        dev_sha = self.dev_commit("other.py", "w = 4\n")
+        self.merge(dev_sha)
+        git(self.seed, "push", "-q", "origin", "feature", "dev")
+        shallow = self.origin.parent / "shallow"
+        git(self.origin.parent, "clone", "-q", "--depth", "1", "--branch", "feature", f"file://{self.origin}",
+            str(shallow))
+        self.github = guard.GitHub(repo_root=shallow)
+        with self.assertRaisesRegex(guard.Refusal, "is not a commit in"):
+            self.history()
+
+    def test_merge_tree_exit_status_must_match_conflicts(self):
+        dev_sha = self.dev_commit("other.py", "w = 4\n")
+        self.merge(dev_sha)
+        self.stub_git(lambda code, out, args: (1, out) if args[0] == "merge-tree" else (code, out))
+        with self.assertRaisesRegex(guard.Refusal, "merge-tree exited 1"):
+            self.history()
 
 
 if __name__ == "__main__":
