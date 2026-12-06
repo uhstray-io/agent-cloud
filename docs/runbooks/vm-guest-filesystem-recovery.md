@@ -63,8 +63,8 @@ Run the steps in this order. Each later step assumes the earlier one.
 
 ## 4. The manual fallback at the (initramfs) prompt
 
-Use this when the boot stops at the `(initramfs)` prompt and the automatic repair is not yet
-in place:
+Use this when the boot stops at the `(initramfs)` prompt and step 5 of section 3 has not run on
+this host:
 
 1. Open the VM console in the Proxmox UI.
 2. Read the device that the boot message names, and call it `<device>`.
