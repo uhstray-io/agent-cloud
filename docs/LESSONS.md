@@ -317,3 +317,9 @@ Superseded by L-033
 - **ACCEPTED:** the pull request titled with AC-1414 (unit U3 of batch agentgateway-updates).
 - **DERIVED:** A test of what a gateway charges when a caller drops a stream needs an upstream that holds the stream's tail back (write the first events, flush, and hold the rest until the caller has closed, with no `Content-Length`). An upstream that writes the whole stream in one write lets the gateway read all of it before the caller closes, and the test then measures a complete stream: with the hold-back set to 0 s, three of the four cases of `test_a_pooled_stream_dropped_mid_reply_charges_the_budgets_as_observed` changed outcome. Such a test also asserts that the caller received the first text before closing and that the upstream saw exactly one stream call.
 - **APPLIES TO:** live tests under `platform/tests/` that measure budget or usage charging on a dropped or interrupted stream.
+
+### L-053 · 2026-12-05 · playbooks
+
+- **ACCEPTED:** #1291 (AC-1419, batch agentgateway-updates, unit U9).
+- **DERIVED:** A Proxmox API write that answers with a task id (a UPID: `status/reset`, `migrate` and the other asynchronous calls) has only queued the work. The playbook polls `/nodes/<node>/tasks/<upid>/status` until `status` is `stopped` and refuses unless `exitstatus` is `OK` (`platform/playbooks/migrate-vm.yml:546-563`, `platform/playbooks/recover-vm-guest.yml:272-291`). A missing `exitstatus` is a refusal, never a default of `OK`.
+- **APPLIES TO:** every playbook under `platform/playbooks/` that calls a Proxmox endpoint returning a UPID, and the tests that stand in for that endpoint (each needs a case with an `exitstatus` other than `OK`, and one with none). Five checks in Destroy VM, Provision VM and Create VM Template still default a missing `exitstatus` to `OK`: AC-1450.

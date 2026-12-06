@@ -71,6 +71,16 @@ autoinstall:
       WantedBy=multi-user.target
       UNIT
     - curtin in-target -- mkdir -p /etc/semaphore
+    # Boot fsck repairs (-y) instead of stopping at the initramfs prompt: kernel parameter
+    # fsck.repair=yes, through a grub drop-in. converge-boot-fsck-repair.yml writes the same
+    # two lines on existing hosts; platform/tests/test_converge_boot_fsck_repair.py keeps them equal.
+    - |
+      mkdir -p /target/etc/default/grub.d
+      cat > /target/etc/default/grub.d/90-agent-cloud-fsck.cfg <<'DROPIN'
+      # agent-cloud: the boot fsck repairs (-y) instead of stopping at the initramfs prompt (converge-boot-fsck-repair.yml)
+      GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT fsck.repair=yes"
+      DROPIN
+    - curtin in-target -- update-grub
     # Clean state for template cloning
     - curtin in-target -- cloud-init clean
     - curtin in-target -- truncate -s 0 /etc/machine-id
