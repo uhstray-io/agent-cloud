@@ -2534,16 +2534,11 @@ def kept_endpoints(api):
 
 
 class KeptReviewTests(unittest.TestCase):
-    def run_kept(self, api, *extra):
-        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
-            code = guard.main(["--pr", str(PR), "--head", HEAD, "--kept-review-from", KEPT, *extra], api)
-        return code, out.getvalue(), err.getvalue()
+    def run_kept(self, api):
+        return run_guard(api, "--kept-review-from", KEPT)
 
     def assert_refused(self, api, fragment):
-        code, _, err = self.run_kept(api)
-        self.assertEqual(code, 1)
-        self.assertIn("Kept review:", err)
-        self.assertIn(fragment, err)
+        run_refusal(self, api, fragment, "--kept-review-from", KEPT)
 
     def test_approval_on_earlier_commit_passes_when_only_lessons_changed(self):
         api = kept_review_api()
@@ -2615,6 +2610,14 @@ class KeptReviewTests(unittest.TestCase):
         api = kept_review_api()
         api.file_pages[0][0]["deletions"] = False
         self.assert_refused(api, "no deletion count")
+
+    def test_pr_renaming_lessons_away_refuses(self):
+        # The base's docs/LESSONS.md renamed to another path removes every base lesson, though the record's own
+        # filename is not docs/LESSONS.md and its deletions may be 0.
+        api = kept_review_api()
+        api.file_pages[0][0].update({"filename": "docs/ARCHIVE.md", "previous_filename": "docs/LESSONS.md",
+                                     "status": "renamed", "deletions": 0})
+        self.assert_refused(api, "is a rename")
 
     def test_malformed_compare_refuses(self):
         for compare in (["files"], {"status": "ahead", "behind_by": False, "files": []},
