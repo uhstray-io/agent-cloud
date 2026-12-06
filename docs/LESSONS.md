@@ -305,3 +305,9 @@ Superseded by L-033
 - **ACCEPTED:** #1293 (AC-1126, unit S5 of batch proton-smtp).
 - **DERIVED:** In Authentik, MFA is checked by the authenticator-validate stage of the flow that signs a user in (`default-authentication-mfa-validation` in `/blueprints/default/flow-default-authentication-flow.yaml`). Any other flow that ends with a user login stage signs the user in without that check. The image's own recovery example (`/blueprints/example/flows-recovery-email-verification.yaml`) ends with one, so a reset link alone would sign a user in past MFA. A recovery or other non-authentication flow that signs in an account that already exists ends without a user login stage, or carries its own authenticator-validate stage before it. An enrollment flow is the exception: its login stage signs in only the account it just created, which has no MFA device yet.
 - **APPLIES TO:** every Authentik flow declared under `platform/services/authentik/deployment/` whose designation is not `authentication`, in particular recovery flows.
+
+### L-051 · 2026-12-06 · tests
+
+- **ACCEPTED:** #1301 (AC-1493, unit 22 of batch proton-smtp).
+- **DERIVED:** A Rego test that checks several input values writes `every v in [...] { ... }`. In a test body, `some v in [...]` succeeds as soon as one value satisfies the rest of the body, so a policy that is wrong for the other values still passes. Checked with OPA 1.0.0: with the rule's lower-casing removed, a `some` test over `"false"` and `"FALSE"` passed and the `every` form failed. Check each such test with a mutation run that breaks only one of its values.
+- **APPLIES TO:** Rego tests under `platform/services/opa/deployment/policies/` that loop over a list of inputs.
