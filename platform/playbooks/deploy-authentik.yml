@@ -811,7 +811,8 @@
             mail_captured_subject: "authentik Test-Email"
             mail_captured_since: "{{ _authentik_mail_since }}"
 
-    # Production test mail (AC-1486): one test mail from the worker, sent only when a person asks for it. Four gates: mail
+    # Production test mail (AC-1486): one test mail from the worker,
+    # sent only when its launch sets mail_test_send (the launch gate does not yet refuse an agent launch that does: AC-1493). Four gates: mail
     # is on, the survey field mail_test_send is true, the inventory is not local-dev (local-dev keeps its own proof above),
     # and the run is real (under --check the block reports what it would send). The recipient is the inventory's
     # smtp_test_recipient; the SMTP guard refuses it as an extra var. The recipient check runs first, check mode included,

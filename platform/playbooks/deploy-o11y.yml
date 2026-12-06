@@ -2208,7 +2208,8 @@
             mail_captured_recipient: "{{ _o11y_mail_recipient }}"
             mail_captured_subject: "{{ _o11y_mail_marker }}"
 
-    # Production test mail (AC-1486): one test mail through Grafana's email receiver, sent only when a person asks for it.
+    # Production test mail (AC-1486): one test mail through Grafana's email receiver,
+    # sent only when its launch sets mail_test_send (the launch gate does not yet refuse an agent launch that does: AC-1493).
     # Four gates: mail is on, the survey field mail_test_send is true, the inventory is not local-dev (local-dev keeps its
     # own check above), and the run is real (under --check the block reports what it would send). The recipient is the
     # inventory's o11y_alert_email, the alert receiver's address; the SMTP guard refuses it as an extra var. The recipient
