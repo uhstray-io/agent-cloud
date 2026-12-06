@@ -124,3 +124,85 @@ test_unknown_agent_denied if {
 test_known_agent_unknown_action_denied if {
 	not agentcloud.allow with input as {"agent": "infra-agent", "action": "delete", "service": "netbox"}
 }
+
+# --- Agent launches: production test mail ---
+
+_mail_msg := "a production test mail is sent only from an operator's launch"
+
+_mail_input(v) := {
+	"agent": "skynet",
+	"action": "run_task",
+	"service": "semaphore",
+	"template_name": "Create NetBox Device",
+	"human_approved": false,
+	"settings": {"mail_test_send": v},
+}
+
+test_mail_test_send_truthy_denied if {
+	every v in ["true", "True", "yes", "1", "on", true, null] {
+		d := agentcloud.decision with input as _mail_input(v)
+		not d.allowed
+		contains(d.reason, _mail_msg)
+	}
+}
+
+test_mail_test_send_near_miss_denied if {
+	every v in [" false", "falsey"] {
+		d := agentcloud.decision with input as _mail_input(v)
+		not d.allowed
+		contains(d.reason, _mail_msg)
+	}
+}
+
+test_mail_test_send_security_agent_denied if {
+	d := agentcloud.decision with input as {
+		"agent": "security-agent",
+		"service": "semaphore",
+		"action": "run_task",
+		"template_name": "Deploy Authentik (Dev)",
+		"step": "oidc-config",
+		"git_branch": "dev",
+		"settings": {"mail_test_send": "true"},
+	}
+	contains(d.reason, _mail_msg)
+}
+
+test_mail_test_send_service_agent_denied if {
+	d := agentcloud.decision with input as {
+		"agent": "service-agent",
+		"service": "semaphore",
+		"action": "run_task",
+		"template_name": "Deploy Plane (Dev)",
+		"step": "service-deploy",
+		"git_branch": "dev",
+		"settings": {"mail_test_send": "true"},
+	}
+	contains(d.reason, _mail_msg)
+}
+
+test_mail_test_send_false_spellings_allowed if {
+	every v in ["false", "FALSE", "no", "0", "", "off"] {
+		agentcloud.allow with input as _mail_input(v)
+	}
+}
+
+test_no_settings_mail_rule_silent if {
+	agentcloud.allow with input as {
+		"agent": "skynet",
+		"action": "run_task",
+		"service": "semaphore",
+		"template_name": "Create NetBox Device",
+		"human_approved": false,
+	}
+}
+
+test_settings_without_mail_key_allowed if {
+	agentcloud.allow with input as {
+		"agent": "skynet",
+		"action": "run_task",
+		"service": "semaphore",
+		"template_name": "Create NetBox Device",
+		"human_approved": false,
+		"settings": {"smoke": "1"},
+	}
+}

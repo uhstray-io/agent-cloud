@@ -347,6 +347,20 @@ deny_reasons contains "target_host must be one plain host name" if {
 	not _plain_host_name(host)
 }
 
+# The `mail_test_send` survey value asks a deploy template to send a production test mail. Proton (the SMTP
+# provider) forbids mass mailing (plan/development/29-platform-mail.md R1, which records this per the batch
+# plan's read of Proton's SMTP page). An agent could repeat a launch, so no agent may ask for the test mail.
+# A test mail is sent only from an operator's own launch (scripts/semaphore-launch.py, which posts to the
+# Semaphore API directly and does not pass through the launch gate or OPA). The value is compared
+# lower-cased, and any value outside the false spellings is refused, so a spelling this list does not
+# name cannot send mail. A caller that sends no `settings`, or none with the key, is unaffected.
+deny_reasons contains "a production test mail is sent only from an operator's launch" if {
+	input.service == "semaphore"
+	input.action == "run_task"
+	v := input.settings.mail_test_send
+	not _mail_test_off(v)
+}
+
 deny_reasons contains "settings must be an object" if {
 	input.service == "semaphore"
 	input.action == "run_task"
@@ -375,6 +389,11 @@ _plain_host_name(host) if {
 	is_string(host)
 	regex.match("^[a-z0-9][a-z0-9._-]*$", host)
 	not host in {"all", "ungrouped", "localhost"}
+}
+
+_mail_test_off(v) if {
+	is_string(v)
+	lower(v) in {"false", "no", "off", "0", ""}
 }
 
 # --- Allow ------------------------------------------------------------------------------
