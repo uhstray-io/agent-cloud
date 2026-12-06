@@ -46,11 +46,11 @@ and the key value MUST NOT appear in the rendered configuration.
 - WHEN an Anthropic model is rendered
 - THEN `config.yaml` contains `$ANTHROPIC_API_KEY` and not the key's value
 
-### Requirement: Spend is capped by the shared pool and per-identity budgets, including streamed usage
+### Requirement: Spend is charged to the shared pool and per-identity budgets, including streamed usage
 The gateway SHALL charge the per-identity budget and the `anthropic-pool` budget from the usage Anthropic
 reports, for both non-streamed and streamed replies. A caller that opts out of streamed usage MUST still
 be charged. The Anthropic provider entry MUST NOT carry a streamed-usage `transformation` or `formats`;
-a pool's client-facing relay keeps its own.
+a pool's client-facing relay keeps its own. A stream the caller drops before it ends is charged at most the usage Anthropic reported when the stream started, not the whole reply (`design.md`, "Known limit").
 
 #### Scenario: A caller who opts out of usage is still charged
 - WHEN a caller streams a request to an Anthropic model with `stream_options.include_usage` set to false

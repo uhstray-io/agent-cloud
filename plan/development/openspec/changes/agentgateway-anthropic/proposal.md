@@ -17,13 +17,14 @@ hold a per-identity key and never the upstream credential, the per-identity toke
 the identity label stays on metrics and logs.
 
 Per-token billing means spend must be opt-in at two levels, per model and per identity, and must be
-capped by one shared pool. A typo or a wildcard must not open a paid route to every client.
+charged to one shared pool. A typo or a wildcard must not open a paid route to every client. The pool
+cap does not bound what a dropped stream costs (`design.md`, "Known limit").
 
 ## What changes
 
 - The built-in Anthropic provider is used for two models, `claude-haiku-5-5` and `claude-opus-5-5`.
   Each is an `agw_models` entry with `provider: anthropic`, the client name and `params.model` both
-  the Anthropic model id. The Anthropic provider entry renders no `baseUrl`, `transformation` or
+  the Anthropic model id. The Anthropic provider entry renders `params.baseUrl: https://api.anthropic.com/v1` and no `transformation` or
   `formats`; behind the shared pool that is the hidden `pool/<name>` entry, and the client-facing pool
   relay keeps its own (`design.md`, P10).
 - The key is `secret/services/agentgateway:anthropic_api_key`, an `existing` secret seeded with

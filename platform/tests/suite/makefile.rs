@@ -269,6 +269,92 @@ fn local_up_deploys_o11y_opa_and_erpnext() {
     assert!(missing.is_empty(), "local-up does not deploy {missing:?}");
 }
 
+/// The order local-up must keep: o11y's local test mail is read back from the Mailpit catcher.
+const MAILPIT_ORDER: [&str; 3] = [
+    "local-bootstrap",
+    "local-deploy-mailpit",
+    "local-deploy-o11y",
+];
+
+/// The `MAILPIT_ORDER` targets that recipe lines call as exactly `@$(MAKE) --no-print-directory
+/// <target>`, in recipe order. The prefix anchors the line start (a commented `@#` line does not
+/// match); comparing the whole rest of the line anchors its end (a longer name or extra words do not).
+fn mailpit_order(body: &[String]) -> Vec<&str> {
+    body.iter()
+        .filter_map(|line| line.strip_prefix("\t@$(MAKE) --no-print-directory "))
+        .filter(|target| MAILPIT_ORDER.contains(target))
+        .collect()
+}
+
+#[test]
+fn local_up_deploys_mailpit_after_bootstrap_and_before_o11y() {
+    // Arrange
+    let text = makefile();
+    let body = recipe(&text, "local-up");
+
+    // Act
+    let order = mailpit_order(&body);
+
+    // Assert
+    assert_eq!(
+        order, MAILPIT_ORDER,
+        "local-up must deploy Mailpit after bootstrap and before o11y"
+    );
+}
+
+#[test]
+fn the_mailpit_order_check_refuses_near_misses() {
+    // Arrange: each near-miss must be refused; the correct recipe must pass, so a check that
+    // refuses everything cannot go green.
+    let call = |target: &str| format!("\t@$(MAKE) --no-print-directory {target}");
+    let [boot, mailpit, o11y] = MAILPIT_ORDER.map(call);
+    let near_misses = [
+        (
+            "mailpit after o11y",
+            vec![boot.clone(), o11y.clone(), mailpit.clone()],
+        ),
+        (
+            "mailpit before bootstrap",
+            vec![mailpit.clone(), boot.clone(), o11y.clone()],
+        ),
+        (
+            "mailpit line commented out",
+            vec![
+                boot.clone(),
+                format!("\t@# {}", &mailpit[1..]),
+                o11y.clone(),
+            ],
+        ),
+        (
+            "a longer target name",
+            vec![
+                boot.clone(),
+                call("local-deploy-mailpit-extra"),
+                o11y.clone(),
+            ],
+        ),
+        (
+            "extra words after the target",
+            vec![boot.clone(), format!("{mailpit} EXTRA=1"), o11y.clone()],
+        ),
+    ];
+    let correct = vec![boot, mailpit, o11y];
+
+    // Act and Assert
+    for (label, body) in &near_misses {
+        assert_ne!(
+            mailpit_order(body),
+            MAILPIT_ORDER,
+            "accepted near-miss: {label}"
+        );
+    }
+    assert_eq!(
+        mailpit_order(&correct),
+        MAILPIT_ORDER,
+        "the correct recipe was refused"
+    );
+}
+
 #[test]
 fn the_core_targets_delegate_to_local_dev_with_their_subcommand() {
     // Arrange: each target's recipe must run `$(LOCAL_DEV) <subcommand>`, not a comment or

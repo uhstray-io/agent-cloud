@@ -84,9 +84,10 @@ make local-tls-trust        # trust the local CA (sudo)
 ```
 
 `make local-all` remains a convenience target for a fixed subset: foundation,
-o11y, OPA, ERPNext, and the legacy NetBox app-tier helper, followed by host
-DNS/TLS wiring. It does not deploy every service in the catalog. Validate the
-required services explicitly.
+then the Mailpit mail catcher (o11y's local test mail reads from it), o11y,
+OPA, ERPNext, and the legacy NetBox app-tier helper, followed by host DNS/TLS
+wiring. It does not deploy every service in the catalog. Validate the required
+services explicitly.
 The NetBox helper is not a Semaphore-driven full-stack deployment and does not
 establish production discovery health.
 
@@ -269,6 +270,7 @@ Other services need their own declared deployment and validation.
 | ERPNext | Tier-3 | implemented | slim local tier; login via Authentik OIDC |
 | NetBox | Tier-3 | legacy app-only helper | Podman app-tier script exists; local Docker setup is not established. Production is the current discovery-validation target; do not use the direct container-to-IPAM helper as a sanctioned discovery path |
 | Postiz | Tier-3 | local bring-up recorded | Separate `make local-deploy-postiz`; five-container base plus required search overlay. Local sign-in and API-key checks passed on 2026-09-05; scheduled publishing remains open (see the Postiz README) |
+| Mailpit | Tier-3 | implemented | local mail catcher, deployed by `make local-up`; alone: `make local-deploy-mailpit` (see `docs/LOCAL-DEV.md`, "Mail catcher (Mailpit)") |
 
 ---
 
@@ -307,7 +309,7 @@ data shapes. Full contract + the risk-class table are in the
 | `make local-init` | create the gitignored working inventory (`REFRESH=1` to regenerate) |
 | `make local-all` | Fixed subset described above, then Mac DNS/TLS wiring and local credentials |
 | `make local-bootstrap` | Genesis: OpenBao + secure foundation (dns, step-ca, caddy, authentik) + OIDC-secured Semaphore (no sudo) |
-| `make local-up` | Foundation plus o11y/OPA/ERPNext and the legacy NetBox helper |
+| `make local-up` | Foundation, then Mailpit, o11y/OPA/ERPNext and the legacy NetBox helper |
 | `make local-creds` | show the Authentik SSO logins (`agent-cloud-admin` + `akadmin`) for browser testing |
 | `make local-deploy-<svc>` | deploy a single service through local Semaphore |
 | `make local-service-down SERVICE=<group>` | stop ONE idle service's containers (e.g. `SERVICE=erpnext_svc`); containers, images and volumes are kept. Restart with the service's `make local-deploy-<svc>` (how it restarts a stopped container varies by service; see [Stopping an idle service](docs/LOCAL-DEV.md)); NetBox's orb agent comes back only via `Deploy Orb Agent (Local)`. Local hosts only |
