@@ -2798,6 +2798,19 @@ class KeptHistoryGitTests(GitOriginFixture, unittest.TestCase):
         with self.assertRaisesRegex(guard.Refusal, "is not on dev"):
             self.history()
 
+    def test_older_dev_commit_merged_after_a_newer_one_refuses(self):
+        # The rollback shape: the branch merges the dev tip, then makes a merge whose second parent is an older dev
+        # commit and whose tree is the reviewed commit plus only that older commit. That tree omits the newer dev
+        # change, and GitHub's merge into dev, whose merge base is the newer commit, would revert it unreviewed.
+        older = self.dev_commit("other.py", "w = 4\n")
+        newer = self.dev_commit("app.py", "x = 9\n")
+        self.merge(newer)
+        updated = git_out(self.seed, "rev-parse", "HEAD")
+        tree = git_out(self.seed, "merge-tree", "--write-tree", self.reviewed, older)
+        rollback = git_out(self.seed, "commit-tree", tree, "-p", updated, "-p", older, "-m", "Merge older dev")
+        with self.assertRaisesRegex(guard.Refusal, "is not the merge base of --head and dev"):
+            self.history(head=rollback, dev=newer)
+
     def test_conflict_in_a_code_file_refuses(self):
         commit_file(self.seed, "app.py", "x = 2\n", "fix: feature x")
         self.reviewed = git_out(self.seed, "rev-parse", "HEAD")

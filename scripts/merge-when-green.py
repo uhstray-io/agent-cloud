@@ -153,6 +153,13 @@ class GitHub:
         merge, base_commit = fields[0], fields[2]
         if run("merge-base --is-ancestor", "merge-base", "--is-ancestor", base_commit, dev_sha, ok=(0, 1))[0] == 1:
             raise Refusal(f"Kept review: commit {base_commit[:12]} merged by {merge[:12]} is not on dev")
+        # The base commit must be where --head and dev meet. A head that also holds a newer dev commit, through an
+        # earlier merge, has that commit as its merge base with dev; a tree built from an older dev commit would then
+        # revert every dev change after it when GitHub merges --head, unreviewed.
+        _, out = run("merge-base --all", "merge-base", "--all", head_sha, dev_sha)
+        if out.split() != [base_commit]:
+            raise Refusal(f"Kept review: commit {base_commit[:12]} merged by {merge[:12]} is not the merge base of "
+                          "--head and dev")
         # merge-tree exits 1 both for conflicts and for a revision it cannot read (with empty stdout), so the exit
         # status alone does not tell a conflict; the tree id line and the conflicted names must agree with it.
         code, out = self._git_status(failed, "merge-tree", "--write-tree", "--name-only", kept_sha, base_commit)
