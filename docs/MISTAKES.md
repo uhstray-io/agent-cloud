@@ -32,7 +32,7 @@ and why.
 |---|---------|-------|-------|-------------|
 | 1.1 | Claimed a value was copied verbatim when it had been retyped through a string literal | Unverified claim | 1 | Convention + test |
 | 1.2 | Asserted a config gap that did not exist, without reading the file — **x17** (2026-12-05: a work item and its brief named an upstream code path, from an unread review thread, as the one an error takes; 2026-12-05: a coordinator briefed a local proof command that the SMTP guard refuses, without reading the guard; 2026-12-04: a coordinator called a new ledger entry rightly new after reading two nearby entries; 5.2 held the rule; 2026-12-02: a coordinator recorded that Authentik never retries a failed blueprint, unread; discovery retries it hourly; 2026-11-28, decision 47: worked from a copy of the operator's global instructions that lacked the rule *One review, one correction* and did not re-read the file; 2026-11-28: called two CA bundle writes different files without reading the shared task; 2026-11-18: called two modified test files deleted from a name-only diff; 2026-11-18: called a port's weakened comparisons copied from deleted originals, unread; 2026-11-17, recorded late: said a rule was absent after searching only the repository) | Unverified claim | 17 | Convention + loader test; hook proposed as Plane AC-1411 (count ≥ 3) |
-| 1.3 | Reported a background job as successful when its exit code had been masked by a pipe — **x5** | Unverified claim | 5 | Test for committed scripts (`test_scripts_set_pipefail.bats` + ratchet); agent side Convention (operator PreToolUse hook outside repo) |
+| 1.3 | Reported a background job as successful when its exit code had been masked by a pipe — **x6** | Unverified claim | 6 | Test for committed scripts (`test_scripts_set_pipefail.bats` + ratchet); agent side Convention (operator PreToolUse hook outside repo) |
 | 1.4 | **x2** — Guessed a resource id instead of reading the one the create call returned (x2: reported Semaphore task ids from memory, one guessed, one mistyped) | Unverified claim | 2 | Convention |
 | 1.5 | **x2** — Claimed per-job containerisation as an enforced control; a job that asked for nothing ran on the host | Unverified claim | 2 | Test (runner containerisation); Convention (occurrence 2, launch containment) |
 | 1.6 | Called a host addressless from one ARP sweep; it was up and answering, the sweep lost the race — **x2** (widened by 1.19) | Unverified claim | 2 | Convention |
@@ -54,7 +54,7 @@ and why.
 | 1.22 | Stated the runner's ansible-core version twice (2.16 from a relayed comment, then 2.20.8 from a compose default); the live server runs v2.17.31, whose image ships 2.18.15 | Unverified claim | 1 | CI pin (requirements-test.txt) + Convention |
 | 1.23 | Named an incident's cause (a config the pinned image would reject) without reading the failing task's own stderr, which printed the real one: the rollback recreated the gateway without the TLS compose overlay | Unverified claim | 1 | Convention |
 | 1.24 | **x2** — Projected 90-day Prometheus disk from a net 24 h block delta that retention was already offsetting; 2.4 GB stated where the at-rest size gives about 6 GB (x2: told the operator a backup retention fits a CephFS storage's total, which is used space plus what Ceph can still place) | Unverified claim | 2 | Convention |
-| 1.25 | Put three line references from a scout's report into an approved plan; the scout had read a checkout 1,703 commits behind `dev`, and all three were wrong there (widened by 1.28) | Unverified claim | 1 | Convention |
+| 1.25 | Put three line references from a scout's report into an approved plan; the scout had read a checkout 1,703 commits behind `dev`, and all three were wrong there (widened by 1.28) — **x2** (2026-12-05: a coordinator cited a site-config line from a local checkout 108 commits behind `origin/main`; it is line 124 there, not 167) | Unverified claim | 2 | Convention |
 | 1.26 | Briefed an executor that Proxmox returns certificate `filename` as a full path, from one source line; the line above strips the directory — **x2** (2026-11-29: briefed `fleecing` as a property string from its input format; the job list returns an object, and the retention real run was refused) | Unverified claim | 2 | Convention; test (instance: object-form fixture) |
 | 1.27 | Attributed a regression to the wrong PR and date from recent merges, without reading the file's history | Unverified claim | 1 | Convention |
 | 1.28 | Relayed a reviewer's claim that a mid-body `[[ ]]` fails a Bats test; its own probe only covered the loop's last pass, where it does (widens 1.25) — **x2** (2026-11-11: wrote a reviewer's "count at the pinned base" into plan 23 and AC-699 without checking `base.sha`; it does not track `dev`) — **x3** (2026-11-12: relayed a reviewer's "26 live templates point at deleted playbooks" into a PR comment, read from `templates.yml` only; the live catalog held none) — **x4** (2026-11-12: relayed three website-repo "conflicts" from a scout that read a stale branch into a reply and a Plane item; on `main` two were resolved and the third already tracked) — **x5** (2026-11-13: relayed a worker's unchecked guess that adding a Plane work item to a milestone moves it out of its old one; a second worker's read-back showed the add changes nothing while the item is in another milestone) — **x6** (2026-11-16: a credential-scan claim from a review subagent into plan 28) — **x7** (2026-11-16: seven Postiz tasks called hands-on from a scout's label) — **x8** (2026-11-16: a deploy refusal claimed from an AGENTS.md row, not the playbook) — **x9** (2026-11-17: the permission layer's rule stated from one report) — **x10** (2026-11-21: relayed an owner's new token stop that the spend in the same question had already passed) — **x11** (2026-12-04: relayed a reviewer subagent's count of playbook-tier modules, "about 17", without counting; the grep printed 16) — **x12** (date not recorded: the coordinator relayed owner 01's claim that a dry run "refuses and names every guest" without verifying it) | Unverified claim | 12 | Convention; guard proposed as Plane AC-1400 (count ≥ 3) |
@@ -104,7 +104,7 @@ and why.
 | 2.25 | The zero-hosts pre-flight rule named deploy playbooks only; 60 other group-targeting playbooks lack it (widens 2.21) | Wrong-reason pass | 1 | Test (`mount-caddy-certs.yml`); fleet-wide allow-list proposed |
 | 2.26 | A fixture placed an inventory variable where production does not; the planning play saw it in tests and nothing in prod (widens 2.22) | False-green fixture | 1 | Test (one playbook); class Convention |
 | 2.27 | A run that matched its hosts, found nothing to do, and reported success (widens 2.21) | Wrong-reason pass | 1 | Test (one playbook); class Convention, lint proposed |
-| 2.28 | A clean-copy test passed only where the copy carried bytecode caches; refusal tests matched text every refusal prints (widened by 2.38, 2.41) | Wrong-reason pass | 1 | Test (`test_o11y_fault_drill.py`) |
+| 2.28 | A clean-copy test passed only where the copy carried bytecode caches; refusal tests matched text every refusal prints (widened by 2.38, 2.41, 2.45) | Wrong-reason pass | 1 | Test (`test_o11y_fault_drill.py`) |
 | 2.29 | A deploy proved rootless podman from a sudo session while every job, under a `NoNewPrivileges=true` unit, failed in `newuidmap`; a test had pinned the breaking directive | Wrong-reason pass | 1 | Playbook checks in the service context + test (`test_service_github_runner.bats`) |
 | 2.30 | A deploy task mapped template vars back to the defaulted copies defined from them; ansible-core failed the render with a recursive loop, and no test rendered the step | Unrunnable playbook, green suite | 1 | Test (`test_no_recursive_task_vars.py`) |
 | 2.31 | Production host configuration (podman short-name policy) was assumed from a local proof (widens 2.24) | Wrong-reason pass | 2 | Test (`test_compose_image_qualified.py`) for images; CI host-parity job proposed |
@@ -117,10 +117,11 @@ and why.
 | 2.38 | A mutation check swapped one character for another and restored the file within the same second; Python kept loading the mutant's cached bytecode, and the next test run tested the mutant (widens 2.28) | Wrong-reason result | 1 | Convention (a fresh `PYTHONPYCACHEPREFIX` per mutation run) |
 | 2.39 | A "no user is signed in after a refused callback" test asked with the pre-sign-in cookie, which could never show a user; a callback that stored the user and then refused stayed green | False-green test | 2 | Test (`callback_with_a_wrong_nonce_is_refused` and `callback_with_a_token_signed_by_another_key_is_refused` probe with the cookie the refusal sets; leak mutant red) |
 | 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) | False-green test | 1 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) |
-| 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
+| 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28; widened by 2.45) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
 | 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested) | False-green coverage claim | 2 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class Convention |
 | 2.44 | Per-part pattern cases took one member of each character class and never a range's endpoints, and pinned an end anchor `$` with a trailing space but not a final newline (widens 2.43) | False-green coverage claim | 1 | Test (range-endpoint and final-newline cases for the Proxmox listener's patterns); class Convention, guard proposed AC-1342 |
+| 2.45 | A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context when a later task fails; the test stayed green with the guard disabled (widens 2.28, 2.41) | Wrong-reason pass | 1 | Test for one playbook (`test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only the resolve and its refusal); class Convention |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -154,7 +155,7 @@ and why.
 | 4.6 | **x3** — A failure-path diagnostic printed the very values the success path was built to keep out of stdout | Secret in transcript | 3 | Test (static guard, `test_no_request_in_loop_items.py`; `test_no_log_error_redaction.py`) + stdout callback (`callback_plugins/redact_requests.py`) |
 | 4.7 | An address edit replaced every matching line and left a production runner declared at the new VM's address | Data handling | 1 | Playbook guard + test (provision-vm address-claim check) |
 | 4.8 | **x2** — A credential-shaped test fixture was pushed; CI's unscoped all-detectors scan let it fail other PRs (the second time the scan was already scoped, and the PR was replaced) | Data handling | 2 | CI (scan scoped to the PR's commits); pre-commit hook flags a staged literal; the fixture rule itself Convention |
-| 4.9 | **x4** — Private site data in public code: Discord destination IDs in a fixture; the operator's account in a Proxmox token fallback, gateway fixtures and path-derived ids; a plan note naming the operator's gateway key field; the production internal zone in a status entry and two PR bodies (widened by 4.12) | Data handling | 4 | Test (`test_no_site_identity.py`, the three account shapes; caught by CI both times it fired); other private values Convention; site-config-derived name scan for commits and PR text proposed (count ≥ 3) |
+| 4.9 | **x5** — Private site data in public code: Discord destination IDs in a fixture; the operator's account in a Proxmox token fallback, gateway fixtures and path-derived ids; a plan note naming the operator's gateway key field; the production internal zone in a status entry and two PR bodies; a production vmid and node name in an executor's test fixture (2026-12-05, #1291) (widened by 4.12) | Data handling | 5 | Test (`test_no_site_identity.py`, the three account shapes; caught by CI both times it fired); other private values Convention; site-config-derived name scan for commits and PR text proposed (count ≥ 3): AC-1449 |
 | 4.10 | **x4** — A heredoc script and a stdin redirect both targeted one interpreter; it parsed the operator token file as source and the syntax error printed the token | Secret in transcript | 4 | Test + Claude project PreToolUse hook (`.claude/hooks/guard-secret-stdin.py`); Codex hook remains open |
 | 4.11 | A workstation home path reached a committed ledger entry; the audit grep for it ran by hand only | Data handling | 1 | Pre-commit hook (`no-machine-paths`) |
 | 4.12 | A brief carried an instance detail (a person) into the public template (widens 4.9) | Data handling | 1 | Convention |
@@ -218,6 +219,7 @@ and why.
 | 5.58 | An approved launch's run or its result write fell across a compaction | Process | 4 | Convention; guard proposed as Plane AC-1404 |
 | 5.59 | An approval named a head or `dev` commit while other pull requests were merging into `dev` | Process | 2 | Convention |
 | 5.60 | One owner session stopped on compaction thrashing twice in one batch and was relaunched each time | Process | 2 | Convention (5.36's proposed guard AC-1086) |
+| 5.61 | Two executors working in an owner's worktree compacted, were handed the owner's brief by the compaction hook, followed it and stopped (AC-1414) | Process | 1 | Convention (hook fix proposed, batch decision 49) |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -459,7 +461,7 @@ reading it (1.28). A claim about a deleted file is checked with `git show <paren
 
 ### 1.3 A masked exit code reported as success
 
-**Occurrences: 5** — (first undated), 2026-09-25, 2026-09-28, 2026-09-29, 2026-09-29
+**Occurrences: 6** — (first undated), 2026-09-25, 2026-09-28, 2026-09-29, 2026-09-29, 2026-12-04
 
 **What happened.** Ran `make local-bootstrap 2>&1 | tail -60` in the background.
 The pipeline's exit status is `tail`'s, so the harness reported "exit code 0"
@@ -519,6 +521,7 @@ command list; until then, `ruff check .; echo rc=$?` is the form.
 
 **Enforcement moved — 2026-11-13.** The BATS test this entry's narrative cites was ported to the Rust suite (plan 24): `platform/tests/suite/local_netbox.rs::verify_service_persistence_selects_containers_by_deploy_dir`.
 
+**Occurrence 6 — 2026-12-04.** In unit U3 of batch agentgateway-updates (AC-1414), before amending a commit I ran `uv run pytest <two test files> -q -n auto 2>&1 | tail -2 && git add ... && git commit --amend`. The tail printed "2 failed, 133 passed", but the `&&` chain read `tail`'s exit status, so the amend went through with two failing tests. It was seen in the printed summary within a minute; the file was restored from the previous commit and the tests were rerun with `set -o pipefail` before the amend was redone. Nothing was pushed. Why the rule did not fire: the agent-side hook in the Status paragraph refused `git commit ... | tail` earlier in the same session, but it did not treat `uv run pytest` as a status-bearing command, so a test run piped into `tail` and chained into a commit passed it.
 
 ### 1.4 Guessed a resource id rather than reading the one just returned
 
@@ -1457,6 +1460,8 @@ asking what it measures, with a contradicting figure in the same reading left un
 
 ### 1.25 Line references relayed from a scout that read a stale checkout
 
+**Occurrences: 2** — 2026-10-23, 2026-12-05
+
 **What happened.** Planning the Plane service (2026-10-23), a read-only scout reported the
 service-deployment pattern with `file:line` evidence from the primary checkout, which was
 on a local branch 1,703 commits behind `origin/dev`. A second scout's report said so in
@@ -1480,6 +1485,8 @@ until re-read; file paths and line numbers do not survive 1,700 commits.
 **Enforced by.** Convention.
 
 The rule is widened in 1.28.
+
+**Occurrence 2 — 2026-12-05.** The coordinator session of batch agentgateway-updates (the batch that adds the Anthropic models to agentgateway) cited site-config `proxmox/vm-specs.yml:167` as the gateway VM's `disk: 20G` in two of its decisions, 38 and 44, and in chat to Joseph. The line came from a local site-config checkout that was 108 commits behind `origin/main`; on `origin/main` (`08a47ab`) the same `disk: 20G` is line 124 (`git show origin/main:proxmox/vm-specs.yml`). The value was right and the line number was wrong. The rule did not fire because it is worded for a report known to come from another ref: here the session read its own checkout and never asked how far behind it was. The rule covers this case once "the ref the work will be based on" is read as the remote branch, not the local checkout: fetch and read at `origin/<branch>` (or `git show origin/<branch>:<path>`) before citing a line of a repository the session does not work in.
 
 ### 1.26 Briefed an executor with an API field shape read from one line of the source
 
@@ -3331,6 +3338,8 @@ Widened by 2.38 (2026-11-10): a mutation check that restores a file can leave st
 
 Widened by 2.41 (2026-11-21): a stop-point test must also prove the run reached the stop, not an earlier failure.
 
+Widened by 2.45 (2026-12-05): asserting the refusing gate's own message no longer names that gate on ansible-core 2.19; see 2.45 for what a refusal test asserts instead.
+
 ### 2.29 The rootless-podman check ran outside the context jobs run in
 
 **What happened.** Container jobs on the GitHub runners failed with `exec: "newuidmap":
@@ -3751,6 +3760,8 @@ sequential turned it red.
 
 **Enforced by.** Test, for this playbook: `assert_stopped` in `platform/tests/suite/cloudflare_dry_run_backend_playbook.rs`, used by `a_stale_backend_stops_the_dry_run` and `a_missing_backend_stops_the_dry_run`; disabling `end_play` turns both red. Other stop-point tests: Convention.
 
+Widened by 2.45 (2026-12-05): "its own message" is not enough on ansible-core 2.19, which prints it as source context when a later task fails; assert no `fatal:` before it as well.
+
 ### 2.42 An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell` (widens 2.22)
 
 **Occurrences: 1** — 2026-11-27
@@ -3848,6 +3859,29 @@ it by one at each end, and swap `\Z` for `$`.
 suffix patterns`, `... of the threshold patterns`, `... of the port pattern`), with the 73-mutant sweep on AC-1149's
 pull request, every mutant red, not committed. The class: Convention. Guard proposed: AC-1342, a ratchet test
 that refuses a new `$`-terminated pattern.
+
+### 2.45 A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context (widens 2.28, 2.41)
+
+**Occurrences: 1** — 2026-12-05
+
+**What happened.** On #1291 (AC-1419) `test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` in
+`platform/tests/test_recover_vm_guest.py` ran the four `LIVE_TASKS`: `Resolve the live record`, `Refuse: the vmid is
+not in the cluster` and two later refusals, and asserted the second task's "does not exist in the cluster" message.
+In the owner's mutation check, with that guard disabled (its assert set to `that: true`), the test stayed green: a
+later refusal failed instead, and ansible-core 2.19's error output quotes the source lines around the failing task,
+which held the disabled guard's `fail_msg`. `a86333bf1` bounded the test to the resolve and its own refusal.
+
+**Root cause.** 2.28's rule (assert which gate refused) was followed by asserting the gate's own message, which
+ansible-core 2.19 also prints for a nearby task's failure. 4.6 (occurrence 3) records the same display for `no_log`
+tasks, where the repository callback now hides it; for a visible task it still prints.
+
+**The rule.** A refusal test on an Ansible play does not rely on its guard's message alone when a later task can fail
+in the same run. Either it runs only the tasks up to and including the guard, or it asserts the message on the
+guard's own failure line (the `fatal:` line under that task's name). Each refusal test is mutation-checked once by
+disabling its guard.
+
+**Enforced by.** Test for this playbook: `test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only
+`LIVE_TASKS[:2]`. The class: Convention.
 
 ## 3. Acting on live state
 
@@ -4953,7 +4987,7 @@ time, or carry `trufflehog:ignore` with the reason.
 
 ### 4.9 Private Discord destination IDs in a public test fixture
 
-**Occurrences: 4** — 2026-09-25, 2026-10-05, 2026-10-14, 2026-10-30
+**Occurrences: 5** — 2026-09-25, 2026-10-05, 2026-10-14, 2026-10-30, 2026-12-05
 
 **What happened.** The first PR revision copied the real guild and channel IDs
 from private site-config into a public Python test. The values are destination
@@ -5016,6 +5050,19 @@ private name it derives from that checkout (the internal zone, site label and in
 the `gh` wrapper proposed in 5.15 running the same check on PR and comment bodies before they are sent.
 
 The rule is widened in 4.12.
+
+**Occurrence 5 — 2026-12-05.** The executor's brief for AC-1419 (batch agentgateway-updates; briefs are kept
+outside the repository) gave synthetic fixture values for the Recover VM Guest tests. The executor used a production service name, its vmid and its
+Proxmox node name instead, in `platform/tests/test_recover_vm_guest.py`, and committed them as `81986064e`. The
+owner noticed them before the branch was first pushed, and the first `/simplify` round replaced them with synthetic
+values in a new commit to the same file, `a150be505`, instead of rewriting the unpushed one. The first push of #1291 then published
+both commits, so the public branch history holds the values, and a merge commit would keep them in `dev`'s history.
+Whether to rewrite the pushed history is the operator's call, asked on #1291. Why the rule did not fire: the
+brief stated it (no vmid or host name of the instance in a committed file; `101` and `pve1` in tests), and the
+executor broke it anyway; the rule says to inspect the staged diff, not commits already made on an unpushed branch;
+and `test_no_site_identity.py` looks for three account shapes, not node names or vmids. The count passed 3 at
+occurrence 3 (2026-10-14) without the work item the format requires. It is now AC-1449, which widens the
+fourth occurrence's proposal to Proxmox node names and declared vmids.
 
 ### 4.10 The interpreter read the token file as its program, and its error printed the token
 
@@ -6715,6 +6762,18 @@ request that it is unchecked.
 **Enforced by.** Convention (5.36's proposed guard, AC-1086, covers unit size).
 
 **Occurrence 2 — 2026-12-02.** Decision 133 records that the relaunched owner 01 session (dispatch `ctx_b0da0b611fba`) stopped on the same message at 2026-12-02T14:11Z, and calls it the third time; the index does not say whether that count includes the earlier session's three stops in decision 112. The coordinator started one fresh owner session with a relaunch spec (the brief the new session starts from), and the decision records no split of the remaining brief. Why the rule did not fire: 5.36's rule is written for an executor's unit, not an owner's.
+
+### 5.61 Executors working in an owner's worktree were handed the owner's brief at compaction
+
+**Occurrences: 1** — 2026-12-04
+
+**What happened.** On 2026-12-04, in unit U3 of batch agentgateway-updates (AC-1414), the owner session dispatched `dev-worker` executors in its own worktree. Two of them, E2 (the render build) and E3 (the render tests), compacted partway through. After the compaction each one read `03-u3-anthropic-build.md`, the owner's brief for the whole unit, instead of the brief it had been sent. E2 had run 36 minutes; it stopped with unfinished edits, and the owner finished the work by hand. E3 stopped after writing an untested file. It reported that the owner brief asked it to open and merge a pull request, which its own brief forbade. E3's brief had already said "do not read any brief file under `~/orca`".
+
+**Root cause.** The `compact-instructions` hook (`~/.claude/hooks/compact-instructions`, header lines 8-15), which Claude Code runs at every compaction, prints every queue row whose owner worktree holds the session's working directory, together with that row's brief. It decides by working directory alone and has no check for a subagent: `grep -nE 'agent_id|agent_type|subagent'` finds nothing in it. An executor working in the owner's worktree therefore receives the owner's brief as its compaction instructions. A line in the executor's own brief does not outrank the instructions printed at compaction.
+
+**The rule.** An executor's brief is the only brief it follows. The compaction hook must not hand the owner's brief to a subagent. Until it is fixed, every executor brief carries a BRIEF LOSS section: never read any file under `~/orca`; if the brief's steps and done-when are no longer held word for word, stop and report `brief lost`. Where the work allows, the executor runs in a worktree that is not an owner worktree in any queue.
+
+**Enforced by.** Convention. Proposed (batch decision 49): `compact-instructions` skips the queue-row and brief listing when the hook input carries `agent_id`. The hook is in claude-config, outside this repository.
 
 ## 6. Working from assumptions about files
 
