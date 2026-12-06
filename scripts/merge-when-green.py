@@ -113,6 +113,87 @@ class GitHub:
         except (OSError, subprocess.CalledProcessError, UnicodeDecodeError) as error:
             raise Refusal(failure) from error
 
+    def _git_status(self, failure, *args):
+        # A local-git read whose exit status carries meaning (merge-base --is-ancestor, merge-tree): returns the
+        # status and stdout for the caller to check. Only a git that cannot run, or unreadable output, refuses here.
+        command = ["git", "-C", str(self.repo_root), *args]
+        self.calls.append(command)
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+        except (OSError, UnicodeDecodeError) as error:
+            raise Refusal(failure) from error
+        return result.returncode, result.stdout
+
+    def kept_history(self, kept_sha, head_sha, dev_sha):
+        # Which kept-review case the history of --head is (plan/development/dev-merge-guard.md "Kept review"),
+        # read from local git only; dev_drift has already fetched --head. None is case (a): no merge on --head's
+        # first-parent chain since kept_sha. A dict is case (b): the newest such merge, the dev commit it brought
+        # in, the files a merge of that commit into kept_sha conflicts on, and the files --head differs from that
+        # merge in. Any exit status or output not listed here refuses.
+        failed = f"Kept review: git failed in {self.repo_root}"
+
+        def status(*args):
+            return self._git_status(failed, *args)
+
+        def unexpected(step, code):
+            return Refusal(f"Kept review: git {step} exited {code}, which the guard does not expect")
+
+        for name, commit in (("--kept-review-from", kept_sha), ("--head", head_sha)):
+            code, out = status("rev-parse", "--verify", "--end-of-options", f"{commit}^{{commit}}")
+            if code != 0 or out.strip() != commit:
+                raise Refusal(f"Kept review: {name} {commit[:12]} is not a commit in {self.repo_root}; a shallow "
+                              "checkout lacks it")
+        code, _ = status("merge-base", "--is-ancestor", kept_sha, head_sha)
+        if code == 1:
+            raise Refusal("Kept review: --kept-review-from is not an ancestor of --head")
+        if code != 0:
+            raise unexpected("merge-base --is-ancestor", code)
+        code, out = status("rev-list", "--first-parent", "--merges", f"{kept_sha}..{head_sha}")
+        if code != 0:
+            raise unexpected("rev-list --merges", code)
+        merges = out.split()
+        if not merges:
+            return None
+        merge = merges[0]
+        code, out = status("rev-list", "--parents", "-n", "1", merge)
+        parents = out.split()
+        if code != 0 or len(parents) != 3 or parents[0] != merge:
+            raise Refusal(f"Kept review: merge {merge[:12]} does not have exactly two parents")
+        base_commit = parents[2]
+        code, _ = status("merge-base", "--is-ancestor", base_commit, dev_sha)
+        if code == 1:
+            raise Refusal(f"Kept review: commit {base_commit[:12]} merged by {merge[:12]} is not on dev")
+        if code != 0:
+            raise unexpected("merge-base --is-ancestor", code)
+        # merge-tree exits 1 both for conflicts and for a revision it cannot read (with empty stdout), so the exit
+        # status alone does not tell a conflict; the tree id line and the conflicted names must agree with it.
+        code, out = status("merge-tree", "--write-tree", "--name-only", kept_sha, base_commit)
+        lines = out.split("\n")
+        tree = lines[0]
+        if code not in (0, 1) or not SHA.fullmatch(tree):
+            raise Refusal("Kept review: git merge-tree did not write a result tree")
+        kind = self._git_status(failed, "cat-file", "-t", tree)
+        if kind != (0, "tree\n"):
+            raise Refusal("Kept review: git merge-tree did not write a result tree")
+        conflicts = []
+        for line in lines[1:]:
+            if not line:
+                break
+            conflicts.append(line)
+        if (code == 0) != (not conflicts):
+            raise unexpected("merge-tree", code)
+        if any(path not in KEPT_REVIEW_FILES for path in conflicts):
+            raise Refusal(f"Kept review: merging {base_commit[:12]} into --kept-review-from conflicts on files "
+                          "other than docs/LESSONS.md and docs/MISTAKES.md")
+        code, out = status("diff", "--name-only", "--no-renames", tree, head_sha)
+        if code != 0:
+            raise unexpected("diff", code)
+        changed = [path for path in out.split("\n") if path]
+        if any(path not in KEPT_REVIEW_FILES for path in changed):
+            raise Refusal(f"Kept review: files other than docs/LESSONS.md and docs/MISTAKES.md differ between "
+                          f"--head and the merge of {base_commit[:12]} into --kept-review-from")
+        return {"merge": merge, "base_commit": base_commit, "conflicts": conflicts, "changed": changed}
+
     def release_budget(self, extra_files):
         # The one local-git read of the intake. It updates this checkout's remote-tracking refs and its release
         # tags; it writes nothing to GitHub. Returns the fetched dev tip with the budget before and after this PR.
@@ -891,25 +972,34 @@ def approved_on(latest, commit):
     return [r for r in latest.values() if r.get("state") == "APPROVED" and r.get("commit_id") == commit]
 
 
-def kept_review(api, number, sha, kept_sha, latest, file_records):
+def kept_review(api, number, sha, kept_sha, latest, file_records, dev_sha):
     # A head that keeps its review (plan/development/dev-merge-guard.md "Kept review"): the approval on an earlier
-    # commit of this PR stands when only docs/LESSONS.md and docs/MISTAKES.md changed since it, and the PR removes
-    # or changes no line of the base's docs/LESSONS.md. The docs/MISTAKES.md diff is the operator's to read.
-    # Ordered cheapest first: the local approval read, then one compare, then the paged commit list.
+    # commit of this PR stands when, in case (a), only docs/LESSONS.md and docs/MISTAKES.md changed since it, or, in
+    # case (b), the branch merged a dev commit since it and --head differs from merging that commit into the earlier
+    # commit only in those two files. Local git history picks the case (GitHub.kept_history). In both cases the PR
+    # removes or changes no line of the base's docs/LESSONS.md. The docs/MISTAKES.md diff is the operator's to read.
+    # Ordered cheapest first: the local approval read, the local history read, one compare in case (a), then the
+    # paged commit list.
     approvals = approved_on(latest, kept_sha)
     if not approvals:
         raise Refusal("Kept review: no standing independent approval is bound to --kept-review-from")
-    compare = api.api(f"repos/{REPO}/compare/{kept_sha}...{sha}")
-    files = compare.get("files") if isinstance(compare, dict) else None
-    if (not isinstance(compare, dict) or not is_count(compare.get("behind_by")) or not isinstance(files, list)
-            or any(not isinstance(f, dict) or not isinstance(f.get("filename"), str) for f in files)):
-        raise Refusal("Kept review: the comparison of --kept-review-from with --head is incomplete")
-    if compare.get("status") != "ahead" or compare["behind_by"] != 0:
-        raise Refusal("Kept review: --head is not strictly ahead of --kept-review-from")
-    if (len(files) > len(KEPT_REVIEW_FILES) or any(f["filename"] not in KEPT_REVIEW_FILES for f in files)
-            or any(f.get("previous_filename") is not None or f.get("status") == "renamed" for f in files)):
-        raise Refusal("Kept review: files other than docs/LESSONS.md and docs/MISTAKES.md changed since "
-                      "--kept-review-from")
+    history = api.kept_history(kept_sha, sha, dev_sha)
+    if history is None:
+        compare = api.api(f"repos/{REPO}/compare/{kept_sha}...{sha}")
+        files = compare.get("files") if isinstance(compare, dict) else None
+        if (not isinstance(compare, dict) or not is_count(compare.get("behind_by")) or not isinstance(files, list)
+                or any(not isinstance(f, dict) or not isinstance(f.get("filename"), str) for f in files)):
+            raise Refusal("Kept review: the comparison of --kept-review-from with --head is incomplete")
+        if compare.get("status") != "ahead" or compare["behind_by"] != 0:
+            raise Refusal("Kept review: --head is not strictly ahead of --kept-review-from")
+        if (len(files) > len(KEPT_REVIEW_FILES) or any(f["filename"] not in KEPT_REVIEW_FILES for f in files)
+                or any(f.get("previous_filename") is not None or f.get("status") == "renamed" for f in files)):
+            raise Refusal("Kept review: files other than docs/LESSONS.md and docs/MISTAKES.md changed since "
+                          "--kept-review-from")
+        kept = {"from": kept_sha, "case": "a", "files": [f["filename"] for f in files]}
+    else:
+        kept = {"from": kept_sha, "case": "b", "files": history["changed"], "merge": history["merge"],
+                "base_commit": history["base_commit"], "conflicts": history["conflicts"]}
     for record in file_records:
         # Both names, as changed_files reads them: a rename away from docs/LESSONS.md removes the base's lessons.
         if "docs/LESSONS.md" in (record.get("filename"), record.get("previous_filename")):
@@ -923,10 +1013,11 @@ def kept_review(api, number, sha, kept_sha, latest, file_records):
         raise Refusal("Kept review: the PR commit list is incomplete")
     if kept_sha not in {c["sha"] for c in commits}:
         raise Refusal("Kept review: --kept-review-from is not a commit of this PR")
-    return {"from": kept_sha, "files": [f["filename"] for f in files]}, [r.get("html_url", "") for r in approvals]
+    return kept, [r.get("html_url", "") for r in approvals]
 
 
-def review_evidence(api, number, sha, author, receipt_path, comments, *, file_records, kept_review_from=None):
+def review_evidence(api, number, sha, author, receipt_path, comments, *, file_records, dev_sha,
+                    kept_review_from=None):
     reviews = paged(api, f"repos/{REPO}/pulls/{number}/reviews", "")
     latest = {}
     for review in reviews:
@@ -957,7 +1048,7 @@ def review_evidence(api, number, sha, author, receipt_path, comments, *, file_re
     elif approvals or receipt:
         kind, approval_urls = "receipt" if receipt else "GitHub", [r.get("html_url", "") for r in approvals]
     elif kept_review_from:
-        kept, approval_urls = kept_review(api, number, sha, kept_review_from, latest, file_records)
+        kept, approval_urls = kept_review(api, number, sha, kept_review_from, latest, file_records, dev_sha)
         kind = "kept-review"
     else:
         raise Refusal("No independent approval is bound to --head")
@@ -1086,6 +1177,7 @@ def validate(api, number, sha, receipt_path, *, dev_drift_acknowledged=False, bu
     checks = check_job_evidence(api, number, sha, files)
     approval, approvals, receipt, kept = review_evidence(api, number, sha, pr["user"]["login"], receipt_path,
                                                          comments, file_records=file_records,
+                                                         dev_sha=budget["dev_ref"],
                                                          kept_review_from=kept_review_from)
     current_pr = get_pr(api, number)
     current_base_sha = check_pr(current_pr, number, sha)
@@ -1139,7 +1231,14 @@ def main(argv=None, api=None):
         kept = evidence.get("kept_review")
         if kept:
             print(f"KEPT REVIEW: approval on {kept['from']} kept by --head: {', '.join(evidence['approvals'])}")
-            print(f"KEPT REVIEW: files changed since {kept['from']}: {', '.join(kept['files']) or 'none'}")
+            if kept["case"] == "a":
+                print(f"KEPT REVIEW: case (a), no merge on --head since {kept['from']}")
+                print(f"KEPT REVIEW: files changed since {kept['from']}: {', '.join(kept['files']) or 'none'}")
+            else:
+                print(f"KEPT REVIEW: case (b), merge {kept['merge']} brought in dev commit {kept['base_commit']}")
+                print(f"KEPT REVIEW: files conflicting when {kept['base_commit']} merges into {kept['from']}: "
+                      f"{', '.join(kept['conflicts']) or 'none'}")
+                print(f"KEPT REVIEW: files --head changes beyond that merge: {', '.join(kept['files']) or 'none'}")
             print(f"MISTAKES: the operator reads the docs/MISTAKES.md diff since {kept['from']}; "
                   "the guard does not check it")
         if not args.merge:
