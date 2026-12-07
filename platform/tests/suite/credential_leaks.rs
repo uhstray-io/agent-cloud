@@ -945,6 +945,9 @@ fn gitignore_covers_each_secret_shape() {
             "platform/services/s/deployment/.env",
         ),
         (".env (config)", "platform/s/config/x.env"),
+        // `platform/.gitignore` also ignores `*.env`, so only this sample is decided by the root
+        // `**/config/*.env` rule alone.
+        (".env (config, outside platform/)", "scripts/a/config/x.env"),
     ];
 
     // Act
