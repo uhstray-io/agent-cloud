@@ -92,7 +92,7 @@ and why.
 | 2.12 | Refuted forbidden verbs, then forbidden modules, instead of asserting a closed set — **x2** | False green on a safety check | 2 | Test (closed allow-list) |
 | 2.13 | Tested that an ordering fix was present, on a config where fact gathering ran before it | False green on a fix | 1 | Test (mutation-proven) |
 | 2.14 | Added a 6th rule for resolving one address; the gate and resolver disagreed and the verdict lied — **x2** (2026-11-10: the o11y availability source gate expected the raw scrape sample limit while Alloy ran the stricter ceiling) | Correctness | 2 | Test + **repo-wide normalisation outstanding**; scrape limits: one filter (`o11y_effective_scrape_limits`) |
-| 2.15 | Matched a substring/token instead of the anchored construct, three times — a commented guard passed; a port number matched inside another (2026-11-02, false red); a disabled `when:` still matched a BATS grep (2026-11-04); anchored Jinja `match` tests without near-miss inputs (#1242, 2026-11-28); `PID=1` matched inside `PID=10` (#1305, 2026-12-07) | **x6** False green | 6 | Test (anchored + active-construct); class guard proposed: AC-1160 |
+| 2.15 | Matched a substring/token instead of the anchored construct, three times — a commented guard passed; a port number matched inside another (2026-11-02, false red); a disabled `when:` still matched a BATS grep (2026-11-04); anchored Jinja `match` tests without near-miss inputs (#1242, 2026-11-28); `PID=1` matched inside `PID=10` (#1305, 2026-12-07); a `grep -x` regex matched `127x0.0.1` for `127.0.0.1` (#1305, 2026-12-07) | **x7** False green | 7 | Test (anchored + active-construct); class guard proposed: AC-1160 |
 | 2.16 | Test population selected by the presence of the fix, so deleting the fix made it skip, not fail | Vacuous test | 1 | Test (selector on condition) |
 | 2.17 | A `become:` keyword on a dynamic `include_tasks` — invalid at runtime, invisible to every static gate | Unrunnable playbook, green suite | 1 | Test (closed rule, mutation-proven) |
 | 2.18 | A coverage test asserting "every play" over a hand-typed list of four — 40 of 52 were unguarded — **x2** (check-mode guard rooted in one directory) **x3** (selected by a `_bao_url` play var, so a task file building its URL inline was unseen) **x4** (a selector reading two of three `uri` spellings) | Vacuous coverage | 4 | Test (derived population + ratchet) |
@@ -2729,7 +2729,7 @@ requires every caller to pass the filter (all mutation-checked). The post-apply 
 category.
 ### 2.15 An anchor-less allow-list, inside the fix that replaced a verb blacklist
 
-**Occurrences: 6** — 2026-08-25, 2026-08-25, 2026-11-02, 2026-11-04, 2026-11-28, 2026-12-07
+**Occurrences: 7** — 2026-08-25, 2026-08-25, 2026-11-02, 2026-11-04, 2026-11-28, 2026-12-07, 2026-12-07
 
 **What happened.** 2.12 records replacing a blacklist of forbidden write verbs
 with an invariant: within the validation step, every mention of the live
@@ -2808,6 +2808,8 @@ so a leading `^` inside it changes nothing when removed; the anchors that need n
 Class guard proposed: AC-1160.
 
 **Occurrence 6 — 2026-12-07.** #1305 (AC-1515) replaced a text pin of `skynet_semaphore_project | default(1)` with a run of the play whose check was `assert_contains "$output" "PID=1"`, a substring match. `default(10)` prints `PID=10` and passed; review round 2 found it. Why the rule did not fire: the substring check was written in a rewrite, and the only check on it was the parity sweep, whose mutant `default(2)` did not extend the old value the way this rule asks (`1` to `10`; 2.47, occurrence 16). Fixed in `bb5e0c30a` by matching the whole printed value, `"msg": "PID=1"`.
+
+**Occurrence 7 — 2026-12-07.** #1305 (AC-1515) row 14 replaced a fixed-string source pin (`-qF "SKYNET_PUBLISH_BIND={{ skynet_publish_bind | default('127.0.0.1') }}"`) with a render of `env.j2` checked by `assert_grep -qx 'SKYNET_PUBLISH_BIND=127.0.0.1'`. The check was anchored, but it was a regex: each dot matched any character, so a default of `127x0.0.1` passed where the base pin failed. CodeRabbit review 6221690804 found it on `b6258aba2`. Why the rule did not fire: occurrence 6 was fixed on the same day for one value, and the rewrite's other literals were not reread for a looser match. The parity sweep's mutants for this line (`0.0.0.0`, a renamed variable) changed the whole value and never a single character (2.47, occurrence 16). Fixed in `62fff6b30` with `-qxF`. The 12 other dotted `-qx` literals in the suite are AC-1548.
 
 ### 2.16 A test whose population was selected by the presence of the fix
 
