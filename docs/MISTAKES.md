@@ -3975,8 +3975,8 @@ mutants written from what the new tests assert, so it never ran L-055's base ste
 category for "the past" (an assert that removed code stays gone) read as an exemption.
 CodeRabbit's second round, on `b0a8d0bdf`, found a third: the evaluated `changed_when` check in
 `platform/tests/test_agw_change_aware_deploy.bats` held one recreation reason, so a condition narrowed to
-`recreated.*changed` passed it, where the base text pin refused it; the two other reasons `deploy.sh` emits were
-added as cases.
+`recreated.*changed` passed it, where the base text pin refused it; the test now reads every reason `deploy.sh`
+emits and checks each one.
 
 ## 3. Acting on live state
 
