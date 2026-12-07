@@ -44,7 +44,9 @@ Do these once per environment, before the first live launch of `Recover VM Guest
 Run the steps in this order. Each later step assumes the earlier one.
 
 1. `Diagnose VM Guest (Dev)`. This template is read-only. Set `target_service` to `<name>_svc`.
-   It reads the guest through the Proxmox guest agent, with no SSH.
+   It reads the guest through the Proxmox guest agent, with no SSH. It refuses a group that
+   does not hold exactly one host, and it refuses `target_host`. For a group of more than one
+   host, read the boot messages from the VM console in the Proxmox UI instead.
 2. `Recover VM Guest (Dev)`. This is a hard reset of the VM through the Proxmox `status/reset`
    call. Set `target_service` to `<service>`, the bare name: the playbook appends `_svc`
    itself, unlike `Diagnose VM Guest (Dev)`. Set `target_host` only when the group declares
@@ -56,10 +58,11 @@ Run the steps in this order. Each later step assumes the earlier one.
 4. Run `Grow <service> Root (Dev)` only if the Proxmox disk was resized. Growing the disk
    alone does not grow the guest root. The grow playbooks are described in
    `platform/playbooks/README.md`.
-5. Run `Converge Boot fsck Repair (Dev)` on the host, with `target_service` set to
-   `<name>_svc`, so that the next boot repairs the filesystem by itself. This template writes
-   the kernel parameter `fsck.repair=yes` through a grub drop-in and runs `update-grub`. It
-   never reboots, so the parameter takes effect at the next boot.
+5. Run `Converge Boot fsck Repair (Dev)` with `target_service` set to `<name>_svc`, so that
+   the next boot repairs the filesystem by itself. This template writes the kernel parameter
+   `fsck.repair=yes` through a grub drop-in and runs `update-grub`. It runs on every host in
+   the group, not only the one you recovered. It never reboots, so the parameter takes effect
+   at the next boot.
 
 ## 4. The manual fallback at the (initramfs) prompt
 
