@@ -117,14 +117,14 @@ and why.
 | 2.37 | A credential probe passed on the operator's own git login: the App token mint had failed, the stored password was empty, and a global helper answered; the probe tag was pushed under the operator's identity | Wrong-reason pass | 1 | Test (`platform/tests/test_release_version_playbook.py`) for the playbook; workstation probes Convention |
 | 2.38 | A mutation check swapped one character for another and restored the file within the same second; Python kept loading the mutant's cached bytecode, and the next test run tested the mutant (widens 2.28) | Wrong-reason result | 1 | Convention (a fresh `PYTHONPYCACHEPREFIX` per mutation run) |
 | 2.39 | A "no user is signed in after a refused callback" test asked with the pre-sign-in cookie, which could never show a user; a callback that stored the user and then refused stayed green | False-green test | 2 | Test (`callback_with_a_wrong_nonce_is_refused` and `callback_with_a_token_signed_by_another_key_is_refused` probe with the cookie the refusal sets; leak mutant red) |
-| 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) (widened by 2.47) | False-green test | 1 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) |
+| 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic; widened by 2.47) | False-green test | 1 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) |
 | 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28; widened by 2.45) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
 | 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44, 2.46) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested) | False-green coverage claim | 2 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class Convention |
 | 2.44 | Per-part pattern cases took one member of each character class and never a range's endpoints, and pinned an end anchor `$` with a trailing space but not a final newline (widens 2.43) | False-green coverage claim | 1 | Test (range-endpoint and final-newline cases for the Proxmox listener's patterns); class Convention, guard proposed AC-1342 |
 | 2.45 | A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context when a later task fails; the test stayed green with the guard disabled (widens 2.28, 2.41) | Wrong-reason pass | 1 | Test for one playbook (`test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only the resolve and its refusal); class Convention |
 | 2.46 | Widened a guard's pattern to accept a script's arguments and tested only that input; it also dropped a second `playbook_dir` path that the base refused (widens 2.43) | Regression | 1 | Test (`chain_files_refuses_a_second_playbook_dir_path_in_a_script_cmd`); class Convention |
-| 2.47 | A prune's trimmed or rewritten test stopped catching a change its base test caught, and the parity check missed it (widens 2.40) — **x3** (2026-12-06: #1262, 4 of 22 old-test mutations green after a review round; 2026-12-07: #1306, a trim into a test rendered with default inputs and a dropped refute, parity checked on the head only) | False-green coverage claim | 3 | Restored base tests per instance; guard proposed as Plane AC-1541 (count ≥ 3) |
+| 2.47 | A prune's trimmed or rewritten test stopped catching a change its base test caught, and the parity check missed it (widens 2.40) — **x3** | False-green coverage claim | 3 | Test per restored instance; class Convention retired at count 3, guard proposed AC-1541 |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -3763,6 +3763,8 @@ return-3 fix, `bats_is_already_running_while_pytest_runs`, holds the fake bats u
 pytest releases it (`FAKE_BATS_RELEASE`, `7fa584cc`). In that sweep a copy of the hook made
 sequential turned it red.
 
+Widened by 2.47 (2026-12-07): a test that a prune trims or rewrites is held to the same rule; it must still fail on each change its base test fails on.
+
 ### 2.41 A stop-point test passed when the play died one task before the stop (widens 2.28)
 
 **Occurrences: 1** — 2026-11-17
@@ -3940,36 +3942,33 @@ AC-1506.
 **Occurrences: 3** — 2026-11-29, 2026-12-06, 2026-12-07
 
 **What happened.** In batch prune-tests, review rounds on #1261 (twice) and #1265, and the owner's own check on
-#1264, found rewritten tests that could fail but no longer caught a case the base test caught. The coordinator made
-it a rule for every unit (batch decision 10, 2026-11-29): a rewrite must fail on every mutation the test it replaces
-fails on, or the base test is restored under its name.
+#1264, found rewritten tests that could fail but no longer caught a case the base test caught.
 
 **Root cause.** A rewrite was checked by showing that it fails on some mutation, not that it fails on each mutation
 its base test fails on.
 
-**The rule.** Lesson L-055 states the check: apply each mutation the old test catches to the same product line in a
-worktree of the base and in the head, run the old test on the base and the new test on the head, and keep or
-restore an assert for each mutation that is red on the base and green on the head. The mutations come from the
-old test, never from the new one. A value compared after rendering is checked with inputs that differ from its
+**The rule.** A test that is trimmed or rewritten must still fail on every mutation of the guarded code that the
+test it replaces fails on, or on a mutation that another named test then fails on (lesson L-055). Before the pull
+request merges, apply each mutation the old test catches to the same product line in a worktree of the base (old
+tests) and in the head (the whole suite), and restore any assert that leaves a mutation green on the head. The
+mutations come from the old test, never from the new one. A value compared after rendering is checked with inputs that differ from its
 defaults, so a template variable and its default literal render differently. No assertion is exempt because
 removing it looks like a decision rather than a regression. 2.40's rule for ports (a port compares exactly what the
 original compared) holds for prunes the same way.
 
-**Enforced by.** Convention retired at count 3: the guard proposed is AC-1541, a committed runner that applies a
-mutant manifest to the base and the head and fails on any mutant that is red on the base and green on the head. The
-instances: the restored base tests on #1306, `launch-gate local: the local inventory's launch_gate_svc carries the
-decided values, with no underscore variable` and `platform admins: env.j2 gets one password line per administrator,
-from the same list`.
+**Enforced by.** Convention, retired at count 3: the guard proposed is AC-1541, a committed runner that applies a
+mutant manifest to the base and the head and fails on any mutant that is red on the base and green on the head.
+Occurrence 3's guards are back in `platform/tests/test_launch_gate_local_dev.bats` (`launch-gate local: the local inventory's launch_gate_svc carries the decided values, with no underscore variable`) and `platform/tests/test_authentik_users.bats` (`platform admins: env.j2 gets one password line per administrator, from the same list`).
 
-**Occurrence 2 — 2026-12-06.** #1262 (unit U01) passed one review round, then 22 mutations of the lines its old
-tests caught left 4 green on the head (lesson L-055). Why the rule did not fire: decision 10 says what must hold,
-not how to show it; L-055 added the base-and-head run.
+**Occurrence 2 — 2026-12-06.** #1262 (unit U01) passed one review round, and mutations of the lines its old tests
+caught then left some green on the head (lesson L-055 has the figures). Why the rule did not fire: batch decision 10 (2026-11-29) says what must
+hold, not how to show it; L-055 added the base-and-head run.
 
 **Occurrence 3 — 2026-12-07.** #1306 (unit U06, AC-1511): the owner's parity script turned 39 of 39 mutants red on
 the head, and the pull request called parity shown. The `pr-reviewer` round on `d42dabdd5` found two trims that had
-lost guards. Row 6 deleted the test that pinned the launch gate's inventory source and moved its values into a test
+lost guards. One deleted the test that pinned the launch gate's inventory source and moved its values into a test
 that renders default inputs; a renamed group, or the project id, zone or image written as its default literal in
-`platform/playbooks/bootstrap-local-dev.yml`, was red on the base test and green on the head. Row 8 dropped a
+`platform/playbooks/bootstrap-local-dev.yml`, was red on the base test and green on the head. The other dropped a
 `refute_grep` of fixed per-user lines in Authentik's `env.j2` as "a design decision, not a regression" and ran no
 mutant for it. Both base tests were restored. Why the rule did not fire: the script ran only the head tests, on
 mutants written from what the new tests assert, so it never ran L-055's base step; and the test-pruning skill's
