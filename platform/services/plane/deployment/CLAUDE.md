@@ -167,6 +167,13 @@ address with subject `Test email` created since just before the send, so an earl
 never matches. The worker joins `local-dev` in
 `compose.local.yml` so it can reach `mailpit:1025`.
 
+Production verification (AC-1486) runs in Phase 4 outside local-dev, with mail on, only when the
+run's survey field `mail_test_send` is true. It sends one test mail from the same worker to the
+inventory's `smtp_test_recipient` with `python manage.py test_email` and requires the same
+`Email successfully sent` line; arrival in the mailbox is checked by a person. A missing, null or
+blank recipient fails the run before any send, the SMTP guard refuses `smtp_test_recipient` as an
+extra var, and a dry run only reports the send it would make.
+
 Only outbound mail is covered here. The inbound `email` service stays disabled by its profile.
 Production values for these settings live in site-config.
 

@@ -782,7 +782,7 @@
     # sends to a recipient made for this run (mail-proof-<time to the microsecond>-<random number>@ the sender's domain)
     # and only a message to that recipient counts; the catcher accepts any recipient. The since-time taken just before
     # the send is a second condition. The recipient is not a secret and is printed. Production sends nothing here: its
-    # first test mail is the rollout's (unit S9).
+    # test mail is the opt-in block right after this one.
     - name: "Local mail proof: send Authentik's test mail and find it in the catcher"
       when:
         - (smtp_host | default('', true) | string) | length > 0
@@ -810,6 +810,44 @@
             mail_captured_recipient: "{{ _authentik_mail_recipient }}"
             mail_captured_subject: "authentik Test-Email"
             mail_captured_since: "{{ _authentik_mail_since }}"
+
+    # Production test mail (AC-1486): one test mail from the worker, sent only when its launch sets mail_test_send. Four gates: mail
+    # is on, the survey field mail_test_send is true, the inventory is not local-dev (local-dev keeps its own proof above),
+    # and the run is real (under --check the block reports what it would send). The recipient is the inventory's
+    # smtp_test_recipient; the SMTP guard refuses it as an extra var. The recipient check runs first, check mode included,
+    # so a missing recipient fails before any send. ak test_email exits 1 when the send fails, which fails the task. No
+    # catcher is read: the mail goes to a real inbox.
+    - name: "Production test mail: send Authentik's test mail to the inventory's recipient"
+      when:
+        - (smtp_host | default('', true) | string) | length > 0
+        - mail_test_send | default(false) | bool
+        - not (groups['all'] | local_dev_inventory)
+      block:
+        - name: "Production test mail: the inventory names a recipient"
+          ansible.builtin.assert:
+            that:
+              - (smtp_test_recipient | default('', true) | string | trim) | length > 0
+            fail_msg: "mail_test_send is true, but smtp_test_recipient is undefined, null or blank: set smtp_test_recipient in the inventory to the address that receives the test mail."
+            quiet: true
+
+        - name: "Production test mail: report what a real run would send"
+          ansible.builtin.debug:
+            msg: "Check mode: a real run would send one test mail from authentik-worker to smtp_test_recipient = {{ smtp_test_recipient | string | trim }}."
+          when: ansible_check_mode
+
+        - name: "Production test mail: send Authentik's test mail from the worker"
+          ansible.builtin.command:
+            argv: ["{{ _engine }}", "exec", "authentik-worker", "ak", "test_email", "{{ smtp_test_recipient | string | trim }}"]
+            # The recipient is passed as it is: a `$` in it is not expanded on the controller.
+            expand_argument_vars: false
+          register: _authentik_prod_test_mail
+          changed_when: false
+          when: not ansible_check_mode
+
+        - name: "Production test mail: result"
+          ansible.builtin.debug:
+            msg: "Sent Authentik's test mail to {{ smtp_test_recipient | string | trim }}: ak test_email exited {{ _authentik_prod_test_mail.rc }}."
+          when: not ansible_check_mode
 
     - name: "Report"
       ansible.builtin.debug:
