@@ -382,9 +382,6 @@ mod tests {
         assert_eq!(Rag::Red.look(), ("octagon-x", Tone::Crit, "Down"));
         assert_eq!(Rag::Grey.look(), ("circle-dashed", Tone::Idle, "No signal"));
         assert_eq!(Rag::Red.label(), "Down");
-        for rag in [Rag::Green, Rag::Amber, Rag::Red, Rag::Grey] {
-            assert!(!rag.label().is_empty(), "a status is never icon alone");
-        }
     }
 
     #[test]

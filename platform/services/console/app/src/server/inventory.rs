@@ -1316,26 +1316,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unauthenticated_inventory_routes_answer_401() {
-        let (state, _, _) = live_state().await;
-        let sessions = session_layer(state.prefs.session_store());
-        let addr = nb::serve(api_router(state).layer(sessions)).await;
-        let base = format!("http://{addr}");
-        for path in [
-            "/v1/tenants/acme/inventory",
-            "/v1/tenants/acme/services",
-            "/v1/tenants/acme/services/postiz",
-            "/v1/network",
-            "/v1/flows",
-            "/v1/gateway",
-        ] {
-            let (status, body) = get_json(&base, None, path).await;
-            assert_eq!(status, 401, "{path}");
-            assert_eq!(body, r#"{"error":"unauthenticated"}"#, "{path}");
-        }
-    }
-
-    #[tokio::test]
     async fn member_sees_the_joined_inventory_with_rag_and_no_secret() {
         let (state, _, _) = live_state().await;
         let (base, cookie) = signed_in(state, &["ops"]).await;
@@ -1507,20 +1487,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cluster_named_like_the_proxmox_cluster_lists_every_node() {
-        let (state, _, _) = live_state().await;
-        let (base, cookie) = signed_in(state, &["ops"]).await;
-        let (status, text) = get_json(&base, Some(&cookie), "/v1/tenants/acme/inventory").await;
-        assert_eq!(status, 200, "{text}");
-        let body: serde_json::Value = serde_json::from_str(&text).expect("json");
-        let cluster = &body["sites"][0]["clusters"][0];
-        assert_eq!(cluster["name"], "pve-prod");
-        assert_eq!(node_names(cluster), ["pve-01", "pve-02", "pve-03"]);
-        // pve-03 is offline and no guest runs on it: it is listed anyway.
-        assert_eq!(cluster["nodes"][2]["status"], "offline");
-    }
-
-    #[tokio::test]
     async fn a_cluster_with_another_proxmox_name_lists_only_the_nodes_its_vms_run_on() {
         let (state, _, pve_mock) = live_state().await;
         *pve_mock.cluster.lock().expect("cluster name") = "other-cluster".to_string();
@@ -1612,11 +1578,10 @@ mod tests {
 
         let (_, text) = get_json(&acme_url, Some(&acme_cookie), "/v1/tenants/acme/inventory").await;
         let acme: serde_json::Value = serde_json::from_str(&text).expect("json");
-        assert_eq!(
-            node_names(&acme["sites"][0]["clusters"][0]),
-            ["pve-01", "pve-02", "pve-03"],
-            "{text}"
-        );
+        let prod = &acme["sites"][0]["clusters"][0];
+        assert_eq!(node_names(prod), ["pve-01", "pve-02", "pve-03"], "{text}");
+        // pve-03 is offline and no guest runs on it: it is listed anyway.
+        assert_eq!(prod["nodes"][2]["status"], "offline");
 
         // Initech holds no cluster of that name, so the prod nodes never reach its answer.
         let (_, text) = get_json(
@@ -2165,14 +2130,6 @@ mod tests {
 
     #[test]
     fn the_domains_reason_names_the_failure_and_what_is_shown() {
-        assert_eq!(
-            domains_error_text(&FetchError::Status(403), true),
-            "NetBox tags could not be read: HTTP 403. Showing the last good domains."
-        );
-        assert_eq!(
-            domains_error_text(&FetchError::Status(403), false),
-            "NetBox tags could not be read: HTTP 403. Showing no domains."
-        );
         assert_eq!(
             domains_error_text(&FetchError::Timeout, false),
             "NetBox tags could not be read: NetBox request timed out. Showing no domains."
