@@ -1756,9 +1756,9 @@ PY
   assert_grep -qx 'SKYNET_DB_PASSWORD=b' "$BATS_TEST_TMPDIR/rendered-default.env"
   assert_grep -qx 'SKYNET_READ_TOKEN=c' "$BATS_TEST_TMPDIR/rendered-default.env"
   assert_grep -qx 'SKYNET_SEMAPHORE_TOKEN=d' "$BATS_TEST_TMPDIR/rendered-default.env"
-  assert_grep -qx 'SKYNET_PUBLISH_BIND=127.0.0.1' "$BATS_TEST_TMPDIR/rendered-default.env"
+  assert_grep -qxF 'SKYNET_PUBLISH_BIND=127.0.0.1' "$BATS_TEST_TMPDIR/rendered-default.env"
   assert_grep -qx 'SKYNET_PUBLISH_PORT=8380' "$BATS_TEST_TMPDIR/rendered-default.env"
-  assert_grep -qx 'SKYNET_PUBLISH_BIND=192.0.2.10' "$BATS_TEST_TMPDIR/rendered-declared.env"
+  assert_grep -qxF 'SKYNET_PUBLISH_BIND=192.0.2.10' "$BATS_TEST_TMPDIR/rendered-declared.env"
   assert_grep -qx 'SKYNET_PUBLISH_PORT=9380' "$BATS_TEST_TMPDIR/rendered-declared.env"
   # The image sets SKYNET_BIND=0.0.0.0 and SKYNET_PORT; rendering either here would move the listener.
   # Checked in the source too, so a line under a condition neither case takes is still caught.
