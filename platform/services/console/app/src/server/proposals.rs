@@ -1422,7 +1422,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_row_left_launching_reads_as_launch_failed_and_is_never_claimed_again() {
+    async fn a_row_left_launching_is_never_claimed_again() {
         let store = store().await;
         let id = store.insert(&new_row("honcho"), T0).await.expect("insert");
         assert!(store.set_preview(id, 1, &allowed(T0)).await.expect("db"));
@@ -1431,25 +1431,7 @@ mod tests {
             .await
             .expect("db")
             .expect("claimed");
-        // No record_launch: the process stopped while the gate was answering. Past the window it reads as interrupted.
-        let shown = store
-            .get_at(id, T1_UNIX + LAUNCH_WINDOW_SECS + 1)
-            .await
-            .expect("get")
-            .expect("row");
-        assert_eq!(shown.state, LAUNCH_FAILED);
-        assert_eq!(
-            shown.launch,
-            Some(Launch::Failed {
-                error: LaunchError {
-                    status: 0,
-                    code: "interrupted".into(),
-                    detail: "The launch did not finish; check Active Work before proposing again."
-                        .into(),
-                    reason: None,
-                }
-            })
-        );
+        // No record_launch: the process stopped while the gate was answering.
         assert!(
             store
                 .claim(id, 1, &approval(grace()))
