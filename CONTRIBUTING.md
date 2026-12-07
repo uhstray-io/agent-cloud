@@ -226,7 +226,7 @@ Run the focused native regression with:
 bats platform/tests/test_o11y_native_promql.bats
 ```
 
-Five conventions, each earned by a defect that reached a pull request. `docs/MISTAKES.md`
+The conventions below, each earned by a defect that reached a pull request. `docs/MISTAKES.md`
 records the incident behind each; this is the short form you need while writing one.
 
 **Assert absence with `refute_grep`, never `! grep` or `grep -v`.** Bats runs a test body
@@ -257,9 +257,7 @@ assertion from a decorative one, and it is how every defect above was found.
 test must fail on every change to the guarded code that the old test fails on, unless another
 named test fails on that change. One failing mutation does not show this: list what the old
 test catches and run the new test against each. A rewrite that cannot keep this is dropped and
-the old test stays (`docs/LESSONS.md` L-055, `docs/MISTAKES.md` 2.47). L-055 is the lesson
-recorded after pull request #1262, and 2.47 is the mistake entry for rewrites whose new checks
-passed mutants that the old tests failed.
+the old test stays (`docs/LESSONS.md` L-055, `docs/MISTAKES.md` 2.47).
 
 `platform/tests/test_assertions_are_real.bats` ratchets the count of assertions that cannot
 fail: it may go down and may not go up. A second check in the same file keeps a ratchet
@@ -302,9 +300,7 @@ The Rust suite in `platform/tests/` is replacing pytest and BATS area by area
   test must fail on every change to the guarded code that the old test fails on, unless another
   named test fails on that change. One failing mutation does not show this: list what the old
   test catches and run the new test against each. A rewrite that cannot keep this is dropped and
-  the old test stays (`docs/LESSONS.md` L-055, `docs/MISTAKES.md` 2.47). L-055 is the lesson
-  recorded after pull request #1262, and 2.47 is the mistake entry for rewrites whose new checks
-  passed mutants that the old tests failed.
+  the old test stays (`docs/LESSONS.md` L-055, `docs/MISTAKES.md` 2.47).
 
 ```bash
 cd platform/tests

@@ -81,9 +81,7 @@ else, a test is written when it would catch a defect a reader cannot see in revi
    must fail on every change to the guarded code that the old test fails on, unless another named test
    fails on that change. One failing mutation does not show this: list what the old test catches and run
    the new test against each. A rewrite that cannot keep this is dropped and the old test stays
-   (`docs/LESSONS.md` L-055, `docs/MISTAKES.md` 2.47). L-055 is the lesson recorded after pull request
-   #1262, and 2.47 is the mistake entry for rewrites whose new checks passed mutants that the old tests
-   failed.
+   (`docs/LESSONS.md` L-055, `docs/MISTAKES.md` 2.47).
 10. **Snapshots for output, not for logic.** `insta` snapshots pin a rendered file, a refusal message or a
     report shape, where the whole output is the contract. Review every snapshot change as code.
 11. **Bound every process.** A test that starts `ansible-playbook`, bash or Python goes through the
@@ -1255,8 +1253,8 @@ Tests use multi-assertion patterns — each BATS function verifies multiple rela
 
 The table above covers the two shared-library suites only. The suite as a whole is the BATS tests
 across `platform/tests/` plus **79 pytest tests** under `platform/services/netbox/deployment/tests/`.
-`bats -c platform/tests/*.bats` prints the current BATS count. The count is not written here, because a
-hardcoded count conflicted on every branch merge.
+`bats -c platform/tests/*.bats` prints the current BATS count; `AGENTS.md` (Testing and Linting) says
+why no count is written here.
 
 CI runs both on every pull request, and that is the authoritative gate.
 `.githooks/pre-push` **attempts** both before a push and refuses the push if one runs and
