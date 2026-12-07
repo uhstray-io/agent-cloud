@@ -5,7 +5,8 @@
 # tests pin: disk growth only, opt-in reboots, idempotent writes, and specs read
 # from the declared vm-specs file rather than invented at launch time.
 #
-# Structural only (grep asserts) — no live Proxmox calls.
+# Grep asserts, plus checks that run lifted expressions through ansible-playbook on localhost.
+# No Proxmox calls.
 # Run: bats platform/tests/test_resize_vm.bats
 
 load assert_helpers
@@ -20,10 +21,13 @@ setup() {
 # resize play's own vars, runs them with _svc empty and the given overrides, and prints the five
 # rendered values joined by "|". The expressions are read from the parsed playbook, not pasted.
 render_launch() {
-  python3 -B - "$PB" "$1" "$BATS_TEST_TMPDIR/launch.yml" <<'PY'
+  python3 -B - "$PB" "$1" "$BATS_TEST_TMPDIR/launch.yml" "$BATS_TEST_DIRNAME" <<'PY'
 import json, sys, yaml
-pb, over, out = sys.argv[1:4]
-play = yaml.safe_load(open(pb, encoding="utf-8"))[2]  # [0] imports the extra-var guard
+from pathlib import Path
+pb, over, out, here = sys.argv[1:5]
+sys.path.insert(0, here)
+import playbook_yaml
+play, = (p for p in playbook_yaml.plays(Path(pb)) if "_want_cores" in (p.get("vars") or {}))
 keys = ("_vmid", "_node", "_want_cores", "_want_memory", "_want_disk_gb")
 vars_ = {"_svc": {}, **{k: play["vars"][k] for k in keys}, **json.loads(over)}
 msg = "LAUNCH " + "|".join("{{ " + k + " }}" for k in keys)

@@ -9,9 +9,10 @@ load assert_helpers
         return 1
     fi
     printf '%s\n' "$output"
-    printf '%s\n' "$output" > "$BATS_TEST_TMPDIR/out"
-    [ "$(printf '%s\n' "$output" | grep -c '^PASS: ')" -eq 2 ]
-    assert_grep -q '^KILLED: no-scrape-suppression mutant ' "$BATS_TEST_TMPDIR/out"
-    assert_grep -q '^KILLED: instant-absent mutant ' "$BATS_TEST_TMPDIR/out"
-    assert_grep -q '^KILLED: readiness-without-offset mutant ' "$BATS_TEST_TMPDIR/out"
+    # The runner exits 1 when a case fails. These lines check that every case ran: the PASS count is
+    # the runner's number of passing cases, so a case added to the runner changes it here too.
+    [ "$(grep -c '^PASS: ' <<<"$output")" -eq 2 ]
+    assert_grep -q '^KILLED: no-scrape-suppression mutant ' <<<"$output"
+    assert_grep -q '^KILLED: instant-absent mutant ' <<<"$output"
+    assert_grep -q '^KILLED: readiness-without-offset mutant ' <<<"$output"
 }

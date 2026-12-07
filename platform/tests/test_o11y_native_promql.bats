@@ -9,10 +9,11 @@ load assert_helpers
         return 1
     fi
     printf '%s\n' "$output"
-    printf '%s\n' "$output" > "$BATS_TEST_TMPDIR/out"
-    [ "$(printf '%s\n' "$output" | grep -c '^PASS: ')" -eq 5 ]
-    assert_grep -q '^KILLED: grouped mutant ' "$BATS_TEST_TMPDIR/out"
-    assert_grep -q '^KILLED: plain-or mutant ' "$BATS_TEST_TMPDIR/out"
+    # The runner exits 1 when a case fails. These lines check that every case ran: the PASS count is
+    # the runner's number of passing cases, so a case added to the runner changes it here too.
+    [ "$(grep -c '^PASS: ' <<<"$output")" -eq 5 ]
+    assert_grep -q '^KILLED: grouped mutant ' <<<"$output"
+    assert_grep -q '^KILLED: plain-or mutant ' <<<"$output"
 }
 
 @test "the KV pool trial stop-line rule is proven by native PromQL evaluation over one day of synthetic vLLM series" {
@@ -22,8 +23,9 @@ load assert_helpers
         return 1
     fi
     printf '%s\n' "$output"
-    printf '%s\n' "$output" > "$BATS_TEST_TMPDIR/out"
-    [ "$(printf '%s\n' "$output" | grep -c '^PASS: ')" -eq 1 ]
-    assert_grep -q '^KILLED: no-count-wrap mutant ' "$BATS_TEST_TMPDIR/out"
-    assert_grep -q '^KILLED: no-prompt-token-condition mutant ' "$BATS_TEST_TMPDIR/out"
+    # The runner exits 1 when a case fails. These lines check that every case ran: the PASS count is
+    # the runner's number of passing cases, so a case added to the runner changes it here too.
+    [ "$(grep -c '^PASS: ' <<<"$output")" -eq 1 ]
+    assert_grep -q '^KILLED: no-count-wrap mutant ' <<<"$output"
+    assert_grep -q '^KILLED: no-prompt-token-condition mutant ' <<<"$output"
 }

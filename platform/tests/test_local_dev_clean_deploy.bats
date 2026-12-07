@@ -8,7 +8,6 @@ load assert_helpers
 setup() {
   REPO_ROOT=$(git rev-parse --show-toplevel)
   SCRIPT="$REPO_ROOT/scripts/local-dev.sh"
-  MF="$REPO_ROOT/Makefile"
 }
 
 # The clean_deploy function alone, so it can run against stubs instead of a live Semaphore.
@@ -53,9 +52,10 @@ PY
 }
 
 @test "Makefile: local-clean-deploy-% hands CONFIRM_RESET to the dispatcher" {
-  # A stub dispatcher records each argument on its own line. make runs the real recipe at
-  # Makefile:78 with the stub in place of scripts/local-dev.sh, so the test sees what the
-  # dispatcher would receive: the service name, then the confirmation exactly as given.
+  # A stub dispatcher records each argument on its own line. make runs the real
+  # local-clean-deploy-% recipe with the stub in place of scripts/local-dev.sh, so the test sees
+  # what the dispatcher would receive: the service name, then the confirmation exactly as given,
+  # and an empty confirmation when none is given (the dispatcher refuses it; make never fills one in).
   stub="$BATS_TEST_TMPDIR/dispatch"
   args="$BATS_TEST_TMPDIR/args"
   expected="$BATS_TEST_TMPDIR/expected"
@@ -66,6 +66,10 @@ EOF
   chmod +x "$stub"
   printf '%s\n' clean-deploy dns 'dns-local x' > "$expected"
   run make -s -C "$REPO_ROOT" LOCAL_DEV="$stub" local-clean-deploy-dns CONFIRM_RESET='dns-local x'
+  [ "$status" -eq 0 ]
+  diff "$expected" "$args"
+  printf '%s\n' clean-deploy dns '' > "$expected"
+  run env -u CONFIRM_RESET make -s -C "$REPO_ROOT" LOCAL_DEV="$stub" local-clean-deploy-dns
   [ "$status" -eq 0 ]
   diff "$expected" "$args"
 }

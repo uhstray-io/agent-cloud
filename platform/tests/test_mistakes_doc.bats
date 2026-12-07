@@ -1,13 +1,7 @@
 #!/usr/bin/env bats
-# Keeps docs/MISTAKES.md honest about the two things in it that are executable:
-# the proposed OPA rules, and the claim that each entry names where it is
-# enforced.
-#
-# These do NOT need the opa binary — the Unit Tests CI job installs pytest and
-# bats only. The behavioural validation of the Rego (opa check, opa test 18/18,
-# and the fail-closed cases) is recorded in the doc itself and was run against
-# openpolicyagent/opa with the real policy tree; what is checked here is that the
-# snippet cannot silently regress to the fail-OPEN form it started as.
+# Keeps docs/MISTAKES.md honest about its index and about the claim that each
+# entry names where it is enforced. The live OPA rules the doc's Rego examples
+# describe are tested by opa test over platform/services/opa/deployment/policies.
 #
 # Run: bats platform/tests/test_mistakes_doc.bats
 

@@ -8,7 +8,8 @@
 # checks it out, so the file was never there and this playbook had never been
 # Semaphore-runnable — while its template sat in the UI looking operational.
 #
-# Structural only (grep asserts) — no live Proxmox calls.
+# Grep asserts, plus checks that run lifted tasks through ansible-playbook on localhost.
+# No Proxmox calls.
 # Run: bats platform/tests/test_provision_vm.bats
 
 load assert_helpers
@@ -20,34 +21,33 @@ setup() {
 }
 
 # render_declared <host-json> <spec-json>: lifts the sizing expressions from provision-vm.yml
-# (play 3) and from resize-vm.yml (play 2, plus the set_fact that reads the host's inventory vars)
-# into two scratch plays, runs both, and sets PROV_LINE and RES_LINE. The expressions are read
-# from the parsed playbooks; no Jinja text is written into this file.
+# (the play that defines _cores) and from resize-vm.yml (the play that defines _want_cores, plus
+# the set_fact that reads the host's inventory vars) into two scratch plays, runs both, and sets
+# PROV_LINE and RES_LINE. The expressions are read from the parsed playbooks; no Jinja text is
+# written into this file.
 render_declared() {
-  python3 -B - "$PB" "$RESIZE" "$1" "$2" "$BATS_TEST_TMPDIR" <<'PY'
+  python3 -B - "$PB" "$RESIZE" "$1" "$2" "$BATS_TEST_TMPDIR" "$BATS_TEST_DIRNAME" <<'PY'
 import json, sys, yaml
-pb, rz, host, spec, out = sys.argv[1:6]
+from pathlib import Path
+pb, rz, host, spec, out, here = sys.argv[1:7]
+sys.path.insert(0, here)
+import playbook_yaml
 host, spec = json.loads(host), json.loads(spec)
 
-def find(tasks, name):
-    for t in tasks:
-        if t.get("name") == name:
-            return t
-        if "block" in t and find(t["block"], name) is not None:
-            return find(t["block"], name)
-    return None
+def play_defining(path, name):
+    play, = (p for p in playbook_yaml.plays(Path(path)) if name in (p.get("vars") or {}))
+    return play
 
 def write(name, vars_, tasks):
     yaml.safe_dump([{"hosts": "localhost", "connection": "local", "gather_facts": False,
                      "vars": vars_, "tasks": tasks}], open(f"{out}/{name}.yml", "w", encoding="utf-8"))
 
-prov = yaml.safe_load(open(pb, encoding="utf-8"))[3]  # [0] imports the extra-var guard
+prov = play_defining(pb, "_cores")
 write("provision", {"_decl": host, "_svc": spec, **{k: prov["vars"][k] for k in ("_cores", "_mem", "_disk")}},
       [{"ansible.builtin.debug": {"msg": "PROV cores={{ _cores }} mem={{ _mem }} disk={{ _disk }}"}}])
 
-res = yaml.safe_load(open(rz, encoding="utf-8"))[2]  # [0] imports the extra-var guard
-resolve = find(res["tasks"], "Resolve the target host's inventory vars")
-assert resolve is not None, "set_fact task not found"
+res = play_defining(rz, "_want_cores")
+resolve, = (t for t in playbook_yaml.tasks(res["tasks"]) if t.get("name") == "Resolve the target host's inventory vars")
 lifted = {k: v for k, v in resolve.items() if k != "when"}  # the service-targeting guard is not under test
 lifted["vars"] = {"_hv": host}
 write("resize", {"_svc": spec, **{k: res["vars"][k] for k in ("_want_cores", "_want_memory", "_want_disk_gb")}},
@@ -123,6 +123,8 @@ PY
   render_declared '{"vm_cores":8,"vm_memory":4096,"vm_disk":"40G"}' '{"cores":2,"memory":1024,"disk":"20G"}'
   [ "$PROV_LINE" = "PROV cores=8 mem=4096 disk=40G" ]
   [ "$RES_LINE" = "RES cores=8 mem=4096 disk=40" ]
+  # The host keeps one variable that is not a size: lifted alone, resize-vm's set_fact fails with
+  # "No key/value pairs provided" when the host declares none of its seven (AC-1523).
   render_declared '{"vm_agent":1}' '{"cores":2,"memory":1024,"disk":"20G"}'
   [ "$PROV_LINE" = "PROV cores=2 mem=1024 disk=20G" ]
   [ "$RES_LINE" = "RES cores=2 mem=1024 disk=20" ]
