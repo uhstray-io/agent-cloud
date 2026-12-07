@@ -10,6 +10,8 @@
 //!   passes on a local-dev one; `true`, and an undefined value (the default is true), pass on a non-local one.
 //! - Each of the five names given on the command line is refused and named, with `smtp_host` unset too. A name that only
 //!   contains one, `smtp_hostname` or `my_smtp_host`, passes.
+//! - Each of the two test-mail recipients, `smtp_test_recipient` and `o11y_alert_email`, given alone on the command line is
+//!   refused and named (AC-1486). A name that only contains one, `smtp_test_recipients` or `my_o11y_alert_email`, passes.
 //! - A YAML null, which an INI line cannot hold, is its own case: a null `smtp_host` is mail off, whatever the other names
 //!   are. So is a YAML `false` or `0`: an INI line holds those as strings, which are on, so only the YAML stub tests them.
 //!   A null required name is refused and named, as a blank one is; a null `smtp_starttls` is not on, so it is refused on a
@@ -652,4 +654,43 @@ fn names_that_only_contain_a_smtp_name_pass() {
     // Assert: exact name matching means neither is refused.
     passes("smtp_hostname and my_smtp_host", &out);
     passed("smtp_hostname and my_smtp_host", &out, "mail-prod", false);
+}
+
+#[test]
+fn each_test_mail_recipient_on_the_command_line_is_refused_and_named() {
+    // Arrange: the complete local set, so mail is on and the inventory could name a recipient; each recipient name goes on
+    // the command line alone, in its own run, because `-e` applies to every host of its run.
+    let hosts: Hosts = vec![("mail-local", local_set())];
+
+    for name in ["smtp_test_recipient", "o11y_alert_email"] {
+        // Act
+        let out = run(&hosts, &[(name, "someone@example.test")]);
+
+        // Assert: refused, and the refusal names this recipient.
+        refused_naming(name, &out, "mail-local", "not in the inventory:", &[name]);
+    }
+}
+
+#[test]
+fn names_that_only_contain_a_test_mail_recipient_pass() {
+    // Arrange: two names that hold a recipient name as a part, on a non-local inventory with mail off.
+    let hosts: Hosts = vec![("mail-prod", vec![])];
+
+    // Act
+    let out = run(
+        &hosts,
+        &[
+            ("smtp_test_recipients", "someone@example.test"),
+            ("my_o11y_alert_email", "someone@example.test"),
+        ],
+    );
+
+    // Assert: exact name matching means neither is refused.
+    passes("smtp_test_recipients and my_o11y_alert_email", &out);
+    passed(
+        "smtp_test_recipients and my_o11y_alert_email",
+        &out,
+        "mail-prod",
+        false,
+    );
 }

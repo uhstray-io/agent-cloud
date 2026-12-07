@@ -17,10 +17,22 @@
 //!   On the workstation-direct genesis path (`local_compose_cmd` passed as an extra var), the skip report right before the
 //!   proof prints its line, and the run sends nothing and reads no catcher.
 //!
+//! - The production test mail (AC-1486): the Phase 3 block "Production test mail: send Authentik's test mail to the
+//!   inventory's recipient", taken from the deploy playbook unchanged, run through the harness of
+//!   `suite/production_test_mail_playbook.rs` with a fake `podman`. With every gate open it sends once, to the inventory's
+//!   `smtp_test_recipient`. Mail off, `mail_test_send` false or absent, and a local-dev inventory send nothing; `--check`
+//!   reports the send it would make and sends nothing. This is the one full closed-gate run matrix of the three services.
+//!   One run against three hosts whose recipient is undefined, null and blank fails on each host, naming
+//!   `smtp_test_recipient`, before any send; one `--check` run with a blank recipient fails the same way. A send that
+//!   exits 1 fails the run. No real mail is sent by these tests.
+//!
 //! Each proof run ends with a debug line, so a pass shows that the play reached its last task, and a skip cannot be
 //! mistaken for a stop that hid a failure. The fixtures use `example.test` addresses and a stub token, and no real address.
 
-use crate::authentik_mail::{ENV, PHASE3, PLAYBOOK, PROOF, SKIP, mail_span, without};
+use crate::authentik_mail::{ENV, PHASE3, PLAYBOOK, PROD, PROOF, SKIP, mail_span, without};
+use crate::production_test_mail_playbook::{
+    Case as ProdCase, RECIPIENT, Run, recipient_fails_before_any_send, run, sends_nothing,
+};
 use agent_cloud_tests::http::{Mock, Server, matchers};
 use agent_cloud_tests::{playbook, process, repo, seed};
 use regex::Regex;
@@ -596,4 +608,105 @@ fn on_the_workstation_direct_genesis_path_the_proof_is_skipped_and_says_so() {
         run.out
     );
     assert!(run.out.contains("SENTINEL reached"), "{}", run.out);
+}
+
+fn prod_case() -> ProdCase {
+    ProdCase::open("authentik-prod")
+}
+
+fn run_prod(case: &ProdCase) -> Run {
+    run(phase3_task(PROD), json!({}), "smtp_test_recipient", case)
+}
+
+fn sent_once(r: &Run) {
+    assert_eq!(
+        r.execs,
+        vec![format!("exec authentik-worker ak test_email {RECIPIENT}")],
+        "{}",
+        r.out
+    );
+}
+
+#[test]
+fn production_test_mail_with_every_gate_open_sends_once_to_the_inventory_recipient() {
+    let r = run_prod(&prod_case());
+    assert!(r.ok, "{}", r.out);
+    sent_once(&r);
+    assert!(
+        r.out.contains(&format!(
+            "Sent Authentik's test mail to {RECIPIENT}: ak test_email exited 0."
+        )),
+        "{}",
+        r.out
+    );
+    assert!(r.out.contains("SENTINEL reached"), "{}", r.out);
+}
+
+#[test]
+fn production_test_mail_with_mail_off_sends_nothing() {
+    let r = run_prod(&ProdCase {
+        mail_on: false,
+        ..prod_case()
+    });
+    sends_nothing("mail off", &r);
+}
+
+#[test]
+fn production_test_mail_without_the_opt_in_sends_nothing() {
+    for (label, opt_in) in [
+        ("mail_test_send=false", Some("false")),
+        ("mail_test_send absent", None),
+    ] {
+        let r = run_prod(&ProdCase {
+            opt_in,
+            ..prod_case()
+        });
+        sends_nothing(label, &r);
+    }
+}
+
+#[test]
+fn production_test_mail_on_a_local_dev_inventory_sends_nothing() {
+    let r = run_prod(&ProdCase {
+        hosts: vec![("authentik-local", Some(json!(RECIPIENT)))],
+        ..prod_case()
+    });
+    sends_nothing("local-dev inventory", &r);
+}
+
+#[test]
+fn production_test_mail_under_check_mode_reports_the_send_and_sends_nothing() {
+    let r = run_prod(&ProdCase {
+        check: true,
+        ..prod_case()
+    });
+    sends_nothing("--check", &r);
+    assert!(
+        r.out.contains(&format!(
+            "Check mode: a real run would send one test mail from authentik-worker to smtp_test_recipient = {RECIPIENT}."
+        )),
+        "{}",
+        r.out
+    );
+}
+
+#[test]
+fn production_test_mail_without_a_recipient_fails_before_any_send() {
+    recipient_fails_before_any_send(
+        run_prod,
+        &prod_case(),
+        ["authentik-undefined", "authentik-null", "authentik-blank"],
+        "smtp_test_recipient",
+    );
+}
+
+#[test]
+fn production_test_mail_fails_when_the_send_exits_1() {
+    let r = run_prod(&ProdCase {
+        exit: 1,
+        ..prod_case()
+    });
+    assert!(!r.ok, "{}", r.out);
+    sent_once(&r);
+    assert!(!r.out.contains("SENTINEL reached"), "{}", r.out);
 }

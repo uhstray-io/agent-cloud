@@ -14,6 +14,10 @@
 //!   `authentik-worker`, and the catcher read with the fixed URL, subject and that time. None is `no_log`. The skip report
 //!   right before it names the genesis path and carries the same mail, inventory and check-mode gates, with
 //!   `local_compose_cmd is defined`.
+//! - Phase 3's production test mail (AC-1486) sits right after the local proof and holds four tasks; the third, the send,
+//!   runs `ak test_email` in `authentik-worker` to `smtp_test_recipient` with `expand_argument_vars: false`. None is
+//!   `no_log`. Its gates, recipient assert and check-mode gates are checked by the checker the three services share, in
+//!   `suite/production_test_mail_playbook.rs`.
 //! - `compose.local.yml` gives the worker the `local-dev` network, and `compose.yml` names no `local-dev`.
 //!
 //! Structural only: the files are read as text and as YAML. Each check that matches by an anchor has a near-miss fixture or a
@@ -34,6 +38,18 @@ const PHASE1: &str = "Phase 1: Place repo + manage authentik secrets";
 pub(crate) const PHASE3: &str = "Phase 3: Verify authentik";
 pub(crate) const PROOF: &str =
     "Local mail proof: send Authentik's test mail and find it in the catcher";
+/// The production test mail block (AC-1486), right after the proof: one opt-in send to the inventory's recipient.
+pub(crate) const PROD: &str =
+    "Production test mail: send Authentik's test mail to the inventory's recipient";
+/// The production send's argv: from the worker, to the inventory's recipient.
+const PROD_ARGV: [&str; 6] = [
+    "{{ _engine }}",
+    "exec",
+    "authentik-worker",
+    "ak",
+    "test_email",
+    "{{ smtp_test_recipient | string | trim }}",
+];
 /// The skip report that sits right before the proof: the proof is skipped on the workstation-direct genesis path.
 pub(crate) const SKIP: &str = "Local mail proof: skipped on the workstation-direct genesis path";
 /// The genesis gate of the proof: absent on the workstation-direct genesis path, which passes `local_compose_cmd`.
@@ -46,7 +62,7 @@ const SKIP_GATES: [&str; 4] = [
     "local_compose_cmd is defined",
 ];
 /// The condition that turns mail on: `smtp_host` set and not empty. `default('', true)` reads undefined and null as empty.
-const MAIL_ON: &str = "(smtp_host | default('', true) | string) | length > 0";
+pub(crate) const MAIL_ON: &str = "(smtp_host | default('', true) | string) | length > 0";
 /// The whole `_shared_reads` expression of Phase 1, after its folded lines are joined with single spaces: the SMTP token,
 /// read only while mail is on.
 fn shared_reads_expr() -> String {
@@ -362,6 +378,42 @@ fn skip_problems(task: &Node) -> Vec<String> {
     }
     if task.get("no_log").is_some() {
         problems.push("`no_log` on the skip report".to_owned());
+    }
+    problems
+}
+
+/// The problems specific to Authentik's production block; its gates, assert and check-mode gates are checked by
+/// `production_test_mail_playbook::problems`, shared by the three services. Here: a block of other than four tasks, a send
+/// (the third task) whose argv does not read `smtp_test_recipient` or that does not set `expand_argument_vars: false`, or a
+/// `no_log`. Empty when it is as it must be.
+fn prod_problems(task: &Node) -> Vec<String> {
+    let mut problems = Vec::new();
+    let kids = children(task);
+    if kids.len() != 4 {
+        problems.push(format!("the block holds {} tasks, not 4", kids.len()));
+        return problems;
+    }
+    let send = &kids[2];
+    let argv = strings(
+        send.get("ansible.builtin.command")
+            .and_then(|command| command.get("argv")),
+    );
+    if argv != PROD_ARGV {
+        problems.push(format!("the send's argv is {argv:?}"));
+    }
+    let expand = send
+        .get("ansible.builtin.command")
+        .and_then(|command| command.get("expand_argument_vars"));
+    if !matches!(expand, Some(Node::Bool(false))) {
+        problems.push("the send does not set `expand_argument_vars: false`".to_owned());
+    }
+    for node in std::iter::once(task).chain(kids.iter()) {
+        if node.get("no_log").is_some() {
+            problems.push(format!(
+                "`no_log` on `{}`",
+                task_name(node).unwrap_or("a task")
+            ));
+        }
     }
     problems
 }
@@ -939,5 +991,80 @@ fn a_worker_without_local_dev_is_refused_and_the_lookup_is_by_service() {
     assert!(
         joins(&server_only, "server", "local-dev"),
         "the same network on the server is found, so the lookup is by service"
+    );
+}
+
+#[test]
+fn the_production_test_mail_sits_right_after_the_proof() {
+    let plays = playbook();
+    let all = tasks(play(&plays, PHASE3));
+    let at = all
+        .iter()
+        .position(|task| task_name(task) == Some(PROOF))
+        .unwrap_or_else(|| panic!("no task named `{PROOF}`"));
+    assert_eq!(
+        all.get(at + 1).and_then(task_name),
+        Some(PROD),
+        "the task right after the proof is not the production test mail"
+    );
+    assert_eq!(prod_problems(&all[at + 1]), Vec::<String>::new());
+}
+
+#[test]
+fn the_authentik_production_check_refuses_each_break_it_guards_against() {
+    let plays = playbook();
+    let good = named(tasks(play(&plays, PHASE3)), PROD).clone();
+    let kids = children(&good);
+    assert_eq!(prod_problems(&good), Vec::<String>::new());
+
+    // The send to another recipient.
+    let mut other = kids.clone();
+    let mut argv: Vec<&str> = PROD_ARGV.to_vec();
+    argv[5] = "{{ _authentik_mail_recipient }}";
+    let command = with_key(
+        kids[2]
+            .get("ansible.builtin.command")
+            .expect("the send is a command"),
+        "argv",
+        seq_of(&argv),
+    );
+    other[2] = with_key(&kids[2], "ansible.builtin.command", command);
+    assert!(
+        prod_problems(&with_key(&good, "block", Node::Seq(other)))
+            .iter()
+            .any(|p| p.contains("argv")),
+        "a send that does not read `smtp_test_recipient` is refused"
+    );
+
+    // A send that expands the recipient's text as variables.
+    let mut expanding = kids.clone();
+    let command = with_key(
+        kids[2]
+            .get("ansible.builtin.command")
+            .expect("the send is a command"),
+        "expand_argument_vars",
+        Node::Bool(true),
+    );
+    expanding[2] = with_key(&kids[2], "ansible.builtin.command", command);
+    assert!(
+        prod_problems(&with_key(&good, "block", Node::Seq(expanding)))
+            .iter()
+            .any(|p| p.contains("expand_argument_vars")),
+        "a send that expands argument vars is refused"
+    );
+    let dropped = Node::Seq(kids[1..].to_vec());
+    assert!(
+        !prod_problems(&with_key(&good, "block", dropped)).is_empty(),
+        "a block of three tasks is refused"
+    );
+
+    // A `no_log` on the result.
+    let mut hidden = kids.clone();
+    hidden[3] = with_key(&kids[3], "no_log", Node::Bool(true));
+    assert!(
+        prod_problems(&with_key(&good, "block", Node::Seq(hidden)))
+            .iter()
+            .any(|p| p.contains("no_log")),
+        "a `no_log` is refused"
     );
 }
