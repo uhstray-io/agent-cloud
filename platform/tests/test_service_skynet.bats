@@ -1707,26 +1707,36 @@ PY
   command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
   local env="$DEPLOY_DIR/templates/env.j2"
   skip_unless_service_file "$env"
+  # One play renders both cases: the publish bind and port are undeclared in the first task and
+  # declared as task vars in the second (they stay out of the extra vars, which would outrank them).
   cat > "$BATS_TEST_TMPDIR/render.yml" <<'YAML'
 - hosts: localhost
   connection: local
   gather_facts: false
   tasks:
-    - name: Render the skynet env file for this case
+    - name: Render the skynet env file with the publish bind and port undeclared
       ansible.builtin.template:
         src: "{{ env_src }}"
-        dest: "{{ env_dest }}"
+        dest: "{{ render_dir }}/rendered-default.env"
         mode: "0600"
+    - name: Render the skynet env file with the publish bind and port declared
+      ansible.builtin.template:
+        src: "{{ env_src }}"
+        dest: "{{ render_dir }}/rendered-declared.env"
+        mode: "0600"
+      vars:
+        skynet_publish_bind: 192.0.2.10
+        skynet_publish_port: 9380
 YAML
   python3 - "$env" "$BATS_TEST_TMPDIR" <<'PY'
 import json
 import sys
 
 env, tmp = sys.argv[1], sys.argv[2]
-base = {
+values = {
     "env_src": env,
-    "secrets": {"api_token": "a", "db_password": "b", "read_token": "c",
-                "semaphore_api_token": "d", "caller_skynet_token": "g"},
+    "render_dir": tmp,
+    "secrets": {"api_token": "a", "db_password": "b", "read_token": "c", "semaphore_api_token": "d"},
     "skynet_image": "ghcr.io/uhstray-io/skynet-tier2@sha256:" + "a" * 64,
     "skynet_gateway_url": "https://inference.example.test",
     "skynet_model": "test-model",
@@ -1737,19 +1747,10 @@ base = {
     "skynet_semaphore_catalog": "production",
     "_skynet_local": False,
 }
-cases = {
-    "default": {**base},
-    "declared": {**base, "skynet_publish_bind": "192.0.2.10", "skynet_publish_port": 9380},
-}
-for name, values in cases.items():
-    values["env_dest"] = f"{tmp}/rendered-{name}.env"
-    with open(f"{tmp}/vars-{name}.json", "w", encoding="utf-8") as fh:
-        json.dump(values, fh)
+with open(f"{tmp}/vars.json", "w", encoding="utf-8") as fh:
+    json.dump(values, fh)
 PY
-  local name
-  for name in default declared; do
-    ansible-playbook "$BATS_TEST_TMPDIR/render.yml" -e "@$BATS_TEST_TMPDIR/vars-$name.json" >/dev/null
-  done
+  ansible-playbook "$BATS_TEST_TMPDIR/render.yml" -e "@$BATS_TEST_TMPDIR/vars.json" >/dev/null
   # The verify reads the bearer from the container's environment under this exact name.
   assert_grep -qx 'SKYNET_API_TOKEN=a' "$BATS_TEST_TMPDIR/rendered-default.env"
   assert_grep -qx 'SKYNET_DB_PASSWORD=b' "$BATS_TEST_TMPDIR/rendered-default.env"
@@ -1760,6 +1761,9 @@ PY
   assert_grep -qx 'SKYNET_PUBLISH_BIND=192.0.2.10' "$BATS_TEST_TMPDIR/rendered-declared.env"
   assert_grep -qx 'SKYNET_PUBLISH_PORT=9380' "$BATS_TEST_TMPDIR/rendered-declared.env"
   # The image sets SKYNET_BIND=0.0.0.0 and SKYNET_PORT; rendering either here would move the listener.
+  # Checked in the source too, so a line under a condition neither case takes is still caught.
+  refute_grep -qE '^SKYNET_(BIND|PORT)=' "$BATS_TEST_TMPDIR/rendered-default.env"
+  refute_grep -qE '^SKYNET_(BIND|PORT)=' "$BATS_TEST_TMPDIR/rendered-declared.env"
   refute_grep -qE '^SKYNET_(BIND|PORT)=' "$env"
   refute_grep -qF '_skynet_semaphore_token' "$env"
 }

@@ -180,7 +180,8 @@ PY
   grep -qE '^\s+alloy:' "$f"
   grep -q '/api/health' "$f"   # grafana
   grep -q '/-/ready' "$f"      # prometheus
-  grep -qF ':3100/ready' "$f"   # loki
+  # Loki's own healthcheck: a bare /ready also matches Prometheus's /-/ready above.
+  python3 -c 'import sys, yaml; test = yaml.safe_load(open(sys.argv[1]))["services"]["loki"]["healthcheck"]["test"]; assert ":3100/ready" in " ".join(test), test' "$f"
 }
 
 @test "o11y: deploy.sh is executable, bash, sources common.sh, uses compose, no secrets" {
@@ -720,7 +721,9 @@ assert slot < flight
 assert next(task for task in tasks if task['name'] == 'Place the reviewed checkout for local canary rendering')['when'] == 'local_mode | default(false) | bool'
 assert next(task for task in tasks if task['name'] == 'Read tracked changes in the deployed production checkout')['ansible.builtin.command']['argv'] == ['git', 'status', '--porcelain', '--untracked-files=no']
 that = next(task for task in tasks if task['name'] == 'Refuse a receiver not already deployed from the reviewed revision')['ansible.builtin.assert']['that']
-checks = [Environment(undefined=StrictUndefined).compile_expression(item) for item in that]
+when_env = Environment(undefined=StrictUndefined)
+when_env.filters['bool'] = bool
+checks = [when_env.compile_expression(item) for item in that]
 def receiver_passes(revision, changes):
     return all(check(_deployed_revision={'stdout': revision}, expected_repository_sha='abc', _deployed_changes={'stdout': changes}) for check in checks)
 assert receiver_passes('abc', '')
@@ -739,7 +742,8 @@ job, = yaml.safe_load(rendered)['scrape_configs']
 target, = job['static_configs']
 assert target['targets'] == ['127.0.0.1:65535']
 assert target['labels']['service'] == 'o11y-fault-probe-abcdef123456'
-assert static['when'] == 'not (local_mode | default(false) | bool)'
+static_when = when_env.compile_expression(static['when'])
+assert static_when() and static_when(local_mode=False) and not static_when(local_mode=True)
 canary_provision = next(task for task in block if task.get('ansible.builtin.include_tasks') == 'tasks/o11y-alert-provision.yml')
 assert canary_provision['vars']['o11y_canary_preserve_env'] is True
 append = next(task for task in provision if task['name'] == 'Add only the canary webhook to the existing runtime environment')
@@ -3021,14 +3025,16 @@ def missing_rule(**values):
     rules = [r for g in doc['groups'] for r in g['rules'] if r['uid'] == 'o11y_missing_x']
     assert len(rules) == 1
     return rules[0]
-rule = missing_rule(o11y_cluster='c1', o11y_environment='e1')
-assert rule['labels'] == {'severity': 'critical', 'job': 'caddy', 'instance': 'caddy:2021',
-    'service': 'o11y/caddy #1', 'owner': 'platform-operations', 'environment': 'e1', 'cluster': 'c1'}
-assert rule['data'][0]['model']['expr'] == 'absent_over_time(up{job="caddy",instance="caddy:2021",service="o11y/caddy #1",cluster="c1",environment="e1"}[5m])'
-rule = missing_rule()
-assert rule['labels'] == {'severity': 'critical', 'job': 'caddy', 'instance': 'caddy:2021',
-    'service': 'o11y/caddy #1', 'owner': 'platform-operations', 'environment': 'prod', 'cluster': 'agent-cloud-local'}
-assert rule['data'][0]['model']['expr'] == 'absent_over_time(up{job="caddy",instance="caddy:2021",service="o11y/caddy #1",cluster="agent-cloud-local",environment="prod"}[5m])'
+# The target names neither job, cluster nor environment, so each label comes from its default:
+# the inventory's cluster and environment when declared, the template's own otherwise.
+for cluster, environment, values in (('c1', 'e1', {'o11y_cluster': 'c1', 'o11y_environment': 'e1'}),
+                                     ('agent-cloud-local', 'prod', {})):
+    rule = missing_rule(**values)
+    assert rule['labels'] == {'severity': 'critical', 'job': 'caddy', 'instance': 'caddy:2021',
+        'service': 'o11y/caddy #1', 'owner': 'platform-operations', 'environment': environment, 'cluster': cluster}
+    assert rule['data'][0]['model']['expr'] == (
+        'absent_over_time(up{job="caddy",instance="caddy:2021",service="o11y/caddy #1",'
+        f'cluster="{cluster}",environment="{environment}"}}[5m])')
 PY
 }
 
@@ -3649,8 +3655,8 @@ assert 'spans = true' in block
 assert 'span_attributes' not in block and 'process_attributes' not in block
 assert 'logs = [otelcol.processor.attributes.gateway_span_logs.input]' in block
 spans = on.split('otelcol.processor.attributes "gateway_span_logs" {', 1)[1].split('\n}\n', 1)[0]
-flat_spans = re.sub(r'[ \t]+', ' ', spans)
-assert 'value = "span"' in flat_spans and 'value = "service,signal"' in flat_spans
+flat = re.sub(r'[ \t]+', ' ', spans)
+assert 'value = "span"' in flat and 'value = "service,signal"' in flat
 assert 'logs = [otelcol.exporter.loki.gateway.input]' in spans
 assert 'endpoint = "tempo:4317"' in on
 
