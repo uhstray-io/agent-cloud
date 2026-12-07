@@ -362,6 +362,6 @@ Superseded by L-033
 
 ### L-060 · 2026-12-07 · tests
 
-- **ACCEPTED:** #1261 (AC-1267, unit U05 of batch prune-tests), which deletes, rewrites or keeps tests in the Rust suite that pinned text.
-- **DERIVED:** Keep an exact pin on a playbook's templated value or variable name (a `dest`, a `become_user`, a register) when pruning. A rewrite that lets the spacing or the name vary reads one task, but whether a change is safe depends on the rest of the play. On #1261 such rewrites passed a space inside a name or after `}}`, a rename that another task's reference did not follow, and a register renamed onto a name a later `set_fact` overwrites. The base pins failed on each, and both tests were restored. This narrows L-055 for templated values and names.
-- **APPLIES TO:** tests under `platform/tests/` that pin a templated string, a block variable or a register name of a playbook or task file.
+- **ACCEPTED:** #1261 (AC-1267, unit U05 of batch prune-tests), which deletes or rewrites tests in the Rust suite that pinned text.
+- **DERIVED:** A pin on a variable or register name of a playbook also guards every other place in the play that uses that name. A rewrite that finds the name from the task it reads accepts a rename that the other users miss: another task still on the old name, or a later `set_fact` that writes the new one. On #1261 both happened (`enable-linger.yml:93`, `survey-proxmox-backup-storage.yml:210`) and the pins were restored. Before rewriting such a pin, list every task that reads or writes the name; when the test cannot read them all, keep the pin. This is an instance of L-055.
+- **APPLIES TO:** tests under `platform/tests/` that pin a variable, register or fact name of a playbook or task file.
