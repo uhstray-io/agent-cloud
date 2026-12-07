@@ -323,7 +323,7 @@ assert inc.index("tasks/place-monorepo.yml") < inc.index("tasks/manage-secrets.y
 PY
 }
 
-@test "launch-gate deploy: deploy.sh gets the engine, LOCAL_MODE and FORCE_RECREATE, and a change is read from DEPLOY_CHANGED" {
+@test "launch-gate deploy: deploy.sh gets the engine, LOCAL_MODE and FORCE_RECREATE, and does not run under --check" {
   python3 - "$DEPLOY" <<'PY'
 import sys, yaml
 play = [p for p in yaml.safe_load(open(sys.argv[1], encoding="utf-8")) if "hosts" in p][1]

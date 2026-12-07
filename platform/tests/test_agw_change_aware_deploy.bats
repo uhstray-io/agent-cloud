@@ -386,7 +386,6 @@ last() { printf '%s' "${lines[${#lines[@]}-1]}"; }
 
 @test "agw change-aware: the deploy task's changed status comes from deploy.sh's result line" {
   local pb="$REPO_ROOT/platform/playbooks/deploy-agentgateway.yml"
-  python3 -c "import ansible" >/dev/null 2>&1 || skip "ansible-core not importable by python3"
   local blk; blk=$(task_block "$pb" 'Run deploy.sh (container lifecycle)')
   python3 - "$pb" <<'PY'
 import sys
