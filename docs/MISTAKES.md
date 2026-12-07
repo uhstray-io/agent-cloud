@@ -78,7 +78,7 @@ and why.
 | 1.46 | Named the `dev` commit a local merge took in without reading the merge (widens 1.43) | Unverified claim | 1 | Convention |
 | 1.47 | A coordinator put unverified facts into questions and records for the operator (widens 1.35) | Unverified claim | 5 | Convention; guard proposed as Plane AC-1403 |
 | 1.48 | Said no test was cited anywhere, from a search whose paths did not exist (widens 1.19) | Unverified claim | 1 | Convention |
-| 1.49 | Chose the mutants for a rewritten test's parity claim from the new test's inputs, not from what the old check refused (widens 1.44) | Unverified claim | 1 | Convention |
+| 1.49 | Chose the mutants for a rewritten test's parity claim from the new test's inputs, not from what the old check refused (widens 1.44) | Unverified claim | 2 | Convention |
 | 2.1 | Test compiled a pattern as raw file text, not as the runtime decodes it | False-green test | 1 | Test |
 | 2.2 | Test pinned the vulnerable form of a security check in place | False-green test | 1 | Test |
 | 2.3 | Negative assertion aborted under `set -e` because a no-match grep exits 1 | False-green test | 1 | Convention |
@@ -2277,7 +2277,7 @@ The proposal is AC-1336.
 
 ### 1.49 Chose the mutants for a rewritten test's parity claim from the new test's inputs, not from what the old check refused (widens 1.44)
 
-**Occurrences: 1** — 2026-12-07
+**Occurrences: 2** — 2026-12-07, 2026-12-07
 
 **What happened.** #1303 (AC-1512, unit U07 of batch prune-tests) was returned twice on the same cause, recorded as occurrences 6 and 7 of 1.44. Each time the pull request body said a remaining or rewritten test catches every mutant that the old one caught, and listed mutants that went red. Each time the review found a mutant the old test caught and the new one did not: a rewrite of a confirmation the caller gave (round 1, issue comment 7472431105), and a rewrite of a hyphenated service name in the `local-clean-deploy-%` recipe (round 2, issue comment 7472865086).
 
@@ -2286,6 +2286,8 @@ The proposal is AC-1336.
 **The rule.** A claim that a rewritten or remaining test catches what a deleted or replaced check caught lists mutants drawn from the guarded code, not from the new test: for each part of the guarded line or body (each argument, each expansion, each quoting, each branch), at least one change of that part. For an old check that matched text, that means a change to each token the match covered that changes what the code does; a change that does nothing cannot be caught by any test that runs the code, and the claim names it as such. Each mutant is run on both tests. This widens 1.44 from naming a fixture to choosing what it is tried against.
 
 **Enforced by.** Convention.
+
+**Occurrence 2 — 2026-12-07.** The same pull request was returned a third time, by CodeRabbit's review of head `5710fdcbd` (return in issue comment 7473590862), after 1.49 was written but before any of its rows were checked against it. Two rewrites lost parity: the PromQL runner test counted `PASS:` lines, so a runner that ran one positive case twice and the readiness case never passed it; and the resize launch-override test rendered with an empty spec, so a swap that lets the spec win over a launch value passed it. Both test bodies were restored from the base. Why the rule did not fire: it was written as a rule for the next claim, and the rows already in the pull request were not re-checked against it; for each part of a guarded line, the precedence of its `default` chain is a part.
 
 ## 2. Tests that would have passed for the wrong reason
 

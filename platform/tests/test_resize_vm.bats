@@ -5,8 +5,7 @@
 # tests pin: disk growth only, opt-in reboots, idempotent writes, and specs read
 # from the declared vm-specs file rather than invented at launch time.
 #
-# Grep asserts, plus checks that run lifted expressions through ansible-playbook on localhost.
-# No Proxmox calls.
+# Structural only (grep asserts) — no live Proxmox calls.
 # Run: bats platform/tests/test_resize_vm.bats
 
 load assert_helpers
@@ -15,28 +14,6 @@ setup() {
   REPO_ROOT=$(git rev-parse --show-toplevel)
   PB="$REPO_ROOT/platform/playbooks/resize-vm.yml"
   TPL="$REPO_ROOT/platform/semaphore/templates.yml"
-}
-
-# render_launch <play-vars-json>: lifts the launch expressions (_vmid, _node, _want_*) from the
-# resize play's own vars, runs them with _svc empty and the given overrides, and prints the five
-# rendered values joined by "|". The expressions are read from the parsed playbook, not pasted.
-render_launch() {
-  python3 -B - "$PB" "$1" "$BATS_TEST_TMPDIR/launch.yml" "$BATS_TEST_DIRNAME" <<'PY'
-import json, sys, yaml
-from pathlib import Path
-pb, over, out, here = sys.argv[1:5]
-sys.path.insert(0, here)
-import playbook_yaml
-play, = (p for p in playbook_yaml.plays(Path(pb)) if "_want_cores" in (p.get("vars") or {}))
-keys = ("_vmid", "_node", "_want_cores", "_want_memory", "_want_disk_gb")
-vars_ = {"_svc": {}, **{k: play["vars"][k] for k in keys}, **json.loads(over)}
-msg = "LAUNCH " + "|".join("{{ " + k + " }}" for k in keys)
-yaml.safe_dump([{"hosts": "localhost", "connection": "local", "gather_facts": False,
-                 "vars": vars_, "tasks": [{"ansible.builtin.debug": {"msg": msg}}]}],
-               open(out, "w", encoding="utf-8"))
-PY
-  ansible-playbook -i localhost, "$BATS_TEST_TMPDIR/launch.yml" > "$BATS_TEST_TMPDIR/launch.out" 2>&1 || return 1
-  sed -n 's/.*"msg": "LAUNCH \([^"]*\)".*/\1/p' "$BATS_TEST_TMPDIR/launch.out"
 }
 
 @test "resize-vm: exists and runs from localhost against the Proxmox API" {
@@ -62,11 +39,12 @@ PY
 }
 
 @test "resize-vm: launch overrides exist but do not require a spec entry" {
-  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
-  # With no overrides and no spec entry, every launch value renders empty.
-  [ "$(render_launch '{}')" = "||||" ]
-  # Each override reaches its value, and a VM drivable by vmid alone needs no vm-specs entry.
-  [ "$(render_launch '{"resize_cores":4,"resize_memory":2048,"resize_disk":"40G","target_vmid":123,"target_node":"n1"}')" = "123|n1|4|2048|40" ]
+  grep -qE 'resize_cores \| default' "$PB"
+  grep -qE 'resize_memory \| default' "$PB"
+  grep -qE 'resize_disk \| default' "$PB"
+  # Drivable by vmid alone for a VM not yet in vm-specs.
+  grep -qE 'target_vmid \| default' "$PB"
+  grep -qE 'target_node \| default' "$PB"
 }
 
 @test "resize-vm: REFUSES to shrink a disk" {
