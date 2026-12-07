@@ -72,7 +72,7 @@ and why.
 | 1.40 | Posted an earlier round's reply text in three review threads after a refused command left old files in place | Unverified claim | 6 | Convention; guard proposed (count 3, AC-1084) |
 | 1.41 | Reported a state carried across a context compaction without reading it again (a mutation result in #1190's description) — **x2** (2026-11-29: cited a batch decision by a number that is another decision's) — **x3** (2026-11-30: called a production check-mode run plan-named, and named a guest no cleanup pair declares, from a draft older than a compaction; the plan reserved the run for the operator) | Unverified claim | 3 | Convention; guard proposed (count 3, AC-1336) |
 | 1.42 | Read a send's message id as delivery | Unverified claim | 2 | Convention |
-| 1.43 | Wrote a time into the batch record without reading the clock (widened by 1.46) | Unverified claim | 10 | Convention; guard proposed (count 3, AC-1085) |
+| 1.43 | Wrote a time into the batch record without reading the clock (widened by 1.46) | Unverified claim | 11 | Convention; guard proposed (count 3, AC-1085) |
 | 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15) | Unverified claim | 5 | Convention; proof-sentence table proposed (AC-1088) |
 | 1.45 | Counted a pull request's undismissed reviews from the first page of an API list, then "corrected" a right ledger line from that read (widens 1.35) | Unverified claim | 1 | Convention |
 | 1.46 | Named the `dev` commit a local merge took in without reading the merge (widens 1.43) | Unverified claim | 1 | Convention |
@@ -123,6 +123,7 @@ and why.
 | 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested) | False-green coverage claim | 2 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class Convention |
 | 2.44 | Per-part pattern cases took one member of each character class and never a range's endpoints, and pinned an end anchor `$` with a trailing space but not a final newline (widens 2.43) | False-green coverage claim | 1 | Test (range-endpoint and final-newline cases for the Proxmox listener's patterns); class Convention, guard proposed AC-1342 |
 | 2.45 | A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context when a later task fails; the test stayed green with the guard disabled (widens 2.28, 2.41) | Wrong-reason pass | 1 | Test for one playbook (`test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only the resolve and its refusal); class Convention |
+| 2.46 | A rewrite replaced a pinned refusal message with a check that a message is printed, and called every reworded message equivalent; an empty message, which prints no reason, passed (widens 2.43) | False-green coverage claim | 1 | Test (`branch_refuses_needs_the_print_alone_on_the_line_before_the_exit`); class Convention |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -2178,7 +2179,7 @@ The proposal is AC-1336.
 
 ### 1.43 Wrote a time into the batch record without reading the clock
 
-**Occurrences: 10** — 2026-11-19, 2026-11-20, 2026-11-21, 2026-11-29, 2026-11-29, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-04
+**Occurrences: 11** — 2026-11-19, 2026-11-20, 2026-11-21, 2026-11-29, 2026-11-29, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-04, 2026-12-06
 
 **What happened.** On 2026-11-19, between 07:19 and 07:26 EST, after a context compaction, the coordinator wrote six times into the batch index, its compaction notes, the queue file and two briefs ("07:22", "07:24", "07:35", "07:40", "08:00" and "08:05 EST") without running `date`. The last was 39 minutes ahead of the clock (`date` read 07:26 EST). It was found from a hook's own time stamp and corrected in the same turn, before any session acted on it (coordinator's record).
 
@@ -2193,6 +2194,8 @@ The proposal is AC-1336.
 **Occurrence 3 — 2026-11-21.** At 15:23 EST the coordinator told the operator that the v0.17.1 batch's decision 22 message was "sent at about 1:42 pm" and arrived at 3:22 pm, cause unknown. The message had been sent at about 15:22 EST, when the coordinator's question dialog closed (5.41, occurrence 8; coordinator's record). Why the rule did not fire: the time was asserted from memory of the turn's start, not read. The rule covers times written into files and stated to the operator, and it was not yet on `dev` (1.43 merged 2026-11-26).
 
 **Occurrences 4 to 10 — 2026-11-29 to 2026-12-04.** One note for seven decision times written without a clock read. Decision 67 (13:23 EST) and decision 68 (13:24 EST) were both on 2026-11-29. Decision 86 (20:55 EST, 2026-11-29) was first written as 20:58, and the index says the coordinator had not read that time from a clock. Decision 98 (about 08:32 EST, 2026-11-30) says in the index that it was written without a clock read. The start of decision 112 (21:18 EST, 2026-12-01) and decision 139 (written 2026-12-02T23:05Z) are on the same list, as is decision 160 (2026-12-04), whose read time was first written as an approximation and then corrected. For decisions 67, 68, 112, 139 and 160 the list comes from the coordinator's own record (`03-ledger-candidates.md`, item 10), not from the decision text. Why the rule did not fire: the coordinator's record names no separate cause, and the rule asks for a `date` run in the same command, which these writes did not have.
+
+**Occurrence 11 — 2026-12-06.** Batch prune-tests. The coordinator recorded decision 17, the operator's answer in the dialog "CR dismiss", in the batch index as "2026-12-06 18:45 EST". The answer's time, as `tx.py --answers` prints it from the coordinator's transcript, is 2026-12-07T00:39:34Z, which is 19:39 EST. The entry was corrected to that time before any session acted on it (index decision 17). Why the rule did not fire: the time was written before the answer was read back with `tx.py --answers`, and no `date` was run for it (coordinator's report, 2026-12-06; the first text is in the coordinator's transcript).
 
 ### 1.44 A coverage sentence said a check proves more than its fixtures show (widens 1.15)
 
@@ -3895,6 +3898,18 @@ disabling its guard.
 
 **Enforced by.** Test for this playbook: `test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only
 `LIVE_TASKS[:2]`. The class: Convention.
+
+### 2.46 A rewrite replaced a pinned refusal message with a check that a message is printed, and called every reworded message equivalent (widens 2.43)
+
+**Occurrences: 1** — 2026-12-06
+
+**What happened.** On #1260 (AC-1264, batch prune-tests, unit U02), row 11 rewrote `script_refuses_without_the_grant_and_rereads_after_the_repair` in `platform/tests/suite/authentik_outpost_perms.rs`. The base test asserted the text of the two refusal messages in `platform/services/authentik/deployment/templates/converge-outpost-perms.py.j2` (the prints before each `sys.exit(3)`). The rewrite asserted that each refusal branch prints and then exits 3. The owner's old-mutant check (batch decision 10) classed a reworded message, and a message without its `outpost-perms:` prefix, as equivalent mutants, because the operator still reads a reason. CodeRabbit then found two forms that passed the rewrite and that the base test failed on: `print("x"); repair()` on one line (review of `c2c8fcd4b`, fixed in `ddfc00652`) and `print("")` (review 6214363102 of `ea3e41456`, fixed in `92ee35ec5`). The owner's `/simplify` round on `92ee35ec5` found a third, `print("\n")`, fixed in `2b6222d5e`.
+
+**Root cause.** "Reworded" was treated as one class of mutant. The base test's pin refused every change to the message. The rewrite kept the property the pin protected, that a reason is printed, but the old-mutant check tried only rewordings that keep a reason. It never tried the forms that keep the call and lose the reason: an empty string, whitespace only, an escape sequence only, or more code after the call on the same line.
+
+**The rule.** When a rewrite replaces an exact-text pin with a check of a property, the old-mutant check calls a class of mutants equivalent only after it has tried that class's degenerate members: the empty value, whitespace only, an escape sequence only, and extra code on the same line. Each one that loses the property must fail the rewrite. This widens 2.43, which records a sweep that called a pattern pinned without trying all of its parts.
+
+**Enforced by.** Test for this helper: `branch_refuses_needs_the_print_alone_on_the_line_before_the_exit` refuses `print("")`, `print("   ")`, `print("\n")`, a compound line, a print of a variable and a branch with no print. The class: Convention.
 
 ## 3. Acting on live state
 
