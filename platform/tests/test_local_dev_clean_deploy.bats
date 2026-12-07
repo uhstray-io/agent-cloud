@@ -72,11 +72,11 @@ PY
 printf '%s\n' "\$@" > "$args"
 EOF
   chmod +x "$stub"
-  # The value carries a space and a single quote, so a recipe that quotes it any other way splits
-  # or changes it.
-  confirm="dns-local x'y"
-  printf '%s\n' clean-deploy dns "$confirm" > "$expected"
-  run make -s -C "$REPO_ROOT" LOCAL_DEV="$stub" local-clean-deploy-dns CONFIRM_RESET="$confirm"
+  # A hyphenated service name, so a recipe that rewrites the name changes it. The value carries a
+  # space and a single quote, so a recipe that quotes it any other way splits or changes it.
+  confirm="step-ca-local x'y"
+  printf '%s\n' clean-deploy step-ca "$confirm" > "$expected"
+  run make -s -C "$REPO_ROOT" LOCAL_DEV="$stub" local-clean-deploy-step-ca CONFIRM_RESET="$confirm"
   [ "$status" -eq 0 ]
   diff "$expected" "$args"
   # A confirmation equal to the service name is passed on as given, never rewritten to <svc>-local.
