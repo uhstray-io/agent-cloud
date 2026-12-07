@@ -12,10 +12,10 @@
 //!
 //! | BATS @test | Rust fn |
 //! | --- | --- |
-//! | ledger citations hook: entry runs the citation test | `the_hook_entry_runs_the_citation_test` (candidate: pins text) |
-//! | ledger citations hook: files regex covers the ledger and its citation ratchet | `the_files_pattern_is_exactly_the_ledger_and_its_citation_ratchets` (candidate: pins text) |
+//! | ledger citations hook: entry runs the citation test | `the_hook_entry_runs_the_citation_test` (pins the exact command; kept: a looser pattern let a redirect through, PR #1265 review round 2) |
+//! | ledger citations hook: files regex covers the ledger and its citation ratchet | `the_files_pattern_is_exactly_the_ledger_and_its_citation_ratchets` (pins the exact pattern; kept: no table of example paths refuses every narrowing it refuses) |
 //! | ledger citations hook: passes no filenames and prints its output when it passes | `the_hook_passes_no_filenames_and_prints_its_output_when_it_passes` |
-//! | ledger citations hook: a missing pytest skips with a message, a real failure still fails | `without_pytest_the_entry_skips_with_a_message_and_otherwise_execs_pytest` (candidate: pins text) |
+//! | ledger citations hook: a missing pytest skips with a message, a real failure still fails | `without_pytest_the_entry_skips_with_a_message_and_otherwise_execs_pytest` (pins text; cli-tier rewrite is AC-1269) |
 
 use agent_cloud_tests::repo;
 use agent_cloud_tests::yaml::{self, Node};

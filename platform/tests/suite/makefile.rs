@@ -11,16 +11,16 @@
 //!
 //! | BATS @test | Rust fn |
 //! | --- | --- |
-//! | Makefile: file exists at repo root | `the_makefile_exists_at_the_repository_root` |
-//! | Makefile: uses LOCAL_DEV variable pointing to scripts/local-dev.sh | `the_local_dev_variable_names_the_local_dev_script` |
+//! | Makefile: file exists at repo root | dropped: every other test reads the Makefile through `makefile()`, which panics when it is missing |
+//! | Makefile: uses LOCAL_DEV variable pointing to scripts/local-dev.sh | `the_local_dev_variable_names_the_local_dev_script` (pins text; cli-tier rewrite is AC-1268) |
 //! | Makefile: all documented concrete targets are declared | `every_documented_core_target_is_declared` |
 //! | Makefile: pattern rules (local-deploy-%, local-clean-deploy-%) are declared | `the_pattern_rules_are_declared` |
 //! | Makefile: .PHONY declares the core targets | `phony_declares_the_core_targets` |
-//! | Makefile: help target uses ## to extract docs (grep -E pattern) | `the_help_target_extracts_its_docs_from_double_hash_comments` (candidate: pins text) |
+//! | Makefile: help target uses ## to extract docs (grep -E pattern) | `the_help_target_extracts_its_docs_from_double_hash_comments` (pins text; cli-tier rewrite is AC-1268) |
 //! | Makefile: every concrete target carries a ## doc comment (for make help) | `every_concrete_target_carries_a_double_hash_doc_comment` |
 //! | Makefile: local-up runs local-bootstrap BEFORE the deploy targets | `local_up_runs_local_bootstrap_before_any_local_deploy` |
 //! | Makefile: local-up deploys o11y, opa, erpnext after bootstrap | `local_up_deploys_o11y_opa_and_erpnext` |
-//! | Makefile: core targets delegate to $(LOCAL_DEV) with the right subcommand | `the_core_targets_delegate_to_local_dev_with_their_subcommand` |
+//! | Makefile: core targets delegate to $(LOCAL_DEV) with the right subcommand | `the_core_targets_delegate_to_local_dev_with_their_subcommand` (pins text; cli-tier rewrite is AC-1268) |
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -97,18 +97,6 @@ fn recipe(text: &str, target: &str) -> Vec<String> {
         .take_while(|line| line.starts_with('\t'))
         .map(|line| (*line).to_owned())
         .collect()
-}
-
-#[test]
-fn the_makefile_exists_at_the_repository_root() {
-    // Arrange
-    let path = repo::path("Makefile");
-
-    // Act
-    let exists = path.is_file();
-
-    // Assert
-    assert!(exists, "no Makefile at {}", path.display());
 }
 
 #[test]
