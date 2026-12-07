@@ -124,7 +124,7 @@ and why.
 | 2.44 | Per-part pattern cases took one member of each character class and never a range's endpoints, and pinned an end anchor `$` with a trailing space but not a final newline (widens 2.43; widened by 2.47) | False-green coverage claim | 1 | Test (range-endpoint and final-newline cases for the Proxmox listener's patterns); class Convention, guard proposed AC-1342 |
 | 2.45 | A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context when a later task fails; the test stayed green with the guard disabled (widens 2.28, 2.41) | Wrong-reason pass | 1 | Test for one playbook (`test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only the resolve and its refusal); class Convention |
 | 2.46 | Widened a guard's pattern to accept a script's arguments and tested only that input; it also dropped a second `playbook_dir` path that the base refused (widens 2.43) | Regression | 1 | Test (`chain_files_refuses_a_second_playbook_dir_path_in_a_script_cmd`); class Convention |
-| 2.47 | A rewrite replaced a pinned refusal message with a check that a message is printed, and called every reworded message equivalent; an empty message, which prints no reason, passed (widens 2.43, 2.44) — **x14** (2026-11-29, recorded late, twice on #1264, and 2026-12-07 on #1264's `.env` samples: `.gitignore` and host-guard pins rewritten as `git check-ignore` and playbook runs passed narrowed and widened rules; three base bodies restored; 2026-11-29 on #1265: a commit-lane entry matched per line, a ratchet pattern tested on invented names, an unbalanced brace and a redirect in a flag passed; four base bodies restored; twice on #1261: a recreate count, a whitespace-stripped comparison and an unpinned register passed; three base bodies restored; twice on #1306, occurrences 8 and 9; three times on #1303, occurrences 10 to 12; twice on #1304, occurrences 13 and 14: a recreate input, a probe command, a stop unit and a split message, then a drain the fixture never ran and build flags checked apart from their values) | False-green coverage claim | 14 | Test (`platform/tests/suite/authentik_outpost_perms.rs::script_refuses_without_the_grant_and_rereads_after_the_repair`; #1264's three restored base bodies; #1306's two; #1303's two); class guard proposed: AC-1546, with mutants derived from the base pin: AC-1542 |
+| 2.47 | A rewrite replaced a pinned refusal message with a check that a message is printed, and called every reworded message equivalent; an empty message, which prints no reason, passed (widens 2.43, 2.44) — **x14** (2026-11-29, recorded late, twice on #1264, and 2026-12-07 on #1264's `.env` samples: `.gitignore` and host-guard pins rewritten as `git check-ignore` and playbook runs passed narrowed and widened rules; three base bodies restored; 2026-11-29 on #1265: a commit-lane entry matched per line, a ratchet pattern tested on invented names, an unbalanced brace and a redirect in a flag passed; four base bodies restored; twice on #1261: a recreate count, a whitespace-stripped comparison and an unpinned register passed; three base bodies restored; twice on #1306, occurrences 8 and 9; three times on #1303, occurrences 10 to 12; twice on #1304, occurrences 13 and 14) | False-green coverage claim | 14 | Test (`platform/tests/suite/authentik_outpost_perms.rs::script_refuses_without_the_grant_and_rereads_after_the_repair`; #1264's three restored base bodies; #1306's two; #1303's two); class guard proposed: AC-1546, with mutants derived from the base pin: AC-1542 |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -3993,29 +3993,26 @@ every reason `deploy.sh` emits and checks each (`77745726b`). Same cause as occu
 
 **Occurrence 12 — 2026-12-07 (#1303, CodeRabbit review of `5710fdcbd`).** Two more rewrites of the same pull request opened gaps: `platform/tests/test_o11y_endpoint_missing_promql.bats` counted two `PASS:` lines, so a runner that ran the missing-data positive case twice and the readiness case never passed it; and the launch-override test in `platform/tests/test_resize_vm.bats` rendered the values with an empty spec, so a `default` chain reordered to let the spec or inventory win over `target_node` or a `resize_*` override passed it (return in issue comment 7473590862). The owner's mutant lists for both had been drawn from what the rewrite runs. Both base bodies are restored unchanged (`1ad91ba05`). The rule above did not fire because it names message pins; it also needs a counted line's producing case and the order of a `default` chain among the parts tried. Proposed enforcement, in addition to AC-1546: AC-1542.
 
-**Occurrence 13 — 2026-12-07 (#1304, AC-1514, unit U09, review round 1).** The prune rewrote BATS tests that grepped
-code text into tests that run or render the code. `pr-reviewer`'s round on `43384e71f` (CodeRabbit was at its review
-limit) found two rewrites that checked less than their originals: the console start test checked `config/workflow.json`
+**Occurrence 13 — 2026-12-07 (#1304, AC-1514, unit U09, review round 1).** `pr-reviewer`'s round on `43384e71f` found two rewrites that checked less than their originals: the console start test checked `config/workflow.json`
 in each `compose_up_if_changed` call where the original pinned `config/scope.json config/workflow.json` in both
 (`platform/services/console/deployment/deploy.sh:136`, `:138`), and the github-runner order test matched the probe
 task by a command ending in `deploy.sh procs` where the original pinned `"{{ _deploy_dir }}/deploy.sh procs"`. Setting
 each original beside its rewrite then found two more of the same kind: a `systemctl` stub that answered any ` stop `
 call where the original pinned `systemctl --user stop "$UNIT"`, and a configure check that split the original's one
-message in two. The pull request's parity sweep had passed: every one of its 50 mutants that the base caught was red on
-the head. Why the rule did not fire: the mutants came from the verdict table's list of behaviours to assert, written
-before the rewrites, not from each pin of the base test (AC-1542). The correction `8f4320816` checks those four and adds
+message in two. The parity sweep had passed: all 50 mutants the base caught were red on the head. Why the rule did not
+fire: the mutants came from the verdict table's behaviour list, written before the rewrites, not from each base pin
+(L-055; AC-1542). The correction `8f4320816` checks those four and adds
 one mutant for each.
 
-**Occurrence 14 — 2026-12-07 (#1304, review round 2, after the regression).** The second round, on `bca3a1291`,
+**Occurrence 14 — 2026-12-07 (#1304, review round 2, after the regression).** On `bca3a1291`, the round
 confirmed that correction and found two more: the quiesce test's fixture had no Worker process, so the drain the
 original pinned (`account_pids Runner.Worker`, `platform/services/github-runner/deployment/deploy.sh:498-499`) was never
 run, and the console build tests checked each build flag and each value as separate lines where the original pinned
 them as pairs (`--label "${CONSOLE_BUILD_LABEL}=${want}"`, `-f Containerfile`, `sec=(--security-opt "seccomp=…")`). Why
 the rule did not fire again: occurrence 13's correction checked that every pinned literal still appears in what the new
-test reads. A literal is not the property: a flag and its value are one property, and a literal in a branch the fixture
-never reaches is checked by nothing. The correction `996f6de6e` pins each flag with its value and runs quiesce with a
-Worker present (its own test since `e34347176`). The sweep then held `64` mutants; every one of the `48` the base
-catches is red on the head.
+test reads: a flag and its value are one property, and a literal in a branch the fixture never reaches is checked by
+nothing. The correction `996f6de6e` pins each flag with its value and runs quiesce with a Worker present. The sweep then
+ran 64 mutants; all 48 the base catches are red on the head.
 
 ## 3. Acting on live state
 

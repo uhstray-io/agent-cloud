@@ -374,6 +374,6 @@ Superseded by L-033
 
 ### L-062 · 2026-12-07 · tests
 
-- **ACCEPTED:** #1304 (AC-1514, unit U09 of batch prune-tests), which rewrites BATS tests in four service files to run the code, with `_run_quiesce` and `_arg_pair` helpers in `platform/tests/test_service_github_runner.bats` and `platform/tests/test_service_console.bats`.
-- **DERIVED:** A check inside a BATS helper function ends with `|| return 1` when the test that calls the helper relies on it to stop the run. Bats stops a test at a failing command only while errexit is on, and a helper called from `||`, `&&`, `if` or `while` runs with errexit off, so a bare `[ … ]` there fails and the helper goes on. Run the same way under `_helper || true`, a failing guard let the next line run and the test pass. A guard that keeps a test away from live state (a real `kill`, a real engine) needs it most.
-- **APPLIES TO:** helper functions in `platform/tests/*.bats`, and any BATS helper whose checks gate a later step.
+- **ACCEPTED:** #1304 (AC-1514, unit U09 of batch prune-tests), which rewrites BATS tests in four service files to run the code.
+- **DERIVED:** In a BATS helper function, every check that is not the helper's last statement ends `|| return 1`, whatever calls the helper. BATS stops a test at a failing command only while errexit is on, and errexit is off inside a helper run through `run`, inside `$( )`, on the left of `||` or `&&`, or as an `if` condition: there a bare `[ … ]` fails and the helper goes on. Measured with bats 1.13.0: in each of those five, a helper ran past its failing check; as a plain statement, as the last element of `&&` and in a loop body, it stopped.
+- **APPLIES TO:** BATS helper functions in `platform/tests/*.bats`.
