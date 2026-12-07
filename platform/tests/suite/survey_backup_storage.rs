@@ -4,9 +4,9 @@
 //! online node's disks.
 //!
 //! Each test runs the helper on a hand-written payload with the shape the playbook's summarize task
-//! sends, and asserts on its stdout text. Where the receipt must never print a value, the payload
-//! carries a sentinel string for it (a monitor address, a WWN, a path): the sentinel's absence is
-//! the assertion. The helper's pytest (platform/tests/test_survey_backup_storage.py) covers the rest
+//! sends, and asserts on its parsed receipt. Where the receipt must never print a value, the payload
+//! carries a sentinel string for it (a monitor address, a WWN, a path): the sentinel's absence from
+//! the stdout text is the assertion. The helper's pytest (platform/tests/test_survey_backup_storage.py) covers the rest
 //! of its logic.
 
 use agent_cloud_tests::process::scrubbed;
@@ -59,8 +59,10 @@ fn a_guests_newest_archive_is_kept_per_storage_and_node_local_storages_carry_the
     let out = summarize(payload);
 
     // Assert: one guest row, a newest day for each storage key (a node-local key is "node/storage").
-    assert!(
-        out.contains(r#""guests": [{"vmid": 200, "name": "semaphore", "guest_exists": true, "newest": {"backups": "2026-09-21", "n1/local": "2026-09-22"}}]"#),
+    let parsed: Value = serde_json::from_str(&out).expect("the receipt is JSON");
+    assert_eq!(
+        parsed["guests"],
+        json!([{"vmid": 200, "name": "semaphore", "guest_exists": true, "newest": {"backups": "2026-09-21", "n1/local": "2026-09-22"}}]),
         "{out}"
     );
 }
@@ -82,8 +84,10 @@ fn a_disk_is_in_use_exactly_when_proxmox_sets_used_and_the_unused_total_counts_o
     let out = summarize(payload);
 
     // Assert: the whole node entry, in order, with sizes computed from the bytes in GiB.
-    assert!(
-        out.contains(r#""disks": [{"node": "n1", "status": "read", "reason": null, "disks": [{"devpath": "/dev/sdb", "size_gib": 931.5, "model": "MODEL-A", "vendor": "ACME", "serial": "SERIAL-A1", "used": "LVM", "in_use": true, "osdid": -1}, {"devpath": "/dev/sdc", "size_gib": 465.8, "model": "MODEL-B", "vendor": "ACME", "serial": "SERIAL-B1", "used": null, "in_use": false, "osdid": -1}], "unused_count": 1, "unused_gib": 465.8}]"#),
+    let parsed: Value = serde_json::from_str(&out).expect("the receipt is JSON");
+    assert_eq!(
+        parsed["disks"],
+        json!([{"node": "n1", "status": "read", "reason": null, "disks": [{"devpath": "/dev/sdb", "size_gib": 931.5, "model": "MODEL-A", "vendor": "ACME", "serial": "SERIAL-A1", "used": "LVM", "in_use": true, "osdid": -1}, {"devpath": "/dev/sdc", "size_gib": 465.8, "model": "MODEL-B", "vendor": "ACME", "serial": "SERIAL-B1", "used": null, "in_use": false, "osdid": -1}], "unused_count": 1, "unused_gib": 465.8}]),
         "{out}"
     );
 }
@@ -101,8 +105,10 @@ fn a_node_whose_disk_list_the_token_may_not_read_is_reported_unavailable_not_ref
     let out = summarize(payload);
 
     // Assert: the node is unavailable with the privilege it needs, and no disk or unused figure is invented.
-    assert!(
-        out.contains(r#""disks": [{"node": "n1", "status": "unavailable", "reason": "HTTP 403: needs Sys.Audit on /nodes/n1", "disks": [], "unused_count": null, "unused_gib": null}]"#),
+    let parsed: Value = serde_json::from_str(&out).expect("the receipt is JSON");
+    assert_eq!(
+        parsed["disks"],
+        json!([{"node": "n1", "status": "unavailable", "reason": "HTTP 403: needs Sys.Audit on /nodes/n1", "disks": [], "unused_count": null, "unused_gib": null}]),
         "{out}"
     );
 }
@@ -132,8 +138,10 @@ fn cephfs_storages_on_one_filesystem_list_each_other_and_an_external_one_names_n
 
     // Assert: the whole cephfs section, the pool's percent null because no OSD tree was read to name the Ceph
     // release, and no sentinel printed.
-    assert!(
-        out.contains(r#""cephfs": {"status": "read", "reason": null, "storages": [{"storage": "cephA", "external": false, "filesystem": "cephfs", "filesystem_source": "only filesystem", "data_pools": ["cephfs_data"], "data_pools_complete": true, "shares_filesystem_with": ["cephB"]}, {"storage": "cephB", "external": false, "filesystem": "cephfs", "filesystem_source": "only filesystem", "data_pools": ["cephfs_data"], "data_pools_complete": true, "shares_filesystem_with": ["cephA"]}, {"storage": "cephExt", "external": true, "filesystem": null, "filesystem_source": "external", "data_pools": [], "data_pools_complete": null, "shares_filesystem_with": []}], "pools": [{"pool": "cephfs_data", "ceph_used_gib": 1.0, "ceph_percent_used": null, "type": "replicated", "size": 3}], "percent_scale": "unknown: the Ceph OSD tree was not read"}"#),
+    let parsed: Value = serde_json::from_str(&out).expect("the receipt is JSON");
+    assert_eq!(
+        parsed["cephfs"],
+        json!({"status": "read", "reason": null, "storages": [{"storage": "cephA", "external": false, "filesystem": "cephfs", "filesystem_source": "only filesystem", "data_pools": ["cephfs_data"], "data_pools_complete": true, "shares_filesystem_with": ["cephB"]}, {"storage": "cephB", "external": false, "filesystem": "cephfs", "filesystem_source": "only filesystem", "data_pools": ["cephfs_data"], "data_pools_complete": true, "shares_filesystem_with": ["cephA"]}, {"storage": "cephExt", "external": true, "filesystem": null, "filesystem_source": "external", "data_pools": [], "data_pools_complete": null, "shares_filesystem_with": []}], "pools": [{"pool": "cephfs_data", "ceph_used_gib": 1.0, "ceph_percent_used": null, "type": "replicated", "size": 3}], "percent_scale": "unknown: the Ceph OSD tree was not read"}),
         "{out}"
     );
     for sentinel in ["MONHOST-SENTINEL", "PATH-SENTINEL", "SUBDIR-SENTINEL"] {
@@ -157,8 +165,10 @@ fn a_ceph_listing_the_token_may_not_read_makes_cephfs_unavailable_and_names_sys_
     let out = summarize(payload);
 
     // Assert: the section is unavailable with the privilege it needs; the storage is still listed, with no filesystem.
-    assert!(
-        out.contains(r#""cephfs": {"status": "unavailable", "reason": "HTTP 403: needs Sys.Audit or Datastore.Audit on /", "storages": [{"storage": "cephA", "external": false, "filesystem": null, "filesystem_source": "unresolved", "data_pools": [], "data_pools_complete": null, "shares_filesystem_with": null}], "pools": [], "percent_scale": "unknown: the Ceph OSD tree was not read"}"#),
+    let parsed: Value = serde_json::from_str(&out).expect("the receipt is JSON");
+    assert_eq!(
+        parsed["cephfs"],
+        json!({"status": "unavailable", "reason": "HTTP 403: needs Sys.Audit or Datastore.Audit on /", "storages": [{"storage": "cephA", "external": false, "filesystem": null, "filesystem_source": "unresolved", "data_pools": [], "data_pools_complete": null, "shares_filesystem_with": null}], "pools": [], "percent_scale": "unknown: the Ceph OSD tree was not read"}),
         "{out}"
     );
 }
@@ -180,11 +190,14 @@ fn a_disks_serial_prints_and_its_wwn_and_health_never_do() {
 
     // Assert: the serial is in the receipt; the WWN and health are absent, by value and by key. The `health`
     // key is the Ceph section's, so the key is checked within the disks alone.
-    assert!(out.contains(r#""serial": "SERIAL-C1""#), "{out}");
+    let receipt_value: Value = serde_json::from_str(&out).expect("the receipt is JSON");
+    assert_eq!(
+        receipt_value["disks"][0]["disks"][0]["serial"], "SERIAL-C1",
+        "{out}"
+    );
     for absent in ["WWN-SENTINEL", "HEALTH-SENTINEL", r#""wwn""#] {
         assert!(!out.contains(absent), "{absent} printed: {out}");
     }
-    let receipt_value: Value = serde_json::from_str(&out).expect("the receipt is JSON");
     assert!(
         !receipt_value["disks"].to_string().contains(r#""health""#),
         "{out}"
