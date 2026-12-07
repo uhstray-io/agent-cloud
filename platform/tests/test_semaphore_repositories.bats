@@ -197,7 +197,10 @@ print('\n'.join(bad) if bad else 'OK')
   # Every parsed method value, folded scalars included (the publish task's method is
   # a `>-` block whose value is on the next line).
   python3 - "$SETUP" <<'PY'
-import sys, yaml
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[2] / "platform/tests"))
+import playbook_yaml
 def methods(node):
     if isinstance(node, dict):
         for key, value in node.items():
@@ -207,7 +210,7 @@ def methods(node):
     elif isinstance(node, list):
         for value in node:
             yield from methods(value)
-found = list(methods(yaml.safe_load(open(sys.argv[1], encoding='utf-8'))))
+found = list(methods(playbook_yaml.load(Path(sys.argv[1]))))
 assert found, 'no method values parsed'
 assert not [m for m in found if 'delete' in m.lower()], found
 PY

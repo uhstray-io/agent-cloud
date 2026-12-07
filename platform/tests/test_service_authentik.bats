@@ -116,13 +116,13 @@ PY2
   # outpost + per-app bindings are rendered from the enabled set, not hardcoded.
   grep -q 'name, {{ slug }}' "$f"
   # gate's allowed set has admins+developers (quoted), NOT the no-access tier;
-  # superuser break-glass. Scoped to the member policy entry: the admin-tier
-  # policy below it also names "platform-admins".
+  # superuser break-glass.
+  # Scoped to the member policy entry: the admin-tier policy below it also names
+  # "platform-admins".
   local member
   member=$(awk '/id: policy-platform-member$/{f=1} f&&/^  - model:/{exit} f' "$f")
-  [ -n "$member" ]
-  assert_grep -q '"platform-admins"' <<<"$member"
-  assert_grep -q '"platform-developers"' <<<"$member"
+  assert_contains "$member" '"platform-admins"'
+  assert_contains "$member" '"platform-developers"'
   refute_grep -qE "[\"']platform-user[\"']" <<<"$member"
   grep -q 'is_superuser' "$f"
   grep -q 'authentik_policies.policybinding' "$f"
