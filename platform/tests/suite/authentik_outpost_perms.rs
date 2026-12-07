@@ -324,12 +324,12 @@ fn script_takes_its_mode_from_the_environment_and_repairs_only_when_told_to() {
 /// Whether the top-level block opened by `header` (a regex, without its colon) prints and then
 /// exits 3 on the next line. A refusal fails the probe task (`deploy-authentik.yml`, its
 /// `failed_when`), whose failure output carries the script's stdout, so the print is the operator's
-/// only reason for the stop. Its wording is free, but its form is fixed: one string literal with no
-/// quote or line break inside, and nothing after the call, so no code runs between the print and
-/// the exit, on the print's line or on a line of its own.
+/// only reason for the stop. Its wording is free, but its form is fixed: one string literal that is
+/// not blank and holds no quote or line break, and nothing after the call, so no code runs between
+/// the print and the exit, on the print's line or on a line of its own.
 fn branch_refuses(text: &str, header: &str) -> bool {
     Regex::new(&format!(
-        r#"(?m)^{header}:\n(?:    .*\n)*?    print\("[^"\n]*"\)\n    sys\.exit\(3\)$"#
+        r#"(?m)^{header}:\n(?:    .*\n)*?    print\("[^"\n]*[^"\s][^"\n]*"\)\n    sys\.exit\(3\)$"#
     ))
     .unwrap()
     .is_match(text)
@@ -344,7 +344,13 @@ fn branch_refuses_needs_the_print_alone_on_the_line_before_the_exit() {
         )
     };
     assert!(refuses(r#"print("stop; why")"#));
-    for line in [r#"print("stop"); repair()"#, "print(reason)", "repair()"] {
+    for line in [
+        r#"print("stop"); repair()"#,
+        r#"print("")"#,
+        r#"print("   ")"#,
+        "print(reason)",
+        "repair()",
+    ] {
         assert!(
             !refuses(line),
             "branch_refuses accepted `{line}` as the print before the exit"
