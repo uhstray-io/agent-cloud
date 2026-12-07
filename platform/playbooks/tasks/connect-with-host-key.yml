@@ -14,7 +14,9 @@
 # CALLER CONTRACT. Include this file as the FIRST task of a block that holds every task
 # connecting to the host, and tasks/remove-ssh-key.yml from that block's `always:` with
 # `ssh_key_result_var: _chk_ssh`, so the key file goes on failure too. Tag both includes
-# `always` (with `apply: {tags: [always]}`): a `--tags verify` run connects as well.
+# `always` (with `apply: {tags: [always]}`): a `--tags verify` run connects as well. This file
+# reaches the host once, so a host unreachable at that first connection fails inside the block
+# and the `always:` runs; a host lost at a later task still skips it.
 #
 # SET PER HOST. The key file and `-o IdentitiesOnly=yes` are set by set_fact on this host,
 # never in play, block or task `vars:`. A `vars:` expression is templated for whichever host
@@ -103,3 +105,19 @@
       ansible.builtin.set_fact:
         ansible_ssh_private_key_file: "{{ _chk_ssh.key }}"
         ansible_ssh_extra_args: "-o IdentitiesOnly=yes"
+
+    # AC-1337. Ansible skips rescue: and always: for an UNREACHABLE host; ignore_unreachable keeps
+    # the block running so the fail below reaches the caller's always:.
+    # ponytail: a host lost later in the block still skips always:; the upgrade is
+    # ignore_unreachable on the whole caller block with a check after each connecting task.
+    - name: "Reach the host with its own key"
+      ansible.builtin.ping:
+      ignore_unreachable: true
+      register: _chk_reach
+
+    - name: "Fail a host its own key does not reach, so the caller wipes the key"
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }}: not reachable with its connection key ({{ connection_ssh_key }}):
+          the host is down or refused the key. See the connection error above.
+      when: _chk_reach is unreachable

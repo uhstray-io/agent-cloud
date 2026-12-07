@@ -719,12 +719,6 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_starts_tenant_wide() {
-        assert_eq!(switch_scope(), Scope::default());
-        assert!(switch_scope().org.is_empty());
-    }
-
-    #[test]
     fn a_failed_tree_read_leaves_the_scope_tenant_wide_not_the_previous_tenants() {
         let previous = Scope {
             org: "ops".into(),

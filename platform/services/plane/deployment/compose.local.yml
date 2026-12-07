@@ -22,3 +22,8 @@ services:
     networks:
       - default
       - local-dev
+  # worker sends Plane's mail (its celery tasks) to the local catcher, mailpit:1025 on local-dev.
+  worker:
+    networks:
+      - default
+      - local-dev

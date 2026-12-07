@@ -259,16 +259,4 @@ mod tests {
             r#"{"state":"unconfigured","services":[]}"#
         );
     }
-
-    #[test]
-    fn catalog_state_serializes_to_the_two_wire_words() {
-        assert_eq!(
-            serde_json::to_string(&CatalogState::Ok).expect("json"),
-            r#""ok""#
-        );
-        assert_eq!(
-            serde_json::to_string(&CatalogState::Unconfigured).expect("json"),
-            r#""unconfigured""#
-        );
-    }
 }

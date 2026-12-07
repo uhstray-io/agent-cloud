@@ -419,6 +419,14 @@ fn destroy_vm_verifies_the_destroy_and_the_vmid_absence() {
         module(verify, "fail").is_some(),
         "the destroy's task result is checked by a fail"
     );
+    let when = verify
+        .get("when")
+        .and_then(Node::as_str)
+        .expect("the verify task has a scalar when");
+    assert!(
+        when.contains("exitstatus") && when.contains("!= 'OK'"),
+        "the verify task must fail unless the destroy's exitstatus is 'OK': {when}"
+    );
 
     let gone = starting(&tasks, "Confirm the vmid is gone");
     assert!(

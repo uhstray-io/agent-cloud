@@ -3,12 +3,14 @@
 
 Three modes, JSON on stdin, JSON on stdout:
 
-  list       {nodes, vms, jobs, storage_config, plan, content_reads, pairs, confirm_delete, check_mode}
+  list       {nodes, vms, jobs, storage_config, plan, content_reads, pairs, exclusive_storages,
+              confirm_delete, check_mode}
              -> the archives the cleanup deletes, their sha256, what it keeps, and `delete`.
              Refused whole while any node is not online. Two sources only, backup volumes only:
-               gone      an archive whose vmid is not a guest of this cluster, on a storage no other
-                         cluster can write to (node-local, or CephFS on this cluster's own Ceph,
-                         taken on the operator's word);
+               gone      an archive whose vmid is not a guest of this cluster, on a storage named in
+                         `exclusive_storages` (site-config): the operator's statement that no other
+                         cluster writes to it. On any other storage it is counted (gone_not_exclusive)
+                         and kept unless declared as a pair;
                declared  an archive matching a declared (vmid, storage) pair, refused when an enabled
                          vzdump job on that storage still backs up that guest.
              A protected archive, an archive with no vmid, and every other archive are never listed,
@@ -28,9 +30,15 @@ Three modes, JSON on stdin, JSON on stdout:
              node-local storage holds a separate volid space on each node.
 
 The sha256 covers each archive's volid, size and ctime, and the node that holds it unless Proxmox reports
-its storage as shared, since on a node-local storage the same volid can name a different archive on
-another node. A shared storage's node is left out, so the same storage read via another node on the
-next run gives the same value.
+its storage as shared and its type is one Proxmox shares by itself (SHARED_TYPES), since on a node-local
+storage the same volid can name a different archive on another node. A shared storage's node is left out,
+so the same storage read via another node on the next run gives the same value. A storage reported shared
+whose type Proxmox does not share by itself (a `dir` one) keeps its node: its `shared` flag is only the
+operator's word in storage.cfg.
+`storage_sha256` covers each listed storage's plan reads (storage, node, type, shared) and its storage.cfg
+entry without `digest`; the playbook compares it between the confirmed list and the one rebuilt before
+deleting. The report task does not print it. It guards the seconds between the two reads of one run: the
+operator's confirm_delete binds the archives (volid, size, ctime, node), not the storage configuration.
 A refusal exits 1 with {"refusal": "..."} so the play can print why without the input.
 """
 
@@ -51,6 +59,21 @@ survey.__file__ = str(_survey_path)
 exec(compile(_survey_path.read_bytes(), str(_survey_path), "exec"), survey.__dict__)
 
 Refusal = survey.Refusal
+
+# The storage types Proxmox marks shared by itself (pve-storage src/PVE/Storage/Plugin.pm @SHARED_STORAGE;
+# parse_config sets `shared` for these). For any other type `shared` is only what storage.cfg says.
+SHARED_TYPES = frozenset({"iscsi", "nfs", "cifs", "rbd", "cephfs", "iscsidirect", "zfs", "drbd", "pbs", "nvmeof"})
+
+# GET /storage joins these from unsorted hash keys (pve-storage src/PVE/Storage/Plugin.pm encode_value:
+# `nodes` is join(',', keys(%$value)), `content` comes from content_hash_to_string over keys %$hash), so two
+# reads of one configuration can list them in another order.
+SET_VALUED = frozenset({"content", "nodes"})
+
+
+def _config_rows(entry):
+    """A storage.cfg entry as sorted [key, value] rows without `digest`, its set-valued lists sorted."""
+    return sorted([k, ",".join(sorted(v.split(","))) if k in SET_VALUED and isinstance(v, str) else v]
+                  for k, v in entry.items() if k != "digest")
 
 
 def _is_backup(volume):
@@ -81,13 +104,26 @@ def _pairs(raw, storages):
             vmid = int(vmid)
         if isinstance(vmid, bool) or not isinstance(vmid, int) or vmid <= 0:
             raise Refusal(f"proxmox_backup_cleanup_pairs has a vmid that is not a positive integer: {vmid!r}.")
-        storage = entry["storage"]
-        if not isinstance(storage, str) or not survey.NAME.match(storage):
-            raise Refusal("proxmox_backup_cleanup_pairs has a malformed storage ID.")
-        if storage not in storages:
-            raise Refusal(f"Declared storage {storage} is not an active backup storage this run read.")
-        pairs.add((vmid, storage))
+        pairs.add((vmid, _storage_id(entry["storage"], storages, "proxmox_backup_cleanup_pairs", "storage")))
     return pairs
+
+
+def _storage_id(storage, storages, variable, kind):
+    """One declared storage ID, refused when malformed or not among the backup storages this run read."""
+    if not isinstance(storage, str) or not survey.NAME.match(storage):
+        raise Refusal(f"{variable} has a malformed storage ID.")
+    if storage not in storages:
+        raise Refusal(f"Declared {kind} {storage} is not an active backup storage this run read.")
+    return storage
+
+
+def _exclusive(raw, storages):
+    """The declared exclusive storage IDs, validated; a set of str. A gone guest's archive is listed only on these."""
+    if raw is None:
+        return set()
+    if not isinstance(raw, list):
+        raise Refusal("proxmox_backup_exclusive_storages must be a list of storage IDs.")
+    return {_storage_id(s, storages, "proxmox_backup_exclusive_storages", "exclusive storage") for s in raw}
 
 
 def _sha(volumes, shared):
@@ -124,6 +160,7 @@ def list_archives(data):
     existing = {int(v["vmid"]): v for v in data["vms"] if survey._is_vmid(v.get("vmid", ""))}
     storages = {r["storage"] for r in data["plan"]["reads"]}
     pairs = _pairs(data.get("pairs"), storages)
+    exclusive = _exclusive(data.get("exclusive_storages"), storages)
     for job in data["jobs"]:
         if job.get("type", "vzdump") != "vzdump" or not survey._enabled(job):
             continue
@@ -137,18 +174,10 @@ def list_archives(data):
         raise Refusal(f"Node {', '.join(offline)}: no archive is listed while a node is not online "
                       "(guest existence is not trusted and its local storages are not read).")
 
-    # A guest missing from this cluster is gone only on a storage no other cluster can write to:
-    # a node-local one, or CephFS on this cluster's own Ceph. On any other shared storage (NFS, CIFS,
-    # PBS, an external CephFS) the vmid may be another cluster's guest, so it is kept unless declared.
-    # An own CephFS having no outside writer is the operator's word (the playbook header says so).
     config = {c.get("storage"): c for c in data.get("storage_config") or []}
-    # Unknown counts as shared: a status with no `shared` field is not taken as node-local.
-    own = {r["storage"] for r in data["plan"]["reads"]
-           if (r.get("status") or {}).get("shared") in (0, "0", False)
-           or survey._own_cephfs(config.get(r["storage"], {}))}
     listed, kept = [], {}
     for node, storage, v in _backups(data["content_reads"]):
-        tally = kept.setdefault(storage, {"protected": [0, 0], "no_vmid": [0, 0], "gone_on_shared": [0, 0],
+        tally = kept.setdefault(storage, {"protected": [0, 0], "no_vmid": [0, 0], "gone_not_exclusive": [0, 0],
                                           "kept": [0, 0]})
         vmid = _vmid(v)
         size = int(v.get("size") or 0)
@@ -156,7 +185,9 @@ def list_archives(data):
         if vmid is not None:
             if (vmid, storage) in pairs:
                 source = "declared"
-            elif vmid not in existing and storage in own:
+            # A gone guest's archive only on a declared exclusive storage (the operator's word that no
+            # other cluster writes there); on any other the vmid may be another cluster's guest.
+            elif vmid not in existing and storage in exclusive:
                 source = "gone"
         if vmid is None:
             bucket = "no_vmid"
@@ -169,16 +200,28 @@ def list_archives(data):
                            "size": size, "ctime": int(v.get("ctime") or 0)})
             continue
         elif vmid not in existing:
-            bucket = "gone_on_shared"
+            bucket = "gone_not_exclusive"
         else:
             bucket = "kept"
         tally[bucket][0] += 1
         tally[bucket][1] += size
     listed.sort(key=lambda e: (e["storage"], e["vmid"], e["ctime"], e["volid"]))
-    # Only a storage Proxmox reports as shared leaves its node out of the sha; one whose sharing is unknown
-    # keeps it, the stricter binding (the opposite default to `own` above, and also failing closed).
-    shared = {r["storage"] for r in data["plan"]["reads"] if survey._flag((r.get("status") or {}).get("shared"))}
+    # Only a storage Proxmox reports as shared and whose type Proxmox shares by itself leaves its node out of
+    # the sha. One whose sharing is unknown keeps it, the stricter binding, and so does one reported shared
+    # whose type is not in SHARED_TYPES (a `dir` one): its `shared` flag is only the operator's word.
+    shared = {r["storage"] for r in data["plan"]["reads"]
+              if survey._flag((r.get("status") or {}).get("shared"))
+              and (r.get("status") or {}).get("type") in SHARED_TYPES}
     sha = _sha(listed, shared)
+    listed_storages = {e["storage"] for e in listed}
+    storage_rows = []
+    for read in data["plan"]["reads"]:
+        if read["storage"] not in listed_storages:
+            continue
+        status = read.get("status") or {}
+        storage_rows.append([read["storage"], read["node"], status.get("type"), survey._flag(status.get("shared")),
+                             _config_rows(config.get(read["storage"], {}))])
+    storage_sha = digest(sorted(storage_rows))
     confirm = data.get("confirm_delete") or ""
     check_mode = bool(data.get("check_mode"))
     if listed and not check_mode and confirm != sha:
@@ -198,6 +241,7 @@ def list_archives(data):
                        | {f"/pool/{p}" for p in pools})
     return {"pools": pools, "volumes": volumes, "count": len(volumes),
             "total_gib": survey._gib(sum(e["size"] for e in listed)), "sha256": sha,
+            "storage_sha256": storage_sha,
             "not_listed": {s: {k: {"count": c, "gib": survey._gib(b)} for k, (c, b) in t.items()}
                            for s, t in sorted(kept.items())},
             "acl_paths": acl_paths,

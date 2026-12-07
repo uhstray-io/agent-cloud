@@ -46,6 +46,10 @@ AUDITED = {
         "o11y-fault-drill.yml",
         "{{ _probe_health_from }}",
     ): "a play var that is always defined (inventory_hostname or 'localhost')",
+    (
+        "converge-proxmox-node-trust.yml",
+        "{{ _cnt_ca_host }}",
+    ): "set by an unconditional set_fact right after the one step_ca_svc host assert in the same play",
 }
 
 

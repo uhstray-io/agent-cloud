@@ -456,9 +456,11 @@ for i, line in enumerate(lines):
             break
         body.append(nxt)
     # set_fact writes nothing; the shared list validation is assert-only and must run first,
-    # because the next set_fact reads the administrators' usernames.
+    # because the next set_fact reads the administrators' usernames. The SMTP settings guard is
+    # assert-only too: it refuses a mail setting that would send the token astray before anything runs.
     pure = any(re.match(r'^      ansible\.builtin\.set_fact:', b) for b in body) or \
-        any(re.match(r'^      ansible\.builtin\.include_tasks: tasks/validate-platform-admins\.yml\s*$', b) for b in body)
+        any(re.match(r'^      ansible\.builtin\.include_tasks: tasks/validate-platform-admins\.yml\s*$', b) for b in body) or \
+        any(re.match(r'^      ansible\.builtin\.include_tasks: tasks/assert-smtp-settings\.yml\s*$', b) for b in body)
     if not pure:
         print(m.group(1))
 PY_ORDER
@@ -511,14 +513,13 @@ PY_ORDER
   local ver="${BATS_TEST_DIRNAME}/../services/authentik/deployment/templates/verify-users.py.j2"
   [ -f "$ver" ]
   # Rendered and executed inside the container, the same way as the OIDC check.
-  assert_grep -q 'templates/verify-users.py.j2' "$dep"
-  assert_grep -qE 'exec -i authentik-server python - < /tmp/verify-users\.py' "$dep"
-  # NOT gated on prod. The render and run tasks carry no `when:` — a local deploy
+  # On stdin, rendered by a template lookup: no /tmp hand-off a dry run would skip (AC-1159).
+  assert_grep -qF "stdin: \"{{ lookup('ansible.builtin.template', playbook_dir ~ '/../services/authentik/deployment/templates/verify-users.py.j2') }}\"" "$dep"
+  refute_grep -q '/tmp/verify-users.py' "$dep"
+  # NOT gated on prod. The run task carries no `when:` — a local deploy
   # that creates nobody is just as wrong as a prod one.
   local blk
-  blk=$(awk '/^    - name: "Blueprint verify: render the live-state checker"/ { f = 1 }
-             f && /^    - name: "Blueprint verify: result"/ { exit }
-             f { print }' "$dep")
+  blk=$(task_block "$dep" "Blueprint verify: custom blueprints applied, declared accounts present/absent")
   [ -n "$blk" ]
   refute_grep -qE '^      when:' <<<"$blk"
   # A non-zero exit fails the deploy; it is not advisory. It is judged after the run (so the

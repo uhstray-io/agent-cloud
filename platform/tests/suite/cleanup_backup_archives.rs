@@ -60,8 +60,10 @@ fn read(node: &str, storage: &str, volumes: Vec<Value>) -> Value {
     json!({"item": {"node": node, "storage": storage}, "status": 200, "json": {"data": volumes}})
 }
 
-/// A list payload: n1 online, live guest 100, dry run. Storages read: `backups` (shared CephFS on this
-/// cluster's own Ceph), `local` (node-local dir) and `nfs` (a shared NFS export another cluster could use).
+/// A list payload: n1 online, live guest 100, dry run. Storages read: `backups` (shared CephFS),
+/// `local` (node-local dir) and `nfs` (a shared NFS export another cluster could use).
+/// The site-config declaration `exclusive_storages` names `backups` and `local`, so a gone guest's archive
+/// is listed on those two and counted on `nfs`. A test that replaces `plan` narrows it to what it reads.
 fn base(content: Vec<Value>) -> Value {
     json!({
         "nodes": [{"node": "n1", "status": "online"}],
@@ -74,6 +76,7 @@ fn base(content: Vec<Value>) -> Value {
                            {"node": "n1", "storage": "nfs", "status": {"type": "nfs", "shared": 1}}]},
         "content_reads": content,
         "pairs": [],
+        "exclusive_storages": ["backups", "local"],
         "confirm_delete": "",
         "check_mode": true
     })
@@ -339,6 +342,7 @@ fn the_sha_ignores_content_order_and_the_node_read_through() {
         vec![archive("backups", 901, 2), archive("backups", 900, 1)],
     )]);
     b["plan"] = json!({"reads": [{"node": "n2", "storage": "backups", "status": {"type": "cephfs", "shared": 1}}]});
+    b["exclusive_storages"] = json!(["backups"]);
     // Act / Assert
     assert_eq!(ok("list", &a)["sha256"], ok("list", &b)["sha256"]);
 }
@@ -360,8 +364,8 @@ fn the_sha_changes_when_a_size_changes() {
 
 #[test]
 fn the_sha_differs_for_one_filename_on_two_storages() {
-    // Arrange: the same file name on `backups` and on `backups2`, both shared CephFS on this cluster's own
-    // Ceph, read through the same node, so only the storage ID differs between the two lists.
+    // Arrange: the same file name on `backups` and on `backups2`, both shared CephFS, read through the
+    // same node, so only the storage ID differs between the two lists.
     let with_second = |content: Vec<Value>| {
         let mut p = base(content);
         p["storage_config"]
@@ -371,6 +375,7 @@ fn the_sha_differs_for_one_filename_on_two_storages() {
         p["plan"]["reads"].as_array_mut().unwrap().push(
             json!({"node": "n1", "storage": "backups2", "status": {"type": "cephfs", "shared": 1}}),
         );
+        p["exclusive_storages"] = json!(["backups", "backups2"]);
         p
     };
     let a = with_second(vec![read(
@@ -581,27 +586,29 @@ fn a_gone_guest_on_a_shared_storage_another_cluster_could_use_is_kept() {
     // Act
     let out = ok("list", &payload);
 
-    // Assert: only the node-local archive is listed; the NFS one is counted as gone_on_shared.
+    // Assert: only the node-local archive is listed (`local` is declared); the NFS one, on an undeclared
+    // storage, is counted as gone_not_exclusive.
     assert_eq!(
         volids(&out),
         vec!["local:backup/vzdump-qemu-900-2.vma.zst"],
         "{out}"
     );
     assert_eq!(
-        out["not_listed"]["nfs"]["gone_on_shared"]["count"], 1,
+        out["not_listed"]["nfs"]["gone_not_exclusive"]["count"], 1,
         "{out}"
     );
 }
 
 #[test]
-fn a_gone_guest_on_an_external_cephfs_is_kept() {
-    // Arrange: `backups` is CephFS with a monitor list, so it is another cluster's Ceph.
+fn a_gone_guest_on_a_cephfs_not_declared_exclusive_is_kept() {
+    // Arrange: `backups` is CephFS on a Ceph this cluster may not own. No declaration names it, so the
+    // declaration alone decides, whatever the storage type.
     let mut payload = base(vec![read(
         "n1",
         "backups",
         vec![archive("backups", 900, 1)],
     )]);
-    payload["storage_config"][0]["monhost"] = json!("ceph-mon.example");
+    payload["exclusive_storages"] = json!(["local"]);
 
     // Act
     let out = ok("list", &payload);
@@ -609,9 +616,100 @@ fn a_gone_guest_on_an_external_cephfs_is_kept() {
     // Assert
     assert_eq!(out["count"], 0, "{out}");
     assert_eq!(
-        out["not_listed"]["backups"]["gone_on_shared"]["count"], 1,
+        out["not_listed"]["backups"]["gone_not_exclusive"]["count"], 1,
         "{out}"
     );
+}
+
+#[test]
+fn a_gone_guest_on_a_declared_nfs_storage_is_listed() {
+    // Arrange: the operator declares `nfs` exclusive, so guest 900's archive there is gone.
+    let mut payload = base(vec![read("n1", "nfs", vec![archive("nfs", 900, 1)])]);
+    payload["exclusive_storages"] = json!(["nfs"]);
+
+    // Act
+    let out = ok("list", &payload);
+
+    // Assert
+    assert_eq!(
+        volids(&out),
+        vec!["nfs:backup/vzdump-qemu-900-1.vma.zst"],
+        "{out}"
+    );
+    assert_eq!(out["volumes"][0]["source"], "gone", "{out}");
+}
+
+#[test]
+fn a_gone_guest_on_an_undeclared_node_local_storage_is_kept() {
+    // Arrange: `local` is node-local (`shared: 0`), but it is not declared exclusive, so the run does not
+    // take another cluster's guest on it for a gone one.
+    let mut payload = base(vec![read("n1", "local", vec![archive("local", 900, 1)])]);
+    payload["exclusive_storages"] = json!(["backups"]);
+
+    // Act
+    let out = ok("list", &payload);
+
+    // Assert
+    assert_eq!(out["count"], 0, "{out}");
+    assert_eq!(
+        out["not_listed"]["local"]["gone_not_exclusive"]["count"], 1,
+        "{out}"
+    );
+}
+
+#[test]
+fn no_exclusive_storages_lists_no_gone_archive() {
+    // Arrange: a declared pair for live guest 100 and a gone guest 900, both on `backups`. The declaration
+    // is null, as the playbook sends an undefined one: no gone source remains, and the pair is still listed.
+    let mut payload = base(vec![read(
+        "n1",
+        "backups",
+        vec![archive("backups", 900, 1), archive("backups", 100, 2)],
+    )]);
+    payload["pairs"] = json!([{"vmid": 100, "storage": "backups"}]);
+    payload["exclusive_storages"] = Value::Null;
+
+    // Act
+    let out = ok("list", &payload);
+
+    // Assert
+    assert_eq!(
+        volids(&out),
+        ["backups:backup/vzdump-qemu-100-2.vma.zst"],
+        "{out}"
+    );
+    assert_eq!(out["volumes"][0]["source"], "declared", "{out}");
+    assert_eq!(
+        out["not_listed"]["backups"]["gone_not_exclusive"]["count"], 1,
+        "{out}"
+    );
+}
+
+#[test]
+fn the_exclusive_storages_are_validated() {
+    for (declared, needle) in [
+        (json!("backups"), "must be a list of storage IDs"),
+        (json!([42]), "malformed storage ID"),
+        (json!(["../x"]), "malformed storage ID"),
+        (
+            json!(["elsewhere"]),
+            "Declared exclusive storage elsewhere is not an active backup storage this run read",
+        ),
+    ] {
+        // Arrange: a gone guest's archive on `backups`, so only the declaration can refuse the run.
+        let mut payload = base(vec![read(
+            "n1",
+            "backups",
+            vec![archive("backups", 900, 1)],
+        )]);
+        payload["exclusive_storages"] = declared;
+
+        // Act
+        let text = refusal("list", &payload);
+
+        // Assert
+        assert!(text.contains(needle), "{text}");
+    }
 }
 
 #[test]
@@ -633,20 +731,142 @@ fn a_declared_pair_on_a_shared_storage_is_listed() {
 }
 
 #[test]
-fn a_storage_whose_sharing_is_unknown_counts_as_shared() {
-    // Arrange: `local` reports no `shared` field and is not CephFS, so whether another cluster
-    // writes to it is unknown.
+fn a_storage_whose_sharing_is_unknown_is_listed_only_when_declared() {
+    // Arrange: `local` reports no `shared` field and is not CephFS. Its sharing does not decide the list;
+    // only the declaration does.
     let mut payload = base(vec![read("n1", "local", vec![archive("local", 900, 1)])]);
     payload["plan"]["reads"][1]["status"] = json!({"type": "dir"});
+    payload["exclusive_storages"] = json!(["backups"]);
 
     // Act
+    let undeclared = ok("list", &payload);
+
+    // Assert: undeclared, so counted and kept.
+    assert_eq!(undeclared["count"], 0, "{undeclared}");
+    assert_eq!(
+        undeclared["not_listed"]["local"]["gone_not_exclusive"]["count"], 1,
+        "{undeclared}"
+    );
+
+    // Act and assert: declared, so listed as gone.
+    payload["exclusive_storages"] = json!(["local"]);
+    let declared = ok("list", &payload);
+    assert_eq!(
+        volids(&declared),
+        vec!["local:backup/vzdump-qemu-900-1.vma.zst"],
+        "{declared}"
+    );
+    assert_eq!(declared["volumes"][0]["source"], "gone", "{declared}");
+}
+
+/// The sha256 of one declared archive on `storage` (plan-read `status`), read through `node`.
+fn sha_through(node: &str, storage: &str, status: Value) -> String {
+    let mut payload = base(vec![read(node, storage, vec![archive(storage, 900, 1)])]);
+    payload["nodes"] =
+        json!([{"node": "n1", "status": "online"}, {"node": "n2", "status": "online"}]);
+    payload["storage_config"] = json!([{"storage": storage, "type": status["type"].clone()}]);
+    payload["plan"] = json!({"reads": [{"node": node, "storage": storage, "status": status}]});
+    payload["pairs"] = json!([{"vmid": 900, "storage": storage}]);
+    payload["exclusive_storages"] = json!([storage]);
     let out = ok("list", &payload);
+    assert_eq!(out["count"], 1, "{out}");
+    out["sha256"].as_str().expect("sha256").to_string()
+}
+
+#[test]
+fn a_dir_storage_reported_shared_keeps_its_node_in_the_sha256() {
+    // Arrange: `local` is a dir storage the operator marked shared; Proxmox does not share a dir by itself.
+    let status = json!({"type": "dir", "shared": 1});
+
+    // Act
+    let via_n1 = sha_through("n1", "local", status.clone());
+    let via_n2 = sha_through("n2", "local", status);
 
     // Assert
-    assert_eq!(out["count"], 0, "{out}");
+    assert_ne!(via_n1, via_n2);
+}
+
+#[test]
+fn a_cephfs_storage_reported_shared_leaves_its_node_out_of_the_sha256() {
+    // Arrange
+    let status = json!({"type": "cephfs", "shared": 1});
+
+    // Act
+    let via_n1 = sha_through("n1", "local", status.clone());
+    let via_n2 = sha_through("n2", "local", status);
+
+    // Assert
+    assert_eq!(via_n1, via_n2);
+}
+
+/// The storage_sha256 of the list of `payload`.
+fn storage_sha(payload: &Value) -> Value {
+    ok("list", payload)["storage_sha256"].clone()
+}
+
+#[test]
+fn the_storage_sha256_follows_the_listed_storages_configuration() {
+    // Arrange: guest 900's archive on node-local `local` is listed; `nfs` is read but lists nothing.
+    let listed = || {
+        let mut p = base(vec![
+            read("n1", "local", vec![archive("local", 900, 1)]),
+            read("n1", "nfs", vec![]),
+        ]);
+        p["storage_config"][1]["path"] = json!("/var/lib/vz");
+        p
+    };
+    let first = storage_sha(&listed());
+    assert_eq!(ok("list", &listed())["count"], 1);
+
+    // Act and assert: a listed storage's config entry, type, shared flag or read node changes it.
+    let mut path = listed();
+    path["storage_config"][1]["path"] = json!("/mnt/other");
+    assert_ne!(storage_sha(&path), first, "path");
+    let mut kind = listed();
+    kind["plan"]["reads"][1]["status"]["type"] = json!("zfspool");
+    assert_ne!(storage_sha(&kind), first, "type");
+    let mut flag = listed();
+    // Marked shared, `local`'s entry changes: the flag is part of the listed storage's row in the sha256.
+    // Its archive stays listed, because `local` is declared exclusive.
+    flag["plan"]["reads"][1]["status"]["shared"] = json!(1);
+    assert_ne!(storage_sha(&flag), first, "shared");
+    let mut node = listed();
+    node["nodes"] = json!([{"node": "n1", "status": "online"}, {"node": "n2", "status": "online"}]);
+    node["plan"]["reads"][1]["node"] = json!("n2");
+    node["content_reads"][0]["item"]["node"] = json!("n2");
+    assert_ne!(storage_sha(&node), first, "node");
+
+    // An unlisted storage's entry, or only a digest key, does not change it.
+    let mut unlisted = listed();
+    unlisted["storage_config"][2]["export"] = json!("/other");
+    assert_eq!(storage_sha(&unlisted), first, "unlisted");
+    let mut dig = listed();
+    dig["storage_config"][1]["digest"] = json!("abc");
+    assert_eq!(storage_sha(&dig), first, "digest");
+    // Proxmox joins `content` and `nodes` from unsorted hash keys, so only their members count.
+    let sets = |content: &str, nodes: &str| {
+        let mut p = listed();
+        p["storage_config"][1]["content"] = json!(content);
+        p["storage_config"][1]["nodes"] = json!(nodes);
+        storage_sha(&p)
+    };
     assert_eq!(
-        out["not_listed"]["local"]["gone_on_shared"]["count"], 1,
-        "{out}"
+        sets("backup,images", "n1,n2"),
+        sets("images,backup", "n2,n1"),
+        "set order"
+    );
+    assert_ne!(
+        sets("backup,images", "n1,n2"),
+        sets("backup", "n1,n2"),
+        "set members"
+    );
+
+    // Nothing listed gives the digest of an empty list.
+    let empty = storage_sha(&base(vec![]));
+    // sha256 of the compact JSON `[]` (`printf '[]' | shasum -a 256`).
+    assert_eq!(
+        empty,
+        json!("4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945")
     );
 }
 
@@ -782,6 +1002,7 @@ fn the_sha_changes_when_a_node_local_archive_is_on_another_node() {
     let a = base(vec![read("n1", "local", vec![archive("local", 900, 1)])]);
     let mut b = base(vec![read("n2", "local", vec![archive("local", 900, 1)])]);
     b["plan"] = json!({"reads": [{"node": "n2", "storage": "local", "status": {"type": "dir", "shared": 0}}]});
+    b["exclusive_storages"] = json!(["local"]);
 
     // Act
     let (out_a, out_b) = (ok("list", &a), ok("list", &b));
