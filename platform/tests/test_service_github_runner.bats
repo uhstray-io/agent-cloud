@@ -682,7 +682,7 @@ case "\$*" in
 esac
 STUB
   chmod +x "$F/bin/systemctl"
-  [ "$(bash -c 'kill() { :; }; export -f kill; exec env bash -c "type -t kill"')" = "function" ]
+  [ "$(bash -c 'kill() { :; }; export -f kill; exec env bash -c "type -t kill"')" = "function" ] || return 1
   run bash -c 'kill() { echo "SIG $*"; }; export -f kill; exec env PATH="$1:$PATH" RUNNER_ENV_FILE="$2" RUNNER_PROC_ROOT="$3" RUNNER_CGROUP_ROOT="$4" RUNNER_DRAIN_SECONDS=0 RUNNER_STOP_GRACE_SECONDS=0 RUNNER_KILL_WAIT_SECONDS=0 "$5" quiesce' _ "$F/bin" "$F/runner.env" "$P" "$F/cgroup" "$SH"
 }
 
