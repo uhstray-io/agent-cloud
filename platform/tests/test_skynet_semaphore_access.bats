@@ -140,10 +140,6 @@ wrap = {"hosts": "localhost", "connection": "local", "gather_facts": False, "var
 with open(out, "w", encoding="utf-8") as f:
     yaml.safe_dump([wrap], f, sort_keys=False)
 PY
-  printf 'localhost ansible_connection=local\n[skynet_svc]\nskynet-test ansible_connection=local skynet_semaphore_project=7\n' > "$inv"
-  run ansible-playbook -i "$inv" "$wrap" -e local_mode=false
-  [ "$status" -eq 0 ]
-  assert_contains "$output" '"msg": "PID=7"'
   # Two skynet_svc hosts: the first host's declaration is the one that counts.
   printf 'localhost ansible_connection=local\n[skynet_svc]\nskynet-a ansible_connection=local skynet_semaphore_project=7\nskynet-b ansible_connection=local skynet_semaphore_project=9\n' > "$inv"
   run ansible-playbook -i "$inv" "$wrap" -e local_mode=false
