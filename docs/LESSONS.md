@@ -377,3 +377,15 @@ Superseded by L-033
 - **ACCEPTED:** #1304 (AC-1514, unit U09 of batch prune-tests), which rewrites BATS tests in four service files to run the code.
 - **DERIVED:** In a BATS helper function, every check that is not the helper's last statement ends `|| return 1`, whatever calls the helper. BATS stops a test at a failing command only while errexit is on, and errexit is off inside a helper run through `run`, inside `$( )`, on the left of `||` or `&&`, or as an `if` condition: there a bare `[ … ]` fails and the helper goes on. Measured with bats 1.13.0: in each of those five, a helper ran past its failing check; as a plain statement, as the last element of `&&` and in a loop body, it stopped.
 - **APPLIES TO:** BATS helper functions in `platform/tests/*.bats`.
+
+### L-063 · 2026-12-07 · tests
+
+- **ACCEPTED:** #1305 (AC-1515, unit U10 of batch prune-tests), which replaces text pins of the skynet access play's project resolution with runs of the play.
+- **DERIVED:** A test that runs a playbook and reads a value from its `debug` output matches the whole printed value with its closing quote (`assert_contains "$output" '"msg": "PID=1"'`), not the bare text (`PID=1`), which `PID=10` also contains.
+- **APPLIES TO:** BATS and pytest tests that run an Ansible play and check its printed output, in `platform/tests/`.
+
+### L-064 · 2026-12-07 · tests
+
+- **ACCEPTED:** #1305 (AC-1515, unit U10 of batch prune-tests), whose skynet access test now runs a two-host `skynet_svc` group.
+- **DERIVED:** When the code under test picks one item of a list (`groups['skynet_svc'][0]`), the test's input holds at least two items with different values, and the test checks that the intended item's value wins. With one item, reading another index either returns the same value or fails with an index error, and both leave the selection untested.
+- **APPLIES TO:** Tests in `platform/tests/` whose product code indexes a host group, a list variable or a loop result.
