@@ -194,7 +194,23 @@ print('\n'.join(bad) if bad else 'OK')
   # Removing a declaration does NOT remove the template — matching is by name with
   # PUT-or-POST and no DELETE. A reader who assumes otherwise leaves undeclared templates
   # running against records that may no longer exist.
-  refute_grep -qiE 'method:.*delete' "$SETUP"
+  # Every parsed method value, folded scalars included (the publish task's method is
+  # a `>-` block whose value is on the next line).
+  python3 - "$SETUP" <<'PY'
+import sys, yaml
+def methods(node):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == 'method':
+                yield str(value)
+            yield from methods(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from methods(value)
+found = list(methods(yaml.safe_load(open(sys.argv[1], encoding='utf-8'))))
+assert found, 'no method values parsed'
+assert not [m for m in found if 'delete' in m.lower()], found
+PY
   grep -qF 'IT DOES NOT DELETE' "$SETUP"
 }
 
