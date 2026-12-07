@@ -722,7 +722,8 @@ assert next(task for task in tasks if task['name'] == 'Place the reviewed checko
 assert next(task for task in tasks if task['name'] == 'Read tracked changes in the deployed production checkout')['ansible.builtin.command']['argv'] == ['git', 'status', '--porcelain', '--untracked-files=no']
 that = next(task for task in tasks if task['name'] == 'Refuse a receiver not already deployed from the reviewed revision')['ansible.builtin.assert']['that']
 when_env = Environment(undefined=StrictUndefined)
-when_env.filters['bool'] = bool
+# Ansible's bool filter: an extra var such as -e local_mode=false arrives as the string 'false'.
+when_env.filters['bool'] = lambda value: value is True or str(value).strip().lower() in ('1', 'true', 'yes', 'on', 'y', 't')
 checks = [when_env.compile_expression(item) for item in that]
 def receiver_passes(revision, changes):
     return all(check(_deployed_revision={'stdout': revision}, expected_repository_sha='abc', _deployed_changes={'stdout': changes}) for check in checks)
@@ -743,7 +744,8 @@ target, = job['static_configs']
 assert target['targets'] == ['127.0.0.1:65535']
 assert target['labels']['service'] == 'o11y-fault-probe-abcdef123456'
 static_when = when_env.compile_expression(static['when'])
-assert static_when() and static_when(local_mode=False) and not static_when(local_mode=True)
+assert static_when() and static_when(local_mode=False) and static_when(local_mode='false')
+assert not static_when(local_mode=True) and not static_when(local_mode='true')
 canary_provision = next(task for task in block if task.get('ansible.builtin.include_tasks') == 'tasks/o11y-alert-provision.yml')
 assert canary_provision['vars']['o11y_canary_preserve_env'] is True
 append = next(task for task in provision if task['name'] == 'Add only the canary webhook to the existing runtime environment')
@@ -3016,24 +3018,27 @@ alert_env = Environment(undefined=StrictUndefined, trim_blocks=True)
 alert_env.filters['bool'] = bool
 alert_env.filters['to_json'] = json.dumps
 alert_template = alert_env.from_string(alerts)
-def missing_rule(**values):
+def missing_rule(target, **values):
     doc = yaml.safe_load(alert_template.render(
-        o11y_expected_metrics_targets=[{'uid': 'o11y_missing_x', 'service': 'o11y/caddy #1', 'instance': 'caddy:2021'}],
+        o11y_expected_metrics_targets=[{'uid': 'o11y_missing_x', 'service': 'o11y/caddy #1', 'instance': 'caddy:2021', **target}],
         o11y_expected_metrics_targets_reviewed=True, local_mode=False,
         o11y_alerts_enabled=True, o11y_receiver_loss_alerts_reviewed=True,
         o11y_backend_drop_alerts_reviewed=True, **values))
     rules = [r for g in doc['groups'] for r in g['rules'] if r['uid'] == 'o11y_missing_x']
     assert len(rules) == 1
     return rules[0]
-# The target names neither job, cluster nor environment, so each label comes from its default:
-# the inventory's cluster and environment when declared, the template's own otherwise.
-for cluster, environment, values in (('c1', 'e1', {'o11y_cluster': 'c1', 'o11y_environment': 'e1'}),
-                                     ('agent-cloud-local', 'prod', {})):
-    rule = missing_rule(**values)
-    assert rule['labels'] == {'severity': 'critical', 'job': 'caddy', 'instance': 'caddy:2021',
+# A target's own job, cluster and environment win. A target that names none of them takes job caddy,
+# the inventory's cluster and environment when declared, and the template's own otherwise.
+inventory = {'o11y_cluster': 'c1', 'o11y_environment': 'e1'}
+for job, cluster, environment, target, values in (
+        ('edge', 't1', 'te', {'job': 'edge', 'cluster': 't1', 'environment': 'te'}, inventory),
+        ('caddy', 'c1', 'e1', {}, inventory),
+        ('caddy', 'agent-cloud-local', 'prod', {}, {})):
+    rule = missing_rule(target, **values)
+    assert rule['labels'] == {'severity': 'critical', 'job': job, 'instance': 'caddy:2021',
         'service': 'o11y/caddy #1', 'owner': 'platform-operations', 'environment': environment, 'cluster': cluster}
     assert rule['data'][0]['model']['expr'] == (
-        'absent_over_time(up{job="caddy",instance="caddy:2021",service="o11y/caddy #1",'
+        f'absent_over_time(up{{job="{job}",instance="caddy:2021",service="o11y/caddy #1",'
         f'cluster="{cluster}",environment="{environment}"}}[5m])')
 PY
 }

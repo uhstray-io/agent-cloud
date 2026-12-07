@@ -153,6 +153,18 @@ PY
   run ansible-playbook -i "$inv" "$wrap" -e local_mode=true
   [ "$status" -eq 0 ]
   assert_contains "$output" "PID=1"
+  # An inventory with no skynet_svc group at all reads as nothing declared, never as an error.
+  printf 'localhost ansible_connection=local\n' > "$inv"
+  run ansible-playbook -i "$inv" "$wrap" -e local_mode=true
+  [ "$status" -eq 0 ]
+  assert_contains "$output" "PID=1"
+  run ansible-playbook -i "$inv" "$wrap" -e local_mode=false
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "No Semaphore project is declared for skynet"
+  # A run that sets no local_mode at all is a production run, and is refused the same way.
+  run ansible-playbook -i "$inv" "$wrap"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "No Semaphore project is declared for skynet"
 }
 
 @test "skynet access: the shared tasks refuse a project id that is not a positive whole number, before any request" {
