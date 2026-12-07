@@ -124,7 +124,8 @@ and why.
 | 2.44 | Per-part pattern cases took one member of each character class and never a range's endpoints, and pinned an end anchor `$` with a trailing space but not a final newline (widens 2.43) | False-green coverage claim | 1 | Test (range-endpoint and final-newline cases for the Proxmox listener's patterns); class Convention, guard proposed AC-1342 |
 | 2.45 | A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context when a later task fails; the test stayed green with the guard disabled (widens 2.28, 2.41) | Wrong-reason pass | 1 | Test for one playbook (`test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only the resolve and its refusal); class Convention |
 | 2.46 | Widened a guard's pattern to accept a script's arguments and tested only that input; it also dropped a second `playbook_dir` path that the base refused (widens 2.43) | Regression | 1 | Test (`chain_files_refuses_a_second_playbook_dir_path_in_a_script_cmd`); class Convention |
-| 2.47 | A prune's parity sweep mutated each line a replaced text pin named once, and missed the line's other filters, defaults and keys (widens 2.43) | False-green coverage claim | 1 | Test (the missing-target override cases in `test_service_o11y.bats` and the no-`skynet_svc`-group cases in `test_skynet_semaphore_access.bats`); class guard proposed AC-1538 |
+| 2.47 | A prune's parity sweep mutated each line a replaced text pin named once, and missed the line's other filters, defaults and keys (widens 2.43; widened by 2.48) | False-green coverage claim | 1 | Test (the missing-target override cases in `test_service_o11y.bats` and the no-`skynet_svc`-group cases in `test_skynet_semaphore_access.bats`); class guard proposed AC-1538 |
+| 2.48 | A parity mutant crashed the product, or changed a value to one whose output contains the old value, so a weak new assert looked like it pinned the part (widens 2.47) | False-green coverage claim | 1 | Test (exact `PID` asserts and the two-host and extra-var cases in `test_skynet_semaphore_access.bats`); class guard proposed AC-1538 |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -3979,6 +3980,31 @@ the reason no behaviour changes.
 cases in "o11y: service identity and forbidden dimensions are bounded across signals" and the evaluated static scrape
 condition; in `platform/tests/test_skynet_semaphore_access.bats`, the no-`skynet_svc`-group cases. Class: guard
 proposed AC-1538.
+
+### 2.48 A parity mutant that crashed the product, or kept the old value as a substring, hid a weak assert (widens 2.47)
+
+**Occurrences: 1** — 2026-12-07
+
+**What happened.** After the 2.47 correction, review round 2 of PR #1305, on `7eceedd93`, found two more parts of
+the deleted skynet access test's pins with no test: `skynet_semaphore_project | default(1)`
+(`platform/playbooks/provision-skynet-semaphore-access.yml:120`) and the `[0]` in `hostvars[_skynet_svc_hosts[0]]`
+(`:77`). Both mutants were in my per-part sweep and both were red on the head. `default(1)` to `default(2)` was red
+because the new test's `assert_contains "$output" "PID=1"` does not match `PID=2`, but `default(10)` gives `PID=10`,
+which contains `PID=1`, and stays green. `[0]` to `[1]` was red because every test inventory holds one host, so `[1]`
+raised an index error, but `[0]` to `[-1]` stays green. I re-ran both: base red, head green.
+
+**Root cause.** 2.47's rule says which parts to mutate, not which values to mutate them to. A mutant that makes the
+product fail proves only that the test runs the product, not that its assert pins the part. A changed value that
+happens not to contain the old one hides an assert that matches by substring or prefix.
+
+**The rule.** Each parity mutant leaves the product running and produces a value the test can read. Mutate a number
+to one that contains the old one (`1` to `10`) and a string to one that extends it, so a substring or prefix match
+shows up. Mutate an index to another valid index, with test data that has more than one item. A mutant that raises
+an error counts only when the replaced test also checked that the error is raised.
+
+**Enforced by.** Test for #1305's lines: in `platform/tests/test_skynet_semaphore_access.bats`, the PID asserts
+match the whole debug value (`"msg": "PID=1"`), a two-host `skynet_svc` group must give the first host's project, and
+an extra var names the project when no host declares one. Class: guard proposed AC-1538.
 
 ## 3. Acting on live state
 
