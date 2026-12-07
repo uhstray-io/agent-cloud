@@ -341,3 +341,9 @@ Superseded by L-033
 - **ACCEPTED:** #1299 (AC-1486, unit 18 of batch proton-smtp), the opt-in production test mail of Deploy Authentik, Deploy Plane and Deploy o11y.
 - **DERIVED:** `ansible.builtin.command` expands `$NAME` in each argument on the target before it runs, unless the task sets `expand_argument_vars: false`. So a value from the inventory or a survey that reaches an argv element, such as a mail address, is rewritten by the target's environment, and the task still reports the value it was given. A `command` task written or changed to pass such a value sets `expand_argument_vars: false`; a `$` meant for a shell inside a container (an `sh -c` script) then reaches that shell unchanged. Existing tasks do not all follow this yet (`restore-plane-db.yml` passes `plane_dump_file` without it), and no test enforces it: AC-1505.
 - **APPLIES TO:** every `ansible.builtin.command` task under `platform/playbooks/` whose `argv` or `cmd` carries an inventory, survey or extra-var value.
+
+### L-057 · 2026-12-06 · tests
+
+- **ACCEPTED:** #1301 (AC-1493, brief 22, queue order 20 of batch proton-smtp).
+- **DERIVED:** A Rego test that checks several input values writes `every v in [...] { ... }`. In a test body, `some v in [...]` succeeds as soon as one value satisfies the rest of the body, so a policy that is wrong for the other values still passes. Checked with OPA 1.0.0: with the rule's lower-casing removed, a `some` test over `"false"` and `"FALSE"` passed and the `every` form failed. Check each such test with a mutation run that breaks only one of its values.
+- **APPLIES TO:** Rego tests under `platform/services/opa/deployment/policies/` that loop over a list of inputs.
