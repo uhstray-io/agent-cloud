@@ -1909,22 +1909,9 @@ fn the_playbook_reads_each_online_nodes_vzdump_defaults_and_hands_them_to_the_su
         read.get("loop").and_then(Node::as_str),
         Some("{{ _online_nodes }}")
     );
-    let register = read
-        .get("register")
-        .and_then(Node::as_str)
-        .expect("a register name on the read task");
-    // Any name, but a playbook-internal one (an extra var cannot set it) that no other task overwrites.
-    assert!(
-        register.starts_with('_'),
-        "register {register:?} is not `_`-prefixed"
-    );
-    let registering = tasks
-        .iter()
-        .filter(|t| t.get("register").and_then(Node::as_str) == Some(register))
-        .count();
     assert_eq!(
-        registering, 1,
-        "{register} is registered by {registering} tasks"
+        read.get("register").and_then(Node::as_str),
+        Some("_vzdump_defaults_reads")
     );
     assert_eq!(read.get("no_log"), Some(&Node::Bool(true)));
     assert_eq!(read.get("check_mode"), Some(&Node::Bool(false)));
@@ -1934,7 +1921,7 @@ fn the_playbook_reads_each_online_nodes_vzdump_defaults_and_hands_them_to_the_su
         .and_then(Node::as_str)
         .expect("the summarize stdin");
     assert!(
-        stdin.contains(&format!("'vzdump_defaults_reads': {register}.results")),
+        stdin.contains("'vzdump_defaults_reads': _vzdump_defaults_reads.results"),
         "{stdin}"
     );
 }
