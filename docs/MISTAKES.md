@@ -123,6 +123,7 @@ and why.
 | 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested) | False-green coverage claim | 2 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class Convention |
 | 2.44 | Per-part pattern cases took one member of each character class and never a range's endpoints, and pinned an end anchor `$` with a trailing space but not a final newline (widens 2.43) | False-green coverage claim | 1 | Test (range-endpoint and final-newline cases for the Proxmox listener's patterns); class Convention, guard proposed AC-1342 |
 | 2.45 | A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context when a later task fails; the test stayed green with the guard disabled (widens 2.28, 2.41) | Wrong-reason pass | 1 | Test for one playbook (`test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only the resolve and its refusal); class Convention |
+| 2.46 | A prune's parity check took its mutants from what the new test asserts; a trim that moved asserts into a test rendered with default inputs, and a trim called a design decision, both lost guards | False-green coverage claim | 1 | Restored base tests for this unit; class Convention |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -2020,9 +2021,9 @@ the cited lines before a brief, commit or reply repeats the guarantee.
 
 **Enforced by.** The instance: both playbooks derive local mode with the shared `local_dev_inventory` filter
 (`platform/playbooks/filter_plugins/local_dev.py`; AC-702, #1106), from the inventory since AC-784, pinned in all
-three plays by `platform/tests/test_launch_gate_playbooks.bats:590-591` and
+three plays by `platform/tests/test_launch_gate_playbooks.bats:581-582` and
 `platform/tests/test_service_skynet.bats:623-624`. Phase 1 of each includes the shared identity check first, pinned by
-`platform/tests/test_launch_gate_playbooks.bats:597-600` and `platform/tests/test_service_skynet.bats:263-273`. The class:
+`platform/tests/test_launch_gate_playbooks.bats:588-591` and `platform/tests/test_service_skynet.bats:263-273`. The class:
 Convention, with no detector; 1.29's path-read guards (occurrences 6 and 10) check the paths a brief or outward
 text names, not the paths a comment in those files cites. Since the third occurrence (count 3, Convention retired): the proposed guard is
 Plane item AC-1378, a review step that asks for the test that shows each stated mechanism and not another one.
@@ -3895,6 +3896,36 @@ disabling its guard.
 
 **Enforced by.** Test for this playbook: `test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only
 `LIVE_TASKS[:2]`. The class: Convention.
+
+### 2.46 A prune's parity check took its mutants from what the new test asserts, not from what the old test failed on
+
+**Occurrences: 1** — 2026-12-07
+
+**What happened.** Unit U06 of batch prune-tests (AC-1511, PR #1306) trimmed or moved tests under batch decision 10:
+a rewrite must fail on every mutation the test it replaces fails on. Its parity script turned 39 of 39 mutants red,
+and the pull request called parity shown. The `pr-reviewer` round on `d42dabdd5` found two changes that lost guards.
+Row 6 deleted the bootstrap test that pinned the launch gate's INI source text and moved "its unique asserts" into
+the test that renders the inventory with default inputs. With `_pid` at 1 and no `dev_zone` or
+`local_launch_gate_image` override, a template variable and its default literal render alike, and
+`ansible-inventory --host` finds the host whatever its group is called. Renaming the group, or writing the project
+id, zone or image as a literal, was red on the base test and green on the head. Row 8 dropped a `refute_grep` of
+fixed per-user lines in Authentik's `env.j2` as "a design decision, not a regression", and ran no mutant for it;
+adding a `WISWARD_PASSWORD=` line was red on the base and green on the head. Both rows were restored to their base
+tests in the correction.
+
+**Root cause.** The mutant list for each row was written from the assertions the new test makes: for row 6, one
+mutant per value the moved asserts compare, each changing the rendered value. The old test's own failures were
+never listed, so a change that keeps the rendered value at its default but drops the template variable was not on
+the list. Row 8 was given an exemption the decision does not have.
+
+**The rule.** A parity check for a trim, a move or a rewrite starts from the old test: list each assertion it
+makes, and for each one the product change that turns it red, then run the new test on that change. A value
+compared after rendering is checked with inputs that differ from its defaults. No row is exempt from the list
+because its old assertion looks like a decision rather than a behaviour.
+
+**Enforced by.** For this unit, the restored base tests (`launch-gate local: the local inventory's launch_gate_svc
+carries the decided values, with no underscore variable` in `platform/tests/test_launch_gate_local_dev.bats`, and the
+`refute_grep` in `platform/tests/test_authentik_users.bats`). The class: Convention.
 
 ## 3. Acting on live state
 

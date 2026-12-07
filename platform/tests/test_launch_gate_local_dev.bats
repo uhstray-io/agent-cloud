@@ -71,6 +71,38 @@ PY
   done
 }
 
+# ── bootstrap: the local inventory declares launch_gate_svc (decision 2) ──────────────────────────────────────────
+
+@test "launch-gate local: the local inventory's launch_gate_svc carries the decided values, with no underscore variable" {
+  python3 - "$BOOTSTRAP" <<'PY'
+import re, sys, yaml
+play = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))[0]
+ini = next(t for t in play["tasks"] if t.get("name") == "Write the local inventory INI source")["vars"]["_inv_ini"]
+# YAML's block scalar removes the file's indentation, so the INI text has the group header at column 0.
+assert "\n[launch_gate_svc]\nlaunch-gate-local ansible_host=127.0.0.1 ansible_connection=local\n" in ini
+# The group's own section: from its header to the next group header (indented, as the INI is written).
+block = re.split(r"\n\s*\[", ini.split("[launch_gate_svc:vars]", 1)[1], maxsplit=1)[0]
+lines = {line.strip() for line in block.splitlines() if line.strip() and not line.strip().startswith("#")}
+for want in (
+    "ansible_user=semaphore", "service_name=launch-gate", "monorepo_deploy_path=platform/services/launch-gate/deployment",
+    "container_engine=podman", "local_mode=true", "launch_gate_image={{ _launch_gate_image }}",
+    "launch_gate_bind=127.0.0.1", "launch_gate_port=18443", "launch_gate_semaphore_url=http://{{ _sem_name }}:3000",
+    "launch_gate_semaphore_project={{ _pid }}", "launch_gate_opa_url=http://opa:8181", "dns_site=local",
+    "dns_zone={{ _dev_zone }}", "internal_leaves={{ _launch_gate_leaves | string }}",
+    "local_monorepo_dir=/var/lib/agent-cloud-deploy/agent-cloud", "local_home_dir=/var/lib/agent-cloud-deploy",
+):
+    assert want in lines, want
+# An inventory may not define a variable whose name starts with an underscore (refuse-internal-extra-vars.yml).
+assert not [line for line in lines if re.match(r"_", line)], lines
+# The port is 18443 because Caddy holds 8443 on the Mac; a bare 8443 would be the collision the comment explains.
+assert "launch_gate_port=8443" not in lines
+# The image default is the digest-pinned form deploy-launch-gate.yml accepts (96 characters, a digest, no tag).
+default = re.search(r"_launch_gate_image: \"\{\{ local_launch_gate_image \| default\('([^']+)'\) \}\}\"", open(sys.argv[1], encoding="utf-8").read())
+assert default, "no _launch_gate_image default"
+assert re.fullmatch(r"docker[.]io/library/python@sha256:[0-9a-f]{64}", default.group(1)), default.group(1)
+PY
+}
+
 # ── bootstrap: the rendered inventory parses, and the leaf reads back as declared (decision 2, decision 6) ────────
 
 @test "launch-gate local: the rendered inventory parses through ansible-inventory, and launch-gate-local carries its leaf as a list" {
@@ -93,7 +125,7 @@ PY
   ansible-playbook -i localhost, "$work/render.yml" > "$work/render.log" 2>&1
   ansible-inventory -i "$work/local-inventory.ini" --host launch-gate-local > "$work/host.json"
   python3 - "$work/host.json" <<'PY'
-import json, re, sys
+import json, sys
 host = json.load(open(sys.argv[1], encoding="utf-8"))
 assert host["ansible_connection"] == "local" and host["local_mode"] in (True, "true"), host
 assert str(host["launch_gate_port"]) == "18443", host["launch_gate_port"]
@@ -101,15 +133,7 @@ assert host["launch_gate_bind"] == "127.0.0.1", host["launch_gate_bind"]
 assert host["dns_site"] == "local" and host["dns_zone"] == "agent-cloud.test", (host["dns_site"], host["dns_zone"])
 assert host["launch_gate_semaphore_url"] == "http://local-semaphore:3000", host["launch_gate_semaphore_url"]
 assert host["launch_gate_opa_url"] == "http://opa:8181", host["launch_gate_opa_url"]
-assert re.fullmatch(r"docker[.]io/library/python@sha256:[0-9a-f]{64}", host["launch_gate_image"]), host["launch_gate_image"]
-want = {"ansible_host": "127.0.0.1", "ansible_user": "semaphore", "service_name": "launch-gate",
-        "monorepo_deploy_path": "platform/services/launch-gate/deployment", "container_engine": "podman",
-        "launch_gate_semaphore_project": "1", "local_home_dir": "/var/lib/agent-cloud-deploy"}
-got = {k: str(host.get(k)) for k in want}
-assert got == want, got
-# An inventory may not define a variable whose name starts with an underscore (refuse-internal-extra-vars.yml).
-internal = [k for k in host if k.startswith("_")]
-assert not internal, internal
+assert host["launch_gate_image"].startswith("docker.io/library/python@sha256:"), host["launch_gate_image"]
 # The leaf must read back as a list (the plugin's literal_eval), declared the way deploy-launch-gate.yml's assert requires.
 leaves = host["internal_leaves"]
 assert isinstance(leaves, list) and len(leaves) == 1, leaves

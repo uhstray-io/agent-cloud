@@ -248,6 +248,8 @@ PY
 @test "platform admins: env.j2 gets one password line per administrator, from the same list" {
   assert_grep -q 'for a in _platform_admins' "$ENVJ2"
   assert_grep -qF "{{ a.key | upper }}_PASSWORD={{ secrets[a.key ~ '_password'] }}" "$ENVJ2"
+  # the fixed per-user lines are gone: identity is rendered into the blueprint now
+  refute_grep -qE '^(WISWARD|JACOB|STRAY_ADMIN|AGENT_CLOUD_ADMIN)_(USERNAME|NAME|EMAIL|PASSWORD)=' "$ENVJ2"
 }
 
 # Renders the verifier against a stub API. $1 = the platform-admins members, $2 = the declared
