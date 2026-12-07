@@ -3973,6 +3973,10 @@ that renders default inputs; a renamed group, or the project id, zone or image w
 mutant for it. Both base tests were restored. Why the rule did not fire: the script ran only the head tests, on
 mutants written from what the new tests assert, so it never ran L-055's base step; and the test-pruning skill's
 category for "the past" (an assert that removed code stays gone) read as an exemption.
+CodeRabbit's second round, on `b0a8d0bdf`, found a third: the evaluated `changed_when` check in
+`platform/tests/test_agw_change_aware_deploy.bats` held one recreation reason, so a condition narrowed to
+`recreated.*changed` passed it, where the base text pin refused it; the two other reasons `deploy.sh` emits were
+added as cases.
 
 ## 3. Acting on live state
 

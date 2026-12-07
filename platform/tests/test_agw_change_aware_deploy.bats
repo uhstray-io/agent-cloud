@@ -403,8 +403,11 @@ expr = tasks[0]["changed_when"]
 def changed(lines):
     t = Templar(loader=DataLoader(), variables={"_deploy": {"stdout_lines": lines, "stdout": "\n".join(lines)}})
     return t.evaluate_conditional(trust_as_template(expr) if isinstance(expr, str) else expr)
-cases = [(["Step 6", "deploy-result: recreated (config changed)"], True), (["deploy-result: unchanged"], False),
-         ([], False), (["x deploy-result: recreated"], False)]
+# Every recreation reason deploy.sh emits counts, not only "config changed".
+cases = [(["Step 6", "deploy-result: recreated (config changed)"], True),
+         (["deploy-result: recreated (no gateway container)"], True),
+         (["deploy-result: recreated (readiness not answering)"], True),
+         (["deploy-result: unchanged"], False), ([], False), (["x deploy-result: recreated"], False)]
 for lines, want in cases:
     got = changed(lines)
     assert got == want, f"changed_when {expr!r} gave {got} for {lines!r}, want {want}"
