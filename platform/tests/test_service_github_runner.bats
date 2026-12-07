@@ -80,7 +80,7 @@ setup() {
 echo "called \$*" >> "$BATS_TEST_TMPDIR/config.calls"
 EOF
   chmod +x "$RH/config.sh"
-  run bash -c 'printf tok | env -u XDG_RUNTIME_DIR PATH="$1:$PATH" RUNNER_ENV_FILE="$2" RUNNER_STOP_WAIT=1 "$3" configure' _ "$STUBS" "$ENVF" "$SH"
+  _run_sub configure tok
   [ "$status" -eq 0 ]
   # The install inside configure must not have replaced the stub, or the next checks prove nothing.
   grep -qF 'config.calls' "$RH/config.sh"
@@ -105,7 +105,7 @@ echo "argv=\$*" >> "$BATS_TEST_TMPDIR/config.calls"
 echo "tokenenv=\${ACTIONS_RUNNER_INPUT_TOKEN:-}" >> "$BATS_TEST_TMPDIR/config.calls"
 EOF
   chmod +x "$RH/config.sh"
-  run bash -c 'printf tok-remove | env -u XDG_RUNTIME_DIR PATH="$1:$PATH" RUNNER_ENV_FILE="$2" RUNNER_STOP_WAIT=1 "$3" remove' _ "$STUBS" "$ENVF" "$SH"
+  _run_sub remove tok-remove
   [ "$status" -eq 0 ]
   grep -qF 'config.calls' "$RH/config.sh"
   assert_grep -qxF 'argv=remove' "$BATS_TEST_TMPDIR/config.calls"
@@ -119,7 +119,7 @@ EOF
   # Without a registration there is nothing to remove, and the runner is not called.
   rm "$RH/.runner"
   : > "$BATS_TEST_TMPDIR/config.calls"
-  run bash -c 'printf tok-remove | env -u XDG_RUNTIME_DIR PATH="$1:$PATH" RUNNER_ENV_FILE="$2" RUNNER_STOP_WAIT=1 "$3" remove' _ "$STUBS" "$ENVF" "$SH"
+  _run_sub remove tok-remove
   [ "$status" -eq 0 ]
   [ ! -s "$BATS_TEST_TMPDIR/config.calls" ]
   assert_contains "$output" "nothing to remove"
@@ -150,6 +150,7 @@ EOF
   local home="$BATS_TEST_TMPDIR/runner-home" W="$BATS_TEST_TMPDIR/runner-home/_work" rendered="$BATS_TEST_TMPDIR/job-cleanup.sh"
   sed "s|{{ github_runner_home }}|$home|g" "$H" > "$rendered"
   refute_grep -qF '{{' "$rendered"
+  refute_grep -qF '{%' "$rendered"
   mkdir -p "$W/repo" "$W/_tool" "$W/_temp" "$W/_actions" "$BATS_TEST_TMPDIR/docker-stubs"
   echo "job" > "$W/repo/file"
   echo "tool" > "$W/_tool/x"
@@ -604,7 +605,9 @@ PYTHON
 }
 
 @test "gh-runner: quiesce drains, stops, signals Listeners gracefully, then kills the rest" {
-  # Proof that the exported kill function below reaches deploy.sh: it is what this test relies on.
+  # kill is a bash builtin, so a PATH stub cannot see it: an exported kill function stands in for it
+  # inside deploy.sh and prints each signal. If the export stopped reaching deploy.sh, no SIG line would
+  # print and the order checks below would fail.
   _fake_runner
   mkdir -p "$F/cgroup$UCG"
   echo 999990 > "$F/cgroup$UCG/cgroup.procs"
@@ -617,25 +620,18 @@ case "\$*" in
 esac
 STUB
   chmod +x "$F/bin/systemctl"
-  run bash -c 'kill() { echo "SIG $*"; }; export -f kill; exec env PATH="$1:$PATH" RUNNER_ENV_FILE="$2" RUNNER_PROC_ROOT="$3" RUNNER_CGROUP_ROOT="$4" RUNNER_DRAIN_SECONDS=0 RUNNER_STOP_GRACE_SECONDS=0 RUNNER_KILL_WAIT_SECONDS=1 "$5" quiesce' _ "$F/bin" "$F/runner.env" "$P" "$F/cgroup" "$SH"
+  run bash -c 'kill() { echo "SIG $*"; }; export -f kill; exec env PATH="$1:$PATH" RUNNER_ENV_FILE="$2" RUNNER_PROC_ROOT="$3" RUNNER_CGROUP_ROOT="$4" RUNNER_DRAIN_SECONDS=0 RUNNER_STOP_GRACE_SECONDS=0 RUNNER_KILL_WAIT_SECONDS=0 "$5" quiesce' _ "$F/bin" "$F/runner.env" "$P" "$F/cgroup" "$SH"
   [ "$status" -ne 0 ]
   printf '%s\n' "$output" > "$BATS_TEST_TMPDIR/out"
-  assert_contains "$output" "still in the cgroup of"
-  local d s g i k
-  d=$(grep -n '^drained=' "$BATS_TEST_TMPDIR/out" | head -n 1 | cut -d: -f1)
-  s=$(grep -nxF 'STOP' "$BATS_TEST_TMPDIR/out" | head -n 1 | cut -d: -f1)
-  g=$(grep -nxF 'signalled=1' "$BATS_TEST_TMPDIR/out" | head -n 1 | cut -d: -f1)
-  i=$(grep -nxF 'SIG -INT 999999' "$BATS_TEST_TMPDIR/out" | head -n 1 | cut -d: -f1)
-  k=$(grep -n '^SIG -KILL' "$BATS_TEST_TMPDIR/out" | head -n 1 | cut -d: -f1)
-  [ -n "$d" ] && [ -n "$s" ] && [ -n "$g" ] && [ -n "$i" ] && [ -n "$k" ]
-  [ "$d" -lt "$s" ]
-  [ "$s" -lt "$g" ]
-  [ "$g" -lt "$i" ]
-  [ "$i" -lt "$k" ]
-  local kline
-  kline=$(grep -n '^SIG -KILL' "$BATS_TEST_TMPDIR/out" | head -n 1 | cut -d: -f2-)
-  assert_contains "$kline" "999990"
-  assert_contains "$kline" "999999"
+  assert_contains "$output" "still in the cgroup of actions-runner.service after SIGKILL: 999990"
+  # Order: drain, stop, SIGINT to the Listener, SIGKILL to the cgroup's leftover and the Listener.
+  local out="$BATS_TEST_TMPDIR/out"
+  assert_precedes "$out" '^drained=' '^STOP$'
+  assert_precedes "$out" '^STOP$' '^signalled=1$'
+  assert_precedes "$out" '^signalled=1$' '^SIG -INT 999999$'
+  assert_precedes "$out" '^SIG -INT 999999$' '^SIG -KILL '
+  assert_grep -qE '^SIG -KILL (.* )?999990( |$)' "$out"
+  assert_grep -qE '^SIG -KILL (.* )?999999( |$)' "$out"
 }
 
 # A fabricated /proc and a stub systemctl for `deploy.sh procs` and `quiesce`.
@@ -923,6 +919,13 @@ EOF
 # Run deploy.sh install in the sandbox; extra NAME=value arguments go into its env.
 _install() {
   run env -u XDG_RUNTIME_DIR PATH="$STUBS:$PATH" RUNNER_ENV_FILE="$ENVF" RUNNER_STOP_WAIT=1 "$@" "$SH" install
+}
+
+# _run_sub <subcommand> <token>: run deploy.sh <subcommand> in the sandbox with the token on stdin,
+# the way the playbook hands it over (configure and remove read it with `token=$(cat)`).
+_run_sub() {
+  run bash -c 'printf %s "$1" | env -u XDG_RUNTIME_DIR PATH="$2:$PATH" RUNNER_ENV_FILE="$3" RUNNER_STOP_WAIT=1 "$4" "$5"' \
+    _ "$2" "$STUBS" "$ENVF" "$SH" "$1"
 }
 
 # A configured runner at version $1 with hooks $2: what an existing host looks like.

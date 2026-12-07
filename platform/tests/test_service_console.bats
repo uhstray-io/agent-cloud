@@ -606,7 +606,8 @@ _run_build() {
   tasks:
     - ansible.builtin.template: {src: "$f", dest: "$out", mode: "0644"}
 YML
-  ansible-playbook -i localhost, -c local "$play" >/dev/null
+  ansible-playbook -i localhost, -c local "$play" >"$BATS_TEST_TMPDIR/workflow-render.log" 2>&1 \
+    || { cat "$BATS_TEST_TMPDIR/workflow-render.log"; return 1; }
   python3 -I - "$out" <<'PY'
 import json, sys
 got = json.load(open(sys.argv[1], encoding="utf-8"))
