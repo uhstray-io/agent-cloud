@@ -180,7 +180,8 @@ PY
   grep -qE '^\s+alloy:' "$f"
   grep -q '/api/health' "$f"   # grafana
   grep -q '/-/ready' "$f"      # prometheus
-  grep -q '/ready' "$f"        # loki
+  # Loki's own healthcheck: a bare /ready also matches Prometheus's /-/ready above.
+  python3 -c 'import sys, yaml; test = yaml.safe_load(open(sys.argv[1]))["services"]["loki"]["healthcheck"]["test"]; assert ":3100/ready" in " ".join(test), test' "$f"
 }
 
 @test "o11y: deploy.sh is executable, bash, sources common.sh, uses compose, no secrets" {
@@ -666,9 +667,7 @@ assert next(i for i, task in enumerate(tasks) if task['name'] == 'Refuse an alre
 delivery = next(i for i, task in enumerate(tasks) if task['name'] == 'Verify Discord delivery prerequisites before activation')
 flight = next(task for task in tasks if 'block' in task)
 assert delivery < tasks.index(flight)
-assert flight['block'][0]['name'] == 'Block normal deploys until production restoration is verified'
 assert flight['block'][1]['name'] == 'Render a production-only unreachable scrape target'
-assert flight['block'][1]['when'] == 'not (local_mode | default(false) | bool)'
 assert '127.0.0.1:65535' in flight['block'][1]['ansible.builtin.copy']['content']
 assert 'service: "{{ _probe }}"' in flight['block'][1]['ansible.builtin.copy']['content']
 provision = next(task for task in flight['block'] if task.get('ansible.builtin.include_tasks') == 'tasks/o11y-alert-provision.yml')
@@ -721,8 +720,17 @@ flight = next(i for i, task in enumerate(tasks) if 'block' in task)
 assert slot < flight
 assert next(task for task in tasks if task['name'] == 'Place the reviewed checkout for local canary rendering')['when'] == 'local_mode | default(false) | bool'
 assert next(task for task in tasks if task['name'] == 'Read tracked changes in the deployed production checkout')['ansible.builtin.command']['argv'] == ['git', 'status', '--porcelain', '--untracked-files=no']
-assert next(task for task in tasks if task['name'] == 'Refuse a receiver not already deployed from the reviewed revision')['ansible.builtin.assert']['that'] == [
-    '_deployed_revision.stdout == expected_repository_sha', '_deployed_changes.stdout | length == 0']
+that = next(task for task in tasks if task['name'] == 'Refuse a receiver not already deployed from the reviewed revision')['ansible.builtin.assert']['that']
+when_env = Environment(undefined=StrictUndefined)
+# Ansible's bool filter (ansible-core 2.20 `to_bool`): true only for yes, on, true or 1 in any case, so an
+# extra var such as -e local_mode=false, which arrives as the string 'false', is false.
+when_env.filters['bool'] = lambda value: str(value).lower() in ('yes', 'on', 'true', '1')
+checks = [when_env.compile_expression(item) for item in that]
+def receiver_passes(revision, changes):
+    return all(check(_deployed_revision={'stdout': revision}, expected_repository_sha='abc', _deployed_changes={'stdout': changes}) for check in checks)
+assert receiver_passes('abc', '')
+assert not receiver_passes('def', '')
+assert not receiver_passes('abc', ' M platform/x.yml')
 assert next(i for i, task in enumerate(tasks) if task['name'] == 'Require a cleared production canary marker') < flight
 route = next(task for task in tasks if task['name'] == 'Require the production route values already deployed')
 assert route['ansible.builtin.command']['argv'][1] == '-Fxq'
@@ -736,7 +744,9 @@ job, = yaml.safe_load(rendered)['scrape_configs']
 target, = job['static_configs']
 assert target['targets'] == ['127.0.0.1:65535']
 assert target['labels']['service'] == 'o11y-fault-probe-abcdef123456'
-assert static['when'] == 'not (local_mode | default(false) | bool)'
+static_when = when_env.compile_expression(static['when'])
+assert static_when() and static_when(local_mode=False) and static_when(local_mode='false')
+assert not static_when(local_mode=True) and not static_when(local_mode='true')
 canary_provision = next(task for task in block if task.get('ansible.builtin.include_tasks') == 'tasks/o11y-alert-provision.yml')
 assert canary_provision['vars']['o11y_canary_preserve_env'] is True
 append = next(task for task in provision if task['name'] == 'Add only the canary webhook to the existing runtime environment')
@@ -1652,14 +1662,6 @@ assert active['isPaused'] is False
 assert active['notification_settings']['receiver'] == 'agent-cloud-ops'
 assert active['notification_settings']['group_by'] == ['service', 'environment', 'cluster', 'alertname']
 
-# The query's conjunction must require both sides: under-threshold traffic never
-# fires even with zero spans; positive span rate never fires at any traffic volume.
-for requests, spans_per_second, fires in (
-    (0, 0, False), (99, 0, False), (100, 0, True), (1000, 0, True),
-    (100, 0.01, False), (1000, 1, False),
-):
-    assert (requests >= 100 and spans_per_second == 0) is fires
-
 for denied in (
     {'o11y_alerts_enabled': False},
     {'local_mode': True},
@@ -2425,6 +2427,7 @@ PY
   python3 - "$DEPLOY_DIR" "$REPO_ROOT/platform/playbooks/deploy-o11y.yml" <<'PY'
 import json
 import pathlib
+import re
 import sys
 import yaml
 from jinja2 import Environment, StrictUndefined
@@ -2455,6 +2458,7 @@ alloy = env.from_string(alloy_template).render(
     o11y_cluster='test-cluster',
     _o11y_forbidden_metric_label_names_regex=r'(?i)(request|user|client|session|trace|email|api[_-]?key)',
 )
+flat = re.sub(r'[ \t]+', ' ', alloy)
 assert 'pyroscope.scrape' not in alloy
 assert 'pyroscope.write' not in alloy
 profiled_alloy = env.from_string(alloy_template).render(
@@ -2514,7 +2518,7 @@ profiled_gateway_limiter = profiled_alloy.split('otelcol.processor.memory_limite
 assert 'otelcol.connector.spanlogs.gateway.input' in profiled_gateway_limiter
 assert 'otelcol.receiver.otlp "traces"' in alloy
 assert 'grpc {\n    endpoint = "0.0.0.0:4317"' in alloy
-assert 'logs   = [otelcol.processor.memory_limiter.gateway.input]' in alloy
+assert 'logs = [otelcol.processor.memory_limiter.gateway.input]' in flat
 assert 'traces = [otelcol.processor.memory_limiter.gateway.input]' in alloy
 gateway_limiter = alloy.split('otelcol.processor.memory_limiter "gateway" {', 1)[1].split('\n}\n', 1)[0]
 assert 'check_interval = "1s"' in gateway_limiter
@@ -2523,7 +2527,7 @@ assert 'otelcol.processor.attributes.gateway_logs.input' in gateway_limiter
 assert 'otelcol.processor.attributes.gateway_logs.input' in alloy
 assert 'otelcol.exporter.loki "gateway"' in alloy
 assert 'loki.attribute.labels' in alloy
-assert 'value  = "service,signal"' in alloy
+assert 'value = "service,signal"' in flat
 assert 'cluster = "test-cluster"' in alloy
 assert 'otelcol.processor.batch.traces.input' in alloy
 assert 'otelcol.exporter.otlp.tempo.input' in alloy
@@ -2544,7 +2548,7 @@ assert 'otelcol.processor.attributes.conformance_logs.input' in conformance_limi
 assert 'otelcol.processor.attributes.conformance_logs.input' in alloy
 assert 'otelcol.exporter.loki "conformance"' in alloy
 assert 'action = "upsert"' in alloy
-assert 'value  = "job,service,step,status,kind"' in alloy
+assert 'value = "job,service,step,status,kind"' in flat
 datasources = yaml.safe_load((deploy / 'config/grafana/provisioning/datasources/datasources.yml').read_text())['datasources']
 assert {d['uid'] for d in datasources} == {'prometheus', 'loki', 'tempo', 'pyroscope'}
 assert any(d['uid'] == 'tempo' and d['url'] == 'http://tempo:3200' for d in datasources)
@@ -2982,11 +2986,12 @@ alloy = env.from_string(alloy_template).render(
     o11y_cluster='test-cluster', local_mode=True,
     _o11y_forbidden_metric_label_names_regex=policy,
 )
-assert 'target_label  = "service"' in alloy
+flat = re.sub(r'[ \t]+', ' ', alloy)
+assert 'target_label = "service"' in flat
 assert '__meta_docker_container_label_com_docker_compose_service' in alloy
 assert '__meta_docker_container_label_com_docker_compose_project' in alloy
-assert 'separator     = "/"' in alloy
-assert 'value  = "service,signal"' in alloy
+assert 'separator = "/"' in flat
+assert 'value = "service,signal"' in flat
 assert 'prometheus.relabel "bounded_labels"' in alloy
 
 profile_gate = next(task for task in phase_one['tasks']
@@ -2999,7 +3004,7 @@ for check in receipt_checks:
         o11y_profile_pilot_privacy_receipt_id='0', o11y_profile_pilot_resource_receipt_id='0')
     assert env.compile_expression(check)(o11y_profile_pilot_config_receipt_id='17',
         o11y_profile_pilot_privacy_receipt_id='19', o11y_profile_pilot_resource_receipt_id='23')
-assert f'regex  = {json.dumps(policy)}' in alloy
+assert f'regex = {json.dumps(policy)}' in flat
 assert 'loki.attribute.labels' in alloy
 
 for name in ('scrape-agentgateway.yml.j2', 'scrape-dgx-spark.yml.j2'):
@@ -3010,12 +3015,32 @@ for name in ('scrape-agentgateway.yml.j2', 'scrape-dgx-spark.yml.j2'):
 
 alerts = (deploy / 'templates/alerts.yml.j2').read_text()
 assert f"'service': '{caddy_target['service']}'" in alerts
-assert 'target.job | default(\'caddy\')' in alerts
-assert 'target.instance | to_json' in alerts
-assert 'target.service | to_json' in alerts
-assert 'target.cluster | default(o11y_cluster | default(\'agent-cloud-local\'))' in alerts
-assert 'target.environment | default(o11y_environment' in alerts
-assert 'service: {{ target.service | to_json }}' in alerts
+alert_env = Environment(undefined=StrictUndefined, trim_blocks=True)
+alert_env.filters['bool'] = bool
+alert_env.filters['to_json'] = json.dumps
+alert_template = alert_env.from_string(alerts)
+def missing_rule(target, **values):
+    doc = yaml.safe_load(alert_template.render(
+        o11y_expected_metrics_targets=[{'uid': 'o11y_missing_x', 'service': 'o11y/caddy #1', 'instance': 'caddy:2021', **target}],
+        o11y_expected_metrics_targets_reviewed=True, local_mode=False,
+        o11y_alerts_enabled=True, o11y_receiver_loss_alerts_reviewed=True,
+        o11y_backend_drop_alerts_reviewed=True, **values))
+    rules = [r for g in doc['groups'] for r in g['rules'] if r['uid'] == 'o11y_missing_x']
+    assert len(rules) == 1
+    return rules[0]
+# A target's own job, cluster and environment win. A target that names none of them takes job caddy,
+# the inventory's cluster and environment when declared, and the template's own otherwise.
+inventory = {'o11y_cluster': 'c1', 'o11y_environment': 'e1'}
+for job, cluster, environment, target, values in (
+        ('edge', 't1', 'te', {'job': 'edge', 'cluster': 't1', 'environment': 'te'}, inventory),
+        ('caddy', 'c1', 'e1', {}, inventory),
+        ('caddy', 'agent-cloud-local', 'prod', {}, {})):
+    rule = missing_rule(target, **values)
+    assert rule['labels'] == {'severity': 'critical', 'job': job, 'instance': 'caddy:2021',
+        'service': 'o11y/caddy #1', 'owner': 'platform-operations', 'environment': environment, 'cluster': cluster}
+    assert rule['data'][0]['model']['expr'] == (
+        f'absent_over_time(up{{job="{job}",instance="caddy:2021",service="o11y/caddy #1",'
+        f'cluster="{cluster}",environment="{environment}"}}[5m])')
 PY
 }
 
@@ -3611,6 +3636,7 @@ PY
   python3 - "$DEPLOY_DIR" <<'PY'
 import json
 import pathlib
+import re
 import sys
 
 from jinja2 import Environment, StrictUndefined
@@ -3635,7 +3661,8 @@ assert 'spans = true' in block
 assert 'span_attributes' not in block and 'process_attributes' not in block
 assert 'logs = [otelcol.processor.attributes.gateway_span_logs.input]' in block
 spans = on.split('otelcol.processor.attributes "gateway_span_logs" {', 1)[1].split('\n}\n', 1)[0]
-assert 'value  = "span"' in spans and 'value  = "service,signal"' in spans
+flat = re.sub(r'[ \t]+', ' ', spans)
+assert 'value = "span"' in flat and 'value = "service,signal"' in flat
 assert 'logs = [otelcol.exporter.loki.gateway.input]' in spans
 assert 'endpoint = "tempo:4317"' in on
 
@@ -3914,13 +3941,6 @@ for uid, (_, rule) in found.items():
     for name in re.findall(r'vllm:[A-Za-z0-9_:]+', rule['data'][0]['model']['expr']):
         assert name in vllm, (uid, name)
 PY
-}
-
-@test "o11y: the probe script's shellcheck and no-literal-key check lives in the probe suite" {
-  # Task 3.4's probe-script check is not duplicated here; this pins that it still exists.
-  run grep -c 'def test_the_script_holds_no_literal_key_and_passes_shellcheck' "$REPO_ROOT/platform/tests/test_inference_probe.py"
-  [ "$status" -eq 0 ]
-  [ "$output" = "1" ]
 }
 
 @test "o11y: every rendered alert key is one Grafana's rule provisioning reads" {

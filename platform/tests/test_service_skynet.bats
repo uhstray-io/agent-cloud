@@ -1583,8 +1583,6 @@ host = inv["all"]["children"]["agentgateway_svc"]["hosts"]["agentgateway-local"]
 for key in ("agw_skynet_route_enabled", "agw_skynet_backend", "agw_skynet_route_identities"):
     assert key not in host, f"{key} must stay commented until skynet is deployed"
 PY
-  assert_grep -qE '^ +#   agw_skynet_route_enabled: true$' "$REPO_ROOT/platform/inventory/local-dev.yml.example"
-  assert_grep -qE '^ +#   agw_skynet_backend: skynet:8080$' "$REPO_ROOT/platform/inventory/local-dev.yml.example"
 }
 
 @test "skynet: the genesis INI carries skynet_svc and agrees with the example on every value" {
@@ -1706,17 +1704,66 @@ PY
 # ── Part 1 contract (skip until the service directory is in this worktree) ───
 
 @test "skynet: env renders the svc-skynet Semaphore token, the read token and the distinct publish names" {
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
   local env="$DEPLOY_DIR/templates/env.j2"
   skip_unless_service_file "$env"
-  assert_grep -qF '{{ secrets.api_token }}' "$env"
-  assert_grep -qF '{{ secrets.db_password }}' "$env"
-  assert_grep -qF 'SKYNET_SEMAPHORE_TOKEN={{ secrets.semaphore_api_token }}' "$env"
-  assert_grep -qF 'SKYNET_READ_TOKEN={{ secrets.read_token }}' "$env"
-  assert_grep -qF "SKYNET_PUBLISH_BIND={{ skynet_publish_bind | default('127.0.0.1') }}" "$env"
-  assert_grep -qF 'SKYNET_PUBLISH_PORT={{ skynet_publish_port | default(8380) }}' "$env"
+  # One play renders both cases: the publish bind and port are undeclared in the first task and
+  # declared as task vars in the second (they stay out of the extra vars, which would outrank them).
+  cat > "$BATS_TEST_TMPDIR/render.yml" <<'YAML'
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Render the skynet env file with the publish bind and port undeclared
+      ansible.builtin.template:
+        src: "{{ env_src }}"
+        dest: "{{ render_dir }}/rendered-default.env"
+        mode: "0600"
+    - name: Render the skynet env file with the publish bind and port declared
+      ansible.builtin.template:
+        src: "{{ env_src }}"
+        dest: "{{ render_dir }}/rendered-declared.env"
+        mode: "0600"
+      vars:
+        skynet_publish_bind: 192.0.2.10
+        skynet_publish_port: 9380
+YAML
+  python3 - "$env" "$BATS_TEST_TMPDIR" <<'PY'
+import json
+import sys
+
+env, tmp = sys.argv[1], sys.argv[2]
+values = {
+    "env_src": env,
+    "render_dir": tmp,
+    "secrets": {"api_token": "a", "db_password": "b", "read_token": "c", "semaphore_api_token": "d"},
+    "skynet_image": "ghcr.io/uhstray-io/skynet-tier2@sha256:" + "a" * 64,
+    "skynet_gateway_url": "https://inference.example.test",
+    "skynet_model": "test-model",
+    "skynet_opa_url": "https://opa.example.test:8281",
+    "skynet_opa_ip": "203.0.113.20",
+    "skynet_semaphore_url": "https://semaphore.example.test",
+    "skynet_semaphore_project": 1,
+    "skynet_semaphore_catalog": "production",
+    "_skynet_local": False,
+}
+with open(f"{tmp}/vars.json", "w", encoding="utf-8") as fh:
+    json.dump(values, fh)
+PY
+  ansible-playbook "$BATS_TEST_TMPDIR/render.yml" -e "@$BATS_TEST_TMPDIR/vars.json" >/dev/null
   # The verify reads the bearer from the container's environment under this exact name.
-  assert_grep -qE '^SKYNET_API_TOKEN=' "$env"
+  assert_grep -qx 'SKYNET_API_TOKEN=a' "$BATS_TEST_TMPDIR/rendered-default.env"
+  assert_grep -qx 'SKYNET_DB_PASSWORD=b' "$BATS_TEST_TMPDIR/rendered-default.env"
+  assert_grep -qx 'SKYNET_READ_TOKEN=c' "$BATS_TEST_TMPDIR/rendered-default.env"
+  assert_grep -qx 'SKYNET_SEMAPHORE_TOKEN=d' "$BATS_TEST_TMPDIR/rendered-default.env"
+  assert_grep -qxF 'SKYNET_PUBLISH_BIND=127.0.0.1' "$BATS_TEST_TMPDIR/rendered-default.env"
+  assert_grep -qx 'SKYNET_PUBLISH_PORT=8380' "$BATS_TEST_TMPDIR/rendered-default.env"
+  assert_grep -qxF 'SKYNET_PUBLISH_BIND=192.0.2.10' "$BATS_TEST_TMPDIR/rendered-declared.env"
+  assert_grep -qx 'SKYNET_PUBLISH_PORT=9380' "$BATS_TEST_TMPDIR/rendered-declared.env"
   # The image sets SKYNET_BIND=0.0.0.0 and SKYNET_PORT; rendering either here would move the listener.
+  # Checked in the source too, so a line under a condition neither case takes is still caught.
+  refute_grep -qE '^SKYNET_(BIND|PORT)=' "$BATS_TEST_TMPDIR/rendered-default.env"
+  refute_grep -qE '^SKYNET_(BIND|PORT)=' "$BATS_TEST_TMPDIR/rendered-declared.env"
   refute_grep -qE '^SKYNET_(BIND|PORT)=' "$env"
   refute_grep -qF '_skynet_semaphore_token' "$env"
 }

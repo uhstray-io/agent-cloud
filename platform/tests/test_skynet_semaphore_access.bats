@@ -46,23 +46,6 @@ assert v["_semaphore_url"] == "http://127.0.0.1:3000", v["_semaphore_url"]
 PY
 }
 
-@test "skynet access: the project is the skynet_svc host's declaration; production refuses a run with none, local_mode falls back to 1" {
-  python3 - "$PLAYBOOK" <<'PY'
-import sys, yaml
-play = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))[1]
-v = play["vars"]
-assert v["_skynet_svc_hosts"] == "{{ groups['skynet_svc'] | default([]) }}", v["_skynet_svc_hosts"]
-assert "hostvars[_skynet_svc_hosts[0]].skynet_semaphore_project" in v["_skynet_svc_project"], v["_skynet_svc_project"]
-tasks = [t for t in play["tasks"] if isinstance(t, dict)]
-names = [t.get("name") for t in tasks]
-refuse = tasks[names.index("Refuse a production run with no declared Semaphore project for skynet")]
-assert refuse.get("when") == "not (local_mode | default(false) | bool)", refuse.get("when")
-resolve = tasks[names.index("Resolve the Semaphore project skynet is bound to")]
-expr = resolve["ansible.builtin.set_fact"]["_pid"]
-assert "skynet_semaphore_project | default(1)" in expr, expr
-PY
-}
-
 @test "skynet access: the play sends no request itself; the shared identity tasks run after the project is resolved" {
   python3 - "$PLAYBOOK" <<'PY'
 import sys, yaml
@@ -157,10 +140,11 @@ wrap = {"hosts": "localhost", "connection": "local", "gather_facts": False, "var
 with open(out, "w", encoding="utf-8") as f:
     yaml.safe_dump([wrap], f, sort_keys=False)
 PY
-  printf 'localhost ansible_connection=local\n[skynet_svc]\nskynet-test ansible_connection=local skynet_semaphore_project=7\n' > "$inv"
+  # Two skynet_svc hosts: the first host's declaration is the one that counts.
+  printf 'localhost ansible_connection=local\n[skynet_svc]\nskynet-a ansible_connection=local skynet_semaphore_project=7\nskynet-b ansible_connection=local skynet_semaphore_project=9\n' > "$inv"
   run ansible-playbook -i "$inv" "$wrap" -e local_mode=false
   [ "$status" -eq 0 ]
-  assert_contains "$output" "PID=7"
+  assert_contains "$output" '"msg": "PID=7"'
   # Production with no declared project: refused before any login.
   printf 'localhost ansible_connection=local\n[skynet_svc]\nskynet-test ansible_connection=local\n' > "$inv"
   run ansible-playbook -i "$inv" "$wrap" -e local_mode=false
@@ -169,7 +153,20 @@ PY
   # Local-dev with nothing declared keeps the local default, project 1.
   run ansible-playbook -i "$inv" "$wrap" -e local_mode=true
   [ "$status" -eq 0 ]
-  assert_contains "$output" "PID=1"
+  assert_contains "$output" '"msg": "PID=1"'
+  # An inventory with no skynet_svc group at all reads as nothing declared, never as an error.
+  printf 'localhost ansible_connection=local\n' > "$inv"
+  run ansible-playbook -i "$inv" "$wrap" -e local_mode=true
+  [ "$status" -eq 0 ]
+  assert_contains "$output" '"msg": "PID=1"'
+  # A run that sets no local_mode at all is a production run, and is refused.
+  run ansible-playbook -i "$inv" "$wrap"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "No Semaphore project is declared for skynet"
+  # With no declaration, a production run may name the project as an extra var.
+  run ansible-playbook -i "$inv" "$wrap" -e local_mode=false -e skynet_semaphore_project=5
+  [ "$status" -eq 0 ]
+  assert_contains "$output" '"msg": "PID=5"'
 }
 
 @test "skynet access: the shared tasks refuse a project id that is not a positive whole number, before any request" {
