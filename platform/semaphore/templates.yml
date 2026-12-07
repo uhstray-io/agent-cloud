@@ -78,6 +78,12 @@ templates:
         type: string
         required: false
         default_value: "false"
+      - name: mail_test_send
+        title: "Send one production test mail"
+        description: "true to send one test mail to the inventory's recipient when mail is on, outside local-dev; real runs only (check mode reports it and sends nothing)"
+        type: string
+        required: false
+        default_value: "false"
 
   - name: Deploy o11y Journal Collector (Dev)
     playbook: platform/playbooks/deploy-o11y-journal-collector.yml
@@ -587,6 +593,12 @@ templates:
       - name: deploy_force_recreate
         title: "Force container recreate"
         description: "true to recreate every container even when inputs and images match (clears a stale bind mount)"
+        type: string
+        required: false
+        default_value: "false"
+      - name: mail_test_send
+        title: "Send one production test mail"
+        description: "true to send one test mail to the inventory's recipient when mail is on, outside local-dev; real runs only (check mode reports it and sends nothing)"
         type: string
         required: false
         default_value: "false"
@@ -1254,6 +1266,12 @@ templates:
         type: string
         required: false
         default_value: "false"
+      - name: mail_test_send
+        title: "Send one production test mail"
+        description: "true to send one test mail to the inventory's recipient when mail is on, outside local-dev; real runs only (check mode reports it and sends nothing)"
+        type: string
+        required: false
+        default_value: "false"
 
   - name: Clean Deploy NetBox
     playbook: platform/playbooks/clean-deploy-netbox.yml
@@ -1650,6 +1668,50 @@ templates:
       - name: target_service
         title: Target group
         description: Inventory group <name>_svc holding exactly one VM
+        type: string
+        required: true
+
+  # Hard-resets ONE declared VM through Proxmox (status/reset), then proves SSH key-only login
+  # and reports the new boot id. Refuses unless the live VM matches the declaration on
+  # vmid+name+node and the launch types the vmid in confirm_recover. Its own isolated
+  # environment, as the other restore-guarded VM writers have (see Destroy VM).
+  - name: Recover VM Guest (Dev)
+    playbook: platform/playbooks/recover-vm-guest.yml
+    repository: agent-cloud dev
+    isolated_environment: Recover VM Guest inputs (Dev)
+    survey_vars:
+      - name: target_service
+        title: "Target service"
+        description: "Service whose <name>_svc group holds the declaration (e.g. agentgateway)"
+        type: string
+        required: true
+      - name: target_host
+        title: "Target host"
+        description: "Which declared host — REQUIRED when the group declares more than one"
+        type: string
+        required: false
+      - name: confirm_recover
+        title: "Confirm: vmid to recover"
+        description: "Type the declared vm_vmid. The VM is hard-reset. No default on purpose."
+        type: string
+        required: true
+
+  # Writes the boot fsck repair kernel parameter (fsck.repair=yes, through the grub drop-in
+  # /etc/default/grub.d/90-agent-cloud-fsck.cfg) onto ONE existing host or every host of a <name>_svc
+  # group, then runs update-grub. Never reboots: the parameter takes effect at the next boot.
+  # Dev-bound; check mode writes nothing. Same two-line drop-in as the VM template's autoinstall.
+  - name: Converge Boot fsck Repair (Dev)
+    playbook: platform/playbooks/converge-boot-fsck-repair.yml
+    repository: agent-cloud dev
+    survey_vars:
+      - name: target_service
+        title: "Target group"
+        description: "Inventory group of the host (e.g. agentgateway_svc); a group of exactly one host is the intended use"
+        type: string
+        required: true
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "The exact dev commit the change was reviewed at; any other checkout is refused"
         type: string
         required: true
 
@@ -2453,6 +2515,18 @@ templates:
   # skynet's root, grown into its 40G disk the same way (grow-skynet-root.yml); run after Provision VM.
   - name: Grow skynet Root (Dev)
     playbook: platform/playbooks/grow-skynet-root.yml
+    repository: agent-cloud dev
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "The exact dev commit the grow was reviewed at; any other checkout is refused"
+        type: string
+        required: true
+
+  # agentgateway's root, grown into its 60G disk the same way (grow-agentgateway-root.yml); the disk was
+  # grown by hand in the Proxmox UI, and the site-config declaration must match it before Resize VM runs.
+  - name: Grow agentgateway Root (Dev)
+    playbook: platform/playbooks/grow-agentgateway-root.yml
     repository: agent-cloud dev
     survey_vars:
       - name: expected_repository_sha

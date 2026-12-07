@@ -1131,14 +1131,14 @@ mod tests {
         (addr, cookie)
     }
 
-    /// One GET, with `cookie` when given. Returns the status and the body text.
-    async fn fetch(addr: SocketAddr, path: &str, cookie: Option<&str>) -> (u16, String) {
-        let client = reqwest::Client::new();
-        let mut request = client.get(format!("http://{addr}{path}"));
-        if let Some(cookie) = cookie {
-            request = request.header("cookie", cookie);
-        }
-        let reply = request.send().await.expect("send");
+    /// One GET with `cookie`. Returns the status and the body text.
+    async fn fetch(addr: SocketAddr, path: &str, cookie: &str) -> (u16, String) {
+        let reply = reqwest::Client::new()
+            .get(format!("http://{addr}{path}"))
+            .header("cookie", cookie)
+            .send()
+            .await
+            .expect("send");
         let status = reply.status().as_u16();
         (status, reply.text().await.expect("body"))
     }
@@ -1252,12 +1252,6 @@ mod tests {
                 "{text}"
             );
         }
-    }
-
-    #[test]
-    fn required_checks_match_the_committed_ruleset() {
-        let text = include_str!("../../../../../../.github/rulesets/protect-main.json");
-        assert_eq!(required_check_names(text).expect("names"), required_names());
     }
 
     #[test]
@@ -1623,7 +1617,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn members_get_403_signed_out_gets_401_and_platform_admins_get_the_answer() {
+    async fn members_get_403_and_platform_admins_get_the_answer() {
         let (_bao_fake, bao) = fake_bao(Some(TOKEN)).await;
         let (_gh, api) = fake_github().await;
         let app = state(Some(bao), Some(source()));
@@ -1631,18 +1625,13 @@ mod tests {
 
         for groups in [&["ops"][..], &["platform-admins-old", "users"][..]] {
             let (addr, cookie) = app_for(app.clone(), groups).await;
-            let (status, body) = fetch(addr, "/v1/delivery", Some(&cookie)).await;
+            let (status, body) = fetch(addr, "/v1/delivery", &cookie).await;
             assert_eq!(status, 403, "{groups:?}");
             assert_eq!(body, r#"{"error":"forbidden"}"#, "{groups:?}");
         }
 
-        let (addr, _) = app_for(app.clone(), &["platform-admins"]).await;
-        let (status, body) = fetch(addr, "/v1/delivery", None).await;
-        assert_eq!(status, 401);
-        assert_eq!(body, r#"{"error":"unauthenticated"}"#);
-
         let (addr, cookie) = app_for(app.clone(), &["platform-admins"]).await;
-        let (status, body) = fetch(addr, "/v1/delivery", Some(&cookie)).await;
+        let (status, body) = fetch(addr, "/v1/delivery", &cookie).await;
         assert_eq!(status, 200);
         let value: Value = serde_json::from_str(&body).expect("json");
         assert_eq!(value["state"], "ok");

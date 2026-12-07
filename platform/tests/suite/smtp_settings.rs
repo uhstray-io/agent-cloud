@@ -25,14 +25,26 @@ const EXAMPLE: &str = "platform/inventory/local-dev.yml.example";
 const PRODUCTION: &str = "platform/inventory/production.yml";
 const GUARD: &str = "platform/playbooks/tasks/assert-smtp-settings.yml";
 
-/// The six inventory names of the plan's unit S3, in the plan's order. The first five are the names the command line may
-/// not set (the first check of the guard): `&SIX[..5]`.
+/// The six inventory names of the plan's unit S3, in the plan's order.
 const SIX: [&str; 6] = [
     "smtp_host",
     "smtp_port",
     "smtp_starttls",
     "smtp_username",
     "smtp_from_address",
+    "o11y_alert_email",
+];
+
+/// The seven names the command line may not set (the first check of the guard): the five SMTP names, then the two
+/// test-mail recipients (AC-1486), because an extra var would send the production test mail to an address the inventory
+/// does not name.
+const COMMAND_LINE: [&str; 7] = [
+    "smtp_host",
+    "smtp_port",
+    "smtp_starttls",
+    "smtp_username",
+    "smtp_from_address",
+    "smtp_test_recipient",
     "o11y_alert_email",
 ];
 
@@ -284,10 +296,18 @@ fn the_guard_is_three_quiet_asserts_in_order_with_no_state_no_secret_and_no_deli
 
     // Each expression names the values it reads.
     let command_line = that_items(&tasks[0]).join(" ");
-    for name in &SIX[..5] {
+    let command_line_message = module(&tasks[0], "assert").expect("an assert task")["fail_msg"]
+        .as_str()
+        .expect("a fail_msg")
+        .to_owned();
+    for name in COMMAND_LINE {
         assert!(
             command_line.contains(&format!("'{name}'")),
             "the command-line check does not name {name}"
+        );
+        assert!(
+            command_line_message.contains(&format!("'{name}'")),
+            "the command-line check's fail_msg does not name {name}"
         );
     }
     assert!(

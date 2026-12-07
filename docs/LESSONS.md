@@ -306,8 +306,44 @@ Superseded by L-033
 - **DERIVED:** In Authentik, MFA is checked by the authenticator-validate stage of the flow that signs a user in (`default-authentication-mfa-validation` in `/blueprints/default/flow-default-authentication-flow.yaml`). Any other flow that ends with a user login stage signs the user in without that check. The image's own recovery example (`/blueprints/example/flows-recovery-email-verification.yaml`) ends with one, so a reset link alone would sign a user in past MFA. A recovery or other non-authentication flow that signs in an account that already exists ends without a user login stage, or carries its own authenticator-validate stage before it. An enrollment flow is the exception: its login stage signs in only the account it just created, which has no MFA device yet.
 - **APPLIES TO:** every Authentik flow declared under `platform/services/authentik/deployment/` whose designation is not `authentication`, in particular recovery flows.
 
-### L-051 · 2026-12-06 · tests
+### L-051 · 2026-12-04 · platform
 
-- **ACCEPTED:** #1301 (AC-1493, unit 22 of batch proton-smtp).
+- **ACCEPTED:** the pull request titled with AC-1414 (unit U3 of batch agentgateway-updates).
+- **DERIVED:** On agentgateway v1.5.0 only a `Preset` provider gets a default base URL (`crates/agentgateway/src/types/local.rs:1014-1023`); a `Builtin` provider such as `anthropic` (`:872-887`) gets none, so an `agw_models` entry served by a built-in provider renders its `params.baseUrl` explicitly, and an `https` base URL is what turns on backend TLS (`:1062-1064`). A design that leaves the base URL to the provider's default host is checked against `apply_provider_defaults` for that provider kind before it is written.
+- **APPLIES TO:** every new provider branch in `platform/services/agentgateway/deployment/templates/config.yaml.j2`, and the design of any change that serves a model through a built-in agentgateway provider.
+
+### L-052 · 2026-12-04 · tests
+
+- **ACCEPTED:** the pull request titled with AC-1414 (unit U3 of batch agentgateway-updates).
+- **DERIVED:** A test of what a gateway charges when a caller drops a stream needs an upstream that holds the stream's tail back (write the first events, flush, and hold the rest until the caller has closed, with no `Content-Length`). An upstream that writes the whole stream in one write lets the gateway read all of it before the caller closes, and the test then measures a complete stream: with the hold-back set to 0 s, three of the four cases of `test_a_pooled_stream_dropped_mid_reply_charges_the_budgets_as_observed` changed outcome. Such a test also asserts that the caller received the first text before closing and that the upstream saw exactly one stream call.
+- **APPLIES TO:** live tests under `platform/tests/` that measure budget or usage charging on a dropped or interrupted stream.
+
+### L-053 · 2026-12-05 · playbooks
+
+- **ACCEPTED:** #1291 (AC-1419, batch agentgateway-updates, unit U9).
+- **DERIVED:** A Proxmox API write that answers with a task id (a UPID: `status/reset`, `migrate` and the other asynchronous calls) has only queued the work. The playbook polls `/nodes/<node>/tasks/<upid>/status` until `status` is `stopped` and refuses unless `exitstatus` is `OK` (`platform/playbooks/migrate-vm.yml:546-563`, `platform/playbooks/recover-vm-guest.yml:272-291`). A missing `exitstatus` is a refusal, never a default of `OK`.
+- **APPLIES TO:** every playbook under `platform/playbooks/` that calls a Proxmox endpoint returning a UPID, and the tests that stand in for that endpoint (each needs a case with an `exitstatus` other than `OK`, and one with none). Five checks in Destroy VM, Provision VM and Create VM Template still default a missing `exitstatus` to `OK`: AC-1450.
+
+### L-054 · 2026-12-05 · platform
+
+- **ACCEPTED:** #1298 (AC-1453, unit 17 of batch proton-smtp), which makes the recovery flow's account check deny when it errors.
+- **DERIVED:** In Authentik, a `PolicyException` that a policy raises is answered with the policy binding's `failure_result`, and every exception raised while an expression policy runs becomes one: the base evaluator calls `handle_error` (`/authentik/lib/expression/evaluator.py:220-227` in `ghcr.io/goauthentik/server:2024.12.3`), the policy evaluator turns it into a `PolicyException` (`/authentik/policies/expression/evaluator.py:56-58`), and the policy process returns the binding's `failure_result` for it (`/authentik/policies/process.py:95-103`). `failure_result` defaults to false (`/authentik/policies/models.py:98-99`). So a binding whose passing result keeps a protective stage in the plan, such as a deny stage or a stage that must not be skipped, sets `failure_result: true`; otherwise any error in its policy drops that stage. `failure_result` is used as the final result, without the binding's `negate` (`/authentik/policies/process.py:83-87` inverts only a result the policy returned), so a negated binding also sets the value that keeps the stage, not its inverse. A test that only runs the expression outside Authentik cannot show this, so the binding's `failure_result` is asserted on the blueprint itself.
+- **APPLIES TO:** every policy binding in a blueprint under `platform/services/authentik/deployment/` whose target is a flow-stage binding, in particular bindings that gate a deny stage.
+
+### L-055 · 2026-12-06 · tests
+
+- **ACCEPTED:** #1262 (AC-1263, unit U01 of batch prune-tests), which deletes, trims or rewrites duplicate and unfailable tests in the Dispatch Console crate.
+- **DERIVED:** A test that is trimmed or rewritten must still fail on every mutation of the guarded code that the test it replaces fails on, or on a mutation that another named test then fails on. One red mutation per rewrite does not show this. Before such a pull request merges, apply each mutation the old test catches to the same product line in a worktree of the base (old tests) and in the head (the whole crate suite), and restore any assert that leaves a mutation green on the head, or replace it with a test that fails on it. On #1262, 22 such mutations left 4 green on the head after one review round had passed it. Asserts that pinned an exact string or constant were the ones that mattered: a delay moved out of the timer call, a group prefix match, a printable key separator, and a retry sentence with fixed seconds.
+- **APPLIES TO:** every pull request that trims, rewrites or deletes tests (the prune-tests batch and any later test-pruning work), in any test suite of this repository.
+
+### L-056 · 2026-12-06 · playbooks
+
+- **ACCEPTED:** #1299 (AC-1486, unit 18 of batch proton-smtp), the opt-in production test mail of Deploy Authentik, Deploy Plane and Deploy o11y.
+- **DERIVED:** `ansible.builtin.command` expands `$NAME` in each argument on the target before it runs, unless the task sets `expand_argument_vars: false`. So a value from the inventory or a survey that reaches an argv element, such as a mail address, is rewritten by the target's environment, and the task still reports the value it was given. A `command` task written or changed to pass such a value sets `expand_argument_vars: false`; a `$` meant for a shell inside a container (an `sh -c` script) then reaches that shell unchanged. Existing tasks do not all follow this yet (`restore-plane-db.yml` passes `plane_dump_file` without it), and no test enforces it: AC-1505.
+- **APPLIES TO:** every `ansible.builtin.command` task under `platform/playbooks/` whose `argv` or `cmd` carries an inventory, survey or extra-var value.
+
+### L-057 · 2026-12-06 · tests
+
+- **ACCEPTED:** #1301 (AC-1493, brief 22, queue order 20 of batch proton-smtp).
 - **DERIVED:** A Rego test that checks several input values writes `every v in [...] { ... }`. In a test body, `some v in [...]` succeeds as soon as one value satisfies the rest of the body, so a policy that is wrong for the other values still passes. Checked with OPA 1.0.0: with the rule's lower-casing removed, a `some` test over `"false"` and `"FALSE"` passed and the `every` form failed. Check each such test with a mutation run that breaks only one of its values.
 - **APPLIES TO:** Rego tests under `platform/services/opa/deployment/policies/` that loop over a list of inputs.
