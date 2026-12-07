@@ -162,6 +162,8 @@ EOF
 echo "docker \$*" >> "$BATS_TEST_TMPDIR/docker.log"
 EOF
   chmod +x "$BATS_TEST_TMPDIR/docker-stubs/docker"
+  # The stub must be the docker the hook finds, or the hook prunes the real engine.
+  [ "$(PATH="$BATS_TEST_TMPDIR/docker-stubs:$PATH" command -v docker)" = "$BATS_TEST_TMPDIR/docker-stubs/docker" ]
   run env PATH="$BATS_TEST_TMPDIR/docker-stubs:$PATH" bash "$rendered"
   [ "$status" -eq 0 ]
   # Repository content goes; the runner's own caches stay.
@@ -620,6 +622,9 @@ case "\$*" in
 esac
 STUB
   chmod +x "$F/bin/systemctl"
+  # The exported function must be what a child bash calls for kill, or deploy.sh would signal real pids.
+  run bash -c 'kill() { :; }; export -f kill; exec env bash -c "type -t kill"'
+  [ "$output" = "function" ]
   run bash -c 'kill() { echo "SIG $*"; }; export -f kill; exec env PATH="$1:$PATH" RUNNER_ENV_FILE="$2" RUNNER_PROC_ROOT="$3" RUNNER_CGROUP_ROOT="$4" RUNNER_DRAIN_SECONDS=0 RUNNER_STOP_GRACE_SECONDS=0 RUNNER_KILL_WAIT_SECONDS=0 "$5" quiesce' _ "$F/bin" "$F/runner.env" "$P" "$F/cgroup" "$SH"
   [ "$status" -ne 0 ]
   printf '%s\n' "$output" > "$BATS_TEST_TMPDIR/out"
