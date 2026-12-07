@@ -179,6 +179,8 @@ fn an_absent_job_is_posted_with_its_managed_keys_and_copy_from_keys() {
     src["compress"] = json!("zstd");
     src["mailto"] = json!("someone@example.invalid");
     src["schedule"] = json!("tue 00:00");
+    // The job list returns fleecing as an object; POST takes it as a property string.
+    src["fleecing"] = json!({"enabled": 1, "storage": "local"});
     let mut e1 = entry(J1, json!([101, 102]));
     e1["schedule"] = json!("tue 00:00");
     let d = decl(json!([e1, entry(J2, json!([205]))]));
@@ -188,7 +190,8 @@ fn an_absent_job_is_posted_with_its_managed_keys_and_copy_from_keys() {
         json!([{"method": "POST", "path": "cluster/backup",
                 "body": {"id": J2, "vmid": "205", "prune-backups": "keep-last=3", "storage": "backups",
                          "schedule": "mon 00:00", "enabled": "1", "remove": "1",
-                         "notification-mode": "notification-system", "mode": "snapshot", "compress": "zstd"}}])
+                         "notification-mode": "notification-system", "mode": "snapshot", "compress": "zstd",
+                         "fleecing": "enabled=1,storage=local"}}])
     );
     // notification-system ignores mailto, so the address stays out of the body and is named instead.
     assert_eq!(out["not_copied"], json!({J2: ["exclude-path", "mailto"]}));

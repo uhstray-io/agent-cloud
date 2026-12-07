@@ -159,7 +159,7 @@ PY
   # The last rescue in the file is the deploy's own (the first belongs to the stop and backup, and
   # starts what was running again when the backup does not verify).
   local rescue
-  rescue=$(tac "$PB/tasks/weft-deploy.yml" | sed '/^  rescue:$/q' | tac)
+  rescue=$(awk '/^  rescue:$/{buf=""} {buf=buf $0 "\n"} END{printf "%s", buf}' "$PB/tasks/weft-deploy.yml")
   assert_grep -qE '^  rescue:$' <<<"$rescue"
   assert_grep -qF 'ansible.builtin.fail:' <<<"$rescue"
   refute_grep -qE 'deploy\.sh, (restore|up)|include_tasks' <<<"$rescue"

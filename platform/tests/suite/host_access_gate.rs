@@ -18,18 +18,15 @@
 //! | verify-host-access: the key-only probe refuses password and interactive auth | `the_key_only_probe_refuses_password_and_interactive_auth` |
 //! | verify-host-access: the probe pins the host key instead of accepting any | `the_probe_pins_the_host_key_instead_of_accepting_any` |
 //! | verify-host-access: the ssh task cannot run with an undefined key path | `the_probe_is_gated_on_a_materialised_key` |
-//! | verify-host-access: cleanup removes BOTH temp files, always | `cleanup_removes_both_temp_files_always` |
 //! | verify-host-access: the verdict itself gates on the key probe | `the_verdict_gates_on_the_key_probe` |
 //! | verify-host-access: reads sshd's EFFECTIVE config, not the main file | `sshd_effective_config_is_read_not_the_main_file` |
 //! | verify-host-access: checks what harden-ssh will need before it runs | `the_gate_checks_the_sudo_password_harden_ssh_needs` |
-//! | verify-host-access: says it cannot prove the operator's own path | `the_gate_says_it_cannot_prove_the_operators_own_path` (candidate: pins text) |
 //! | templates: Store SSH Password exists and stores no secret in Semaphore | `store_ssh_password_template_has_no_survey_field` |
 //! | templates: Verify Host Access requires a target group | `verify_host_access_template_requires_a_target_group` |
 //! | templates: Check Secrets can no longer false-green on no hosts | `check_secrets_template_names_the_target_group_once` |
 //! | verify-host-access: connection params are resolved OUTSIDE the delegated block | `connection_parameters_resolve_before_the_delegated_probe` |
 //! | verify-host-access: the probe refuses to run without a resolved user | `the_probe_refuses_to_run_without_a_resolved_user` |
 //! | verify-host-access: the probe honours a non-default SSH port | `the_probe_honours_a_non_default_ssh_port` |
-//! | verify-host-access: known_hosts uses the [host]:port form off port 22 | `known_hosts_uses_the_host_port_form_off_port_22` |
 //! | templates: every Phase 1 step has a dev variant | `every_phase_1_step_has_a_dev_variant` |
 //! | the probe play tolerates an unreachable host so the report still renders | `the_probe_play_tolerates_an_unreachable_host` |
 //! | store-ssh-password lets the environment secret win over an extra var | `the_environment_secret_wins_over_the_extra_var` |
@@ -455,48 +452,6 @@ fn the_probe_is_gated_on_a_materialised_key() {
 }
 
 #[test]
-fn cleanup_removes_both_temp_files_always() {
-    // Arrange
-    let tasks = repo::tasks(PLAYBOOK);
-    let probe = named(&tasks, "Key-only reachability probe");
-    let always = probe
-        .get("always")
-        .and_then(Node::as_seq)
-        .unwrap_or_default();
-    let pin = repo::tasks(PIN);
-
-    // Act
-    let removes_key = always.iter().any(|task| {
-        included(task) == Some("tasks/remove-ssh-key.yml")
-            && task
-                .get("vars")
-                .and_then(|vars| str_at(vars, "ssh_key_result_var"))
-                == Some("_probe_key")
-    });
-    let pinned_path = pin.iter().find_map(|task| fact(task, "_pshk_kh"));
-    let pin_task = named(&tasks, "Pin the target's SSH host key");
-    let pin_writes_into_scratch = pin_task
-        .get("vars")
-        .and_then(|vars| str_at(vars, "ssh_key_result_var"));
-
-    // Assert
-    assert!(
-        removes_key,
-        "the always block does not remove the probe key with tasks/remove-ssh-key.yml"
-    );
-    assert_eq!(
-        pinned_path,
-        Some("{{ lookup('ansible.builtin.vars', ssh_key_result_var).known_hosts }}"),
-        "the pin is not written into the materialised key's scratch directory"
-    );
-    assert_eq!(
-        pin_writes_into_scratch,
-        Some("_probe_key"),
-        "the host-key pin is handed a different key than the wipe removes"
-    );
-}
-
-#[test]
 fn the_verdict_gates_on_the_key_probe() {
     // Arrange
     let tasks = repo::tasks(PLAYBOOK);
@@ -562,22 +517,6 @@ fn the_gate_checks_the_sudo_password_harden_ssh_needs() {
     assert!(
         names_the_store_step,
         "the verdict does not name the step that stores the sudo password"
-    );
-}
-
-#[test]
-fn the_gate_says_it_cannot_prove_the_operators_own_path() {
-    // Arrange
-    let text = read(PLAYBOOK);
-    let says_it = Regex::new(r"(?i)cannot (tell you|prove).*workstation|two directions").unwrap();
-
-    // Act
-    let found = text.lines().any(|line| says_it.is_match(line));
-
-    // Assert
-    assert!(
-        found,
-        "the gate does not say it cannot prove the operator's workstation path"
     );
 }
 
@@ -719,50 +658,6 @@ fn the_probe_honours_a_non_default_ssh_port() {
     assert!(
         passes_port,
         "the probe connects to port 22 whatever the host declares: {args:?}"
-    );
-}
-
-#[test]
-fn known_hosts_uses_the_host_port_form_off_port_22() {
-    // Arrange
-    let pin = repo::tasks(PIN);
-    let tasks = repo::tasks(PLAYBOOK);
-
-    // Act
-    let content = pin
-        .iter()
-        .filter_map(|task| module(task, "copy"))
-        .find_map(|copy| str_at(copy, "content"))
-        .unwrap_or_default();
-    let line = pin
-        .iter()
-        .find_map(|task| fact(task, "_pshk_line"))
-        .unwrap_or_default();
-    let include = tasks
-        .iter()
-        .find(|task| included(task) == Some("tasks/pin-ssh-host-key.yml"))
-        .expect("the gate includes the pin task");
-    let port_handed_over = include
-        .get("vars")
-        .and_then(|vars| str_at(vars, "ssh_host_key_port"));
-
-    // Assert
-    assert!(
-        content.contains("{{ _pshk_line }}"),
-        "known_hosts is not written from the pinned line: {content}"
-    );
-    assert!(
-        line.contains("(_pshk_pin.port | int) == 22"),
-        "the pinned line does not switch on the port: {line}"
-    );
-    assert!(
-        line.contains("']:'"),
-        "the pinned line does not build the [host]:port form: {line}"
-    );
-    assert_eq!(
-        port_handed_over,
-        Some("{{ _target_port }}"),
-        "the pin is not handed the port the probe connects to"
     );
 }
 

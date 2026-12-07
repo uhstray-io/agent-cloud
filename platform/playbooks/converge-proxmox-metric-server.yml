@@ -1,0 +1,422 @@
+---
+# converge-proxmox-metric-server.yml — hold one Proxmox OpenTelemetry metric server to the declaration in the inventory,
+# so that Proxmox pushes its node and storage metrics to the o11y receiver (AC-1149).
+#
+# Why: the storage metrics the o11y stack alerts on arrive only when Proxmox pushes them to a metric server. Creating and
+# editing that server by hand leaves no record of what it sends where, so this playbook makes the server's settings code:
+# the inventory names the server once, and the run makes Proxmox match it.
+#
+# Input: the inventory variable proxmox_metric_server (site-config; never an extra var). A mapping with EXACTLY these
+# three keys:
+#   - id:     the metric server's id in Proxmox: a lowercase letter, then letters, digits, '_' or '-' (two characters or more)
+#   - server: the receiver's DNS name: lowercase, two or more labels, the last label starting with a letter. No IP
+#             address: Proxmox checks the receiver's certificate by name.
+#   - port:   the receiver's listener port: a number (or a string of digits) from 1024 to 65535, not 4317 or 4318, which
+#             are the receiver's gRPC and plain conformance ports
+# A placeholder declaration, with every value a placeholder:
+#   proxmox_metric_server:
+#     id: <metric server id>
+#     server: <receiver DNS name>
+#     port: <listener port>
+# Any other shape, or a value outside its rule, refuses the run before any request is sent.
+#
+# The managed settings: this play writes them and never reads them from the declaration. type is opentelemetry (set at
+# creation only), server and port are the declaration, otel-protocol is https, otel-path is /v1/metrics, otel-verify-ssl
+# is 1 and disable is 0. A stored entry is compared with each as a string; an absent key counts as different. Any other
+# key on the entry is reported by NAME only and left alone, because a custom header (otel-headers) may hold a credential,
+# so no stored value outside the managed settings is ever printed.
+#
+# Plan: create (no entry with that id: every managed setting is sent), update (the entry exists and some managed setting
+# differs: only the differing settings are sent), or none (the entry already matches: nothing is sent). An entry with
+# that id whose type is not opentelemetry refuses the run, because Proxmox cannot change a type. Other entries on the
+# server are reported by id and type only.
+#
+# Dry run and confirm: an empty confirm_apply is a dry run. It sends only GET requests, prints the plan and its sha256,
+# and writes nothing. The real run writes only when confirm_apply equals that sha256. A non-empty confirm_apply that
+# differs from the sha256 refuses the run. A plan of none writes nothing, whatever confirm_apply holds.
+#
+# Privileges: the token needs Sys.Audit and Sys.Modify on /. The run reads the token's privileges on / (GET
+# /access/permissions) and refuses before any write when Sys.Modify on / is missing. A privilege is held when its key is
+# present, whatever its value (L-007). A dry run reports a missing Sys.Modify and does not fail on it.
+#
+# Writes: POST creates the entry (every managed setting and type opentelemetry) and PUT updates it (only the differing
+# settings). Both are form-urlencoded and carry the token header, so the task is no_log, and a visible task prints only
+# the HTTP status and Proxmox's own message and errors text. The run then reads the entry back and asserts every managed
+# setting equals the declaration. The play sends no DELETE and deletes nothing.
+#
+# The connection test: Proxmox runs a test connection on every POST and PUT (it posts an empty OTLP payload to the
+# server URL, and the write fails if that fails). So a real run needs the o11y listener deployed (deploy-o11y.yml), the
+# Proxmox nodes trusting the internal CA root and resolving the server name (AC-1151), and the receiver's firewall
+# admitting the Proxmox nodes on the port, in that order (platform/services/o11y/deployment/README.md). otel-verify-ssl 1
+# makes Proxmox check the receiver's certificate by host name (OpenTelemetry.pm:670). Which CA store a node's LWP reads
+# is not read here (UNVERIFIED).
+#
+# Not checked: whether the installed Proxmox has the OpenTelemetry plugin. The dry run prints the Proxmox version (GET
+# /version) so an operator can check it. The run does not read the o11y receiver's own variables, which live on the o11y
+# host: the declaration carries the server name and the port.
+#
+# TLS: the Proxmox API requests verify the certificate only when proxmox_validate_certs is true. The default is false, the
+# same switch the other Proxmox plays use.
+#
+# Check mode (a dry run) sends only GET requests and writes nothing.
+#
+# Stub runs (platform/tests/suite/proxmox_metric_server_playbook.rs) prove the Jinja and the requests this play makes,
+# not privilege: a fake API grants whatever a test sets, and the play has no `become` (L-021).
+
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+
+# The run writes cluster-wide Proxmox configuration with the Proxmox token, so it runs only at the exact commit a review
+# approved (expected_repository_sha).
+- name: Require the exact reviewed checkout
+  ansible.builtin.import_playbook: require-reviewed-checkout.yml
+  vars:
+    _reviewed_checkout_payload_paths:
+      - platform/playbooks/converge-proxmox-metric-server.yml
+      - platform/semaphore/templates.yml
+
+- name: Converge a Proxmox metric server to the inventory declaration
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  module_defaults:
+    ansible.builtin.uri:
+      validate_certs: "{{ proxmox_validate_certs | default(false) | bool }}"
+      follow_redirects: none
+  vars:
+    _bao_url: "{{ openbao_addr | default('') }}"
+    _bao_role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
+    _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
+    # Every pattern ends in \Z, not $: Python's $ also matches before a final newline, so "x.example\n" would pass
+    # a $-anchored pattern and Proxmox would store a different server name.
+    _metric_field_rules:
+      - {key: id, re: '^[a-z][a-z0-9_-]+\Z', msg: 'id must be a lowercase letter, then letters, digits, underscores or hyphens (two characters or more)'}
+      - key: server
+        re: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]([a-z0-9-]*[a-z0-9])?\Z'
+        msg: 'server must be a lowercase DNS name of two or more labels, its last label starting with a letter (no IP address)'
+    # The three keys the declaration has, in the order the refusal names them.
+    _metric_keys: [id, server, port]
+    # The managed settings: the play writes each of these and compares each with the stored entry.
+    _managed_keys: [type, server, port, otel-protocol, otel-path, otel-verify-ssl, disable]
+  tasks:
+    - name: Require the declared metric server
+      ansible.builtin.assert:
+        that: >-
+          (proxmox_metric_server | default(none)) is mapping
+        fail_msg: "proxmox_metric_server must be a mapping with exactly the keys id, server, port."
+
+    - name: Refuse the metric server declaration as an extra var
+      ansible.builtin.assert:
+        that: "'proxmox_metric_server' not in ('' | extra_var_names)"
+        fail_msg: "proxmox_metric_server is declared in inventory only (site-config), never as an extra var."
+
+    # Every malformed field is named before any request is sent. The port may be a number or a string of digits; a
+    # bool, a float or any other type is refused by name.
+    - name: Collect every malformed field of the metric server declaration before any request
+      ansible.builtin.set_fact:
+        _metric_problems: >-
+          {%- set ns = namespace(out=[]) -%}
+          {%- set d = proxmox_metric_server -%}
+          {%- if not (d.keys() | list | sort == _metric_keys | sort) -%}
+          {%- set ns.out = ns.out + ['proxmox_metric_server must have exactly the keys ' ~ (_metric_keys | join(', '))] -%}
+          {%- else -%}
+          {%- for r in _metric_field_rules -%}
+          {%- if not ((d[r.key] is string) and (d[r.key] is match(r.re))) -%}
+          {%- set ns.out = ns.out + ['proxmox_metric_server ' ~ r.msg] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- set p = d.port | string -%}
+          {%- if not ((d.port is integer or d.port is string) and (p is match('^[0-9]+\Z'))
+              and ((p | int) >= 1024) and ((p | int) <= 65535) and ((p | int) not in [4317, 4318])) -%}
+          {%- set ns.out = ns.out + ['proxmox_metric_server port must be a number from 1024 to 65535, not 4317 or 4318'] -%}
+          {%- endif -%}
+          {%- endif -%}
+          {{ ns.out | join('; ') }}
+
+    - name: Require the metric server declaration to be well formed
+      ansible.builtin.assert:
+        that: _metric_problems | length == 0
+        fail_msg: "Refused before any request: {{ _metric_problems }}."
+
+    - name: Keep the declared metric server with the port in its canonical form
+      ansible.builtin.set_fact:
+        _metric:
+          id: "{{ proxmox_metric_server.id }}"
+          server: "{{ proxmox_metric_server.server }}"
+          port: "{{ proxmox_metric_server.port | string | int | string }}"
+
+    # Each operator input is read once, here; every check and the plan read these facts.
+    - name: Keep the confirm value
+      ansible.builtin.set_fact:
+        _confirm: "{{ confirm_apply | default('') | string }}"
+
+    - name: Require confirm_apply to be empty or a sha256
+      ansible.builtin.assert:
+        that: _confirm is match('^([0-9a-f]{64})?\Z')
+        fail_msg: "confirm_apply must be empty (dry run) or the 64-character sha256 a dry run printed."
+
+    - name: Refuse public cleartext OpenBao transport
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ _bao_url }}"
+
+    - name: Read Proxmox API credentials from OpenBao
+      ansible.builtin.set_fact:
+        _pve_data: "{{ lookup('community.hashi_vault.hashi_vault',
+          'secret/data/services/proxmox', url=_bao_url, auth_method='approle',
+          role_id=_bao_role_id, secret_id=_bao_secret_id) }}"
+      no_log: true
+
+    - name: Derive Proxmox API connection values
+      ansible.builtin.set_fact:
+        _pve_host: "{{ _pve_data.url | default('') }}"
+        _pve_token_id: "{{ _pve_data.token_id | default('') }}"
+        _pve_secret: "{{ _pve_data.api_token }}"
+      no_log: true
+
+    - name: Require Proxmox API over HTTPS
+      ansible.builtin.assert:
+        that: _pve_host is match('^https://')
+        fail_msg: "The Proxmox API URL from OpenBao must use HTTPS."
+
+    - name: Require the stored Proxmox token id
+      ansible.builtin.assert:
+        that: _pve_token_id | length > 0
+        fail_msg: >-
+          secret/services/proxmox has no token_id. Store the Proxmox API token id
+          (<user>@<realm>!<token-name>) beside api_token; there is no built-in default.
+
+    - name: Read the Proxmox version
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/version"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _version_read
+      no_log: true
+      check_mode: false
+
+    - name: Report the Proxmox version
+      ansible.builtin.debug:
+        msg: "Proxmox VE {{ _version_read.json.data.version }} (release {{ _version_read.json.data.release }}, repoid {{ _version_read.json.data.repoid }})"
+
+    # The list gives each entry's id and type. Only the declared id's entry is read in full, below.
+    - name: Read the metric servers
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/cluster/metrics/server"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _list_read
+      no_log: true
+      check_mode: false
+
+    - name: Find whether the declared metric server exists
+      ansible.builtin.set_fact:
+        _present: "{{ _metric.id in ((_list_read.json.data | default([], true)) | selectattr('id', 'defined') | map(attribute='id') | list) }}"
+      no_log: true
+
+    - name: Read the declared metric server in full
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/cluster/metrics/server/{{ _metric.id | urlencode }}"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _entry_read
+      no_log: true
+      check_mode: false
+      when: _present | bool
+
+    # The full entry may hold a credential (otel-headers). This fact keeps it, and no visible task prints it.
+    - name: Keep the stored entry for the plan
+      ansible.builtin.set_fact:
+        _stored: "{{ _entry_read.json.data | default({}, true) if (_present | bool) else {} }}"
+      no_log: true
+
+    # Before any plan: an entry of another type is refused, because Proxmox cannot change a type. Only the type is named.
+    - name: Refuse an entry with the declared id that is not an opentelemetry server
+      ansible.builtin.assert:
+        that:
+          - (_stored.type | default('none') | string) == 'opentelemetry'
+        fail_msg: >-
+          The metric server {{ _metric.id }} exists with type {{ _stored.type | default('none') | string }}; Proxmox cannot
+          change a type. Remove or rename that entry by hand, then run again.
+      when: _present | bool
+
+    - name: Plan the metric server change
+      ansible.builtin.set_fact:
+        _desired:
+          type: opentelemetry
+          server: "{{ _metric.server }}"
+          port: "{{ _metric.port }}"
+          otel-protocol: https
+          otel-path: /v1/metrics
+          otel-verify-ssl: "1"
+          disable: "0"
+
+    - name: Compute the plan and the keys outside the managed settings
+      ansible.builtin.set_fact:
+        _plan: >-
+          {%- set ns = namespace(changes={}) -%}
+          {%- if _present | bool -%}
+          {%- for k in _managed_keys if k != 'type' -%}
+          {%- if not (k in _stored and (_stored[k] | string) == (_desired[k] | string)) -%}
+          {%- set _ = ns.changes.update({k: _desired[k]}) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- set action = 'update' if (ns.changes | length > 0) else 'none' -%}
+          {%- else -%}
+          {%- set ns.changes = _desired -%}
+          {%- set action = 'create' -%}
+          {%- endif -%}
+          {{ {'id': _metric.id, 'action': action, 'set': ns.changes} }}
+        _unmanaged_keys: >-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for k in (_stored | default({}, true)) | list | sort -%}
+          {%- if k not in _managed_keys and k != 'id' -%}
+          {%- set ns.out = ns.out + [k] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ ns.out | join(', ') }}
+        _other_entries: >-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for e in (_list_read.json.data | default([], true)) -%}
+          {%- if (e.id is defined) and (e.id != _metric.id) -%}
+          {%- set ns.out = ns.out + [e.id ~ ' (' ~ (e.type | default('unknown') | string) ~ ')'] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ ns.out | join(', ') }}
+      no_log: true
+
+    - name: Keep the plan's sha256
+      ansible.builtin.set_fact:
+        _plan_sha: "{{ _plan | to_json(sort_keys=True) | hash('sha256') }}"
+
+    - name: Report the plan, the managed settings it sends and the keys it leaves alone
+      ansible.builtin.debug:
+        msg:
+          - "Metric server {{ _plan.id }}: plan {{ _plan.action }}"
+          - "Settings the plan sends: {{ _plan.set | to_json(sort_keys=True) }}"
+          - "Keys on the entry outside the managed settings, left alone (names only): {{ _unmanaged_keys if _unmanaged_keys | length > 0 else 'none' }}"
+          - "Other metric servers on this cluster (id and type only): {{ _other_entries if _other_entries | length > 0 else 'none' }}"
+          - "Plan sha256: {{ _plan_sha }}"
+
+    - name: Read the privileges the token holds on the root
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/access/permissions?path=/"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _permission_read
+      no_log: true
+      check_mode: false
+
+    # A privilege is held when its key is present, whatever its value (L-007).
+    - name: Keep whether the token holds Sys.Modify on the root
+      ansible.builtin.set_fact:
+        _sys_modify_held: "{{ 'Sys.Modify' in ((_permission_read.json.data | default({}, true)).get('/') | default({}, true)).keys() }}"
+      no_log: true
+
+    - name: Report a missing Sys.Modify on the root
+      ansible.builtin.debug:
+        msg: "The token does not hold Sys.Modify on /. A real run that writes is refused; this dry run does not fail on it."
+      when: not (_sys_modify_held | bool)
+
+    # A non-empty confirm_apply must be the sha256 this plan printed, whatever the plan is.
+    - name: Refuse a confirm_apply that is not the sha256 of this plan
+      ansible.builtin.assert:
+        that: (_confirm | length == 0) or (_confirm == _plan_sha)
+        fail_msg: "confirm_apply is not the sha256 this plan prints. Run the dry run again and pass the sha256 it prints."
+
+    - name: Refuse a real run without Sys.Modify on the root
+      ansible.builtin.assert:
+        that: _sys_modify_held | bool
+        fail_msg: "Refused before any write: the Proxmox token lacks Sys.Modify on /."
+      when: (_plan.action != 'none') and (_confirm | length > 0)
+
+    # The write runs only for a real run that matches the plan's sha256 (a non-empty confirm_apply that differs is
+    # refused above), when the plan changes something, and not in check mode.
+    - name: Keep whether this run writes
+      ansible.builtin.set_fact:
+        _write_now: "{{ (_plan.action != 'none') and (_confirm | length > 0) and (_confirm == _plan_sha) and (not ansible_check_mode) }}"
+
+    - name: Write the change and read it back
+      # `not ansible_check_mode` stays on the block itself, not only inside _write_now: the check-mode contract
+      # (platform/tests/test_check_mode_contract.py) reads the guard from the task, not from a fact.
+      when:
+        - _write_now | bool
+        - not ansible_check_mode
+      block:
+        # The task is no_log: it sends the token header and the form body.
+        - name: Write the metric server change
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/cluster/metrics/server/{{ _metric.id | urlencode }}"
+            method: "{{ 'POST' if _plan.action == 'create' else 'PUT' }}"
+            body_format: form-urlencoded
+            body: "{{ _plan.set }}"
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _write
+          failed_when: false
+          no_log: true
+
+        # The status and Proxmox's own message and errors text are the only parts of the write's reply this play prints.
+        - name: Keep the write's status and Proxmox's message
+          ansible.builtin.set_fact:
+            _write_status: "{{ _write.status | default(-1) }}"
+            _write_report: >-
+              HTTP {{ _write.status | default(-1) }}:
+              {{ (_write.json | default({})).message | default('no message') | string }}
+              {{ ((_write.json | default({})).errors | to_json) if (_write.json | default({})).errors is defined else '' }}
+          no_log: true
+
+        - name: Require Proxmox to accept the write
+          ansible.builtin.assert:
+            that: _write_status | int == 200
+            fail_msg: >-
+              Proxmox refused the write to metric server {{ _plan.id }}: {{ _write_report }}.
+              Proxmox's connection test (an empty OTLP post to the server) or a setting it rejects is the usual cause;
+              see the header of this playbook.
+            success_msg: "Write to metric server {{ _plan.id }}: {{ _write_report }}"
+
+        - name: Read the metric server back
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/cluster/metrics/server/{{ _metric.id | urlencode }}"
+            method: GET
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _readback
+          failed_when: false
+          no_log: true
+
+        # The managed settings that do not equal the declaration after the write, by name only.
+        - name: Name each managed setting that does not match the declaration after the write
+          ansible.builtin.set_fact:
+            _readback_problems: >-
+              {%- set ns = namespace(out=[]) -%}
+              {%- if (_readback.status | default(-1)) != 200 -%}
+              {%- set ns.out = ['read-back HTTP ' ~ (_readback.status | default(-1) | string)] -%}
+              {%- else -%}
+              {%- for k in _managed_keys -%}
+              {%- if not ((k in (_readback.json.data | default({}, true))) and ((_readback.json.data[k] | string) == (_desired[k] | string))) -%}
+              {%- set ns.out = ns.out + [k] -%}
+              {%- endif -%}
+              {%- endfor -%}
+              {%- endif -%}
+              {{ ns.out | join(', ') }}
+          no_log: true
+
+        - name: Require the read-back to match the declaration
+          ansible.builtin.assert:
+            that: _readback_problems | length == 0
+            fail_msg: "The read-back of metric server {{ _plan.id }} does not match the declaration. Settings that differ or are absent (names only): {{ _readback_problems }}."
+
+    - name: Report the convergence
+      ansible.builtin.debug:
+        msg: >-
+          Metric server {{ _plan.id }}: plan {{ _plan.action }};
+          {{ 'written and read back' if (_write_now | bool) else 'nothing written' }}.
