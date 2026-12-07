@@ -289,7 +289,6 @@ PY
 
 @test "agentgateway: deploy playbook is composable — manage-secrets, existing upstream key, renders both files" {
   [ -f "$PLAYBOOK" ]
-  assert_grep -q 'tasks/place-monorepo.yml' "$PLAYBOOK"
   assert_grep -q 'tasks/manage-secrets.yml' "$PLAYBOOK"
   assert_grep -q 'include_tasks: tasks/assert-bao-transport.yml' "$PLAYBOOK"
   assert_grep -q 'tasks/place-monorepo.yml' "$PLAYBOOK"  # the preamble enables linger

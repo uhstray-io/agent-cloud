@@ -105,7 +105,6 @@ print('\n'.join(bad) if bad else 'OK')
 }
 
 @test "set-semaphore-branch: still a real playbook" {
-  # Still a real playbook, not a stub.
   grep -qE '^\s+hosts: localhost' "$OLD"
 }
 
@@ -195,7 +194,7 @@ print('\n'.join(bad) if bad else 'OK')
   # Removing a declaration does NOT remove the template — matching is by name with
   # PUT-or-POST and no DELETE. A reader who assumes otherwise leaves undeclared templates
   # running against records that may no longer exist.
-  refute_grep -qE 'method: DELETE' "$SETUP"
+  refute_grep -qiE 'method:.*delete' "$SETUP"
   grep -qF 'IT DOES NOT DELETE' "$SETUP"
 }
 
