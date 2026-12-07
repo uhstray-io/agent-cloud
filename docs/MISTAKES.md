@@ -78,7 +78,7 @@ and why.
 | 1.46 | Named the `dev` commit a local merge took in without reading the merge (widens 1.43) | Unverified claim | 1 | Convention |
 | 1.47 | A coordinator put unverified facts into questions and records for the operator (widens 1.35) | Unverified claim | 5 | Convention; guard proposed as Plane AC-1403 |
 | 1.48 | Said no test was cited anywhere, from a search whose paths did not exist (widens 1.19) | Unverified claim | 1 | Convention |
-| 1.49 | Chose the mutants for a rewritten test's parity claim from the new test's inputs, not from what the old check refused (widens 1.44) | Unverified claim | 2 | Convention |
+| 1.49 | Chose the mutants for a rewritten test's parity claim from the new test's inputs, not from what the old check refused (widens 1.44) | Unverified claim | 2 | Convention; parity check script proposed (AC-1542) |
 | 2.1 | Test compiled a pattern as raw file text, not as the runtime decodes it | False-green test | 1 | Test |
 | 2.2 | Test pinned the vulnerable form of a security check in place | False-green test | 1 | Test |
 | 2.3 | Negative assertion aborted under `set -e` because a no-match grep exits 1 | False-green test | 1 | Convention |
@@ -2285,9 +2285,9 @@ The proposal is AC-1336.
 
 **The rule.** A claim that a rewritten or remaining test catches what a deleted or replaced check caught lists mutants drawn from the guarded code, not from the new test: for each part of the guarded line or body (each argument, each expansion, each quoting, each branch), at least one change of that part. For an old check that matched text, that means a change to each token the match covered that changes what the code does; a change that does nothing cannot be caught by any test that runs the code, and the claim names it as such. Each mutant is run on both tests. This widens 1.44 from naming a fixture to choosing what it is tried against.
 
-**Enforced by.** Convention.
+**Enforced by.** Convention. Proposed: a script that derives the mutants from the old test's assertions and runs them on both tests (AC-1542).
 
-**Occurrence 2 — 2026-12-07.** The same pull request was returned a third time, by CodeRabbit's review of head `5710fdcbd` (return in issue comment 7473590862), after 1.49 was written but before any of its rows were checked against it. Two rewrites lost parity: the PromQL runner test counted `PASS:` lines, so a runner that ran one positive case twice and the readiness case never passed it; and the resize launch-override test rendered with an empty spec, so a swap that lets the spec win over a launch value passed it. Both test bodies were restored from the base. Why the rule did not fire: it was written as a rule for the next claim, and the rows already in the pull request were not re-checked against it; for each part of a guarded line, the precedence of its `default` chain is a part.
+**Occurrence 2 — 2026-12-07.** The same pull request was returned a third time, by CodeRabbit's review of head `5710fdcbd` (return in issue comment 7473590862), after 1.49 was written but before any of its rows were checked against it. Two rewrites lost parity: the PromQL runner test counted `PASS:` lines, so a runner that ran one positive case twice and the readiness case never passed it; and the resize launch-override test rendered with an empty spec, so a swap that lets the spec win over a launch value passed it. Both test bodies were restored from the base. Why the rule did not fire: both rewrites had been checked under the batch's parity rule before 1.49 existed, with mutant lists drawn from the rewrite (the cases it runs, the overrides it drops), and they were not checked again when 1.49 was written; nothing runs the rule mechanically. For each part of a guarded line, the order of its `default` chain is a part, and so is each case that prints a counted line.
 
 ## 2. Tests that would have passed for the wrong reason
 
