@@ -381,11 +381,11 @@ Superseded by L-033
 ### L-063 · 2026-12-07 · tests
 
 - **ACCEPTED:** #1305 (AC-1515, unit U10 of batch prune-tests), which replaces text pins of the skynet access play's project resolution with runs of the play.
-- **DERIVED:** A test that runs a playbook and reads a value from its `debug` output matches the whole printed value with its closing quote (`assert_contains "$output" '"msg": "PID=1"'`), not the bare text (`PID=1`), which `PID=10` also contains.
+- **DERIVED:** A test that runs a playbook and reads a value from its output matches the value up to a delimiter that cannot continue it (`assert_contains "$output" '"msg": "PID=1"'`, ending at the closing quote), never the bare text (`PID=1`), which `PID=10` also contains. This is `docs/MISTAKES.md` 2.15's rule (occurrence 6) for printed output. No check enforces it; the class guard is AC-1160, and the console test's bare `PID=` checks are AC-1544.
 - **APPLIES TO:** BATS and pytest tests that run an Ansible play and check its printed output, in `platform/tests/`.
 
 ### L-064 · 2026-12-07 · tests
 
 - **ACCEPTED:** #1305 (AC-1515, unit U10 of batch prune-tests), whose skynet access test now runs a two-host `skynet_svc` group.
-- **DERIVED:** When the code under test picks one item of a list (`groups['skynet_svc'][0]`), the test's input holds at least two items with different values, and the test checks that the intended item's value wins. With one item, reading another index either returns the same value or fails with an index error, and both leave the selection untested.
+- **DERIVED:** When the code under test picks one item of a list (`groups['skynet_svc'][0]`), the test's input holds at least two items with different values, and the test checks that the intended item's value wins. With one item, reading another index either returns the same value or fails with an index error, and both leave the selection untested (`docs/MISTAKES.md` 2.47, occurrence 16). Two exceptions: code that first checks the list holds exactly one item is tested with one item and with two, and the two-item case must be refused; a play that refuses more than one host is tested on that refusal. No check enforces this rule.
 - **APPLIES TO:** Tests in `platform/tests/` whose product code indexes a host group, a list variable or a loop result.
