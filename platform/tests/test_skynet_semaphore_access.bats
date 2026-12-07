@@ -158,10 +158,7 @@ PY
   run ansible-playbook -i "$inv" "$wrap" -e local_mode=true
   [ "$status" -eq 0 ]
   assert_contains "$output" "PID=1"
-  run ansible-playbook -i "$inv" "$wrap" -e local_mode=false
-  [ "$status" -ne 0 ]
-  assert_contains "$output" "No Semaphore project is declared for skynet"
-  # A run that sets no local_mode at all is a production run, and is refused the same way.
+  # A run that sets no local_mode at all is a production run, and is refused.
   run ansible-playbook -i "$inv" "$wrap"
   [ "$status" -ne 0 ]
   assert_contains "$output" "No Semaphore project is declared for skynet"

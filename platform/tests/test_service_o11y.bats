@@ -722,8 +722,9 @@ assert next(task for task in tasks if task['name'] == 'Place the reviewed checko
 assert next(task for task in tasks if task['name'] == 'Read tracked changes in the deployed production checkout')['ansible.builtin.command']['argv'] == ['git', 'status', '--porcelain', '--untracked-files=no']
 that = next(task for task in tasks if task['name'] == 'Refuse a receiver not already deployed from the reviewed revision')['ansible.builtin.assert']['that']
 when_env = Environment(undefined=StrictUndefined)
-# Ansible's bool filter: an extra var such as -e local_mode=false arrives as the string 'false'.
-when_env.filters['bool'] = lambda value: value is True or str(value).strip().lower() in ('1', 'true', 'yes', 'on', 'y', 't')
+# Ansible's bool filter (ansible-core 2.20 `to_bool`): true only for yes, on, true or 1 in any case, so an
+# extra var such as -e local_mode=false, which arrives as the string 'false', is false.
+when_env.filters['bool'] = lambda value: str(value).lower() in ('yes', 'on', 'true', '1')
 checks = [when_env.compile_expression(item) for item in that]
 def receiver_passes(revision, changes):
     return all(check(_deployed_revision={'stdout': revision}, expected_repository_sha='abc', _deployed_changes={'stdout': changes}) for check in checks)

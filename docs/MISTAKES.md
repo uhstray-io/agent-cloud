@@ -120,10 +120,11 @@ and why.
 | 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) | False-green test | 1 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) |
 | 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28; widened by 2.45) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
-| 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44, 2.46) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested); **x3** (2026-12-07: a prune's parity sweep counted a replaced pin's line as one mutant) | False-green coverage claim | 3 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class guard proposed AC-1538 |
+| 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44, 2.46, 2.47) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested); **x3** (2026-12-07: a prune's parity sweep counted a replaced pin's line as one mutant) | False-green coverage claim | 3 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class guard proposed AC-1538 |
 | 2.44 | Per-part pattern cases took one member of each character class and never a range's endpoints, and pinned an end anchor `$` with a trailing space but not a final newline (widens 2.43) | False-green coverage claim | 1 | Test (range-endpoint and final-newline cases for the Proxmox listener's patterns); class Convention, guard proposed AC-1342 |
 | 2.45 | A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context when a later task fails; the test stayed green with the guard disabled (widens 2.28, 2.41) | Wrong-reason pass | 1 | Test for one playbook (`test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only the resolve and its refusal); class Convention |
 | 2.46 | Widened a guard's pattern to accept a script's arguments and tested only that input; it also dropped a second `playbook_dir` path that the base refused (widens 2.43) | Regression | 1 | Test (`chain_files_refuses_a_second_playbook_dir_path_in_a_script_cmd`); class Convention |
+| 2.47 | A prune's parity sweep mutated each line a replaced text pin named once, and missed the line's other filters, defaults and keys (widens 2.43) | False-green coverage claim | 1 | Test (the missing-target override cases in `test_service_o11y.bats` and the no-`skynet_svc`-group cases in `test_skynet_semaphore_access.bats`); class guard proposed AC-1538 |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -3859,9 +3860,9 @@ static scrape condition (`platform/playbooks/drill-o11y-alert-canary.yml:254`) a
 `default(true)` in the access play's refusal (`platform/playbooks/provision-skynet-semaphore-access.yml:114`). The
 round was a regression, so the unit took a second round and a second correction. Why the rule did not fire: it
 names patterns and rendered expressions, and I read a Jinja condition or a filter chain as one line, not as a
-pattern; a sweep over a replaced pin was not named at all. The rule holds for them: every filter, default, operand
-and key of a pinned line is a part of its own. Count 3 retires Convention for the class: the guard proposal is
-AC-1538, a parity script that mutates each part of every literal a replaced test pinned.
+pattern; a sweep over a replaced pin was not named at all. 2.47 widens the rule. Count 3 retires Convention for
+the class: the guard proposal is AC-1538, a parity script that mutates each part of every literal a replaced test
+pinned.
 
 
 ### 2.44 Per-part pattern cases took one member of each character class and never a range's endpoints (widens 2.43)
@@ -3950,6 +3951,34 @@ AC-1506.
 
 **Enforced by.** Test for this pattern: `chain_files_refuses_a_second_playbook_dir_path_in_a_script_cmd` in
 `platform/tests/suite/lanes.rs`, red on the regressed pattern. The class: Convention.
+
+### 2.47 A prune's parity sweep mutated each line of a replaced pin once (widens 2.43)
+
+**Occurrences: 1** — 2026-12-07
+
+**What happened.** PR #1305 (AC-1515, batch prune-tests) replaced text pins with tests that render or run the product.
+Its parity sweep mutated each product line the old pins named, one mutant per line, and the pull request said every
+mutation the old tests caught was still caught. Review round 1, on `7a99b595c`, found two parts of those lines no
+mutant had touched, each green on the head and red on the base: the target's own `cluster` and `environment`
+overriding the inventory's (`platform/services/o11y/deployment/templates/alerts.yml.j2:248`, `:249`) and
+`groups['skynet_svc'] | default([])` (`platform/playbooks/provision-skynet-semaphore-access.yml:75`). A per-part
+sweep then found `| bool` dropped from `platform/playbooks/drill-o11y-alert-canary.yml:254` and `default(false)`
+changed to `default(true)` at `platform/playbooks/provision-skynet-semaphore-access.yml:114` (2.43, occurrence 3).
+
+**Root cause.** 2.43's rule names the parts of a pattern and the exact text of a rendered expression. A Jinja
+condition, a filter chain or a template variable with defaults is neither, and I counted each as one line. The
+replaced test pinned the whole text, so every part of it was a condition the old test decided.
+
+**The rule.** When a test that pins product text is deleted or rewritten, the parity sweep mutates each part of
+every text it pinned: every filter (dropped), every default (changed and dropped), every operand of a comparison or
+a condition, every key, and every precedence between a value and its fallback (the value set, then unset). A part
+whose mutant stays green on the head is fixed in the new test, or named in the pull request as an intended loss with
+the reason no behaviour changes.
+
+**Enforced by.** Test for #1305's lines: in `platform/tests/test_service_o11y.bats`, the missing-target override
+cases in "o11y: service identity and forbidden dimensions are bounded across signals" and the evaluated static scrape
+condition; in `platform/tests/test_skynet_semaphore_access.bats`, the no-`skynet_svc`-group cases. Class: guard
+proposed AC-1538.
 
 ## 3. Acting on live state
 
