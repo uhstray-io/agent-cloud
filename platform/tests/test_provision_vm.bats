@@ -19,6 +19,46 @@ setup() {
   RESIZE="$REPO_ROOT/platform/playbooks/resize-vm.yml"
 }
 
+# render_declared <host-json> <spec-json>: lifts the sizing expressions from provision-vm.yml
+# (play 3) and from resize-vm.yml (play 2, plus the set_fact that reads the host's inventory vars)
+# into two scratch plays, runs both, and sets PROV_LINE and RES_LINE. The expressions are read
+# from the parsed playbooks; no Jinja text is written into this file.
+render_declared() {
+  python3 -B - "$PB" "$RESIZE" "$1" "$2" "$BATS_TEST_TMPDIR" <<'PY'
+import json, sys, yaml
+pb, rz, host, spec, out = sys.argv[1:6]
+host, spec = json.loads(host), json.loads(spec)
+
+def find(tasks, name):
+    for t in tasks:
+        if t.get("name") == name:
+            return t
+        if "block" in t and find(t["block"], name) is not None:
+            return find(t["block"], name)
+    return None
+
+def write(name, vars_, tasks):
+    yaml.safe_dump([{"hosts": "localhost", "connection": "local", "gather_facts": False,
+                     "vars": vars_, "tasks": tasks}], open(f"{out}/{name}.yml", "w", encoding="utf-8"))
+
+prov = yaml.safe_load(open(pb, encoding="utf-8"))[3]  # [0] imports the extra-var guard
+write("provision", {"_decl": host, "_svc": spec, **{k: prov["vars"][k] for k in ("_cores", "_mem", "_disk")}},
+      [{"ansible.builtin.debug": {"msg": "PROV cores={{ _cores }} mem={{ _mem }} disk={{ _disk }}"}}])
+
+res = yaml.safe_load(open(rz, encoding="utf-8"))[2]  # [0] imports the extra-var guard
+resolve = find(res["tasks"], "Resolve the target host's inventory vars")
+assert resolve is not None, "set_fact task not found"
+lifted = {k: v for k, v in resolve.items() if k != "when"}  # the service-targeting guard is not under test
+lifted["vars"] = {"_hv": host}
+write("resize", {"_svc": spec, **{k: res["vars"][k] for k in ("_want_cores", "_want_memory", "_want_disk_gb")}},
+      [lifted, {"ansible.builtin.debug": {"msg": "RES cores={{ _want_cores }} mem={{ _want_memory }} disk={{ _want_disk_gb }}"}}])
+PY
+  ansible-playbook -i localhost, "$BATS_TEST_TMPDIR/provision.yml" > "$BATS_TEST_TMPDIR/provision.out" 2>&1 || return 1
+  ansible-playbook -i localhost, "$BATS_TEST_TMPDIR/resize.yml" > "$BATS_TEST_TMPDIR/resize.out" 2>&1 || return 1
+  PROV_LINE=$(sed -n 's/.*"msg": "\(PROV [^"]*\)".*/\1/p' "$BATS_TEST_TMPDIR/provision.out")
+  RES_LINE=$(sed -n 's/.*"msg": "\(RES [^"]*\)".*/\1/p' "$BATS_TEST_TMPDIR/resize.out")
+}
+
 @test "provision-vm: the vm-specs lookup cannot raise when the file is absent" {
   # Absent is the NORMAL case on the runner, not a failure.
   run bash -c "grep -c \"lookup('file', _project_root + '/proxmox/vm-specs.yml', errors='ignore')\" '$PB'"
@@ -76,12 +116,16 @@ setup() {
 }
 
 @test "provision-vm and resize-vm read the SAME declaration" {
-  # One source of truth for both, rather than two that drift. resize-vm reads the
-  # sizing fields; provision-vm reads those plus the provisioning-only ones.
-  for v in vm_cores vm_memory vm_disk; do
-    grep -qE "$v" "$PB" || { echo "provision-vm missing $v"; return 1; }
-    grep -qE "$v" "$RESIZE" || { echo "resize-vm missing $v"; return 1; }
-  done
+  # One source of truth for both, rather than two that drift. Both playbooks are run on their own
+  # sizing expressions: the same inventory host must give the same cores, memory and disk from
+  # each, and a host that declares none of the three must give the service spec's values from each.
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
+  render_declared '{"vm_cores":8,"vm_memory":4096,"vm_disk":"40G"}' '{"cores":2,"memory":1024,"disk":"20G"}'
+  [ "$PROV_LINE" = "PROV cores=8 mem=4096 disk=40G" ]
+  [ "$RES_LINE" = "RES cores=8 mem=4096 disk=40" ]
+  render_declared '{"vm_agent":1}' '{"cores":2,"memory":1024,"disk":"20G"}'
+  [ "$PROV_LINE" = "PROV cores=2 mem=1024 disk=20G" ]
+  [ "$RES_LINE" = "RES cores=2 mem=1024 disk=20" ]
 }
 
 @test "provision-vm: a multi-host service must name which declaration to provision" {
