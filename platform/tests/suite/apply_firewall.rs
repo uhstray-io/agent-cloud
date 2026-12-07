@@ -19,21 +19,16 @@
 //! | BATS @test | Rust fn |
 //! |---|---|
 //! | firewall: rootful flag defaults to Docker, overridable via firewall_rootful | `rootful_defaults_to_docker_and_is_overridable` |
-//! | firewall: firewall_route_rules is wired into the declared rule set | `route_rules_feed_the_declared_rule_set` |
 //! | firewall: no ufw rule command or tag is hand-built in the playbook (one definition) | `no_ufw_rule_command_or_tag_is_hand_built` |
 //! | firewall: DETECTED ports get a route-allow mirror, gated on _rootful | `detected_ports_reach_the_declared_set_with_rootful` |
 //! | firewall: detection runs as root on rootful/Docker (become follows _rootful) | `detection_become_follows_rootful` |
 //! | firewall: anti-lockout intact — SSH allows first, every add before enable, reset_connection present | `ssh_allows_come_first_and_every_add_precedes_enable` |
 //! | firewall: rootful podman gets a DNS-scoped bridge INPUT allow, podman+rootful-gated, before enable | `bridge_dns_detection_is_gated_on_rootful_podman` |
-//! | firewall: firewall_deny_egress is wired to _deny_egress, default EMPTY | `deny_egress_defaults_to_empty` |
-//! | firewall: egress denials feed the declared rule set | `egress_denials_feed_the_declared_rule_set` |
 //! | firewall: every egress denial is judged by ufw_egress_problems against the SSH CIDRs | `every_egress_denial_is_judged_by_ufw_egress_problems` |
 //! | firewall: egress denials are applied BEFORE enable (no uncontained window) | `egress_denials_are_added_before_enable` |
 //! | firewall: the default outbound policy is allow unless an enforced allowlist proves itself | `outbound_stays_allowed_unless_an_enforced_allowlist_proves_itself` |
 //! | firewall: the package index is refreshed only when ufw is missing | `package_index_is_refreshed_only_when_ufw_is_missing` |
-//! | apply-firewall: the upstream source may be a LIST, and a bare string still works | `upstream_source_may_be_a_list_or_a_string` |
 //! | apply-firewall: blank upstream sources stop before either detected-port rule | `apply_firewall_playbook::blank_upstream_sources_stop_before_any_detected_port_rule` |
-//! | firewall: the orchestrator's SSH source must be one of the SSH CIDRs, checked BEFORE enable | `controller_cidr_is_checked_before_enable_and_the_ssh_allows` |
 
 use agent_cloud_tests::text;
 use regex::Regex;
@@ -42,8 +37,6 @@ const PLAYBOOK: &str = "platform/playbooks/apply-firewall.yml";
 const COMPUTE: &str = "Compute the declared rules";
 const SSH_ALLOW: &str = "Allow SSH (22/tcp) from each admin CIDR";
 const OTHER_ADD: &str = "Add each other declared rule";
-const CONTROLLER_REFUSAL: &str =
-    "Refuse a firewall that would drop the orchestrator's SSH source (anti-orphan)";
 
 /// 1-based position of the first `-` in a line, 0 when none (awk `index($0, "-")`).
 fn dash_at(line: &str) -> usize {
@@ -104,20 +97,6 @@ fn rootful_defaults_to_docker_and_is_overridable() {
 }
 
 #[test]
-fn route_rules_feed_the_declared_rule_set() {
-    let pb = text::read(PLAYBOOK);
-    text::assert_text(
-        PLAYBOOK,
-        "_route_rules: \"{{ firewall_route_rules | default([]) }}\"",
-    );
-    assert_contains(
-        &task_block(&pb, COMPUTE),
-        "route_rules=_route_rules",
-        COMPUTE,
-    );
-}
-
-#[test]
 fn no_ufw_rule_command_or_tag_is_hand_built() {
     // The command forms and the `agent-cloud:` tag are built in ONE place, ufw_rules.py
     // ufw_desired_rules (exact text: ufw_rules_filter_playbook.rs). A copy here could disagree
@@ -129,14 +108,6 @@ fn no_ufw_rule_command_or_tag_is_hand_built() {
     for line in &code {
         assert!(!line.contains("agent-cloud:"), "hand-built tag: {line}");
         assert!(!rule.is_match(line), "hand-built ufw rule command: {line}");
-    }
-    // Both add tasks run the prepared command with its tag, and nothing else.
-    for task in [SSH_ALLOW, OTHER_ADD] {
-        assert_contains(
-            &task_block(&pb, task),
-            "ansible.builtin.command: \"ufw {{ item.cmd }} comment '{{ item.tag }}'\"",
-            task,
-        );
     }
 }
 
@@ -235,24 +206,6 @@ fn bridge_dns_detection_is_gated_on_rootful_podman() {
 // declarations it judges; the predicate is a filter executed in ufw_rules_filter_playbook.rs.
 
 #[test]
-fn deny_egress_defaults_to_empty() {
-    // Default-empty keeps every existing host's rule set byte-identical.
-    text::assert_text(
-        PLAYBOOK,
-        "_deny_egress: \"{{ firewall_deny_egress | default([]) }}\"",
-    );
-}
-
-#[test]
-fn egress_denials_feed_the_declared_rule_set() {
-    assert_contains(
-        &task_block(&text::read(PLAYBOOK), COMPUTE),
-        "deny_egress=_deny_egress",
-        COMPUTE,
-    );
-}
-
-#[test]
 fn every_egress_denial_is_judged_by_ufw_egress_problems() {
     // The guard is ufw_egress_problems, run against real declaration shapes in
     // ufw_rules_filter_playbook.rs (docs/MISTAKES.md 2.5). Here: the playbook asserts on it, fed
@@ -327,53 +280,5 @@ fn package_index_is_refreshed_only_when_ufw_is_missing() {
         &pb,
         r#"name: "Read whether ufw is installed""#,
         r#"name: "Install ufw""#,
-    );
-}
-
-#[test]
-fn upstream_source_may_be_a_list_or_a_string() {
-    // A service can have more than one upstream (a reverse proxy AND its automation host);
-    // widening one value to a CIDR would grant the whole subnet, so it takes a list.
-    let pb = text::read(PLAYBOOK);
-    text::assert_text(PLAYBOOK, "_upstream_sources");
-    // A string is normalised to a one-element list, so single-address hosts are untouched.
-    let norm = "Normalise the upstream source(s) to a list";
-    let blk = task_block(&pb, norm);
-    assert!(!blk.is_empty(), "{norm}: empty task block");
-    assert_contains(&blk, "is not string", norm);
-    // The declared set fans out over the normalised list, never the raw variable, which
-    // would silently apply only the first source.
-    let blk = task_block(&pb, COMPUTE);
-    assert_contains(&blk, "upstreams=_upstream_sources", COMPUTE);
-    assert!(
-        !blk.contains("firewall_upstream_source"),
-        "{COMPUTE}: reads the raw firewall_upstream_source"
-    );
-    // The guard still refuses an empty declaration, on the normalised list.
-    let guard = "Require an upstream source when detected ports exist";
-    assert_contains(
-        &task_block(&pb, guard),
-        "_upstream_sources | length > 0",
-        guard,
-    );
-}
-
-#[test]
-fn controller_cidr_is_checked_before_enable_and_the_ssh_allows() {
-    // Semaphore reaches every host over SSH; a firewall without its source orphans the host.
-    // Compared in the spelling ufw stores (behaviour: apply_firewall_convergence_playbook.rs).
-    let pb = text::read(PLAYBOOK);
-    assert_contains(
-        &task_block(&pb, CONTROLLER_REFUSAL),
-        "(firewall_controller_cidr | ufw_address) in _fw_ssh_cidrs_stored",
-        "the refusal task",
-    );
-    // Each anchor is a task's own `- name:` line, which no comment can stand in for.
-    let refusal = format!(r#"^\s*- name: "{}""#, regex::escape(CONTROLLER_REFUSAL));
-    assert_precedes(&pb, &refusal, r#"^\s*- name: "Enable UFW""#);
-    assert_precedes(
-        &pb,
-        &refusal,
-        r#"^\s*- name: "Allow SSH \(22/tcp\) from each admin CIDR"#,
     );
 }

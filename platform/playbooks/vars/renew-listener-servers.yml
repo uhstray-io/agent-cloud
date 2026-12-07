@@ -21,6 +21,23 @@
 #   port_var      optional: the host var the proof reads for the port, in place of <prefix>_port. For a
 #                 listener whose port var does not follow its prefix (the o11y OTLP/HTTP listener reads
 #                 o11y_otlp_http_tls_port)
+#   admit_off     optional: true admits the leaf while tls_var is off, so a leaf nothing uses yet is
+#                 renewed with its host. While tls_var is off, the leaf's files and its declared address
+#                 are checked instead of the served serial; one with no current certificate is
+#                 skipped (and refused while tls_var is on)
+#   certs_dir_var optional: the host var naming the host's certificates directory, in place of
+#                 <deploy>/certs; the leaf's dir is <certs_dir_var>/<leaf>. Undeclared or blank, the
+#                 leaf is refused
+#   client_leaf   optional: the fixed name of the client leaf the row's host holds beside its server
+#                 leaf, under the same certs_dir_var. Must be declared while require_client_var is on
+#   require_client_var  optional: the host var that is on when the listener demands a client certificate.
+#                 Refused on a host whose tls_var is off
+#   gateway_client_leaf  optional, beside require_client_var: the fixed name of the client leaf the
+#                 gateway's host holds and presents to the row's one host
+#
+# A row WITHOUT default_port has no published default, so a host that leaves the bind or the port variable
+# the proof reads (bind_var and port_var, or <prefix>_bind and <prefix>_port) undeclared, null or blank is
+# refused at admission, and so is a bind that is not an IP address.
 #
 # A row without bind_var or port_var reads <prefix>_bind and <prefix>_port, as every row did before these keys.
 #
@@ -30,7 +47,7 @@
 # them when they changed (deployment/templates/env.j2). OPA and the gate ask for no client
 # certificate, so the proof presents none; that skynet's listener asks for none too is taken from
 # the image contract and is not verified in this repo. A row's deploy writes the leaf at
-# <deploy>/certs/<leaf>, with step-ca-bundle.crt beside it.
+# <deploy>/certs/<leaf> (or <certs_dir_var>/<leaf>), with step-ca-bundle.crt beside it.
 _renew_listener_servers:
   - class: opa-server
     group: opa_svc
@@ -66,3 +83,24 @@ _renew_listener_servers:
     tls_var: o11y_otlp_http_tls_enabled
     bind_var: o11y_otlp_bind
     port_var: o11y_otlp_http_tls_port
+  - class: vllm-server
+    group: vllm_primary_svc
+    prefix: vllm
+    name_prefix: vllm-primary
+    label: vLLM
+    default_leaf: vllm-server
+    tls_var: vllm_tls
+    admit_off: true
+    certs_dir_var: leaf_certs_dir
+    client_leaf: vllm-lifecycle
+    require_client_var: vllm_tls_require_client
+    gateway_client_leaf: agw-upstream
+  - class: image-server
+    group: image_primary_svc
+    prefix: image
+    name_prefix: image-primary
+    label: image server
+    default_leaf: image-server
+    tls_var: image_server_tls
+    admit_off: true
+    certs_dir_var: leaf_certs_dir

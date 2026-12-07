@@ -6,6 +6,7 @@ A real issue reads the issuer password from OpenBao, so issuing is run in check 
 (tasks/issue-internal-leaf.yml has its own real-mode tests and an end-to-end proof).
 """
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -340,10 +341,8 @@ def test_the_inspector_writes_nothing_on_the_host(tmp_path):
     # Review of #370: inspect runs under --check, where nothing may be written. Run the
     # inspector itself with an empty TMPDIR and compare everything before and after.
     import json
-    import os
     _placed(tmp_path, "clientAuth")
-    inspector = next(p for p in playbook_yaml.plays(PLAYBOOK) if p.get("hosts") != "localhost")["vars"][
-        "_leaf_inspector"]
+    inspector = playbook_yaml.load(PLAYBOOK.parent / "vars/leaf-inspector.yml")["_leaf_inspector"]
     scratch = tmp_path / "tmpdir"
     scratch.mkdir()
     before = sorted(str(p) for p in tmp_path.rglob("*"))
@@ -353,6 +352,17 @@ def test_the_inspector_writes_nothing_on_the_host(tmp_path):
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout)["verifies_sslclient"] is True
     assert sorted(str(p) for p in tmp_path.rglob("*")) == before and not list(scratch.iterdir())
+
+
+def test_the_inspector_refuses_a_named_pipe_without_waiting_for_a_writer(tmp_path):
+    _placed(tmp_path, "clientAuth")
+    key = tmp_path / "leaf" / "0A1B" / "key.pem"
+    key.unlink()
+    os.mkfifo(key, 0o600)
+    inspector = playbook_yaml.load(PLAYBOOK.parent / "vars/leaf-inspector.yml")["_leaf_inspector"]
+    r = subprocess.run(["python3", "-c", inspector, str(tmp_path / "leaf")], input="", capture_output=True,
+                       text=True, timeout=10)
+    assert '"current": false' in r.stdout and "key.pem is not a regular file" in r.stdout, r.stdout + r.stderr
 
 
 def test_tags_verify_runs_the_inspection_and_changes_nothing(tmp_path):

@@ -6,13 +6,11 @@
 # space has to be freed by hand-picked deletes. This playbook makes that pick code, reviewed and repeatable.
 #
 # What it deletes: backup archives only, from exactly two sources:
-#   - gone:     an archive whose guest (vmid) no longer exists in the cluster, on a storage no other
-#               cluster can write to: a node-local one, or CephFS on this cluster's own Ceph (taken on the
-#               operator's word, below). On any other shared storage (NFS, CIFS, PBS, an external CephFS)
-#               the vmid may belong to another cluster's guest, so those archives are counted
-#               (gone_on_shared) and kept unless declared. That no client outside this cluster's storage
-#               configuration mounts its own CephFS is the operator's statement (operator, 2026-11-18),
-#               not a read: no read this run makes shows such a mount. Confirm it before the first real run;
+#   - gone:     an archive whose guest (vmid) no longer exists in the cluster, on a storage named in the
+#               inventory variable proxmox_backup_exclusive_storages (site-config; never an extra var).
+#               Naming a storage there is the operator's statement that no other cluster writes to it.
+#               On any other storage the vmid may belong to another cluster's guest, so those archives
+#               are counted (gone_not_exclusive) and kept unless declared as a pair;
 #   - declared: an archive matching a (vmid, storage) pair in the inventory variable
 #               proxmox_backup_cleanup_pairs (site-config; never an extra var). A pair that an enabled
 #               vzdump job still backs up to that storage is refused, naming the job.
@@ -33,8 +31,11 @@
 # read (403: Sys.Audit on /) refuses the run by name. A vzdump job with no storage writes to vzdump's default
 # storage, so it counts as covering every declared pair's storage. The run reads the
 # token's own effective privileges (GET /access/permissions) and refuses before any delete when one
-# is missing, naming each one with its path. After the deletes it re-reads the storages and refuses
-# if a listed archive is still there or an archive it did not list disappeared.
+# is missing, naming each one with its path. Just before deleting it reads every input again (jobs,
+# guests, nodes, storage configuration, storage status and content, its own privileges) and refuses
+# unless the rebuilt list, its storages' configuration and the privilege check are unchanged. After the
+# deletes it re-reads the storages and refuses if a listed archive is still there or an archive it did
+# not list disappeared.
 #
 # It shares the backup-storage survey's Proxmox token and TLS switch (proxmox_validate_certs).
 # Certificate verification stays off until plan 19 Phase 2 pins the Proxmox CA; the operator
@@ -69,10 +70,12 @@
       method: GET
       status_code: [200, 403]
   tasks:
-    - name: Refuse the cleanup pairs as an extra var
+    - name: Refuse the cleanup's inventory declarations as extra vars
       ansible.builtin.assert:
-        that: "'proxmox_backup_cleanup_pairs' not in ('' | extra_var_names)"
-        fail_msg: "proxmox_backup_cleanup_pairs is declared in inventory only (site-config), never as an extra var."
+        that:
+          - "'proxmox_backup_cleanup_pairs' not in ('' | extra_var_names)"
+          - "'proxmox_backup_exclusive_storages' not in ('' | extra_var_names)"
+        fail_msg: "proxmox_backup_cleanup_pairs and proxmox_backup_exclusive_storages are declared in inventory only (site-config), never as extra vars."
 
     - name: Require confirm_delete to be empty or a sha256
       ansible.builtin.assert:
@@ -285,6 +288,7 @@
                   'plan': _plan,
                   'content_reads': _content_reads.results,
                   'pairs': proxmox_backup_cleanup_pairs | default(none),
+                  'exclusive_storages': proxmox_backup_exclusive_storages | default(none),
                   'confirm_delete': confirm_delete | default('') | string,
                   'check_mode': ansible_check_mode} }}
           no_log: true
@@ -348,26 +352,71 @@
         - name: Delete the listed archives
           when: _list.delete and not ansible_check_mode
           block:
-            # The jobs, guests and nodes were read before the storages, the privilege reads and the confirm. All
-            # three are read again and the list rebuilt by the same code: a job enabled since that covers a
-            # declared pair refuses the run naming the job, a guest that came back changes the sha256, and a node
-            # no longer online refuses the run. Proxmox holds no lock on these, so this narrows the window to the
-            # seconds before the first DELETE; it does not close it.
-            - name: Read the backup jobs, guests and nodes again before deleting
+            # Every input of the list and of the privilege check is read again and the list rebuilt by the
+            # same code, so a job enabled since, a guest that came back or turned invisible, a node no longer
+            # online, a storage remapped or its content changed, or a privilege lost refuses the run before
+            # any DELETE. The privileges are read last, so a VM.Audit lost after the guest read is seen.
+            # Proxmox holds no lock on these, so this narrows the window to the seconds before the first
+            # DELETE; it does not close it.
+            - name: Read the backup jobs, guests, nodes and storage configuration again before deleting
               ansible.builtin.uri:
                 url: "{{ _pve_host }}/api2/json/{{ item }}"
                 headers:
                   Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
-              loop: [cluster/backup, "cluster/resources?type=vm", nodes]
+              loop: [cluster/backup, "cluster/resources?type=vm", nodes, storage]
               register: _rereads
               failed_when: false
               no_log: true
 
-            - name: Require the second job, guest and node reads
+            - name: Require the second job, guest, node and storage configuration reads
               ansible.builtin.assert:
-                that: _rereads.results | map(attribute='status') | list == [200, 200, 200]
-                fail_msg: "Cleanup refused before deleting: the second read of the backup jobs, guests and nodes
-                  answered {{ _rereads.results | map(attribute='status') | list }}, not [200, 200, 200]."
+                that: _rereads.results | map(attribute='status') | list == [200, 200, 200, 200]
+                fail_msg: "Cleanup refused before deleting: the second read of the backup jobs, guests, nodes and
+                  storage configuration answered {{ _rereads.results | map(attribute='status') | list }},
+                  not [200, 200, 200, 200]."
+
+            - name: Read each online node's storage status again
+              ansible.builtin.uri:
+                url: "{{ _pve_host }}/api2/json/nodes/{{ item }}/storage"
+                headers:
+                  Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+              loop: "{{ _online_nodes }}"
+              register: _node_storage_rereads
+              no_log: true
+
+            - name: Plan the backup storages again
+              ansible.builtin.command:
+                argv: [python3, -I, "{{ _survey }}", plan]
+                stdin: >-
+                  {{ {'nodes': _rereads.results[2].json.data,
+                      'storage_config': _rereads.results[3].json.data,
+                      'jobs': _rereads.results[0].json.data,
+                      'storage_listings': _node_storage_rereads.results} | to_json }}
+              register: _replan_run
+              failed_when: false
+              changed_when: false
+              no_log: true
+
+            - name: Require a valid second storage plan
+              ansible.builtin.assert:
+                that: _replan_run.rc == 0
+                fail_msg: "Cleanup refused before deleting: {{ (_replan_run.stdout | from_json).refusal
+                  | default('the second storage plan failed') }}"
+
+            - name: Keep the second storage plan
+              ansible.builtin.set_fact:
+                _replan: "{{ _replan_run.stdout | from_json }}"
+
+            - name: Read the backup volumes on each backup storage again
+              ansible.builtin.uri:
+                url: "{{ _pve_host }}/api2/json/nodes/{{ item.node }}/storage/{{ item.storage | urlencode }}/content?content=backup"
+                headers:
+                  Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+              loop: "{{ _replan.reads }}"
+              loop_control:
+                label: "{{ item.storage }}"
+              register: _content_second_reads
+              no_log: true
 
             - name: Rebuild the list from the second reads
               ansible.builtin.command:
@@ -375,7 +424,10 @@
                 stdin: >-
                   {{ _list_input | combine({'jobs': _rereads.results[0].json.data,
                                             'vms': _rereads.results[1].json.data,
-                                            'nodes': _rereads.results[2].json.data}) | to_json }}
+                                            'nodes': _rereads.results[2].json.data,
+                                            'storage_config': _rereads.results[3].json.data,
+                                            'plan': _replan,
+                                            'content_reads': _content_second_reads.results}) | to_json }}
               register: _relist_run
               failed_when: false
               changed_when: false
@@ -388,8 +440,35 @@
                   - _relist_run.rc == 0
                   - (_relist_run.stdout | from_json).sha256 == _list.sha256
                   - (_relist_run.stdout | from_json).pools == _list.pools
+                  - (_relist_run.stdout | from_json).storage_sha256 == _list.storage_sha256
                 fail_msg: "Cleanup refused before deleting: {{ (_relist_run.stdout | from_json).refusal
-                  | default('the backup jobs or guests changed since the list was confirmed') }}"
+                  | default('the backup jobs, guests, storages or their content changed since the list was confirmed') }}"
+
+            - name: Read the token's privileges again before deleting
+              ansible.builtin.uri:
+                url: "{{ _pve_host }}/api2/json/access/permissions?path={{ item | urlencode }}"
+                headers:
+                  Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+              loop: "{{ _list.acl_paths }}"
+              register: _permission_rereads
+              no_log: true
+
+            - name: Check again that the token may delete every listed archive
+              ansible.builtin.command:
+                argv: [python3, -I, "{{ _cleanup }}", authorize]
+                stdin: >-
+                  {{ {'volumes': _list.volumes, 'pools': _list.pools,
+                      'permission_reads': _permission_rereads.results | default([])} | to_json }}
+              register: _reauthorize_run
+              failed_when: false
+              changed_when: false
+              no_log: true
+
+            - name: Require the token's delete privileges again
+              ansible.builtin.assert:
+                that: _reauthorize_run.rc == 0
+                fail_msg: "Cleanup refused before deleting: {{ (_reauthorize_run.stdout | from_json).refusal
+                  | default('the second permission check failed') }}"
 
             # From here on no task ends the block: a refused DELETE, a poll that runs out, a failed re-read or a
             # verifier that gives no result is counted, and the one check at the end reports them all after the
@@ -472,7 +551,7 @@
                 url: "{{ _pve_host }}/api2/json/nodes/{{ item.node }}/storage/{{ item.storage | urlencode }}/content?content=backup"
                 headers:
                   Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
-              loop: "{{ _plan.reads }}"
+              loop: "{{ _replan.reads }}"
               loop_control:
                 label: "{{ item.storage }}"
               register: _content_rereads
@@ -485,7 +564,7 @@
               ansible.builtin.command:
                 argv: [python3, -I, "{{ _cleanup }}", verify]
                 stdin: >-
-                  {{ {'volumes': _list.volumes, 'before': _content_reads.results,
+                  {{ {'volumes': _list.volumes, 'before': _content_second_reads.results,
                       'after': _content_rereads.results} | to_json }}
               register: _verify_run
               failed_when: false

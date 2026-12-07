@@ -18,7 +18,7 @@
 //! | BATS @test | Rust fn |
 //! |---|---|
 //! | `cloudflare mcp: ONE definition names the MCP host and the exact /mcp path, and only those` | `mcp_endpoint_names_the_mcp_host_and_exact_path_only` |
-//! | `cloudflare mcp: the challenge skip is the MCP expression only, appended last` | `mcp_challenge_skip_is_the_mcp_expression_only_and_appended_last` |
+//! | `cloudflare mcp: the challenge skip is the MCP expression only, appended last` | `mcp_challenge_skip_is_the_mcp_expression_only` (the append order is checked by `plane_mcp_skip_names_its_host_and_machine_paths_only_and_is_appended_last`) |
 //! | `cloudflare mcp: the Plane MCP skip names its host and exact machine paths only, appended last` | `plane_mcp_skip_names_its_host_and_machine_paths_only_and_is_appended_last` |
 //! | `cloudflare mcp: the inference skip rule and rate-limit rule are not widened to MCP` | `inference_rules_are_not_widened_to_mcp` |
 //! | `cloudflare mcp: exactly one MCP rate-limit rule, log-first, its own bucket, two rules on the zone (Pro cap)` | `exactly_one_mcp_rate_limit_rule_log_first_with_its_own_bucket` |
@@ -109,7 +109,7 @@ fn mcp_endpoint_names_the_mcp_host_and_exact_path_only() {
 }
 
 #[test]
-fn mcp_challenge_skip_is_the_mcp_expression_only_and_appended_last() {
+fn mcp_challenge_skip_is_the_mcp_expression_only() {
     let skip = rule(WAF, "mcp-api-bypass-challenge");
     assert!(!skip.is_empty(), "{WAF}: no mcp-api-bypass-challenge rule");
     assert!(any_line(
@@ -121,15 +121,6 @@ fn mcp_challenge_skip_is_the_mcp_expression_only_and_appended_last() {
         r"^[[:space:]]*expression[[:space:]]+= local\.mcp_endpoint$"
     ));
     assert!(skip.contains(r#"phases   = ["http_request_sbfm"]"#));
-    // Appended after every earlier rule, so none of them moved (a list reorder is a plan diff): the
-    // only rule after it is the Plane MCP skip, which was appended later still.
-    let refs = refs(WAF);
-    let after: Vec<&str> = refs
-        .windows(2)
-        .filter(|w| w[0].as_str() == "mcp-api-bypass-challenge")
-        .map(|w| w[1].as_str())
-        .collect();
-    assert_eq!(after.join("\n"), "plane-mcp-bypass-challenge");
 }
 
 #[test]
@@ -283,6 +274,12 @@ fn mcp_record_is_a_proxied_platform_subdomain() {
         |line| line.contains(r#"resource "cloudflare_dns_record" "platform""#),
         |line| line.starts_with('}'),
     );
-    assert!(any_line(&record, r"^[[:space:]]*proxied = true$"));
-    assert!(record.contains(r#"name    = "${each.key}.${var.zone_name}""#));
+    assert!(any_line(
+        &record,
+        r"^[[:space:]]*proxied[[:space:]]*=[[:space:]]*true$"
+    ));
+    assert!(any_line(
+        &record,
+        r#"^[[:space:]]*name[[:space:]]*=[[:space:]]*"\$\{each\.key\}\.\$\{var\.zone_name\}"$"#
+    ));
 }

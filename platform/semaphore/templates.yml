@@ -78,6 +78,12 @@ templates:
         type: string
         required: false
         default_value: "false"
+      - name: mail_test_send
+        title: "Send one production test mail"
+        description: "true to send one test mail to the inventory's recipient when mail is on, outside local-dev; real runs only (check mode reports it and sends nothing)"
+        type: string
+        required: false
+        default_value: "false"
 
   - name: Deploy o11y Journal Collector (Dev)
     playbook: platform/playbooks/deploy-o11y-journal-collector.yml
@@ -587,6 +593,12 @@ templates:
       - name: deploy_force_recreate
         title: "Force container recreate"
         description: "true to recreate every container even when inputs and images match (clears a stale bind mount)"
+        type: string
+        required: false
+        default_value: "false"
+      - name: mail_test_send
+        title: "Send one production test mail"
+        description: "true to send one test mail to the inventory's recipient when mail is on, outside local-dev; real runs only (check mode reports it and sends nothing)"
         type: string
         required: false
         default_value: "false"
@@ -1254,6 +1266,12 @@ templates:
         type: string
         required: false
         default_value: "false"
+      - name: mail_test_send
+        title: "Send one production test mail"
+        description: "true to send one test mail to the inventory's recipient when mail is on, outside local-dev; real runs only (check mode reports it and sends nothing)"
+        type: string
+        required: false
+        default_value: "false"
 
   - name: Clean Deploy NetBox
     playbook: platform/playbooks/clean-deploy-netbox.yml
@@ -1639,6 +1657,61 @@ templates:
       - name: probe_ports_json
         title: Ports
         description: 'JSON list of {"port": N, "expect": "open"|"closed"}'
+        type: string
+        required: true
+
+  # Reads fixed facts from inside one declared VM through the Proxmox guest agent (no SSH). Read-only.
+  - name: Diagnose VM Guest (Dev)
+    playbook: platform/playbooks/diagnose-vm-guest.yml
+    repository: agent-cloud dev
+    survey_vars:
+      - name: target_service
+        title: Target group
+        description: Inventory group <name>_svc holding exactly one VM
+        type: string
+        required: true
+
+  # Hard-resets ONE declared VM through Proxmox (status/reset), then proves SSH key-only login
+  # and reports the new boot id. Refuses unless the live VM matches the declaration on
+  # vmid+name+node and the launch types the vmid in confirm_recover. Its own isolated
+  # environment, as the other restore-guarded VM writers have (see Destroy VM).
+  - name: Recover VM Guest (Dev)
+    playbook: platform/playbooks/recover-vm-guest.yml
+    repository: agent-cloud dev
+    isolated_environment: Recover VM Guest inputs (Dev)
+    survey_vars:
+      - name: target_service
+        title: "Target service"
+        description: "Service whose <name>_svc group holds the declaration (e.g. agentgateway)"
+        type: string
+        required: true
+      - name: target_host
+        title: "Target host"
+        description: "Which declared host — REQUIRED when the group declares more than one"
+        type: string
+        required: false
+      - name: confirm_recover
+        title: "Confirm: vmid to recover"
+        description: "Type the declared vm_vmid. The VM is hard-reset. No default on purpose."
+        type: string
+        required: true
+
+  # Writes the boot fsck repair kernel parameter (fsck.repair=yes, through the grub drop-in
+  # /etc/default/grub.d/90-agent-cloud-fsck.cfg) onto ONE existing host or every host of a <name>_svc
+  # group, then runs update-grub. Never reboots: the parameter takes effect at the next boot.
+  # Dev-bound; check mode writes nothing. Same two-line drop-in as the VM template's autoinstall.
+  - name: Converge Boot fsck Repair (Dev)
+    playbook: platform/playbooks/converge-boot-fsck-repair.yml
+    repository: agent-cloud dev
+    survey_vars:
+      - name: target_service
+        title: "Target group"
+        description: "Inventory group of the host (e.g. agentgateway_svc); a group of exactly one host is the intended use"
+        type: string
+        required: true
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "The exact dev commit the change was reviewed at; any other checkout is refused"
         type: string
         required: true
 
@@ -2450,6 +2523,18 @@ templates:
         type: string
         required: true
 
+  # agentgateway's root, grown into its 60G disk the same way (grow-agentgateway-root.yml); the disk was
+  # grown by hand in the Proxmox UI, and the site-config declaration must match it before Resize VM runs.
+  - name: Grow agentgateway Root (Dev)
+    playbook: platform/playbooks/grow-agentgateway-root.yml
+    repository: agent-cloud dev
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "The exact dev commit the grow was reviewed at; any other checkout is refused"
+        type: string
+        required: true
+
   # Plane's root, grown into its 64G disk the same way (grow-plane-root.yml); run after Provision VM.
   - name: Grow Plane Root (Dev)
     playbook: platform/playbooks/grow-plane-root.yml
@@ -2477,7 +2562,8 @@ templates:
     # by filesystem name; pool usage is Ceph's own figure, not comparable with a storage's), and each online node's disks and whether Proxmox marks each one in use, and each Ceph OSD's fill per host and the cluster's health check codes. It reads the whole cluster,
     # so the only input is the reviewed commit. Proxmox requests are GET only; a dry run reports the same.
 
-  # DESTRUCTIVE: deletes Proxmox backup archives of guests that no longer exist, and of the
+  # DESTRUCTIVE: deletes Proxmox backup archives of guests that no longer exist, on the storages declared
+  # in site-config's proxmox_backup_exclusive_storages only, and of the
   # (vmid, storage) pairs declared in site-config's proxmox_backup_cleanup_pairs. Dry run first: it
   # prints the list and its sha256 and deletes nothing; the real run deletes only when confirm_delete
   # equals that sha256.
@@ -2525,6 +2611,100 @@ templates:
       - name: expected_repository_sha
         title: "Reviewed commit SHA"
         description: "Exact reviewed Dev revision for the ISO fetch"
+        type: string
+        required: true
+
+  # Holds the Proxmox metric server named in site-config's proxmox_metric_server (an inventory var, refused as an extra
+  # var) to its declaration: its id, the o11y receiver's DNS name and port, and the managed OpenTelemetry settings. Dry
+  # run first: it prints the plan and its sha256 and writes nothing; the real run writes only when confirm_apply equals
+  # that sha256, after checking the token holds Sys.Modify on /. Proxmox runs a connection test on every write, so the
+  # receiver must be deployed and trusted by the nodes first.
+  - name: Converge Proxmox Metric Server (Dev)
+    playbook: platform/playbooks/converge-proxmox-metric-server.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the metric server convergence"
+        type: string
+        required: true
+      - name: confirm_apply
+        title: "Confirm apply (sha256)"
+        description: "Leave empty with Semaphore's Dry run on for the first run. For the real run (Dry run off): the sha256 the dry run printed."
+        type: string
+        required: false
+
+  # Holds the Proxmox notification webhook endpoint and matcher named in site-config's proxmox_notification_webhook (an
+  # inventory var, refused as an extra var) to its declaration, so every vzdump notification is POSTed as OTLP-JSON logs
+  # to the o11y receiver. Dry run first: it prints the plan and its sha256 and writes nothing; the real run writes only
+  # when confirm_apply equals that sha256, after checking the token holds Mapping.Modify on /mapping/notifications and
+  # Sys.AccessNetwork on / (or Sys.Audit and Sys.Modify on /). Whether a webhook write runs a connection test is unverified.
+  - name: Converge Proxmox Notification Webhook (Dev)
+    playbook: platform/playbooks/converge-proxmox-notification-webhook.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the notification webhook convergence"
+        type: string
+        required: true
+      - name: confirm_apply
+        title: "Confirm apply (sha256)"
+        description: "Leave empty with Semaphore's Dry run on for the first run. For the real run (Dry run off): the sha256 the dry run printed."
+        type: string
+        required: false
+
+  # Trusts one Proxmox node for the internal CA: places the forced-command script that installs the CA root and the metric
+  # receiver's name, its config, and the restricted key line that is the only way the controller runs it, and records the
+  # node's SSH host key in OpenBao. One node per run, and every run is approved by Joseph. First contact is trust on first
+  # use, and the node's host key is recorded in OpenBao as host_key_<target_node>. A re-run pins the recorded key before
+  # the root password is sent. The restricted key line lands on every node at the first run, because root's
+  # authorized_keys is cluster-shared (/etc/pve/priv/authorized_keys). A target whose ansible_port or ansible_ssh_port is
+  # not 22 is refused. Needs sshpass on the runner (AC-1381).
+  - name: Bootstrap Proxmox Node Trust (Dev)
+    playbook: platform/playbooks/bootstrap-proxmox-node-trust.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the node trust bootstrap"
+        type: string
+        required: true
+      - name: target_node
+        title: "Proxmox node"
+        description: "One host of the proxmox_nodes group"
+        type: string
+        required: true
+      - name: confirm_bootstrap
+        title: "Confirm node"
+        description: "The same host name again"
+        type: string
+        required: true
+
+  # Sends the internal CA root and the metric receiver's address to one Proxmox node's forced command over the restricted
+  # key that the bootstrap placed, with the host key recorded in OpenBao pinned, then runs its verify. Refuses a node with
+  # no recorded host key, before any ssh call. Check mode sends no ssh and prints what it would send.
+  - name: Converge Proxmox Node Trust (Dev)
+    playbook: platform/playbooks/converge-proxmox-node-trust.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the node trust convergence"
+        type: string
+        required: true
+      - name: target_node
+        title: "Proxmox node"
+        description: "One host of the proxmox_nodes group"
+        type: string
+        required: true
+      - name: confirm_converge
+        title: "Confirm node"
+        description: "The same host name again"
         type: string
         required: true
 

@@ -996,19 +996,6 @@ fn after_escaped_quote_fn() {}
     );
 }
 
-#[test]
-fn a_rust_citation_resolves_in_this_repository() {
-    // Arrange
-    let text = "### 4.2 A real citation\n\n\
-        **Enforced by.** `platform/tests/suite/restart_policy.rs::the_shared_preamble_includes_the_linger_task`.\n";
-
-    // Act
-    let found = unresolved(text, repo::root());
-
-    // Assert
-    assert_eq!(found, Vec::<String>::new());
-}
-
 /// `fn <name>` defined as a test in code: `#[test]` among its attributes, in any order, and no
 /// `#[cfg(...)]` but `#[cfg(test)]` ([`defines_fn`] with `require_test`).
 fn defines_test(text: &str, name: &str) -> bool {

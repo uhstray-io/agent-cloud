@@ -8,7 +8,7 @@ Author: Joseph A. Wisneski IV <stray@uhstray.io>
 
 **Date:** 2026-11-27
 
-**Status:** ACTIVE (accepted 2026-11-27 by the operator). Units S1 to S9, Plane AC-1122 to AC-1130. Production actions are approved one at a time.
+**Status:** ACTIVE (accepted 2026-11-27 by the operator). Units S1 to S9, Plane AC-1122 to AC-1130. Production actions are approved one at a time. S1 to S8 are merged into `dev`: S1 #1237, S2 #1242, S3 #1246, S4 #1247, S5 #1293, S6 #1249, S7 #1250, S8 #1248, with the supporting fixes #1241 (AC-1135), #1277 (AC-1243) and #1278 (AC-1346). S9, the production rollout, is open.
 
 **Plane:** module `proton-smtp`, milestone `v0.18.0`; one work item per unit (see the units table). The DigitalOcean work is AC-1131 to AC-1133, module `digitalocean-foundation`, milestone `v0.19.0`.
 
@@ -187,6 +187,15 @@ Merge order is unit order, with these dependencies. S3 follows S2. S4, S6 and S7
 - Timing: every launch follows the rules of `docs/MISTAKES.md` 3.20 and 3.22 (launch minute, finishing before the next declared slot, and the procedure for long tasks).
 - Proof: G4 and G5, then the notes on plan 12 D2 and plan 22 A6 (G7).
 
+## As built (2026-12-05)
+
+- The local transport is decided: the catcher is plain SMTP, and `smtp_starttls: false` is set only on a local-dev inventory, which the guard enforces (`platform/playbooks/tasks/assert-smtp-settings.yml:52-61`).
+- `smtp_starttls` is an inventory variable too, though S3's list above leaves it out; the guard reads it (`platform/playbooks/tasks/assert-smtp-settings.yml:6`).
+- Each local proof sends to a recipient made for its run; `mail_captured_since` is only a second condition (`platform/playbooks/tasks/assert-mail-captured.yml:22-28`).
+- The deploy reads the S5 flows back with `ak shell` inside `authentik-server`, not through the API (`platform/playbooks/deploy-authentik.yml:529-583`).
+- G3 was proven by hand on 2026-12-05: a recovery mail for a throwaway account reached the catcher, and its link opened the new-password step (description of PR #1293, "Local proof"). No playbook repeats it.
+- G4's production test mails are sent from each deploy's verify play, by an opt-in block (AC-1486): `platform/playbooks/deploy-authentik.yml:820`, `platform/playbooks/deploy-plane.yml:811`, `platform/playbooks/deploy-o11y.yml:2218`. A block sends one test mail only when mail is on, the run sets the survey field `mail_test_send` to true, the inventory is not local-dev, and the run is real; a dry run only reports what it would send. The recipient comes from the inventory alone: `smtp_test_recipient` for Authentik and Plane, `o11y_alert_email` for Grafana, and `tasks/assert-smtp-settings.yml` refuses both as extra vars. A missing recipient fails the run before any send. The launch gate does not yet refuse an agent launch that sets `mail_test_send` (AC-1493). The tests run each block against a fake container engine; no production send has run yet. Local-dev keeps its own per-run proof.
+
 ## Production actions
 
 Each action is asked of the coordinator session first and approved one at a time. A run that is not on this list is out of scope. The production test sends of G4 run inside the deploys' own verify steps.
@@ -243,3 +252,4 @@ Token handling is G6 and R6; the shared token's blast radius is R2; recovery lin
 | Date | Change |
 |---|---|
 | 2026-11-27 | Accepted by the operator, from the batch plan's approved Draft 2. |
+| 2026-12-05 | Status and "As built" after S1 to S8 merged (AC-1437). |

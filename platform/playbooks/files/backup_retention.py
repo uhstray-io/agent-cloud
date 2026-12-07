@@ -98,7 +98,7 @@ MANAGED = ("schedule", "storage", "vmid", "prune-backups", "remove", "notificati
 # copy_from keys a new job inherits; any other key it holds outside MANAGED is named in `not_copied`.
 # mailto and mailnotification are not copied: notification-system ignores them (pve-guest-common
 # PVE/VZDump/Common.pm:256-269 at 17c2695a), and copying them would only carry an address into the bodies.
-COPIED = ("mode", "compress", "notes-template", "repeat-missed")
+COPIED = ("mode", "compress", "notes-template", "repeat-missed", "fleecing")
 NEVER_COPIED = {"id", "type", "comment", "next-run"}
 ROOT_ONLY = ("tmpdir", "dumpdir", "script")
 NOTIFICATION_MODE = "notification-system"
@@ -194,6 +194,13 @@ def _keep(job):
     """A job's prune-backups as canonical text (object or string form), or None when it sets none."""
     value = survey._retention(job)
     return None if value == survey.DEFAULT_RETENTION else value
+
+
+def _form(value):
+    """A copied value as the text a POST takes: the job list returns a property string (fleecing) as an object."""
+    if isinstance(value, dict):
+        return ",".join(f"{k}={value[k]}" for k in sorted(value))
+    return str(value)
 
 
 def _vzdump(job):
@@ -354,7 +361,7 @@ def plan(data):
         if root:
             raise Refusal(f"Backup job {source_id} sets {', '.join(root)}, which only root may set; "
                           "a new job cannot copy it.")
-        copied = {k: str(src[k]) for k in COPIED if k in src}
+        copied = {k: _form(src[k]) for k in COPIED if k in src}
         skipped = sorted(k for k in src if k not in COPIED and k not in NEVER_COPIED and k not in MANAGED)
         for job_id, want in posts:
             want.update(copied)

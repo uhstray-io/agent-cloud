@@ -31,6 +31,7 @@ survey does not recognise names the step that failed and the error's class, neve
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 from datetime import UTC, datetime
@@ -459,7 +460,7 @@ def _cephfs(config, ceph_reads, capacity_reads):
         if r.get("status") == 200:
             data = (r.get("json") or {}).get("data")
             if not isinstance(data, list):
-                raise Refusal(f"Proxmox returned no {CEPH_WHAT.get(item, item)} list; nothing was summarized.")
+                raise Refusal(f"Proxmox returned no {CEPH_WHAT.get(item, item)} list.")
             listed[item] = data
     filesystems, pools = listed.get("fs", []), listed.get("pool", [])
     rows = []
@@ -543,10 +544,29 @@ def _osd_leaves(bucket, host, out):
     return out
 
 
+def _osd_id(value):
+    """An OSD id as an int, or None: Proxmox may send it as a string of digits (pve-manager OSD.pm hash-key use)."""
+    if isinstance(value, str) and _is_vmid(value):
+        return int(value)
+    return value if type(value) is int else None
+
+
+def _osd_number(value):
+    """A usage field as a number, or None: a string that parses as a finite number is read as one, else absent."""
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            return None
+    return value if type(value) is int or (type(value) is float and math.isfinite(value)) else None
+
+
 def _osd_row(leaf, host):
-    """One OSD's fill. Proxmox sets its usage only when Ceph reported it: absent is null, never 0."""
-    total, used, percent = leaf.get("total_space"), leaf.get("bytes_used"), leaf.get("percent_used")
-    return {"osd": leaf.get("id"), "name": leaf.get("name"), "host": host,
+    """One OSD's fill from a leaf already normalised by the `osd` step. Proxmox sets its usage only when Ceph
+    reported it: absent is null, never 0.
+    """
+    total, used, percent = leaf["total_space"], leaf["bytes_used"], leaf["percent_used"]
+    return {"osd": leaf["id"], "name": leaf.get("name"), "host": host,
             "device_class": leaf.get("device_class"), "status": leaf.get("status"), "in": leaf.get("in"),
             "total_gib": None if total is None else _gib(total),
             "used_gib": None if used is None else _gib(used),
@@ -597,14 +617,20 @@ def _ceph_capacity(config, reads):
         tree = (osd_read.get("json") or {}).get("data")
         root = tree.get("root") if isinstance(tree, dict) else None
         if not isinstance(root, dict):
-            raise Refusal("Proxmox returned no Ceph OSD tree; nothing was summarized.")
+            raise Refusal("Proxmox returned no Ceph OSD tree.")
         flags = _flags(tree.get("flags"))
-        leaves = _osd_leaves(root, None, [])
-        osds = sorted((_osd_row(leaf, host) for leaf, host in leaves), key=lambda row: row["osd"])
+        # Each leaf normalised once: its id an int or None, its usage fields numbers or None, the rest as sent.
+        leaves = [(dict(leaf, id=_osd_id(leaf.get("id")), total_space=_osd_number(leaf.get("total_space")),
+                        bytes_used=_osd_number(leaf.get("bytes_used")),
+                        percent_used=_osd_number(leaf.get("percent_used"))), host)
+                  for leaf, host in _osd_leaves(root, None, [])]
+        # Ids sorted ascending, an OSD with no readable id last.
+        osds = sorted((_osd_row(leaf, host) for leaf, host in leaves),
+                      key=lambda row: (row["osd"] is None, row["osd"] or 0))
         sums = {}
         for leaf, host in leaves:
             entry = sums.setdefault(host, {"osds": 0, "total": 0, "used": 0, "complete": True})
-            total, used = leaf.get("total_space"), leaf.get("bytes_used")
+            total, used = leaf["total_space"], leaf["bytes_used"]
             entry["osds"] += 1
             if total is None or used is None:
                 entry["complete"] = False
@@ -619,16 +645,17 @@ def _ceph_capacity(config, reads):
                           "used_gib": _gib(entry["used"]) if entry["complete"] else None,
                           "percent_used": round(100 * entry["used"] / entry["total"], 1) if full else None})
         # Chosen on the unrounded fill, so two OSDs that both print as 75.0 still pick the fuller one.
-        known = [(float(leaf["percent_used"]), leaf.get("id"), host) for leaf, host in leaves
-                 if leaf.get("percent_used") is not None]
+        # On a tie the lower id wins, and an OSD with no readable id loses every tie to an OSD with one.
+        known = [(float(leaf["percent_used"]), leaf["id"], host)
+                 for leaf, host in leaves if leaf["percent_used"] is not None]
         if known:
-            percent, osd, host = max(known, key=lambda k: (k[0], -k[1]))
+            percent, osd, host = max(known, key=lambda k: (k[0], k[1] is not None, -(k[1] or 0)))
             fullest_osd = {"osd": osd, "host": host, "percent_used": round(percent, 1)}
     _at("health")
     if status_read.get("status") == 200:
         data = (status_read.get("json") or {}).get("data")
         if not isinstance(data, dict):
-            raise Refusal("Proxmox returned no Ceph status; nothing was summarized.")
+            raise Refusal("Proxmox returned no Ceph status.")
         health = _health(data.get("health"))
     return {"status": "unavailable" if reason else "read", "reason": reason, "osds": osds, "hosts": hosts,
             "fullest_osd": fullest_osd, "health": health, "flags": flags}
@@ -654,7 +681,7 @@ def _disks(disk_reads):
             raise Refusal(f"Proxmox answered {read.get('status')} listing the disks of node {node}.")
         raw = (read.get("json") or {}).get("data")
         if not isinstance(raw, list):
-            raise Refusal(f"Proxmox returned no disk list for node {node}; nothing was summarized.")
+            raise Refusal(f"Proxmox returned no disk list for node {node}.")
         # Each disk's in-use flag is computed once here; the unused totals derive from the same flag.
         flagged = sorted(((d, bool(d.get("used"))) for d in raw), key=lambda pair: str(pair[0].get("devpath")))
         unused = [d for d, in_use in flagged if not in_use]
@@ -692,7 +719,7 @@ def _vzdump_defaults(reads):
         else:
             body = (read.get("json") or {}).get("data")
             if not isinstance(body, dict):
-                raise Refusal(f"Proxmox returned no vzdump defaults for node {node}; nothing was summarized.")
+                raise Refusal(f"Proxmox returned no vzdump defaults for node {node}.")
             # A release that leaves `remove` out reads as unknown, not off
             # (pve-manager PVE/VZDump.pm:312-340 at e5ac6d6f).
             rows.append({"node": node, "status": "read", "reason": None, "remove": _remove(body.get("remove"))})

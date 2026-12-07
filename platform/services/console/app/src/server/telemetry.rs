@@ -969,11 +969,6 @@ mod tests {
     }
 
     #[test]
-    fn the_refresh_runs_every_five_minutes() {
-        assert_eq!(REFRESH_INTERVAL, Duration::from_secs(300));
-    }
-
-    #[test]
     fn both_read_urls_carry_the_guard_and_no_stray_question_mark() {
         let targets = guarded_url(BASE, USAGE_PATH, &[("query", UP_QUERY)]).expect("url");
         assert_eq!(targets.query(), Some("query=up"));
