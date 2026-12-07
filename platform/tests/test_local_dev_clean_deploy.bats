@@ -79,6 +79,11 @@ EOF
   run make -s -C "$REPO_ROOT" LOCAL_DEV="$stub" local-clean-deploy-dns CONFIRM_RESET="$confirm"
   [ "$status" -eq 0 ]
   diff "$expected" "$args"
+  # A confirmation equal to the service name is passed on as given, never rewritten to <svc>-local.
+  printf '%s\n' clean-deploy dns dns > "$expected"
+  run make -s -C "$REPO_ROOT" LOCAL_DEV="$stub" local-clean-deploy-dns CONFIRM_RESET=dns
+  [ "$status" -eq 0 ]
+  diff "$expected" "$args"
   printf '%s\n' clean-deploy dns '' > "$expected"
   run env -u CONFIRM_RESET make -s -C "$REPO_ROOT" LOCAL_DEV="$stub" local-clean-deploy-dns
   [ "$status" -eq 0 ]
