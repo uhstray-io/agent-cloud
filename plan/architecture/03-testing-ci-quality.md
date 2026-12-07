@@ -76,6 +76,14 @@ else, a test is written when it would catch a defect a reader cannot see in revi
 9. **Watch it fail once.** Before a test is merged, break the code it guards and see it go red. A test
    never seen failing is indistinguishable from a comment. For the security set, this is a review
    requirement.
+
+   **A rewrite keeps what the old test caught.** A test that replaces, trims or rewrites another test
+   must fail on every change to the guarded code that the old test fails on, unless another named test
+   fails on that change. One failing mutation does not show this: list what the old test catches and run
+   the new test against each. A rewrite that cannot keep this is dropped and the old test stays
+   (`docs/LESSONS.md` L-055, `docs/MISTAKES.md` 2.47). L-055 is the lesson recorded after pull request
+   #1262, and 2.47 is the mistake entry for rewrites whose new checks passed mutants that the old tests
+   failed.
 10. **Snapshots for output, not for logic.** `insta` snapshots pin a rendered file, a refusal message or a
     report shape, where the whole output is the contract. Review every snapshot change as code.
 11. **Bound every process.** A test that starts `ansible-playbook`, bash or Python goes through the
@@ -122,9 +130,10 @@ that selects tests is its decision D3.
 ## Coverage is a map, not a percentage
 
 The suite's coverage is the map from each item in "What earns a test" to the tests that guard it. A port
-or deletion pull request lists every removed test and its replacement, or the reason it was dropped. Line
-coverage is not a merge gate. A line-coverage number rewards tests that execute code without asserting
-anything, which rule 9 exists to prevent.
+or deletion pull request lists every removed test and its replacement, or the reason it was dropped. A
+pull request that rewrites a test lists, for each rewrite, what the old test caught and the new test's
+result on each. Line coverage is not a merge gate. A line-coverage number rewards tests that execute code
+without asserting anything, which rule 9 exists to prevent.
 
 ## Sources
 
@@ -1244,9 +1253,10 @@ Tests use multi-assertion patterns — each BATS function verifies multiple rela
 
 ### Totals
 
-The table above covers the two shared-library suites only. The suite as a whole is
-**452 BATS tests** across `platform/tests/` plus **79 pytest tests** under
-`platform/services/netbox/deployment/tests/`.
+The table above covers the two shared-library suites only. The suite as a whole is the BATS tests
+across `platform/tests/` plus **79 pytest tests** under `platform/services/netbox/deployment/tests/`.
+`bats -c platform/tests/*.bats` prints the current BATS count. The count is not written here, because a
+hardcoded count conflicted on every branch merge.
 
 CI runs both on every pull request, and that is the authoritative gate.
 `.githooks/pre-push` **attempts** both before a push and refuses the push if one runs and
