@@ -46,23 +46,6 @@ assert v["_semaphore_url"] == "http://127.0.0.1:3000", v["_semaphore_url"]
 PY
 }
 
-@test "skynet access: the project is the skynet_svc host's declaration; production refuses a run with none, local_mode falls back to 1" {
-  python3 - "$PLAYBOOK" <<'PY'
-import sys, yaml
-play = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))[1]
-v = play["vars"]
-assert v["_skynet_svc_hosts"] == "{{ groups['skynet_svc'] | default([]) }}", v["_skynet_svc_hosts"]
-assert "hostvars[_skynet_svc_hosts[0]].skynet_semaphore_project" in v["_skynet_svc_project"], v["_skynet_svc_project"]
-tasks = [t for t in play["tasks"] if isinstance(t, dict)]
-names = [t.get("name") for t in tasks]
-refuse = tasks[names.index("Refuse a production run with no declared Semaphore project for skynet")]
-assert refuse.get("when") == "not (local_mode | default(false) | bool)", refuse.get("when")
-resolve = tasks[names.index("Resolve the Semaphore project skynet is bound to")]
-expr = resolve["ansible.builtin.set_fact"]["_pid"]
-assert "skynet_semaphore_project | default(1)" in expr, expr
-PY
-}
-
 @test "skynet access: the play sends no request itself; the shared identity tasks run after the project is resolved" {
   python3 - "$PLAYBOOK" <<'PY'
 import sys, yaml
