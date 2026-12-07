@@ -3900,8 +3900,8 @@ where `dev` refused the whole string. Under the batch's rule, a guard that allow
 regression, and the PR took a second review round and a second correction (batch proton-smtp, decision 81).
 
 **Root cause.** The change was judged by the one input it was made for. I tested that the widened pattern now accepts
-a script with arguments, and that a string with a line after the path is still not read at all (the pattern does not
-match it; the first review's near-miss case), but not what
+a script with arguments, and that a string with a line after the path is still not matched (the first review's
+near-miss case), but not what
 else the arguments part now swallows. The base's refusal of any `{` after the prefix also refused a second
 `playbook_dir` path, a property no test named, so removing it showed nothing.
 
@@ -3911,11 +3911,10 @@ refusals as properties even when no test names them, and keep each one, or name 
 
 Here the removal is named: a script path followed by templated arguments is now accepted on purpose
 (`chain_files_reads_a_script_cmd_up_to_its_arguments`), and a second `playbook_dir` path in the arguments is still
-refused. The walk applies the pattern to every string of the playbook, whatever its key, not only to a `script` cmd.
-So any one-line string that is a `{{ playbook_dir }}/` path followed by words, a `debug` message for one, now loads
-that path when it is a tracked file, where `dev` read the whole tail as the path and refused it as not tracked. That
-is accepted on purpose: it adds a file the playbook names to the chain, which only widens the tests a change selects.
-The script test covers the same capture, since the walk does not tell keys apart.
+refused. The walk applies the pattern to every string of the playbook, whatever its key, so a one-line
+`{{ playbook_dir }}/` path followed by words (a `debug` message, say) now loads that path, or every tracked file under
+it when it is a directory, where `dev` refused it as not tracked. Accepted on purpose: it adds what the playbook names
+to the chain, which only widens the tests a change selects. That class has no test of its own yet: AC-1506.
 
 **Enforced by.** Test for this pattern: `chain_files_refuses_a_second_playbook_dir_path_in_a_script_cmd` in
 `platform/tests/suite/lanes.rs`, red on the regressed pattern. The class: Convention.
