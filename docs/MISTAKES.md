@@ -72,13 +72,12 @@ and why.
 | 1.40 | Posted an earlier round's reply text in three review threads after a refused command left old files in place | Unverified claim | 6 | Convention; guard proposed (count 3, AC-1084) |
 | 1.41 | Reported a state carried across a context compaction without reading it again (a mutation result in #1190's description) — **x2** (2026-11-29: cited a batch decision by a number that is another decision's) — **x3** (2026-11-30: called a production check-mode run plan-named, and named a guest no cleanup pair declares, from a draft older than a compaction; the plan reserved the run for the operator) | Unverified claim | 3 | Convention; guard proposed (count 3, AC-1336) |
 | 1.42 | Read a send's message id as delivery | Unverified claim | 2 | Convention |
-| 1.43 | Wrote a time into the batch record without reading the clock (widened by 1.46) | Unverified claim | 10 | Convention; guard proposed (count 3, AC-1085) |
-| 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15; widened by 1.49) | Unverified claim | 7 | Convention; proof-sentence table proposed (AC-1088) |
+| 1.43 | Wrote a time into the batch record without reading the clock (widened by 1.46) | Unverified claim | 11 | Convention; guard proposed (count 3, AC-1085) |
+| 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15) | Unverified claim | 6 | Convention; proof-sentence table proposed (AC-1088) |
 | 1.45 | Counted a pull request's undismissed reviews from the first page of an API list, then "corrected" a right ledger line from that read (widens 1.35) | Unverified claim | 1 | Convention |
 | 1.46 | Named the `dev` commit a local merge took in without reading the merge (widens 1.43) | Unverified claim | 1 | Convention |
 | 1.47 | A coordinator put unverified facts into questions and records for the operator (widens 1.35) | Unverified claim | 5 | Convention; guard proposed as Plane AC-1403 |
 | 1.48 | Said no test was cited anywhere, from a search whose paths did not exist (widens 1.19) | Unverified claim | 1 | Convention |
-| 1.49 | Chose the mutants for a rewritten test's parity claim from the new test's inputs, not from what the old check refused (widens 1.44) | Unverified claim | 2 | Convention; parity check script proposed (AC-1542) |
 | 2.1 | Test compiled a pattern as raw file text, not as the runtime decodes it | False-green test | 1 | Test |
 | 2.2 | Test pinned the vulnerable form of a security check in place | False-green test | 1 | Test |
 | 2.3 | Negative assertion aborted under `set -e` because a no-match grep exits 1 | False-green test | 1 | Convention |
@@ -121,9 +120,11 @@ and why.
 | 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) | False-green test | 1 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) |
 | 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28; widened by 2.45) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
-| 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested) | False-green coverage claim | 2 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class Convention |
-| 2.44 | Per-part pattern cases took one member of each character class and never a range's endpoints, and pinned an end anchor `$` with a trailing space but not a final newline (widens 2.43) | False-green coverage claim | 1 | Test (range-endpoint and final-newline cases for the Proxmox listener's patterns); class Convention, guard proposed AC-1342 |
+| 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44, 2.46, 2.47) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested) | False-green coverage claim | 2 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class Convention |
+| 2.44 | Per-part pattern cases took one member of each character class and never a range's endpoints, and pinned an end anchor `$` with a trailing space but not a final newline (widens 2.43; widened by 2.47) | False-green coverage claim | 1 | Test (range-endpoint and final-newline cases for the Proxmox listener's patterns); class Convention, guard proposed AC-1342 |
 | 2.45 | A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context when a later task fails; the test stayed green with the guard disabled (widens 2.28, 2.41) | Wrong-reason pass | 1 | Test for one playbook (`test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only the resolve and its refusal); class Convention |
+| 2.46 | Widened a guard's pattern to accept a script's arguments and tested only that input; it also dropped a second `playbook_dir` path that the base refused (widens 2.43) | Regression | 1 | Test (`chain_files_refuses_a_second_playbook_dir_path_in_a_script_cmd`); class Convention |
+| 2.47 | A rewrite replaced a pinned refusal message with a check that a message is printed, and called every reworded message equivalent; an empty message, which prints no reason, passed (widens 2.43, 2.44) — **x12** (2026-11-29, recorded late, twice on #1264, and 2026-12-07 on #1264's `.env` samples: `.gitignore` and host-guard pins rewritten as `git check-ignore` and playbook runs passed narrowed and widened rules; three base bodies restored; 2026-11-29 on #1265: a commit-lane entry matched per line, a ratchet pattern tested on invented names, an unbalanced brace and a redirect in a flag passed; four base bodies restored; twice on #1261: a recreate count, a whitespace-stripped comparison and an unpinned register passed; three base bodies restored; twice on #1306, occurrences 8 and 9; three times on #1303: a Makefile recipe test run with one value and one service name passed a single-quoted value and a rewritten name, and a PASS-line count and an empty-spec render passed a positive case run twice and a precedence swap; two base bodies restored) | False-green coverage claim | 12 | Test (`platform/tests/suite/authentik_outpost_perms.rs::script_refuses_without_the_grant_and_rereads_after_the_repair`; #1264's three restored base bodies; #1306's two; #1303's two); class guard proposed: AC-1546 |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -174,7 +175,7 @@ and why.
 | 5.11 | Started a second push of a branch whose first push was still running, from buffered output read as finished | Process | 1 | Pre-push branch lock + test (`test_pre_push_branch_lock.bats`) |
 | 5.12 | A bulk check-mode retrofit trusted `changed_when: false`; a dry run stopped and removed the local orb agent | Process | 1 | Test |
 | 5.13 | A broad stage commits whatever a tool generated in the tree (widens 6.6; 3 occurrences) | Process | 3 | Convention (pre-commit hook proposed) |
-| 5.14 | **x2** — Wrote a file into a checkout another task owns with a path checkout; widens 5.10 past branch switches (x2: another session's worker wrote a fixture into a batch row's worktree, 2026-12-03) | Process | 2 | Convention (hook proposed) |
+| 5.14 | **x2** — Wrote a file into a checkout another task owns with a path checkout; widens 5.10 past branch switches (x2: another session's worker wrote a fixture into a batch row's worktree, 2026-12-03; widened by 5.62) | Process | 2 | Convention (hook proposed) |
 | 5.15 | Published AI attribution in a PR body; widens 5.9 from commits to every GitHub artifact | Process | 1 | Convention (`gh` wrapper proposed) |
 | 5.16 | Merged on a PR status rollup that still showed the previous head's checks; CI on the merged head was running | Process | 1 | Convention (operator-side script; `dev` has no required checks) |
 | 5.17 | Upgraded production's ansible-core before CI ran the playbooks on the new version; 2.20 templates `delegate_to` strictly, a probe drill dry run failed | Process | 1 | Test (`test_delegate_to_strict_undefined.py`) + CI pin + Convention (upgrade ordering) |
@@ -222,6 +223,7 @@ and why.
 | 5.59 | An approval named a head or `dev` commit while other pull requests were merging into `dev` | Process | 2 | Convention |
 | 5.60 | One owner session stopped on compaction thrashing twice in one batch and was relaunched each time | Process | 2 | Convention (5.36's proposed guard AC-1086) |
 | 5.61 | Two executors working in an owner's worktree compacted, were handed the owner's brief by the compaction hook, followed it and stopped (AC-1414) | Process | 1 | Convention (hook fix proposed, batch decision 49) |
+| 5.62 | Three executors were dispatched into one worktree at once; each commit's pre-commit stash reset the others' unstaged files (widens 5.14) | Process | 1 | Convention |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -2021,9 +2023,9 @@ the cited lines before a brief, commit or reply repeats the guarantee.
 
 **Enforced by.** The instance: both playbooks derive local mode with the shared `local_dev_inventory` filter
 (`platform/playbooks/filter_plugins/local_dev.py`; AC-702, #1106), from the inventory since AC-784, pinned in all
-three plays by `platform/tests/test_launch_gate_playbooks.bats:590-591` and
+three plays by `platform/tests/test_launch_gate_playbooks.bats:581-582` and
 `platform/tests/test_service_skynet.bats:623-624`. Phase 1 of each includes the shared identity check first, pinned by
-`platform/tests/test_launch_gate_playbooks.bats:597-600` and `platform/tests/test_service_skynet.bats:263-273`. The class:
+`platform/tests/test_launch_gate_playbooks.bats:588-591` and `platform/tests/test_service_skynet.bats:263-273`. The class:
 Convention, with no detector; 1.29's path-read guards (occurrences 6 and 10) check the paths a brief or outward
 text names, not the paths a comment in those files cites. Since the third occurrence (count 3, Convention retired): the proposed guard is
 Plane item AC-1378, a review step that asks for the test that shows each stated mechanism and not another one.
@@ -2179,7 +2181,7 @@ The proposal is AC-1336.
 
 ### 1.43 Wrote a time into the batch record without reading the clock
 
-**Occurrences: 10** — 2026-11-19, 2026-11-20, 2026-11-21, 2026-11-29, 2026-11-29, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-04
+**Occurrences: 11** — 2026-11-19, 2026-11-20, 2026-11-21, 2026-11-29, 2026-11-29, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-04, 2026-12-06
 
 **What happened.** On 2026-11-19, between 07:19 and 07:26 EST, after a context compaction, the coordinator wrote six times into the batch index, its compaction notes, the queue file and two briefs ("07:22", "07:24", "07:35", "07:40", "08:00" and "08:05 EST") without running `date`. The last was 39 minutes ahead of the clock (`date` read 07:26 EST). It was found from a hook's own time stamp and corrected in the same turn, before any session acted on it (coordinator's record).
 
@@ -2195,9 +2197,11 @@ The proposal is AC-1336.
 
 **Occurrences 4 to 10 — 2026-11-29 to 2026-12-04.** One note for seven decision times written without a clock read. Decision 67 (13:23 EST) and decision 68 (13:24 EST) were both on 2026-11-29. Decision 86 (20:55 EST, 2026-11-29) was first written as 20:58, and the index says the coordinator had not read that time from a clock. Decision 98 (about 08:32 EST, 2026-11-30) says in the index that it was written without a clock read. The start of decision 112 (21:18 EST, 2026-12-01) and decision 139 (written 2026-12-02T23:05Z) are on the same list, as is decision 160 (2026-12-04), whose read time was first written as an approximation and then corrected. For decisions 67, 68, 112, 139 and 160 the list comes from the coordinator's own record (`03-ledger-candidates.md`, item 10), not from the decision text. Why the rule did not fire: the coordinator's record names no separate cause, and the rule asks for a `date` run in the same command, which these writes did not have.
 
+**Occurrence 11 — 2026-12-06.** Batch prune-tests. The coordinator recorded decision 17, the operator's answer in the dialog "CR dismiss", in the batch index as "2026-12-06 18:45 EST". The answer's time, as `tx.py --answers` prints it from the coordinator's transcript, is 2026-12-07T00:39:34Z, which is 19:39 EST on 2026-12-06. The entry was corrected to that time before any session acted on it (index decision 17). Why the rule did not fire: the time was written before the answer was read back with `tx.py --answers`, and no `date` was run for it (coordinator's report, 2026-12-06).
+
 ### 1.44 A coverage sentence said a check proves more than its fixtures show (widens 1.15)
 
-**Occurrences: 7** — 2026-11-20, 2026-11-21 to 2026-11-26, 2026-11-27 to 2026-11-28, 2026-11-28, 2026-11-28, 2026-12-07, 2026-12-07
+**Occurrences: 6** — 2026-11-20, 2026-11-21 to 2026-11-26, 2026-11-27 to 2026-11-28, 2026-11-28, 2026-11-28, 2026-12-07
 
 **What happened.** For S9's second cut (#1213, AC-977), the coordinator sent its owner a wording line for what the lane guard covers. The reviewer returned the pull request on it (return 1 of cut 2, 2026-11-20): no test in the pull request exercised the form the line said was covered (coordinator's record; the return's text was not re-read for this entry).
 
@@ -2216,8 +2220,6 @@ The proposal is AC-1336.
 **Occurrence 5 — 2026-11-28.** #1244 was returned a second time (head `0c750b286`, issue comment 7241989308). Task 10.3 (e) said the node client and gateway upstream classes were "each gated on its own switch, not on the gateway's listener TLS", citing `platform/playbooks/renew-internal-certs.yml:344-353`. Those lines build the renewal list: on the base a leaf outside the Caddy, o11y and listener classes is in it only while the gateway's listener TLS is on, and the trigger (`:667-669`) and the re-issue (`:689-699`) read only that list. Read with its citation, the task dropped both client leaves from renewal while their switch was off. Decision (b) of 2026-11-21 renews them with their host in that state (`plan/development/openspec/changes/production-internal-ca/design.md:577-578`, `:583-585`). Joseph's dialog answer "Fix on #1244" (batch index decision 36) allowed one correction, and the round on `099bfce5c` approved it. Why the rule did not fire: the sweep marked the sentence kind 2 with its contrast cited, and checked that the cited code takes the named inputs. It did not ask what the cited code decides on the base, which is what a reader building from the task carries over. From this occurrence on, a row whose sentence cites existing code, as a contrast or a model, also says what that code decides, and the sentence is read with that meaning.
 
 **Occurrence 6 — 2026-12-07.** #1303 (AC-1512, unit U07 of batch prune-tests) deleted the BATS test "local-dev clean-deploy: the function does not invent a confirmation". The pull request body and the unit's verdict file said the tests that run `scripts/local-dev.sh` with no or an empty confirmation cover it, and two mutants of `confirm="${2:-}"` that fill an empty confirmation in from the service name were run to show it. The review round (issue comment 7472431105, on head `25c61a359`) ran a third mutant that rewrites a confirmation the caller did give (`[ "$confirm" = "$svc" ] && confirm="${svc}-local"`): the deleted test caught it on the base and no test caught it on the head. The test was restored. Why the rule did not fire: the coverage sentence did name fixtures that go red, but only for the empty path; the deleted test was a check of the whole function body, and the mutants were chosen from the surviving tests' cases instead of from everything the deleted test refused.
-
-**Occurrence 7 — 2026-12-07.** #1303 was returned a second time (issue comment 7472865086, on head `013c54bec`). The pull request body said the rewritten Makefile test for `local-clean-deploy-%` fails on every mutant of the recipe that the old text check failed on, and listed the mutants run. The list held only mutants that drop, requote or hard-code a part of the recipe; the test only ever used the target `local-clean-deploy-dns`. The review ran two recipe mutants that rewrite the service name (`$(subst -,_,$*)` and `$(firstword $(subst -, ,$*))`): the old text check caught both on the base, and the test passed both on the head. The test now runs a hyphenated service name. Why the rule did not fire: the parity sentence named fixtures that go red, but the mutant list was drawn from the test's own inputs instead of from every change of the recipe text the old check refused, the same choice as occurrence 6. 1.49 widens the rule to cover how the mutants are chosen.
 
 ### 1.45 Counted a pull request's undismissed reviews from the first page of an API list (widens 1.35)
 
@@ -2274,20 +2276,6 @@ The proposal is AC-1336.
 **The rule.** A claim that a name is found nowhere comes from a search run from the repository root that reads the name as a literal string (`git grep -n -F -- <name>`) and exits 1, with no error suppressed. A claim that covers the worktree, not only committed files, also passes `--untracked`. An exit status other than 0 or 1 is a failed search, and a failed search supports no claim. This widens 1.19 from a host's state to a search of code and documents.
 
 **Enforced by.** Convention.
-
-### 1.49 Chose the mutants for a rewritten test's parity claim from the new test's inputs, not from what the old check refused (widens 1.44)
-
-**Occurrences: 2** — 2026-12-07, 2026-12-07
-
-**What happened.** #1303 (AC-1512, unit U07 of batch prune-tests) was returned twice on the same cause, recorded as occurrences 6 and 7 of 1.44. Each time the pull request body said a remaining or rewritten test catches every mutant that the old one caught, and listed mutants that went red. Each time the review found a mutant the old test caught and the new one did not: a rewrite of a confirmation the caller gave (round 1, issue comment 7472431105), and a rewrite of a hyphenated service name in the `local-clean-deploy-%` recipe (round 2, issue comment 7472865086).
-
-**Root cause.** The mutants were chosen by looking at what the new test feeds in (the values and names it uses), so every mutant on the list was one the new test could see. The old tests were text checks of a function body and a recipe line: they refused any change of that text, and the changes the new tests miss were never on the list. 1.44 asks for a fixture that goes red, and each list had one; it says nothing about where the mutants come from.
-
-**The rule.** A claim that a rewritten or remaining test catches what a deleted or replaced check caught lists mutants drawn from the guarded code, not from the new test: for each part of the guarded line or body (each argument, each expansion, each quoting, each branch), at least one change of that part. For an old check that matched text, that means a change to each token the match covered that changes what the code does; a change that does nothing cannot be caught by any test that runs the code, and the claim names it as such. Each mutant is run on both tests. This widens 1.44 from naming a fixture to choosing what it is tried against.
-
-**Enforced by.** Convention. Proposed: a script that derives the mutants from the old test's assertions and runs them on both tests (AC-1542).
-
-**Occurrence 2 — 2026-12-07.** The same pull request was returned a third time, by CodeRabbit's review of head `5710fdcbd` (return in issue comment 7473590862), after 1.49 was written but before any of its rows were checked against it. Two rewrites lost parity: the PromQL runner test counted `PASS:` lines, so a runner that ran one positive case twice and the readiness case never passed it; and the resize launch-override test rendered with an empty spec, so a swap that lets the spec win over a launch value passed it. Both test bodies were restored from the base. Why the rule did not fire: both rewrites had been checked under the batch's parity rule before 1.49 existed, with mutant lists drawn from the rewrite (the cases it runs, the overrides it drops), and they were not checked again when 1.49 was written; nothing runs the rule mechanically. For each part of a guarded line, the order of its `default` chain is a part, and so is each case that prints a counted line.
 
 ## 2. Tests that would have passed for the wrong reason
 
@@ -3780,6 +3768,8 @@ return-3 fix, `bats_is_already_running_while_pytest_runs`, holds the fake bats u
 pytest releases it (`FAKE_BATS_RELEASE`, `7fa584cc`). In that sweep a copy of the hook made
 sequential turned it red.
 
+**Widened by 2.47 — 2026-11-29 (its occurrences 6 and 7, #1261).** A test rewritten under a prune is held to the same bar as a port: it must still fail on every mutant the original fails on.
+
 ### 2.41 A stop-point test passed when the play died one task before the stop (widens 2.28)
 
 **Occurrences: 1** — 2026-11-17
@@ -3914,6 +3904,90 @@ disabling its guard.
 
 **Enforced by.** Test for this playbook: `test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only
 `LIVE_TASKS[:2]`. The class: Convention.
+
+### 2.46 Widened a guard's pattern and tested only the input it was widened for (widens 2.43)
+
+**Occurrences: 1** — 2026-12-05
+
+**What happened.** The lanes test walks every file a playbook loads, so that a change to that file selects the
+playbook's test module (`platform/tests/suite/lanes.rs`, `chain_files`). On `dev` its pattern for a
+`{{ playbook_dir }}/<path>` string, `^\{\{\s*playbook_dir\s*\}\}/(.+)$`, captured everything after the prefix, so a
+`script` cmd with arguments was refused as a templated path and `deploy-o11y.yml`'s volume-capacity task needed an
+exception row. In PR #1299 (AC-1486, commit `9920b13db`) I narrowed the capture to `(\S+)` followed by optional
+arguments, removed the exception row, and added one fixture: a script followed by templated arguments. A second
+review of the PR (CodeRabbit 6212820041) found that the new pattern also accepts
+`{{ playbook_dir }}/files/s.py {{ playbook_dir }}/files/c.yml`: it loads the first file and silently drops the second,
+where `dev` refused the whole string. Under the batch's rule, a guard that allows what it refuses on the base is a
+regression, and the PR took a second review round and a second correction (batch proton-smtp, decision 81).
+
+**Root cause.** The change was judged by the one input it was made for. I tested that the widened pattern now accepts
+a script with arguments, and that a string with a line after the path is still not matched (the first review's
+near-miss case), but not what
+else the arguments part now swallows. The base's refusal of any `{` after the prefix also refused a second
+`playbook_dir` path, a property no test named, so removing it showed nothing.
+
+**The rule.** When a guard's pattern is widened, list the inputs the old pattern refused that the new one accepts,
+and give each class a test: accepted on purpose (the input the change is for), or still refused. Read the base's
+refusals as properties even when no test names them, and keep each one, or name its removal in the PR.
+
+Here the removal is named: a script path followed by templated arguments is now accepted on purpose
+(`chain_files_reads_a_script_cmd_up_to_its_arguments`), and a second `playbook_dir` path in the arguments is still
+refused. The walk applies the pattern to every string of the playbook, whatever its key, so a one-line
+`{{ playbook_dir }}/` path followed by words (a `debug` message, say) now loads that path, or every tracked file under
+it when it is a directory, where `dev` refused it as not tracked. Accepted on purpose: a loaded file must then be
+selected for the module by the area configuration, or `every_file_a_playbook_chain_loads_selects_its_module` fails,
+where on `dev` the refusal failed that test unless an exception row named it. That class has no test of its own yet:
+AC-1506.
+
+**Enforced by.** Test for this pattern: `chain_files_refuses_a_second_playbook_dir_path_in_a_script_cmd` in
+`platform/tests/suite/lanes.rs`, red on the regressed pattern. The class: Convention.
+
+### 2.47 A rewrite replaced a pinned refusal message with a check that a message is printed, and called every reworded message equivalent (widens 2.43, 2.44)
+
+**Occurrences: 12** — 2026-12-06, 2026-11-29, 2026-11-29 (the two recorded late), 2026-12-07, 2026-11-29 (#1265, recorded at its merge), 2026-11-29, 2026-11-29 (#1261, both recorded at its merge), 2026-12-07, 2026-12-07 (#1306), 2026-12-07, 2026-12-07, 2026-12-07 (#1303)
+
+**What happened.** On #1260 (AC-1264, batch prune-tests, unit U02), row 11 rewrote `script_refuses_without_the_grant_and_rereads_after_the_repair` in `platform/tests/suite/authentik_outpost_perms.rs`. The base test asserted the text of the two refusal messages in `platform/services/authentik/deployment/templates/converge-outpost-perms.py.j2` (the prints before each `sys.exit(3)`). The rewrite asserted that each refusal branch prints and then exits 3. The owner's old-mutant check (batch decision 10) classed a reworded message, and a message without its `outpost-perms:` prefix, as equivalent mutants, because the operator still reads a reason. CodeRabbit then found two forms that passed the rewrite and that the base test failed on: `print("x"); repair()` on one line (review of `c2c8fcd4b`, fixed in `ddfc00652`) and `print("")` (review 6214363102 of `ea3e41456`, fixed in `92ee35ec5`). The owner's `/simplify` round on `92ee35ec5` found a third, `print("\n")`, fixed in `2b6222d5e`. The rewrite still passed `print("x")`, which the base test failed on. The owner had judged rewordings equivalent mutants, and the batch coordinator had not ruled the gap acceptable. The operator chose to restore the base test body under the same name (decision 24 of batch prune-tests).
+
+**Root cause.** "Reworded" was treated as one class of mutant. The base test's pin refused every change to the message. The rewrite checks that a non-blank message is printed, not that it gives a reason, so `print("x")` passes it where the base test failed. The old-mutant check called rewordings equivalent without trying that one, or the forms CodeRabbit found later (the rule below lists them). A rewrite that does not fail on every mutant its base test fails on is not kept (decision 10 of batch prune-tests), so the gap could not stand.
+
+**The rule.** When a rewrite replaces an exact-text pin with a check of a property, name the property first (the dropped rewrite's was: a non-blank string literal is printed, alone, on the line before `sys.exit(3)`). Then name each mutant the old pin caught that the property does not, and record it as a gap the rewrite opens, not as equivalent; a rewrite that opens such a gap is not kept, and the base body stays. The old-mutant check (`docs/LESSONS.md` L-055) then calls a class of mutants equivalent only after it has tried each member that keeps the pinned shape and loses that property: the empty value, whitespace only, an escape sequence only, and extra code on the same line. Each one must fail the rewrite's check. This widens 2.43 and 2.44 from the parts of a pattern to the members of a class of mutants.
+
+**Enforced by.** Test for this template: `platform/tests/suite/authentik_outpost_perms.rs::script_refuses_without_the_grant_and_rereads_after_the_repair`. It pins the text of both refusal messages, so a reworded, empty, whitespace-only or escape-only message fails it. It does not check the form of a refusal branch: code after the print on the same line, with the message kept, passes it, and so does changing one of the two `sys.exit(3)` calls, because its exit check reads the whole file. For #1261: the base bodies of `platform/tests/suite/service_postiz.rs::deploy_sh_hashes_the_config_file_into_the_recreate_decision` (a file-wide count, not a per-branch check), `platform/tests/suite/restart_policy.rs::the_linger_task_links_podmans_user_boot_unit_as_the_container_user` and `platform/tests/suite/survey_backup_storage.rs::the_playbook_reads_each_online_nodes_vzdump_defaults_and_hands_them_to_the_summarizer`. For #1306: the base bodies of `platform/tests/test_launch_gate_local_dev.bats` (`launch-gate local: the local inventory's launch_gate_svc carries the decided values, with no underscore variable`) and `platform/tests/test_authentik_users.bats` (`platform admins: env.j2 gets one password line per administrator, from the same list`). The class: Convention until the guard proposed in AC-1546 (count 9) is built.
+
+**Occurrence 2 — 2026-11-29, recorded late (#1264, AC-1265, unit U03, review round 1).** Three rewrites swapped exact-text pins for behaviour checks: two `.gitignore` checks in `platform/tests/suite/credential_leaks.rs` asked `git check-ignore` about sample paths, and the host-identity check of `configure-host-network.yml` ran the play's own guard. Each was proven by one mutant, deleting the rule or guard. The review round narrowed the rules instead of deleting them: `*.key` to `/*.key`, `secrets/` to `/secrets/`, `__pycache__/` to `p/__pycache__/`, and the guard widened to accept the inventory name while `net_expect_hostname` is set. Each mutant failed the base test and passed the rewrite, because every sample sat at the root or in one directory, and no host case set the declared name. This rule did not exist yet.
+
+**Occurrence 3 — 2026-11-29, recorded late (#1264, review round 2, after the regression).** The round-1 correction added inputs only for the three named mutants. Round 2 aimed the same edits elsewhere: `__pycache__/` narrowed to `scripts/`, the host guard as a prefix or substring match, and the record-map refusal of `apply-cloudflare-tofu.yml` widened for `apply` or check mode (a rewrite that ran only a real `plan`). Each passed the rewrite and failed the base test. The cause is the one this entry names: the correction listed a round's mutants, not the members of the class the pin refused. The second correction (`f4e1849cf`) restored the base bodies of `no_python_bytecode_is_tracked`, `configure_host_network::refuses_to_reconfigure_a_host_that_is_not_the_intended_one` and `cloudflare_mail_static::the_record_map_is_refused_as_an_extra_var` under batch decision 10, and fourteen mutants of both rounds each fail one of them. `gitignore_covers_each_secret_shape` kept its rewrite, with nested samples outside `platform/`, after round 2 found it held.
+
+**Occurrence 4 — 2026-12-07 (#1264, CodeRabbit review 6217742470 on `3dd8daf9e`, the `dev` merge head).** The kept rewrite `gitignore_covers_each_secret_shape` checked `.env` with two samples, and both are also ignored by `platform/.gitignore:3` (`*.env`). Removing every root `.gitignore` line containing `.env` failed the base test and passed the rewrite. Both review rounds and the owner's checks had sampled the other four shapes outside `platform/` and left `.env` inside it. The rule above did not fire because the sweep covered the shapes a round had named, not every case of the base test. Fixed by a sample decided only by the root `**/config/*.env` rule (`scripts/a/config/x.env`); the reported edit, deleting that rule, and anchoring it to `/config/*.env` each fail the test.
+
+**Occurrence 5 — 2026-11-29, recorded at the merge (#1265, AC-1266, unit U04, review rounds 1 and 2).** Before its review round the owner ran the old tests' mutants against five rewrites of exact-text pins, as decision 10 asks, but only single-line edits of the text in place and invented names. Round 1 (`pr-reviewer`, head `48e5a98b1`) found two regressions: `platform/tests/suite/lanes.rs::the_pre_commit_configuration_runs_the_commit_lane` matched the hook entry line by line, so `true`, a newline, then the lane passed; and `platform/tests/suite/ledger_citation_hook.rs::the_files_pattern_is_exactly_the_ledger_and_its_citation_ratchets` tested the pattern on invented paths, so a pattern narrowed to lower-case ratchet names passed while it skipped the tracked `platform/tests/ledger_citation_ratchet.d/git-hooks-commit-gates.txt`. Round 2 (head `4de2f39a4`) found two more in rewrites round 1 had passed: `platform/tests/suite/local_netbox.rs::deploy_sh_moves_a_non_git_copy_aside_instead_of_deleting_it` took each brace of `${NETBOX_DOCKER_DIR}` as optional on its own, so an unbalanced `$NETBOX_DOCKER_DIR}`, which makes the deploy fail, passed; and `platform/tests/suite/ledger_citation_hook.rs::the_hook_entry_runs_the_citation_test` admitted `>` in a `-p` argument, so a redirect that discards the hook's output passed. All four base bodies are restored (`4de2f39a4`, `f66484238`). The rule above did not fire because it was written on #1260 and #1264 and reached this unit's branch only at its merge. Its list of class members (empty, whitespace, escape, extra code on the line) also names no added line, no narrowed character class, and no unbalanced delimiter; each was a member here. With five occurrences, the guard is proposed in AC-1546.
+
+**Occurrence 6 — 2026-11-29, recorded at the merge (#1261, AC-1267, unit U05, review round 1).** The prune rewrote `platform/tests/suite/service_postiz.rs::deploy_sh_hashes_the_config_file_into_the_recreate_decision` (`d0fafac6b`). The base test counts exactly two line-start `compose_up_if_changed` calls naming `config/postiz.env` in `platform/services/postiz/deployment/deploy.sh`, where `step_start` holds one in each branch; it does not check which branch holds each, so two calls in one branch and a plain `up` in the other would pass it. The rewrite asked for at least one call, each naming the file, and its one mutant removed the file name. Round 1 (`pr-reviewer`, head `ffa9cf74e`) ran a mutant that replaced the production branch's call with `$COMPOSE_CMD up --detach`: the rewrite passed and the base test failed. The exact count caught a dropped call; the rewrite did not. The rule above did not exist yet.
+
+**Occurrence 7 — 2026-11-29, recorded at the merge (#1261, review round 2, after the regression).** The correction counted one call per branch and required an `else` for every `if`, proven with the round's mutant and one the owner's simplify round found. Its call pattern matched the helper's name anywhere on a line, loosened from the base's line-start anchor by the PR's first simplify round (`7d37d6a23`). Round 2 (head `d95d2dd73`) passed the rewrite with the helper's name in a trailing comment after a plain `up`, in an `info` string, and with the if/else collapsed into one call; each failed the base test. The second correction restored the base body (`08ffcad3e`). The base-mutant sweep of every other rewrite then found two more gaps: `platform/tests/suite/restart_policy.rs::the_linger_task_links_podmans_user_boot_unit_as_the_container_user` compared with all whitespace removed, so a space inside a name or path passed, and `platform/tests/suite/survey_backup_storage.rs::the_playbook_reads_each_online_nodes_vzdump_defaults_and_hands_them_to_the_summarizer` dropped its register pin, so a rename onto `_disk_reads` or a name without `_` passed. Both were patched (`08ffcad3e`, `2aaed4a56`). CodeRabbit's review of the `dev` merge head `2d8b1eada` found one more gap in each: a rename of the linger block's variable that its directory task did not follow, and a register renamed onto `_plan`, which a later `set_fact` in the playbook overwrites. Each failed the base test. Both base bodies are restored under batch decision 10. The rule above did not fire: each correction listed a round's mutants, not the class the base pin refused, as in occurrence 3.
+
+**Occurrence 8 — 2026-12-07 (#1306, AC-1511, unit U06, review round 1).** The owner's parity script ran each mutant
+on the head tests only, with mutants written from what the new tests assert, never on the base tests (L-055's base
+step). Round 1 (`pr-reviewer`, head
+`d42dabdd5`) found two trims that had lost guards. One deleted the test that pinned the launch gate's inventory source
+in `platform/playbooks/bootstrap-local-dev.yml` and moved its values into a test that renders the inventory with
+default inputs, where a template variable and its default literal render alike: a renamed group, or the project id,
+zone or image written as its default literal, failed the base test and passed the head. The other dropped a
+`refute_grep` of fixed per-user lines in Authentik's `env.j2` as "a design decision, not a regression" and ran no
+mutant for it. Both base bodies are restored (`da5c9bd16`). The rule above did not fire because it reached this
+unit's branch only at its merge; its list of class members also names no default-valued input, which a rendered
+check needs to tell a variable from its literal.
+
+**Occurrence 9 — 2026-12-07 (#1306, review round 2, after the regression).** CodeRabbit's round on `b0a8d0bdf` found
+that the rewritten `changed_when` check in `platform/tests/test_agw_change_aware_deploy.bats` held one recreation
+reason, so a condition narrowed to `recreated.*changed` passed where the base text pin failed it. The test now reads
+every reason `deploy.sh` emits and checks each (`77745726b`). Same cause as occurrences 3 and 7.
+
+**Occurrence 10 — 2026-12-07 (#1303, AC-1512, unit U07, review round 1).** The prune rewrote the Makefile check in `platform/tests/test_local_dev_clean_deploy.bats` from a text match of the `local-clean-deploy-%` recipe (`Makefile:78`) to a run of the recipe with a stub dispatcher, and listed five recipe mutants (drop, unquote, single-quote, a hard-coded name, a renamed subcommand). The confirmation it passed held a space but no single quote, so the single-quote mutant passed it while the text match refused it (issue comment 7472431105). Fixed by a value with a single quote (`04c3f1ff6`).
+
+**Occurrence 11 — 2026-12-07 (#1303, review round 2, after the regression).** The same test only ever used the target `local-clean-deploy-dns`, so recipes that rewrite the service name (`$(subst -,_,$*)`, its first word) passed it and failed the base text match (issue comment 7472865086); the owner's simplify rounds found two more members of the class, a rewrite of a confirmation equal to the service name and `$(strip ...)`. Fixed by a hyphenated name and a value with a double space (`013c54bec`, `16b17f53b`, `5710fdcbd`). Same cause as occurrences 3 and 7: each correction added inputs for the mutants a round named, not for every part of the recipe line the text match covered.
+
+**Occurrence 12 — 2026-12-07 (#1303, CodeRabbit review of `5710fdcbd`).** Two more rewrites of the same pull request opened gaps: `platform/tests/test_o11y_endpoint_missing_promql.bats` counted two `PASS:` lines, so a runner that ran the missing-data positive case twice and the readiness case never passed it; and the launch-override test in `platform/tests/test_resize_vm.bats` rendered the values with an empty spec, so a `default` chain reordered to let the spec or inventory win over `target_node` or a `resize_*` override passed it (return in issue comment 7473590862). The owner's mutant lists for both had been drawn from what the rewrite runs. Both base bodies are restored unchanged (`1ad91ba05`). The rule above did not fire because it names message pins; it also needs a counted line's producing case and the order of a `default` chain among the parts tried. Proposed enforcement, in addition to AC-1546: AC-1542.
 
 ## 3. Acting on live state
 
@@ -5706,6 +5780,8 @@ owner. The owner compared the file with `cmp` against `git show 1ea78d843:.githu
 rule did not fire: by its own message, the other session stood down only once it learned Joseph had chosen this owner
 session for row 25, and nothing checks, before a write, which live session holds a worktree. The hook proposed above would have refused the write.
 
+**Widened by 5.62 — 2026-11-29.** Writers that each own different files in one worktree still collide: a commit hook that stashes acts on the whole working tree.
+
 ### 5.15 AI attribution in a PR body, which no hook reads (widens 5.9)
 
 **What happened.** See 5.9 occurrence 2: on 2026-09-29 a site-config pull request was
@@ -6806,6 +6882,18 @@ request that it is unchecked.
 **The rule.** An executor's brief is the only brief it follows. The compaction hook must not hand the owner's brief to a subagent. Until it is fixed, every executor brief carries a BRIEF LOSS section: never read any file under `~/orca`; if the brief's steps and done-when are no longer held word for word, stop and report `brief lost`. Where the work allows, the executor runs in a worktree that is not an owner worktree in any queue.
 
 **Enforced by.** Convention. Proposed (batch decision 49): `compact-instructions` skips the queue-row and brief listing when the hook input carries `agent_id`. The hook is in claude-config, outside this repository.
+
+### 5.62 Three executors were dispatched into one worktree at once; each commit's pre-commit stash reset the others' files (widens 5.14)
+
+**Occurrences: 1** — 2026-11-29
+
+**What happened.** On 2026-11-29 the owner of prune-tests unit U05 (AC-1267) dispatched three executors in parallel into its one worktree, each owning different test files and told to commit only its own paths. The pre-commit framework that runs the repository's hooks stashes unstaged changes while they run and restores them after ("Stashing unstaged files", then "Restored changes", in the executors' commit output). Each commit therefore briefly reset the other executors' working files. One executor's first commit attempt left its four edited files reset to HEAD in the working tree while the index kept the edits; it restored them from the index and ran its checks again. Another executor's mutation run compiled the pre-edit text of its test while its edit was on disk, failed for that reason, and had to be run again. A third hit a stale `index.lock`. Nothing wrong was committed: each final commit held only its owner's files, and the full suite passed on the branch afterwards (1034 passed).
+
+**Root cause.** In the dispatch. A worktree has one index and one working tree, and a commit hook that stashes acts on all of it. Owning disjoint files does not make concurrent writers safe in one checkout.
+
+**The rule.** One writer per worktree at a time. Executors that run in parallel each get their own worktree and branch, or they run one after another in the owner's worktree. This widens 5.14 (a second task writing in a checkout another task uses) from separate tasks to one owner's own parallel executors. Related: 5.10, 5.44 (two owners on one unit).
+
+**Enforced by.** Convention.
 
 ## 6. Working from assumptions about files
 

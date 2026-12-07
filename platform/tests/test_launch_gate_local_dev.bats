@@ -266,10 +266,14 @@ PY
 
 @test "launch-gate local-dev: the deploy re-issues the gate's leaf when it has under 7 days left, in local-dev only" {
   # No Renew Internal Certs run exists locally and a local Clean Deploy keeps certs/, so without this the
-  # local leaf (720h by default) would expire and stay expired.
-  assert_grep -qF 'argv: [openssl, x509, -checkend, "604800", -noout, -in, "{{ _deploy_dir }}/certs/{{ _launch_gate_server_leaf }}/current/cert.pem"]' "$DEPLOY"
-  assert_grep -qF '_mint_reissue: "{{ _launch_gate_local_mode and (_launch_gate_leaf_fresh.rc | default(0)) != 0 }}"' "$DEPLOY"
-  refute_grep -qF '_mint_reissue: false' "$DEPLOY"
+  # local leaf (720h by default) would expire and stay expired. This test pins the validity check; the
+  # re-issue it feeds (_mint_reissue) is asserted in test_launch_gate_playbooks.bats, with the CA host choice.
+  python3 - "$DEPLOY" <<'PY'
+import sys, yaml
+play = [p for p in yaml.safe_load(open(sys.argv[1], encoding="utf-8")) if "hosts" in p][0]
+[task] = [t for t in play["tasks"] if t.get("name") == "Local-dev: is the gate's leaf valid for at least 7 more days"]
+assert task["ansible.builtin.command"]["argv"] == ["openssl", "x509", "-checkend", "604800", "-noout", "-in", "{{ _deploy_dir }}/certs/{{ _launch_gate_server_leaf }}/current/cert.pem"], task
+PY
 }
 
 @test "launch-gate local: the leaf-validity check runs only in local-dev, and also under --check" {

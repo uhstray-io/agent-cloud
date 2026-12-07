@@ -387,8 +387,33 @@ last() { printf '%s' "${lines[${#lines[@]}-1]}"; }
 @test "agw change-aware: the deploy task's changed status comes from deploy.sh's result line" {
   local pb="$REPO_ROOT/platform/playbooks/deploy-agentgateway.yml"
   local blk; blk=$(task_block "$pb" 'Run deploy.sh (container lifecycle)')
-  assert_contains "$blk" "changed_when: \"_deploy.stdout_lines | select('match', '^deploy-result: recreated')"
-  refute_contains "$blk" "changed_when: true"
+  python3 - "$pb" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[2] / "platform/tests"))
+import playbook_yaml
+from ansible.parsing.dataloader import DataLoader
+from ansible.template import Templar, trust_as_template
+plays = playbook_yaml.load(Path(sys.argv[1]))
+tasks = [t for p in plays for t in playbook_yaml.tasks(p.get("tasks", []))
+         if t.get("name") == "Run deploy.sh (container lifecycle)"]
+assert len(tasks) == 1, tasks
+expr = tasks[0]["changed_when"]
+# Ansible's own conditional evaluator, so its `match` test and its refusal of a non-boolean result apply.
+def changed(lines):
+    t = Templar(loader=DataLoader(), variables={"_deploy": {"stdout_lines": lines, "stdout": "\n".join(lines)}})
+    return t.evaluate_conditional(trust_as_template(expr) if isinstance(expr, str) else expr)
+# Every recreation reason deploy.sh emits counts as a change, read from deploy.sh so a new reason is covered.
+import re
+deploy_sh = Path(sys.argv[1]).resolve().parents[1] / "services/agentgateway/deployment/deploy.sh"
+reasons = [r.replace("${name}", "gateway") for r in re.findall(r'RECREATE_REASON="([^"]+)"', deploy_sh.read_text())]
+assert len(reasons) >= 6, reasons
+cases = [(["Step 6", f"deploy-result: recreated ({r})"], True) for r in reasons]
+cases += [(["deploy-result: unchanged"], False), ([], False), (["x deploy-result: recreated"], False)]
+for lines, want in cases:
+    got = changed(lines)
+    assert got == want, f"changed_when {expr!r} gave {got} for {lines!r}, want {want}"
+PY
   # The listener-TLS overlay is still passed to deploy.sh: through the one environment mapping
   # the deploy, the rollback and the runtime verify share.
   assert_contains "$blk" 'environment: "{{ _agw_deploy_env }}"'

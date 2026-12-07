@@ -482,20 +482,33 @@ SH
 
 # ── playbooks read the line ──────────────────────────────────────────────────
 @test "deploy playbooks derive changed from DEPLOY_CHANGED, not changed_when: true" {
-  local pb
-  for pb in deploy-authentik.yml deploy-o11y.yml deploy-opa.yml; do
-    python3 - "$REPO_ROOT/platform/playbooks/$pb" <<'PY'
+  # One process for every playbook, so Ansible's template modules are imported once.
+  python3 - "$REPO_ROOT/platform/playbooks/"{deploy-authentik,deploy-o11y,deploy-opa,deploy-launch-gate}.yml <<'PY'
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[2] / "platform/tests"))
 import playbook_yaml
-plays = playbook_yaml.load(Path(sys.argv[1]))
-tasks = [t for p in plays for t in playbook_yaml.tasks(p.get("tasks", []))
-         if t.get("name") == "Run deploy.sh (container lifecycle)"]
-assert len(tasks) == 1, tasks
-assert tasks[0]["changed_when"] == "'DEPLOY_CHANGED=true' in _deploy.stdout_lines", tasks[0]["changed_when"]
+# Evaluated by Ansible's own conditional evaluator, as the task's changed status is. stdout is
+# given too, so an expression that reads the joined text instead of the lines is judged as well.
+from ansible.parsing.dataloader import DataLoader
+from ansible.template import Templar, trust_as_template
+cases = [(["DEPLOY_CHANGED=true"], True), (["Step 1", "DEPLOY_CHANGED=true", "done"], True),
+         (["DEPLOY_CHANGED=false"], False), ([], False), (["XDEPLOY_CHANGED=true"], False),
+         (["DEPLOY_CHANGED=true trailing"], False)]
+def changed(expr, lines):
+    t = Templar(loader=DataLoader(), variables={"_deploy": {"stdout_lines": lines, "stdout": "\n".join(lines)}})
+    return t.evaluate_conditional(trust_as_template(expr) if isinstance(expr, str) else expr)
+assert len(sys.argv) == 5, sys.argv
+for pb in sys.argv[1:]:
+    plays = playbook_yaml.load(Path(pb))
+    tasks = [t for p in plays for t in playbook_yaml.tasks(p.get("tasks", []))
+             if t.get("name") == "Run deploy.sh (container lifecycle)"]
+    assert len(tasks) == 1, (pb, tasks)
+    expr = tasks[0]["changed_when"]
+    for lines, want in cases:
+        got = changed(expr, lines)
+        assert got == want, f"{pb}: changed_when {expr!r} gave {got} for {lines!r}, want {want}"
 PY
-  done
 }
 
 # OPA reads ./policies only at startup, and its deploy dir has no rendered .env (docs/MISTAKES.md
