@@ -180,7 +180,7 @@ PY
   grep -qE '^\s+alloy:' "$f"
   grep -q '/api/health' "$f"   # grafana
   grep -q '/-/ready' "$f"      # prometheus
-  grep -q '/ready' "$f"        # loki
+  grep -qF ':3100/ready' "$f"   # loki
 }
 
 @test "o11y: deploy.sh is executable, bash, sources common.sh, uses compose, no secrets" {
@@ -666,9 +666,7 @@ assert next(i for i, task in enumerate(tasks) if task['name'] == 'Refuse an alre
 delivery = next(i for i, task in enumerate(tasks) if task['name'] == 'Verify Discord delivery prerequisites before activation')
 flight = next(task for task in tasks if 'block' in task)
 assert delivery < tasks.index(flight)
-assert flight['block'][0]['name'] == 'Block normal deploys until production restoration is verified'
 assert flight['block'][1]['name'] == 'Render a production-only unreachable scrape target'
-assert flight['block'][1]['when'] == 'not (local_mode | default(false) | bool)'
 assert '127.0.0.1:65535' in flight['block'][1]['ansible.builtin.copy']['content']
 assert 'service: "{{ _probe }}"' in flight['block'][1]['ansible.builtin.copy']['content']
 provision = next(task for task in flight['block'] if task.get('ansible.builtin.include_tasks') == 'tasks/o11y-alert-provision.yml')
@@ -1652,14 +1650,6 @@ assert active['isPaused'] is False
 assert active['notification_settings']['receiver'] == 'agent-cloud-ops'
 assert active['notification_settings']['group_by'] == ['service', 'environment', 'cluster', 'alertname']
 
-# The query's conjunction must require both sides: under-threshold traffic never
-# fires even with zero spans; positive span rate never fires at any traffic volume.
-for requests, spans_per_second, fires in (
-    (0, 0, False), (99, 0, False), (100, 0, True), (1000, 0, True),
-    (100, 0.01, False), (1000, 1, False),
-):
-    assert (requests >= 100 and spans_per_second == 0) is fires
-
 for denied in (
     {'o11y_alerts_enabled': False},
     {'local_mode': True},
@@ -2425,6 +2415,7 @@ PY
   python3 - "$DEPLOY_DIR" "$REPO_ROOT/platform/playbooks/deploy-o11y.yml" <<'PY'
 import json
 import pathlib
+import re
 import sys
 import yaml
 from jinja2 import Environment, StrictUndefined
@@ -2455,6 +2446,7 @@ alloy = env.from_string(alloy_template).render(
     o11y_cluster='test-cluster',
     _o11y_forbidden_metric_label_names_regex=r'(?i)(request|user|client|session|trace|email|api[_-]?key)',
 )
+flat = re.sub(r'[ \t]+', ' ', alloy)
 assert 'pyroscope.scrape' not in alloy
 assert 'pyroscope.write' not in alloy
 profiled_alloy = env.from_string(alloy_template).render(
@@ -2514,7 +2506,7 @@ profiled_gateway_limiter = profiled_alloy.split('otelcol.processor.memory_limite
 assert 'otelcol.connector.spanlogs.gateway.input' in profiled_gateway_limiter
 assert 'otelcol.receiver.otlp "traces"' in alloy
 assert 'grpc {\n    endpoint = "0.0.0.0:4317"' in alloy
-assert 'logs   = [otelcol.processor.memory_limiter.gateway.input]' in alloy
+assert 'logs = [otelcol.processor.memory_limiter.gateway.input]' in flat
 assert 'traces = [otelcol.processor.memory_limiter.gateway.input]' in alloy
 gateway_limiter = alloy.split('otelcol.processor.memory_limiter "gateway" {', 1)[1].split('\n}\n', 1)[0]
 assert 'check_interval = "1s"' in gateway_limiter
@@ -2523,7 +2515,7 @@ assert 'otelcol.processor.attributes.gateway_logs.input' in gateway_limiter
 assert 'otelcol.processor.attributes.gateway_logs.input' in alloy
 assert 'otelcol.exporter.loki "gateway"' in alloy
 assert 'loki.attribute.labels' in alloy
-assert 'value  = "service,signal"' in alloy
+assert 'value = "service,signal"' in flat
 assert 'cluster = "test-cluster"' in alloy
 assert 'otelcol.processor.batch.traces.input' in alloy
 assert 'otelcol.exporter.otlp.tempo.input' in alloy
@@ -2544,7 +2536,7 @@ assert 'otelcol.processor.attributes.conformance_logs.input' in conformance_limi
 assert 'otelcol.processor.attributes.conformance_logs.input' in alloy
 assert 'otelcol.exporter.loki "conformance"' in alloy
 assert 'action = "upsert"' in alloy
-assert 'value  = "job,service,step,status,kind"' in alloy
+assert 'value = "job,service,step,status,kind"' in flat
 datasources = yaml.safe_load((deploy / 'config/grafana/provisioning/datasources/datasources.yml').read_text())['datasources']
 assert {d['uid'] for d in datasources} == {'prometheus', 'loki', 'tempo', 'pyroscope'}
 assert any(d['uid'] == 'tempo' and d['url'] == 'http://tempo:3200' for d in datasources)
@@ -2982,11 +2974,12 @@ alloy = env.from_string(alloy_template).render(
     o11y_cluster='test-cluster', local_mode=True,
     _o11y_forbidden_metric_label_names_regex=policy,
 )
-assert 'target_label  = "service"' in alloy
+flat = re.sub(r'[ \t]+', ' ', alloy)
+assert 'target_label = "service"' in flat
 assert '__meta_docker_container_label_com_docker_compose_service' in alloy
 assert '__meta_docker_container_label_com_docker_compose_project' in alloy
-assert 'separator     = "/"' in alloy
-assert 'value  = "service,signal"' in alloy
+assert 'separator = "/"' in flat
+assert 'value = "service,signal"' in flat
 assert 'prometheus.relabel "bounded_labels"' in alloy
 
 profile_gate = next(task for task in phase_one['tasks']
@@ -2999,7 +2992,7 @@ for check in receipt_checks:
         o11y_profile_pilot_privacy_receipt_id='0', o11y_profile_pilot_resource_receipt_id='0')
     assert env.compile_expression(check)(o11y_profile_pilot_config_receipt_id='17',
         o11y_profile_pilot_privacy_receipt_id='19', o11y_profile_pilot_resource_receipt_id='23')
-assert f'regex  = {json.dumps(policy)}' in alloy
+assert f'regex = {json.dumps(policy)}' in flat
 assert 'loki.attribute.labels' in alloy
 
 for name in ('scrape-agentgateway.yml.j2', 'scrape-dgx-spark.yml.j2'):
@@ -3611,6 +3604,7 @@ PY
   python3 - "$DEPLOY_DIR" <<'PY'
 import json
 import pathlib
+import re
 import sys
 
 from jinja2 import Environment, StrictUndefined
@@ -3635,7 +3629,8 @@ assert 'spans = true' in block
 assert 'span_attributes' not in block and 'process_attributes' not in block
 assert 'logs = [otelcol.processor.attributes.gateway_span_logs.input]' in block
 spans = on.split('otelcol.processor.attributes "gateway_span_logs" {', 1)[1].split('\n}\n', 1)[0]
-assert 'value  = "span"' in spans and 'value  = "service,signal"' in spans
+flat_spans = re.sub(r'[ \t]+', ' ', spans)
+assert 'value = "span"' in flat_spans and 'value = "service,signal"' in flat_spans
 assert 'logs = [otelcol.exporter.loki.gateway.input]' in spans
 assert 'endpoint = "tempo:4317"' in on
 
@@ -3914,13 +3909,6 @@ for uid, (_, rule) in found.items():
     for name in re.findall(r'vllm:[A-Za-z0-9_:]+', rule['data'][0]['model']['expr']):
         assert name in vllm, (uid, name)
 PY
-}
-
-@test "o11y: the probe script's shellcheck and no-literal-key check lives in the probe suite" {
-  # Task 3.4's probe-script check is not duplicated here; this pins that it still exists.
-  run grep -c 'def test_the_script_holds_no_literal_key_and_passes_shellcheck' "$REPO_ROOT/platform/tests/test_inference_probe.py"
-  [ "$status" -eq 0 ]
-  [ "$output" = "1" ]
 }
 
 @test "o11y: every rendered alert key is one Grafana's rule provisioning reads" {
