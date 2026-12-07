@@ -1,13 +1,7 @@
 #!/usr/bin/env bats
-# Keeps docs/MISTAKES.md honest about the two things in it that are executable:
-# the proposed OPA rules, and the claim that each entry names where it is
-# enforced.
-#
-# These do NOT need the opa binary — the Unit Tests CI job installs pytest and
-# bats only. The behavioural validation of the Rego (opa check, opa test 18/18,
-# and the fail-closed cases) is recorded in the doc itself and was run against
-# openpolicyagent/opa with the real policy tree; what is checked here is that the
-# snippet cannot silently regress to the fail-OPEN form it started as.
+# Keeps docs/MISTAKES.md honest about its index and about the claim that each
+# entry names where it is enforced. The live OPA rules the doc's Rego examples
+# describe are tested by opa test over platform/services/opa/deployment/policies.
 #
 # Run: bats platform/tests/test_mistakes_doc.bats
 
@@ -72,47 +66,6 @@ ragged = [r[0] for r in rows if len(r) != len(header)]
 assert not ragged, f'rows whose cell count differs from the header: {ragged}'
 blank = [r[0] for r in rows if not r[col]]
 print('OK' if not blank else f'rows with no enforcement: {blank}')
-"
-  [ "$output" = "OK" ]
-}
-
-@test "mistakes doc: the proposed OPA rules fail CLOSED on a missing field" {
-  # The first draft used a bare input.target, which ALLOWED an action that
-  # omitted the field — the opposite of a guardrail. The corrected form defaults
-  # the field so the deny rule still evaluates. Verified by evaluation against
-  # openpolicyagent/opa; pinned here so an edit cannot quietly undo it.
-  run python3 -c "
-import re
-doc = open('$DOC').read()
-blocks = re.findall(r'\`\`\`rego\n(.*?)\`\`\`', doc, re.S)
-assert blocks, 'no rego blocks found in the doc'
-problems = []
-
-def rule_for(marker):
-    # The deny rule containing a marker, plus the helper it calls. Searching the
-    # concatenation of every block lets a match in an unrelated block or comment
-    # satisfy the check while the rule itself has regressed.
-    for b in blocks:
-        for stanza in re.split(r'\n(?=deny if \{|_[a-z_]+ *(?:\(|:=))', b):
-            if marker in stanza and stanza.lstrip().startswith('deny if'):
-                return stanza, b
-    return None, None
-
-mut_rule, mut_block = rule_for('update_key')
-if mut_rule is None:
-    problems.append('no deny rule found for shared-object mutation')
-else:
-    if 'not _declared_as_code(object.get(input, \"target\", \"\"))' not in mut_rule:
-        problems.append('shared-mutation rule does not default a missing target')
-    if re.search(r'not _declared_as_code\(input\.target\)', mut_rule):
-        problems.append('bare input.target reintroduced (fails OPEN)')
-
-pay_rule, pay_block = rule_for('write_secret')
-if pay_rule is None:
-    problems.append('no deny rule found for secret writes')
-elif 'object.get(input, \"payload_markers\", [])' not in pay_block:
-    problems.append('payload rule does not default absent markers')
-print('OK' if not problems else '; '.join(problems))
 "
   [ "$output" = "OK" ]
 }

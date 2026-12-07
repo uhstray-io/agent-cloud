@@ -335,3 +335,45 @@ Superseded by L-033
 - **ACCEPTED:** #1262 (AC-1263, unit U01 of batch prune-tests), which deletes, trims or rewrites duplicate and unfailable tests in the Dispatch Console crate.
 - **DERIVED:** A test that is trimmed or rewritten must still fail on every mutation of the guarded code that the test it replaces fails on, or on a mutation that another named test then fails on. One red mutation per rewrite does not show this. Before such a pull request merges, apply each mutation the old test catches to the same product line in a worktree of the base (old tests) and in the head (the whole crate suite), and restore any assert that leaves a mutation green on the head, or replace it with a test that fails on it. On #1262, 22 such mutations left 4 green on the head after one review round had passed it. Asserts that pinned an exact string or constant were the ones that mattered: a delay moved out of the timer call, a group prefix match, a printable key separator, and a retry sentence with fixed seconds.
 - **APPLIES TO:** every pull request that trims, rewrites or deletes tests (the prune-tests batch and any later test-pruning work), in any test suite of this repository.
+
+### L-056 · 2026-12-06 · playbooks
+
+- **ACCEPTED:** #1299 (AC-1486, unit 18 of batch proton-smtp), the opt-in production test mail of Deploy Authentik, Deploy Plane and Deploy o11y.
+- **DERIVED:** `ansible.builtin.command` expands `$NAME` in each argument on the target before it runs, unless the task sets `expand_argument_vars: false`. So a value from the inventory or a survey that reaches an argv element, such as a mail address, is rewritten by the target's environment, and the task still reports the value it was given. A `command` task written or changed to pass such a value sets `expand_argument_vars: false`; a `$` meant for a shell inside a container (an `sh -c` script) then reaches that shell unchanged. Existing tasks do not all follow this yet (`restore-plane-db.yml` passes `plane_dump_file` without it), and no test enforces it: AC-1505.
+- **APPLIES TO:** every `ansible.builtin.command` task under `platform/playbooks/` whose `argv` or `cmd` carries an inventory, survey or extra-var value.
+
+### L-057 · 2026-12-06 · tests
+
+- **ACCEPTED:** #1301 (AC-1493, brief 22, queue order 20 of batch proton-smtp).
+- **DERIVED:** A Rego test that checks several input values writes `every v in [...] { ... }`. In a test body, `some v in [...]` succeeds as soon as one value satisfies the rest of the body, so a policy that is wrong for the other values still passes. Checked with OPA 1.0.0: with the rule's lower-casing removed, a `some` test over `"false"` and `"FALSE"` passed and the `every` form failed. Check each such test with a mutation run that breaks only one of its values.
+- **APPLIES TO:** Rego tests under `platform/services/opa/deployment/policies/` that loop over a list of inputs.
+
+### L-058 · 2026-12-06 · tests
+
+- **ACCEPTED:** #1260 (AC-1264, unit U02 of batch prune-tests), which deletes or rewrites tests in the Rust suite that guard no behavior.
+- **DERIVED:** A folded block scalar (`>-`) keeps the line breaks before lines indented more than its first line, so its parsed value can hold newlines. The freeze task's `_sc_branch` (`platform/playbooks/tasks/site-config-clone.yml:93-96`) parses to a string with two of them, all inside the Jinja expression, where they render to nothing. A test that guards the choice of that scalar (`docs/MISTAKES.md` 10.8) therefore cannot assert "the parsed value has no newline". It asserts what the choice protects: the parsed value starts with `{{` and ends with `}}`, so no newline follows the expression. A literal block that also strips (`|-`) passes that test and renders the same value, so the test guards the rendered result, not the indicator. Read a block scalar's parsed value before writing an assert about it.
+- **APPLIES TO:** tests under `platform/tests/` that assert on a YAML block scalar of a playbook or task file, and briefs that ask for such an assert.
+
+### L-059 · 2026-12-07 · tests
+
+- **ACCEPTED:** #1264 (AC-1265, unit U03 of batch prune-tests), which deletes or rewrites tests in the Rust suite that pinned text or repeated another test.
+- **DERIVED:** A test that asks git whether a `.gitignore` rule covers a shape (`git check-ignore --no-index` on sample paths) proves the rule only for samples that no other ignore file also covers. `platform/.gitignore` repeats `secrets/`, and the NetBox deployment's `.gitignore` repeats `__pycache__/`, so a sample under those directories stays ignored after the root rule is narrowed or deleted. Put samples outside `platform/`, at the repository root and nested at least two directories deep with a different basename, and check with `git check-ignore -v` that the root rule is the one that decides each. A rule anchored to the root (`/*.key`), narrowed to one directory, or reduced to a literal name then fails the test. Where samples cannot reach every edit an exact-line pin refuses, keep the pin (L-055).
+- **APPLIES TO:** tests under `platform/tests/` that check `.gitignore` rules, and any test that samples paths to prove an ignore or path-matching rule.
+
+### L-060 · 2026-12-07 · tests
+
+- **ACCEPTED:** #1261 (AC-1267, unit U05 of batch prune-tests), which deletes or rewrites tests in the Rust suite that pinned text.
+- **DERIVED:** A pin on a variable or register name of a playbook also guards every other place in the play that uses that name. A rewrite that finds the name from the task it reads accepts a rename that the other users miss: another task still on the old name, or a later `set_fact` that writes the new one. On #1261 both happened (`enable-linger.yml:93`, `survey-proxmox-backup-storage.yml:210`) and the pins were restored. Before rewriting such a pin, list every task that reads or writes the name; when the test cannot read them all, keep the pin. This is an instance of L-055.
+- **APPLIES TO:** tests under `platform/tests/` that pin a variable, register or fact name of a playbook or task file.
+
+### L-061 · 2026-12-07 · tests
+
+- **ACCEPTED:** #1302 (AC-1513, unit U08 of batch prune-tests), which deletes or rewrites BATS asserts in the Semaphore, agentgateway and Authentik suites that guarded no behavior.
+- **DERIVED:** When a rewrite narrows presence asserts to one construct (`docs/MISTAKES.md` 2.15), an absence assert beside them keeps the whole span the old assert refused. Narrowed with its neighbours, it lets the forbidden value back in everywhere else: on #1302, `platform-user` added to the admin-tier policy of `zz-sso-bindings.yaml.j2` passed until the file-wide refute was restored. This is the narrowing failure of L-060, for a forbidden value instead of a name.
+- **APPLIES TO:** tests under `platform/tests/` that rewrite a `refute_grep` or `! grep` beside presence asserts, and briefs that ask for such a rewrite.
+
+### L-062 · 2026-12-07 · tests
+
+- **ACCEPTED:** #1304 (AC-1514, unit U09 of batch prune-tests), which rewrites BATS tests in four service files to run the code, with `_run_quiesce` and `_arg_pair` helpers in `platform/tests/test_service_github_runner.bats` and `platform/tests/test_service_console.bats`.
+- **DERIVED:** A check inside a BATS helper function ends with `|| return 1` when the test that calls the helper relies on it to stop the run. Bats stops a test at a failing command only while errexit is on, and a helper called from `||`, `&&`, `if` or `while` runs with errexit off, so a bare `[ … ]` there fails and the helper goes on. Run the same way under `_helper || true`, a failing guard let the next line run and the test pass. A guard that keeps a test away from live state (a real `kill`, a real engine) needs it most.
+- **APPLIES TO:** helper functions in `platform/tests/*.bats`, and any BATS helper whose checks gate a later step.

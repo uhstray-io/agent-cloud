@@ -132,13 +132,16 @@ all:
     monorepo_repo: "https://github.com/uhstray-io/agent-cloud.git"
     openbao_addr: "http://{{ openbao_host }}:8200"
     # SMTP settings: the values live in site-config, not here, and mail stays off wherever smtp_host is undefined
-    # (tasks/assert-smtp-settings.yml). Set the six names in site-config to turn it on, with STARTTLS on:
+    # (tasks/assert-smtp-settings.yml). Set the first six names below in site-config to turn it on, with STARTTLS on.
+    # The seventh, smtp_test_recipient, is read only on the authentik and plane hosts, and only when a run sets the survey
+    # field mail_test_send to true: it is the address that run's one test mail goes to.
     # smtp_host: "<smtp host>"
     # smtp_port: <smtp port>
     # smtp_starttls: <true>
     # smtp_username: "<smtp login>"
     # smtp_from_address: "<sender address>"
     # o11y_alert_email: "<alerts address>"
+    # smtp_test_recipient: "<test mail recipient>"
     target_node: "{{ proxmox_node | default('alphacentauri') }}"
     vm_storage: "{{ proxmox_vm_storage | default('vm-lvms') }}"
     iso_storage: "{{ proxmox_iso_storage | default('SharedISOs') }}"
