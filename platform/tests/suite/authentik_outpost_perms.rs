@@ -324,8 +324,9 @@ fn script_takes_its_mode_from_the_environment_and_repairs_only_when_told_to() {
 /// Whether the top-level block opened by `header` (a regex, without its colon) prints and then
 /// exits 3 on the next line. A refusal fails the probe task (`deploy-authentik.yml`, its
 /// `failed_when`), whose failure output carries the script's stdout, so the print is the operator's
-/// only reason for the stop; its wording is free. Nothing may run between the print and the exit,
-/// on its own line or after the print on the same line, so the print line holds one string only.
+/// only reason for the stop. Its wording is free, but its form is fixed: one string literal with no
+/// quote or line break inside, and nothing after the call, so no code runs between the print and
+/// the exit, on the print's line or on a line of its own.
 fn branch_refuses(text: &str, header: &str) -> bool {
     Regex::new(&format!(
         r#"(?m)^{header}:\n(?:    .*\n)*?    print\("[^"\n]*"\)\n    sys\.exit\(3\)$"#
@@ -336,15 +337,17 @@ fn branch_refuses(text: &str, header: &str) -> bool {
 
 #[test]
 fn branch_refuses_needs_the_print_alone_on_the_line_before_the_exit() {
-    let branch = |print: &str| format!("except ImportError:\n    {print}\n    sys.exit(3)\n");
-    assert!(branch_refuses(
-        &branch(r#"print("stop; why")"#),
-        "except ImportError"
-    ));
-    for broken in [r#"print("stop"); repair()"#, "print(reason)", "repair()"] {
+    let refuses = |line: &str| {
+        branch_refuses(
+            &format!("except ImportError:\n    {line}\n    sys.exit(3)\n"),
+            "except ImportError",
+        )
+    };
+    assert!(refuses(r#"print("stop; why")"#));
+    for line in [r#"print("stop"); repair()"#, "print(reason)", "repair()"] {
         assert!(
-            !branch_refuses(&branch(broken), "except ImportError"),
-            "branch_refuses accepted `{broken}` before the exit"
+            !refuses(line),
+            "branch_refuses accepted `{line}` as the print before the exit"
         );
     }
 }
