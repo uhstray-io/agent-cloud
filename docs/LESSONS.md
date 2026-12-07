@@ -371,3 +371,9 @@ Superseded by L-033
 - **ACCEPTED:** #1302 (AC-1513, unit U08 of batch prune-tests), which deletes or rewrites BATS asserts in the Semaphore, agentgateway and Authentik suites that guarded no behavior.
 - **DERIVED:** When a rewrite narrows presence asserts to one construct (`docs/MISTAKES.md` 2.15), an absence assert beside them keeps the whole span the old assert refused. Narrowed with its neighbours, it lets the forbidden value back in everywhere else: on #1302, `platform-user` added to the admin-tier policy of `zz-sso-bindings.yaml.j2` passed until the file-wide refute was restored. This is the narrowing failure of L-060, for a forbidden value instead of a name.
 - **APPLIES TO:** tests under `platform/tests/` that rewrite a `refute_grep` or `! grep` beside presence asserts, and briefs that ask for such a rewrite.
+
+### L-062 · 2026-12-07 · tests
+
+- **ACCEPTED:** #1304 (AC-1514, unit U09 of batch prune-tests), which rewrites BATS tests in four service files to run the code.
+- **DERIVED:** In a BATS helper function, every check that is not the helper's last statement ends `|| return 1`, whatever calls the helper. BATS stops a test at a failing command only while errexit is on, and errexit is off inside a helper run through `run`, inside `$( )`, on the left of `||` or `&&`, or as an `if` condition: there a bare `[ … ]` fails and the helper goes on. Measured with bats 1.13.0: in each of those five, a helper ran past its failing check; as a plain statement, as the last element of `&&` and in a loop body, it stopped.
+- **APPLIES TO:** BATS helper functions in `platform/tests/*.bats`.
