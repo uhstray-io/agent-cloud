@@ -389,3 +389,9 @@ Superseded by L-033
 - **ACCEPTED:** #1305 (AC-1515, unit U10 of batch prune-tests), whose skynet access test now runs a two-host `skynet_svc` group.
 - **DERIVED:** When the code under test picks one item of a list (`groups['skynet_svc'][0]`), the test's input holds at least two items with different values, and the test checks that the intended item's value wins. With one item, reading another index either returns the same value or fails with an index error, and both leave the selection untested (`docs/MISTAKES.md` 2.47, occurrence 16). Two exceptions: code that first checks the list holds exactly one item is tested with one item and with two, and the two-item case must be refused; a play that refuses more than one host is tested on that refusal. No check enforces this rule.
 - **APPLIES TO:** Tests in `platform/tests/` whose product code indexes a host group, a list variable or a loop result.
+
+### L-065 · 2026-12-07 · docs
+
+- **ACCEPTED:** #1307 (AC-1549, unit U28 of batch prune-tests), which adds the parity rule for rewritten tests to Part 1 of `plan/architecture/03-testing-ci-quality.md` as a paragraph under rule 9.
+- **DERIVED:** The Part 1 rules of `plan/architecture/03-testing-ci-quality.md` are cited by number from code comments, not only from Markdown: `platform/tests/src/lib.rs:8`, `platform/tests/src/lib.rs:571`, `platform/tests/suite/support.rs:182` and `platform/tests/suite/support_process.rs:3` cite "03 Part 1, rule 11". A new rule therefore goes as a paragraph under an existing rule or as the next number after the last one, never as an inserted number that renumbers the rules after it. Before renumbering any numbered rule list, search every tracked file, not only `*.md`, for "rule <n>". No check enforces this.
+- **APPLIES TO:** Edits to numbered rule lists in `plan/architecture/` and `AGENTS.md`, in particular Part 1 of `plan/architecture/03-testing-ci-quality.md`.
