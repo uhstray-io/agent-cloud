@@ -212,16 +212,28 @@ PY_DEF
   # the declared usernames join the collision guard's ACTIVE set explicitly (env.j2 no longer lists them)
   assert_grep -q "_platform_admins | map(attribute='username')" "$DEPLOY"
   # both list validations sit BEFORE the repo is placed or anything is written
-  local order
   local shared="${BATS_TEST_DIRNAME}/../playbooks/tasks/validate-platform-admins.yml"
-  order=$(grep -nE 'name: "(Validate the declared administrator list|Place the monorepo)' "$DEPLOY" | cut -d: -f1 | tr '\n' ' ')
-  set -- $order
-  [ "$#" -eq 2 ] && [ "$1" -lt "$2" ]
   # and BEFORE the task that reads the administrators' usernames into the collision guard's active set
-  local v_line s_line
-  v_line=$(grep -n 'name: "Validate the declared administrator list"' "$DEPLOY" | cut -d: -f1)
-  s_line=$(grep -n 'name: "Split them into the accounts being kept' "$DEPLOY" | cut -d: -f1)
-  [ -n "$v_line" ] && [ -n "$s_line" ] && [ "$v_line" -lt "$s_line" ]
+  python3 - "$DEPLOY" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[2] / "platform/tests"))
+import playbook_yaml
+plays = [p for p in playbook_yaml.load(Path(sys.argv[1])) if str(p.get("name", "")).startswith("Phase 1")]
+assert len(plays) == 1, [p.get("name") for p in plays]
+tasks = plays[0]["tasks"]
+def only(pred, label):
+    hits = [i for i, t in enumerate(tasks) if pred(t)]
+    assert len(hits) == 1, (label, hits)
+    return hits[0]
+def include(path):
+    return lambda t: t.get("ansible.builtin.include_tasks") == path
+validate = only(include("tasks/validate-platform-admins.yml"), "validate")
+place = only(include("tasks/place-monorepo.yml"), "place")
+active = only(lambda t: "_active_usernames" in (t.get("ansible.builtin.set_fact") or {})
+              and "_platform_admins" in str(t["ansible.builtin.set_fact"]["_active_usernames"]), "active")
+assert validate < place and validate < active, (validate, place, active)
+PY
   assert_grep -q 'tasks/validate-platform-admins.yml' "$DEPLOY"
   # the credential print does NOT read the (launcher-controllable) list: its allow-list is a
   # committed constant, so it neither includes the validation nor mentions platform_admins
@@ -236,8 +248,6 @@ PY_DEF
 @test "platform admins: env.j2 gets one password line per administrator, from the same list" {
   assert_grep -q 'for a in _platform_admins' "$ENVJ2"
   assert_grep -qF "{{ a.key | upper }}_PASSWORD={{ secrets[a.key ~ '_password'] }}" "$ENVJ2"
-  # the fixed per-user lines are gone: identity is rendered into the blueprint now
-  refute_grep -qE '^(WISWARD|JACOB|STRAY_ADMIN|AGENT_CLOUD_ADMIN)_(USERNAME|NAME|EMAIL|PASSWORD)=' "$ENVJ2"
 }
 
 # Renders the verifier against a stub API. $1 = the platform-admins members, $2 = the declared

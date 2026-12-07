@@ -387,8 +387,28 @@ last() { printf '%s' "${lines[${#lines[@]}-1]}"; }
 @test "agw change-aware: the deploy task's changed status comes from deploy.sh's result line" {
   local pb="$REPO_ROOT/platform/playbooks/deploy-agentgateway.yml"
   local blk; blk=$(task_block "$pb" 'Run deploy.sh (container lifecycle)')
-  assert_contains "$blk" "changed_when: \"_deploy.stdout_lines | select('match', '^deploy-result: recreated')"
-  refute_contains "$blk" "changed_when: true"
+  python3 - "$pb" <<'PY'
+import re, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[2] / "platform/tests"))
+import playbook_yaml
+from jinja2 import Environment
+plays = playbook_yaml.load(Path(sys.argv[1]))
+tasks = [t for p in plays for t in playbook_yaml.tasks(p.get("tasks", []))
+         if t.get("name") == "Run deploy.sh (container lifecycle)"]
+assert len(tasks) == 1, tasks
+expr = tasks[0]["changed_when"]
+env = Environment()
+env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None
+def changed(lines):
+    tpl = env.from_string("{% if " + expr + " %}True{% else %}False{% endif %}")
+    return tpl.render(_deploy={"stdout_lines": lines, "stdout": "\n".join(lines)}) == "True"
+cases = [(["Step 6", "deploy-result: recreated (config changed)"], True), (["deploy-result: unchanged"], False),
+         ([], False), (["x deploy-result: recreated"], False)]
+for lines, want in cases:
+    got = changed(lines)
+    assert got == want, f"changed_when {expr!r} gave {got} for {lines!r}, want {want}"
+PY
   # The listener-TLS overlay is still passed to deploy.sh: through the one environment mapping
   # the deploy, the rollback and the runtime verify share.
   assert_contains "$blk" 'environment: "{{ _agw_deploy_env }}"'

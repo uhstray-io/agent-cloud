@@ -493,7 +493,18 @@ plays = playbook_yaml.load(Path(sys.argv[1]))
 tasks = [t for p in plays for t in playbook_yaml.tasks(p.get("tasks", []))
          if t.get("name") == "Run deploy.sh (container lifecycle)"]
 assert len(tasks) == 1, tasks
-assert tasks[0]["changed_when"] == "'DEPLOY_CHANGED=true' in _deploy.stdout_lines", tasks[0]["changed_when"]
+import jinja2
+expr = tasks[0]["changed_when"]
+env = jinja2.Environment()
+def changed(lines):
+    tpl = env.from_string("{% if " + expr + " %}True{% else %}False{% endif %}")
+    return tpl.render(_deploy={"stdout_lines": lines, "stdout": "\n".join(lines)}) == "True"
+cases = [(["DEPLOY_CHANGED=true"], True), (["Step 1", "DEPLOY_CHANGED=true", "done"], True),
+         (["DEPLOY_CHANGED=false"], False), ([], False), (["XDEPLOY_CHANGED=true"], False),
+         (["DEPLOY_CHANGED=true trailing"], False)]
+for lines, want in cases:
+    got = changed(lines)
+    assert got == want, f"{sys.argv[1]}: changed_when {expr!r} gave {got} for {lines!r}, want {want}"
 PY
   done
 }

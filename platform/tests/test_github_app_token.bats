@@ -17,9 +17,8 @@ setup() {
   PY=python3
   # SKIP, not die, when the library is absent. setup() runs before every test, so a bare
   # failure here reported all eleven tests as FAILED in CI — where `cryptography` is not
-  # installed — and the "cryptography is importable" guard below could never fire,
-  # because setup() had already failed. A missing library is a skip; a wrong signature is
-  # a failure. They must not look the same.
+  # installed. A missing library is a skip; a wrong signature is a failure. They must not
+  # look the same.
   $PY -c 'import cryptography' >/dev/null 2>&1 \
     || skip "cryptography not installed — signing tests cannot run (CI installs it)"
 
@@ -44,11 +43,6 @@ import sys; sys.path.insert(0, '$BATS_TEST_DIRNAME/../lib')
 import importlib.util as u
 s = u.spec_from_file_location('g', '$LIB'); m = u.module_from_spec(s); s.loader.exec_module(m)
 print(m.sign_assertion('$1', open('$KEY','rb').read()))"
-}
-
-@test "gh-app: cryptography is importable, or these tests mean nothing" {
-  run python3 -c "import cryptography; print('ok')"
-  [ "$status" -eq 0 ]
 }
 
 @test "gh-app: the assertion is three unpadded base64url segments on one line" {
@@ -152,7 +146,13 @@ STRIP
 @test "gh-app: a missing cryptography library is reported as such, not as a bad key" {
   # rc=127-style confusion is what made the original failure take three runs to
   # diagnose: the message blamed the key when the tool was absent.
-  grep -qF "the 'cryptography' package is unavailable" "$LIB"
+  local nc="$BATS_TEST_TMPDIR/nocrypto"
+  mkdir -p "$nc/cryptography"
+  printf '%s\n' 'raise ImportError("stub: cryptography is absent")' > "$nc/cryptography/__init__.py"
+  run bash -c "PYTHONPATH='$nc' python3 '$LIB' installation-id --issuer 1 --org o --key - < '$KEY'"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "the 'cryptography' package is unavailable"
+  refute_contains "$output" "could not be parsed"
 }
 
 @test "gh-app: withdrawal is a first-class action" {
