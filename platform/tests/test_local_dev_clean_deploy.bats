@@ -52,15 +52,20 @@ assert json.loads(lines[1]) == {"confirm_reset": sys.argv[2]}, lines
 PY
 }
 
-@test "local-dev clean-deploy: the function does not invent a confirmation" {
-  # Scoped to the function: it reads the caller's second argument and never derives a host name
-  # (its usage message, which names <svc>-local to the human, is left out of the check).
-  body=$(_clean_deploy_fn)
-  assert_contains "$body" 'confirm="${2:-}"'
-  refute_contains "$(printf '%s\n' "$body" | grep -v 'die ')" '-local'
-}
-
 @test "Makefile: local-clean-deploy-% hands CONFIRM_RESET to the dispatcher" {
-  run awk -v t='local-clean-deploy-%:' 'f && !/^\t/ {exit} f {print} index($0, t) == 1 {f = 1}' "$MF"
-  assert_contains "$output" 'clean-deploy $* "$(CONFIRM_RESET)"'
+  # A stub dispatcher records each argument on its own line. make runs the real recipe at
+  # Makefile:78 with the stub in place of scripts/local-dev.sh, so the test sees what the
+  # dispatcher would receive: the service name, then the confirmation exactly as given.
+  stub="$BATS_TEST_TMPDIR/dispatch"
+  args="$BATS_TEST_TMPDIR/args"
+  expected="$BATS_TEST_TMPDIR/expected"
+  cat > "$stub" <<EOF
+#!/bin/bash
+printf '%s\n' "\$@" > "$args"
+EOF
+  chmod +x "$stub"
+  printf '%s\n' clean-deploy dns 'dns-local x' > "$expected"
+  run make -s -C "$REPO_ROOT" LOCAL_DEV="$stub" local-clean-deploy-dns CONFIRM_RESET='dns-local x'
+  [ "$status" -eq 0 ]
+  diff "$expected" "$args"
 }
