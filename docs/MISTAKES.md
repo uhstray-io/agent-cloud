@@ -3913,8 +3913,10 @@ Here the removal is named: a script path followed by templated arguments is now 
 (`chain_files_reads_a_script_cmd_up_to_its_arguments`), and a second `playbook_dir` path in the arguments is still
 refused. The walk applies the pattern to every string of the playbook, whatever its key, so a one-line
 `{{ playbook_dir }}/` path followed by words (a `debug` message, say) now loads that path, or every tracked file under
-it when it is a directory, where `dev` refused it as not tracked. Accepted on purpose: it adds what the playbook names
-to the chain, which only widens the tests a change selects. That class has no test of its own yet: AC-1506.
+it when it is a directory, where `dev` refused it as not tracked. Accepted on purpose: a loaded file must then be
+selected for the module by the area configuration, or `every_file_a_playbook_chain_loads_selects_its_module` fails,
+where on `dev` the refusal failed that test unless an exception row named it. That class has no test of its own yet:
+AC-1506.
 
 **Enforced by.** Test for this pattern: `chain_files_refuses_a_second_playbook_dir_path_in_a_script_cmd` in
 `platform/tests/suite/lanes.rs`, red on the regressed pattern. The class: Convention.
