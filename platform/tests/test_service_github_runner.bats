@@ -636,6 +636,13 @@ STUB
   assert_precedes "$out" '^SIG -INT 999999$' '^SIG -KILL '
   assert_grep -qE '^SIG -KILL (.* )?999990( |$)' "$out"
   assert_grep -qE '^SIG -KILL (.* )?999999( |$)' "$out"
+  # A Worker of the account still running is a job in progress: the drain reports it, then the stop
+  # follows. An empty cgroup keeps this second run from waiting out the cgroup deadline.
+  _fake_proc 999997 Runner.Worker "$(id -u)" -5000 "$UCG" 0 4026531837
+  : > "$F/cgroup$UCG/cgroup.procs"
+  run bash -c 'kill() { echo "SIG $*"; }; export -f kill; exec env PATH="$1:$PATH" RUNNER_ENV_FILE="$2" RUNNER_PROC_ROOT="$3" RUNNER_CGROUP_ROOT="$4" RUNNER_DRAIN_SECONDS=0 RUNNER_STOP_GRACE_SECONDS=0 RUNNER_KILL_WAIT_SECONDS=0 "$5" quiesce' _ "$F/bin" "$F/runner.env" "$P" "$F/cgroup" "$SH"
+  printf '%s\n' "$output" > "$out"
+  assert_precedes "$out" '^drained=no$' '^STOP$'
 }
 
 # A fabricated /proc and a stub systemctl for `deploy.sh procs` and `quiesce`.

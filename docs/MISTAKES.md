@@ -117,7 +117,7 @@ and why.
 | 2.37 | A credential probe passed on the operator's own git login: the App token mint had failed, the stored password was empty, and a global helper answered; the probe tag was pushed under the operator's identity | Wrong-reason pass | 1 | Test (`platform/tests/test_release_version_playbook.py`) for the playbook; workstation probes Convention |
 | 2.38 | A mutation check swapped one character for another and restored the file within the same second; Python kept loading the mutant's cached bytecode, and the next test run tested the mutant (widens 2.28) | Wrong-reason result | 1 | Convention (a fresh `PYTHONPYCACHEPREFIX` per mutation run) |
 | 2.39 | A "no user is signed in after a refused callback" test asked with the pre-sign-in cookie, which could never show a user; a callback that stored the user and then refused stayed green | False-green test | 2 | Test (`callback_with_a_wrong_nonce_is_refused` and `callback_with_a_token_signed_by_another_key_is_refused` probe with the cookie the refusal sets; leak mutant red) |
-| 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) | False-green test | 2 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) — **x2** (2026-12-07: a prune rewrite (#1304) checked one recreate input where the BATS original pinned two, and matched a probe command by its end where the original pinned the whole command) |
+| 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) | False-green test | 3 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) — **x2** (2026-12-07: a prune rewrite (#1304) checked one recreate input where the BATS original pinned two, and matched a probe command by its end where the original pinned the whole command) — **x3** (2026-12-07: the same PR's second round found build flags checked apart from their values, and a drain whose fixture never ran it) |
 | 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28; widened by 2.45) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
 | 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested) | False-green coverage claim | 2 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class Convention |
@@ -3686,7 +3686,7 @@ nobody asked whether the code under test hands back the same one.
 
 ### 2.40 A port PR returned five times: checks copied from originals that could not fail, and comparisons weaker than the originals
 
-**Occurrences: 2** — 2026-11-18, 2026-12-07
+**Occurrences: 3** — 2026-11-18, 2026-12-07, 2026-12-07
 
 **What happened.** PR #1186 (AC-949) ported the git-hook and commit-gate tests from BATS and
 Python to Rust. It was returned five times. Returns 1 and 2 were correction dispatches from the
@@ -3778,8 +3778,22 @@ check that split the original's one message into two halves. The pull request's 
 of its 50 mutants that the base caught was red on the head. Its mutants came from the verdict table's list of
 behaviours to assert, written before the rewrites, not from the literals each original pinned. Why the rule did
 not fire: it says "a port compares exactly what the original compared", and I read a rewrite in place, in the same
-language and under the same test name, as not a port. The correction checks each pinned literal and adds one mutant
-for each to the sweep; each is red on the corrected head.
+language and under the same test name, as not a port. The correction, `8f4320816`, checked each of those four
+literals and added one mutant for each; each is red on the corrected head.
+
+**Occurrence 3 — 2026-12-07.** The second review round on #1304, on `bca3a1291`, confirmed the first correction and
+found two more rewrites that compared less than their originals. The quiesce test's fixture had no Worker process,
+so the drain step that the original pinned (`account_pids Runner.Worker`) was never exercised: renaming the process
+at `platform/services/github-runner/deployment/deploy.sh:498-499`, or replacing the drain with `echo "drained=yes"`,
+left the head green. The console build tests checked each build flag and each value as separate lines, where the
+original pinned them as pairs (`--label "${CONSOLE_BUILD_LABEL}=${want}"`, `-f Containerfile`,
+`sec=(--security-opt "seccomp=…")`), so swapping two values between flags left the head green. Why the rule did not
+fire, again: occurrence 2's correction set each original beside its rewrite and checked that every pinned literal
+still appears in what the new test reads. A literal is not the property. A flag and its value are one property, and
+a literal in a branch the fixture never reaches is checked by nothing. The rule "a port compares exactly what the
+original compared" was read as a list of strings to find. The second correction pins each flag with its value, runs
+quiesce a second time with a Worker present, and adds one mutant for each case; all are red on the head and on the
+base.
 
 ### 2.41 A stop-point test passed when the play died one task before the stop (widens 2.28)
 

@@ -352,6 +352,13 @@ _run_build() {
     "$BASH" "$BATS_TEST_TMPDIR/build-driver.sh"
 }
 
+# _arg_pair <flag> <value> <file>: the build arguments file, one argument per line, holds <flag>
+# directly followed by <value>, so a value moved to another flag fails.
+_arg_pair() {
+  awk -v f="$1" -v v="$2" 'p == f && $0 == v { ok = 1 } { p = $0 } END { exit !ok }' "$3" \
+    || { echo "no '$1 $2' pair in the build arguments:" >&2; cat "$3" >&2; return 1; }
+}
+
 @test "console: deploy.sh builds the image on the host, labelled with its inputs digest" {
   _build_setup
   local svc="$BATS_TEST_TMPDIR/svc" args="$BATS_TEST_TMPDIR/build.args" label d0 d1 d2 d3 d4
@@ -385,12 +392,10 @@ _run_build() {
   [ "$d4" = "$d3" ]
   _run_build build "" "" ""
   [ "$status" -eq 0 ]
-  assert_grep -qxF -- '--label' "$args"
-  assert_grep -qxF -- "${label}=${d4}" "$args"
-  assert_grep -qxF -- '-t' "$args"
-  assert_grep -qxF -- 'localhost/console:test' "$args"
-  assert_grep -qxF -- '-f' "$args"
-  assert_grep -qxF -- 'Containerfile' "$args"
+  # Each flag is followed by its own value.
+  _arg_pair --label "${label}=${d4}" "$args"
+  _arg_pair -t localhost/console:test "$args"
+  _arg_pair -f Containerfile "$args"
   [ "$(tail -n 1 "$args")" = ".." ]
 }
 
@@ -432,8 +437,7 @@ _run_build() {
   refute_grep -qF -- '--security-opt' "$args"
   _run_build build "" "" /p
   [ "$status" -eq 0 ]
-  assert_grep -qxF -- '--security-opt' "$args"
-  assert_grep -qxF -- 'seccomp=/p' "$args"
+  _arg_pair --security-opt seccomp=/p "$args"
 }
 
 @test "console: deploy.sh never sources .env into the shell environment" {
