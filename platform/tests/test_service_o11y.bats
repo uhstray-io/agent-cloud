@@ -2105,7 +2105,7 @@ contact = next(task for task in tasks if task['name'] == 'Read live Grafana cont
 count = next(task for task in tasks if task['name'] == 'Count only the intended contact point without its settings')
 assert contact['no_log'] is True and count['no_log'] is True
 count_contacts = compile_value(count['ansible.builtin.set_fact']['_o11y_contact_count'])
-contact_check = env.compile_expression(tasks[-1]['ansible.builtin.assert']['that'])
+contact_check = env.compile_expression(by_name['Require the o11y Discord contact point to match the alert gate']['ansible.builtin.assert']['that'])
 for contacts, expected in [
     ([{'uid': 'o11y_ops_discord'}], True),
     ([{'uid': 'other'}], False),
@@ -3588,6 +3588,7 @@ assert created, 'enabled render carries no inference rules'
 assert sorted(entry['uid'] for entry in enabled['deleteRules']) == sorted([
     'o11y_endpoint_probe_failed', 'o11y_endpoint_probe_missing',
     'o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent',
+    'o11y_proxmox_backup_job_failed', 'o11y_proxmox_backup_results_absent',
 ]), enabled.get('deleteRules')
 
 for values in (dict(base, dgx_spark_scrape_enabled=False), dict(base), dict(local_mode=True)):
@@ -3599,7 +3600,8 @@ for values in (dict(base, dgx_spark_scrape_enabled=False), dict(base), dict(loca
     assert sorted(entry['uid'] for entry in disabled['deleteRules']) == sorted(
         created + ['o11y_endpoint_probe_failed', 'o11y_endpoint_probe_missing',
                    'o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical',
-                   'o11y_proxmox_storage_metrics_absent']), disabled['deleteRules']
+                   'o11y_proxmox_storage_metrics_absent', 'o11y_proxmox_backup_job_failed',
+                   'o11y_proxmox_backup_results_absent']), disabled['deleteRules']
     assert all(entry['orgId'] == 1 for entry in disabled['deleteRules'])
 PY
 }
@@ -3678,7 +3680,7 @@ assert all(group['interval'] == '5m' for group in default['groups'] if group['na
 rules = loki_rules(default)
 assert list(rules) == ['o11y_scheduled_job_silent', 'o11y_internal_ca_leaf_expiring',
                        'o11y_internal_ca_intermediate_expiring']
-# The Proxmox storage rules are off here, so their three tombstones are the only deleteRules left.
+# The Proxmox backup storage and backup job rules are off here, so their five tombstones are the only deleteRules left.
 assert sorted(entry['uid'] for entry in render(local_mode=False, o11y_alerts_enabled=True,
                                                o11y_expected_metrics_targets=[], dgx_spark_scrape_enabled=True,
                                                o11y_inference_probe_enabled=True,
@@ -3687,6 +3689,7 @@ assert sorted(entry['uid'] for entry in render(local_mode=False, o11y_alerts_ena
                                                     'environment': 'prod', 'cluster': 'test-cluster', 'freshness_seconds': 600}
                                                ]})['deleteRules']) == sorted([
     'o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent',
+    'o11y_proxmox_backup_job_failed', 'o11y_proxmox_backup_results_absent',
 ])
 
 silent = rules['o11y_scheduled_job_silent']
@@ -3753,7 +3756,8 @@ inference = ['inference_queue_stalled', 'inference_queue_depth_high', 'inference
              'inference_benchmark_gate_placeholder', 'inference_kv_pool_trial_stop_line']
 probe = ['inference_probe_failing', 'inference_probe_stale']
 availability = ['o11y_endpoint_probe_failed', 'o11y_endpoint_probe_missing']
-storage = ['o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent']
+storage = ['o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent',
+           'o11y_proxmox_backup_job_failed', 'o11y_proxmox_backup_results_absent']
 for scrape, deleted in ((True, probe + availability + ['o11y_scheduled_job_silent'] + storage),
                         (False, inference + probe + availability + ['o11y_scheduled_job_silent'] + storage)):
     empty = render(local_mode=False, o11y_scheduled_jobs=[], o11y_expected_metrics_targets=[],
@@ -4084,12 +4088,14 @@ assert 'reload_interval = "1m"' in block
 assert 'max_request_body_size = "10MiB"' in block
 assert 'client_ca_file' not in block
 assert 'metrics = [otelcol.processor.memory_limiter.proxmox.input]' in block
-assert 'logs' not in block and 'traces' not in block
+assert 'logs = [otelcol.processor.memory_limiter.proxmox.input]' in block
+assert 'traces' not in block
 limiter = re.search(r'otelcol\.processor\.memory_limiter "proxmox" \{.*?\n\}', on, re.S).group()
 conformance_limiter = re.search(r'otelcol\.processor\.memory_limiter "conformance" \{.*?\n\}', on, re.S).group()
 assert 'check_interval = "1s"' in limiter and 'limit = "384MiB"' in limiter and 'spike_limit = "64MiB"' in limiter
 assert 'metrics = [otelcol.exporter.prometheus.proxmox.input]' in limiter
-assert 'logs' not in limiter and 'traces' not in limiter
+assert 'logs = [otelcol.processor.attributes.proxmox_logs.input]' in limiter
+assert 'traces' not in limiter
 for key in ('check_interval = ', 'limit = ', 'spike_limit = '):
     mine = [line.strip() for line in limiter.splitlines() if line.strip().startswith(key)]
     shared = [line.strip() for line in conformance_limiter.splitlines() if line.strip().startswith(key)]
@@ -4521,6 +4527,179 @@ YAML
   refute_contains "$output" "Read the root and intermediate from the CA"
 }
 
+@test "o11y: Proxmox notification logs get a fixed service label and reach Loki only when the listener is enabled" {
+  python3 - "$DEPLOY_DIR/templates/config.alloy.j2" <<'PY'
+import json
+import re
+import sys
+from jinja2 import Environment, StrictUndefined
+
+template = open(sys.argv[1], encoding='utf-8').read()
+env = Environment(undefined=StrictUndefined)
+env.filters['bool'] = bool
+env.filters['to_json'] = json.dumps
+prod = {'local_mode': False, 'o11y_cluster': 'prod-west', 'o11y_environment': 'prod',
+        '_o11y_forbidden_metric_label_names_regex': 'x', 'o11y_backup_storages': ['ds1']}
+off = env.from_string(template).render(**prod)
+assert 'proxmox_logs' not in off and 'otelcol.exporter.loki "proxmox"' not in off
+
+on = env.from_string(template).render(**prod, o11y_otlp_http_tls_enabled=True)
+block = re.search(r'otelcol\.processor\.attributes "proxmox_logs" \{.*?\n\}', on, re.S).group()
+actions = re.findall(r'action \{\s*key\s*= "([^"]*)"\s*action\s*= "([^"]*)"\s*value\s*= "([^"]*)"\s*\}', block)
+assert ('service', 'upsert', 'proxmox/backup-jobs') in actions, actions
+labels = [value for key, action, value in actions if key == 'loki.attribute.labels']
+assert labels == ['service,proxmox_severity,proxmox_hostname,proxmox_job_id'], labels
+assert 'logs = [otelcol.exporter.loki.proxmox.input]' in block
+exporter = re.search(r'otelcol\.exporter\.loki "proxmox" \{.*?\n\}', on, re.S).group()
+assert 'forward_to = [loki.write.default.receiver]' in exporter
+PY
+}
+
+@test "o11y: Proxmox backup job alerts render with the listener, and the absence rule only for declared jobs" {
+  python3 - "$DEPLOY_DIR/templates/alerts.yml.j2" <<'PY'
+import json
+import sys
+import yaml
+from jinja2 import Environment, StrictUndefined
+
+template = open(sys.argv[1], encoding='utf-8').read()
+env = Environment(undefined=StrictUndefined, trim_blocks=True)
+env.filters['bool'] = bool
+env.filters['to_json'] = json.dumps
+base = {'local_mode': False, 'o11y_alerts_enabled': True, 'o11y_cluster': 'prod-west', 'o11y_environment': 'prod',
+        'o11y_backup_storages': ['ds1']}
+FAILED, ABSENT = 'o11y_proxmox_backup_job_failed', 'o11y_proxmox_backup_results_absent'
+
+def render(**extra):
+    return yaml.safe_load(env.from_string(template).render(**base, **extra))
+
+def deleted(doc):
+    return [entry['uid'] for entry in doc.get('deleteRules', [])]
+
+jobs = [{'id': 'backup-a1', 'max_silence_hours': 26}, {'id': 'nightly.b', 'max_silence_hours': 170}]
+doc = render(o11y_otlp_http_tls_enabled=True, o11y_proxmox_backup_jobs=jobs)
+group = next(group for group in doc['groups'] if group['name'] == 'proxmox-backup-jobs')
+assert group['folder'] == 'agent-cloud' and group['interval'] == '5m'
+names = [group['name'] for group in doc['groups']]
+assert names.index('proxmox-backup-jobs') == names.index('proxmox-backup-storage') + 1
+rules = {rule['uid']: rule for rule in group['rules']}
+assert set(rules) == {FAILED, ABSENT}
+assert FAILED not in deleted(doc) and ABSENT not in deleted(doc)
+failed = rules[FAILED]
+assert failed['data'][0]['model']['expr'] == 'sum by (proxmox_job_id, proxmox_hostname) (count_over_time({service="proxmox/backup-jobs", proxmox_severity="error"}[24h]))'
+assert failed['data'][0]['relativeTimeRange']['from'] == 86400 and failed['for'] == '0s'
+assert failed['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [0]}
+assert failed['labels']['severity'] == 'critical' and failed['labels']['service'] == 'proxmox/backup-jobs'
+absent = rules[ABSENT]
+assert absent['data'][0]['model']['expr'] == (
+    'absent_over_time({service="proxmox/backup-jobs", proxmox_job_id="backup-a1"}[26h])'
+    ' or absent_over_time({service="proxmox/backup-jobs", proxmox_job_id="nightly.b"}[170h])')
+assert absent['data'][0]['relativeTimeRange']['from'] == 170 * 3600 and absent['for'] == '5m'
+assert absent['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [0.5]}
+assert absent['labels']['severity'] == 'warning'
+
+empty = render(o11y_otlp_http_tls_enabled=True)
+group = next(group for group in empty['groups'] if group['name'] == 'proxmox-backup-jobs')
+assert [rule['uid'] for rule in group['rules']] == [FAILED]
+assert ABSENT in deleted(empty) and FAILED not in deleted(empty)
+
+off = render(o11y_proxmox_backup_jobs=jobs)
+assert not any(group['name'] == 'proxmox-backup-jobs' for group in off['groups'])
+assert FAILED in deleted(off) and ABSENT in deleted(off)
+PY
+}
+
+@test "o11y: Proxmox listener assert refuses an unsafe backup job id or silence before any change" {
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
+  local deploy_dir="$BATS_TEST_TMPDIR/deploy"
+  mkdir -p "$deploy_dir"
+  cat > "$BATS_TEST_TMPDIR/inventory.yml" <<'YAML'
+all:
+  children:
+    o11y_svc:
+      hosts:
+        o11y-probe:
+          ansible_connection: local
+    step_ca_svc:
+      hosts:
+        o11y-probe: {}
+YAML
+  cat > "$BATS_TEST_TMPDIR/listener-guard.yml" <<YAML
+- hosts: o11y_svc
+  gather_facts: false
+  vars:
+    _deploy_dir: "$deploy_dir"
+    dns_site: site
+    dns_zone: example.test
+    o11y_otlp_http_tls_enabled: true
+    o11y_otlp_http_tls_server_name: o11y-otlp-http.site.example.test
+    o11y_backup_storages: ["ds1.alpha", "ds2"]
+  pre_tasks:
+    - name: Declare the listener leaf for this host
+      ansible.builtin.set_fact:
+        internal_leaves: "{{ test_leaves | default([{'name': 'o11y-otlp-http-server', 'host': inventory_hostname, 'dir': _deploy_dir ~ '/certs/o11y-otlp-http-server', 'profile': 'server', 'sans': ['o11y-otlp-http.site.example.test'], 'reload': 'none'}]) }}"
+  tasks:
+    - name: Run the listener assert
+      ansible.builtin.include_tasks: "$REPO_ROOT/platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml"
+YAML
+  local jobs
+  for jobs in \
+    '[{"id": "job\"1", "max_silence_hours": 26}]' \
+    '[{"id": "job1\n", "max_silence_hours": 26}]' \
+    '[{"id": "job1", "max_silence_hours": 0}]'; do
+    run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e "{\"o11y_proxmox_backup_jobs\": $jobs}"
+    [ "$status" -ne 0 ]
+    assert_contains "$output" "o11y_proxmox_backup_jobs must be a list of mappings"
+    refute_contains "$output" "Read the root and intermediate from the CA"
+  done
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_proxmox_backup_jobs": [{"id": "job1", "max_silence_hours": 26}]}'
+  refute_contains "$output" "o11y_proxmox_backup_jobs must be a list of mappings"
+}
+
+@test "o11y: Proxmox listener assert refuses a backup silence window longer than the Loki retention" {
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
+  local deploy_dir="$BATS_TEST_TMPDIR/deploy"
+  mkdir -p "$deploy_dir"
+  cat > "$BATS_TEST_TMPDIR/inventory.yml" <<'YAML'
+all:
+  children:
+    o11y_svc:
+      hosts:
+        o11y-probe:
+          ansible_connection: local
+    step_ca_svc:
+      hosts:
+        o11y-probe: {}
+YAML
+  cat > "$BATS_TEST_TMPDIR/listener-guard.yml" <<YAML
+- hosts: o11y_svc
+  gather_facts: false
+  vars:
+    _deploy_dir: "$deploy_dir"
+    dns_site: site
+    dns_zone: example.test
+    o11y_otlp_http_tls_enabled: true
+    o11y_otlp_http_tls_server_name: o11y-otlp-http.site.example.test
+    o11y_backup_storages: ["ds1.alpha", "ds2"]
+  pre_tasks:
+    - name: Declare the listener leaf for this host
+      ansible.builtin.set_fact:
+        internal_leaves: "{{ test_leaves | default([{'name': 'o11y-otlp-http-server', 'host': inventory_hostname, 'dir': _deploy_dir ~ '/certs/o11y-otlp-http-server', 'profile': 'server', 'sans': ['o11y-otlp-http.site.example.test'], 'reload': 'none'}]) }}"
+  tasks:
+    - name: Run the listener assert
+      ansible.builtin.include_tasks: "$REPO_ROOT/platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml"
+YAML
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_proxmox_backup_jobs": [{"id": "job1", "max_silence_hours": 170}]}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "Backup job job1 has max_silence_hours 170, more than the Loki retention 7d (168 hours)"
+  refute_contains "$output" "Read the root and intermediate from the CA"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_proxmox_backup_jobs": [{"id": "job1", "max_silence_hours": 170}], "o11y_loki_retention": "30days"}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "o11y_loki_retention must be a positive whole number followed by h, d, w or y"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_proxmox_backup_jobs": [{"id": "job1", "max_silence_hours": 170}], "o11y_loki_retention": "2w"}'
+  refute_contains "$output" "more than the Loki retention"
+}
+
 @test "o11y: Proxmox listener assert pins each part of the server name and site suffix patterns" {
   command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
   write_listener_part_guard
@@ -4543,6 +4722,33 @@ YAML
               o11y.x-.site.example.test o11y.xY.site.example.test o11y.x_.site.example.test \
               x_y.site.example.test a.b_c.site.example.test \
               o11y-otlp-http.badsite.example.test o11y-otlp-http.sitexexample.test; do
+    echo "case: $case" >&2
+    listener_part_run "{\"leaf_name\": \"$case\"}"
+    [ "$status" -ne 0 ]
+    assert_contains "$output" "TASK [$name_task]"
+    assert_contains "$output" "censored"
+    refute_contains "$output" "TASK [$storage_task]"
+  done
+  # The endpoints of each class of the label pattern, in a first label and in a later label: the lead, middle and
+  # trailing character of each label take a, z, 0 and 9, each accepted. The fillers x, y and m are not endpoints.
+  for case in aym.site.example.test zym.site.example.test 0ym.site.example.test 9ym.site.example.test \
+              xam.site.example.test xzm.site.example.test x0m.site.example.test x9m.site.example.test \
+              xya.site.example.test xyz.site.example.test xy0.site.example.test xy9.site.example.test \
+              o11y.aym.site.example.test o11y.zym.site.example.test o11y.0ym.site.example.test o11y.9ym.site.example.test \
+              o11y.xam.site.example.test o11y.xzm.site.example.test o11y.x0m.site.example.test o11y.x9m.site.example.test \
+              o11y.xya.site.example.test o11y.xyz.site.example.test o11y.xy0.site.example.test o11y.xy9.site.example.test; do
+    echo "case: $case" >&2
+    listener_part_run "{\"leaf_name\": \"$case\"}"
+    assert_contains "$output" "TASK [$storage_task]"
+  done
+  # The character one past each endpoint refused in the same positions: the backtick before a, the brace after z,
+  # the slash before 0 and the colon after 9.
+  for case in '`ym.site.example.test' '{ym.site.example.test' '/ym.site.example.test' ':ym.site.example.test' \
+              'x`m.site.example.test' 'x{m.site.example.test' 'x/m.site.example.test' 'x:m.site.example.test' \
+              'xy`.site.example.test' 'xy{.site.example.test' 'xy/.site.example.test' 'xy:.site.example.test' \
+              'o11y.`ym.site.example.test' 'o11y.{ym.site.example.test' 'o11y./ym.site.example.test' 'o11y.:ym.site.example.test' \
+              'o11y.x`m.site.example.test' 'o11y.x{m.site.example.test' 'o11y.x/m.site.example.test' 'o11y.x:m.site.example.test' \
+              'o11y.xy`.site.example.test' 'o11y.xy{.site.example.test' 'o11y.xy/.site.example.test' 'o11y.xy:.site.example.test'; do
     echo "case: $case" >&2
     listener_part_run "{\"leaf_name\": \"$case\"}"
     [ "$status" -ne 0 ]
@@ -4594,13 +4800,41 @@ YAML
     assert_listener_passed "$port_task" "$warn_pattern"
     refute_contains "$output" "\"assertion\": \"$critical_pattern"
   done
-  # Every value here converts to a number the range checks accept, so only the pattern refuses it.
-  for case in '8_0' '+80' ' 80' '٨٠' '.5' '80.' '80.5_5' '80.٥' '80.5 ' '1_5'; do
+  # The endpoints 0 and 9 of each digit class, at the integer part and the fraction of each pattern, each accepted.
+  for case in '{"o11y_backup_storage_warn_percent": "9"}' \
+              '{"o11y_backup_storage_warn_percent": "0.1"}' \
+              '{"o11y_backup_storage_warn_percent": "8.0"}' \
+              '{"o11y_backup_storage_warn_percent": "8.9"}'; do
+    echo "case: $case" >&2
+    listener_part_run "$case"
+    assert_listener_passed "$port_task" "$warn_pattern"
+  done
+  for case in '{"o11y_backup_storage_warn_percent": "0.1", "o11y_backup_storage_critical_percent": "0.5"}' \
+              '{"o11y_backup_storage_warn_percent": "0.1", "o11y_backup_storage_critical_percent": "9"}' \
+              '{"o11y_backup_storage_warn_percent": "0.1", "o11y_backup_storage_critical_percent": "90.0"}' \
+              '{"o11y_backup_storage_warn_percent": "0.1", "o11y_backup_storage_critical_percent": "90.9"}'; do
+    echo "case: $case" >&2
+    listener_part_run "$case"
+    assert_listener_passed "$port_task" "$critical_pattern"
+  done
+  # The one-past characters, the slash before 0 and the colon after 9, at the integer part and the fraction.
+  for case in '8/' '8:' '8.5/' '8.5:'; do
     echo "case: warning $case" >&2
     listener_part_run "{\"o11y_backup_storage_warn_percent\": \"$case\"}"
     assert_listener_refused_by "$threshold_task" "$warn_pattern" "$port_task"
   done
-  for case in '9_5' '+95' ' 95' '٩٥' '.5' '95.' '95.5_5' '95.٥' '95.5 '; do
+  for case in '9/' '9:' '9.5/' '9.5:'; do
+    echo "case: critical $case" >&2
+    listener_part_run "{\"o11y_backup_storage_warn_percent\": \"0.1\", \"o11y_backup_storage_critical_percent\": \"$case\"}"
+    assert_listener_refused_by "$threshold_task" "$critical_pattern" "$port_task"
+  done
+  # Every value here converts to a number the range checks accept, so only the pattern refuses it.
+  for case in '8_0' '+80' ' 80' '٨٠' '.5' '80.' '80.5_5' '80.٥' '80.5 ' '1_5' '80\n'; do
+    echo "case: warning $case" >&2
+    listener_part_run "{\"o11y_backup_storage_warn_percent\": \"$case\"}"
+    assert_listener_refused_by "$threshold_task" "$warn_pattern" "$port_task"
+  done
+  for case in '9_5' '+95' ' 95' '٩٥' '.5' '95.' '95.5_5' '95.٥' '95.5 ' '95\n'; do
     echo "case: critical $case" >&2
     listener_part_run "{\"o11y_backup_storage_warn_percent\": \"0.1\", \"o11y_backup_storage_critical_percent\": \"$case\"}"
     assert_listener_refused_by "$threshold_task" "$critical_pattern" "$port_task"
@@ -4620,7 +4854,7 @@ YAML
     assert_listener_passed "$next_task" "$port_pattern"
   done
   # Each value converts to 4319, so only the pattern refuses it.
-  for case in '+4319' ' 4319' '4_319' '٤٣١٩'; do
+  for case in '+4319' ' 4319' '4_319' '٤٣١٩' '4319\n' '4319/' '4319:'; do
     echo "case: $case" >&2
     listener_part_run "{\"o11y_otlp_http_tls_port\": \"$case\"}"
     assert_listener_refused_by "$port_task" "$port_pattern" "$next_task"

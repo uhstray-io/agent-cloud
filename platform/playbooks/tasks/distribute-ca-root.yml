@@ -1,8 +1,7 @@
 ---
-# distribute-ca-root.yml — give a consuming service the step-ca trust bundle (root +
-# intermediate), so it can VERIFY internal TLS. Companion to mint-internal-cert.yml, which
-# gives a service a leaf to SERVE (or present) TLS with. The OIDC-reachability enabler needs
-# both: an in-network OIDC client reaches the IdP at https://auth.<zone>:8443 (Caddy's
+# distribute-ca-root.yml — give a consuming service the step-ca trust bundle (root + intermediate), so it can VERIFY
+# internal TLS. Companion to mint-internal-cert.yml, which gives a service a leaf to SERVE (or present) TLS with. The
+# OIDC-reachability enabler needs both: an in-network OIDC client reaches the IdP at https://auth.<zone>:8443 (Caddy's
 # step-ca leaf) and must trust the step-ca root to verify it.
 #
 # The bundle is read from the CA container on the CA host (`_ca_host`, default: the play
@@ -21,13 +20,14 @@
 #   _ca_engine          container engine on the CA host (default: that host's
 #                       container_engine, else podman)
 #   _ca_name            step-ca container name (default: step-ca)
-#   _ca_root_combined_dest  also write a COMBINED bundle here: the same root + intermediate,
-#                       then the play host's public trust roots. For a consumer whose
-#                       SSL_CERT_FILE replaces its whole trust store. Unset: no combined bundle,
-#                       and no public roots are needed.
+#   _ca_root_combined_dest  also write a COMBINED bundle here: the same root + intermediate, then the play host's
+#                       public trust roots. For a consumer whose SSL_CERT_FILE replaces its whole trust store.
+#                       Unset: no combined bundle, and no public roots are needed.
 #   _ca_root_system_bundles  candidate paths for the play host's public roots, first existing
 #                       wins (default: /etc/ssl/certs/ca-certificates.crt, then
 #                       /etc/pki/tls/certs/ca-bundle.crt). Read only with _ca_root_combined_dest.
+#   _ca_bundle_keep_dir_mode  true: the bundle's directory keeps its mode (default false: 0755). For a directory
+#                       its account keeps private, such as a leaf's 0700 certificates directory.
 
 - name: "Assert required variables for CA-root distribution"
   ansible.builtin.assert:
@@ -63,11 +63,14 @@
     fail_msg: "{{ _ca_root_host }}: the CA's root and intermediate did not read back as two certificates."
     quiet: true
 
+# _ca_bundle_keep_dir_mode (internal, opt-in, default false): when true, an existing bundle
+# directory keeps its mode and a missing one is made with the remote default. Issuance makes the
+# certificates directory under umask 077 and must not have it chmod'ed to 0755 on every run.
 - name: "Ensure the bundle's directory exists"
   ansible.builtin.file:
     path: "{{ _ca_root_bundle | dirname }}"
     state: directory
-    mode: "0755"
+    mode: "{{ omit if (_ca_bundle_keep_dir_mode | default(false) | bool) else '0755' }}"
 
 # The bundle on the consumer now; read-only, so a dry run compares too.
 - name: "Read the bundle the consumer holds"

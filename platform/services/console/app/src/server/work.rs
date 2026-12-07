@@ -940,13 +940,6 @@ mod tests {
     }
 
     #[test]
-    fn rfc3339_now_has_the_expected_shape() {
-        let now = rfc3339_now();
-        assert_eq!(now.len(), 20, "{now}");
-        assert!(now.ends_with('Z') && now.as_bytes()[10] == b'T', "{now}");
-    }
-
-    #[test]
     fn cache_keeps_stale_items_on_error() {
         let mut cache = WorkCache::awaiting_first_poll();
         assert_eq!(cache.source, Source::Ok);

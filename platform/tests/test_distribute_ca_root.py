@@ -177,3 +177,16 @@ def test_a_dry_run_reads_the_public_roots_but_writes_no_combined_bundle(tmp_path
     r = _run(tmp_path, consumer, check=True)
     assert r.returncode == 0, r.stdout + r.stderr
     assert not (deploy / "certs" / "ca-bundle-combined.crt").exists()
+
+
+@pytest.mark.parametrize(("keep", "mode"), [(True, 0o700), (False, 0o755)], ids=["keep-dir-mode", "default"])
+def test_an_existing_private_bundle_directory_is_left_alone_only_with_keep_dir_mode(tmp_path, keep, mode):
+    certs = tmp_path / "certs"
+    certs.mkdir()
+    certs.chmod(0o700)
+    consumer = {"_ca_bundle_dest": str(certs / "bundle.pem"), "_ca_engine": str(_engine(tmp_path, "local")),
+                "_ca_bundle_keep_dir_mode": keep}
+    r = _run(tmp_path, consumer)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (certs / "bundle.pem").read_text().count("-----BEGIN CERTIFICATE-----") == 2
+    assert certs.stat().st_mode & 0o777 == mode

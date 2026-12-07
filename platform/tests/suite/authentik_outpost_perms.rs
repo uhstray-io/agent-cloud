@@ -24,6 +24,7 @@ const PROBE: &str = "Outpost permissions: check the embedded outpost's view acce
 const REPAIR: &str = "Outpost permissions: grant the embedded outpost view access";
 const RESULT: &str = "Outpost permissions: result";
 const WAIT: &str = "Wait for the embedded outpost to serve forward_auth";
+const ORDER: &str = "Blueprints: apply the app blueprints, then the SSO bindings";
 
 /// The tasks of the Phase 3 play, in file order.
 fn phase3_tasks() -> Vec<Node> {
@@ -102,6 +103,71 @@ fn convergence_steps_sit_in_phase3_in_order_before_the_forward_auth_wait() {
         "{PHASE3}: the steps must run in this order, before the forward_auth wait: shape check \
          (task {shape}), render (task {render}), probe (task {probe}), repair (task {repair}), result (task {result}), \
          wait (task {wait})"
+    );
+}
+
+#[test]
+fn blueprint_apply_runs_before_the_outpost_checks_with_the_bindings_last() {
+    let tasks = phase3_tasks();
+    let order = index_of(&tasks, ORDER);
+    let shape = index_of(&tasks, SHAPE_CHECK);
+    let probe = index_of(&tasks, PROBE);
+    assert!(
+        order < shape && order < probe,
+        "{PHASE3}: the blueprint apply (task {order}) must run before the shape check (task \
+         {shape}) and the outpost probe (task {probe})"
+    );
+    let task = &tasks[order];
+    let argv = argv_of(task);
+    assert!(
+        argv.ends_with(&["ak", "shell", "-c", "import sys; exec(sys.stdin.read())"]),
+        "{ORDER}: must run the stdin script with `ak shell -c`, got {argv:?}"
+    );
+    let stdin = stdin_of(task);
+    assert!(
+        stdin.contains("apply_blueprint(str(row.pk))"),
+        "{ORDER}: the script must apply each blueprint in-process with apply_blueprint"
+    );
+    assert!(
+        stdin.contains("_enabled_apps | map('extract', authentik_app_catalog, 'file') | list"),
+        "{ORDER}: the order must start from the Phase 1 app file expression"
+    );
+    assert!(
+        stdin.contains("+ ['zz-sso-bindings.yaml']"),
+        "{ORDER}: the SSO bindings file must be last in the order"
+    );
+    // Every row is discovered (exit 75 otherwise) before any apply, or a retry after a partial
+    // apply reports no change; every row is re-read after all applies, so a worker run that saved
+    // an error over a successful status fails the deploy. The final loop is the only one at
+    // column 0 that walks the rows.
+    assert_precedes(
+        stdin,
+        r"rows\.append\(\(path, row, want\)\)",
+        r"apply_blueprint\(str",
+    );
+    assert_precedes(
+        stdin,
+        r"apply_blueprint\(str",
+        r"^for path, row, want in rows:",
+    );
+    assert_precedes(stdin, r"^for path, row, want in rows:", r"sys\.exit\(4\)");
+    assert_eq!(
+        str_field(task, "when"),
+        "not ansible_check_mode",
+        "{ORDER}: the apply must be skipped under --check"
+    );
+    assert!(
+        task.get("no_log").is_none(),
+        "{ORDER}: no no_log; the task prints file names and states only"
+    );
+    assert!(
+        task.get("ignore_errors").is_none(),
+        "{ORDER}: ignore_errors would hide a blueprint that did not apply"
+    );
+    assert_ne!(
+        task.get("failed_when"),
+        Some(&Node::Bool(false)),
+        "{ORDER}: failed_when must not be false"
     );
 }
 
