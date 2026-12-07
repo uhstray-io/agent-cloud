@@ -606,41 +606,33 @@ PYTHON
 }
 
 @test "gh-runner: quiesce drains, stops, signals Listeners gracefully, then kills the rest" {
-  # kill is a bash builtin, so a PATH stub cannot see it: an exported kill function stands in for it
-  # inside deploy.sh and prints each signal. If the export stopped reaching deploy.sh, no SIG line would
-  # print and the order checks below would fail.
   _fake_runner
   mkdir -p "$F/cgroup$UCG"
   echo 999990 > "$F/cgroup$UCG/cgroup.procs"
   _fake_proc 999999 Runner.Listener "$(id -u)" -5000 "$UCG" 0 4026531837
-  cat > "$F/bin/systemctl" <<STUB
-#!/usr/bin/env bash
-case "\$*" in
-  *--property=ControlGroup*) echo "$UCG" ;;
-  "--user stop actions-runner.service") echo STOP ;;
-esac
-STUB
-  chmod +x "$F/bin/systemctl"
-  # The exported function must be what a child bash calls for kill, or deploy.sh would signal real pids.
-  run bash -c 'kill() { :; }; export -f kill; exec env bash -c "type -t kill"'
-  [ "$output" = "function" ]
-  run bash -c 'kill() { echo "SIG $*"; }; export -f kill; exec env PATH="$1:$PATH" RUNNER_ENV_FILE="$2" RUNNER_PROC_ROOT="$3" RUNNER_CGROUP_ROOT="$4" RUNNER_DRAIN_SECONDS=0 RUNNER_STOP_GRACE_SECONDS=0 RUNNER_KILL_WAIT_SECONDS=0 "$5" quiesce' _ "$F/bin" "$F/runner.env" "$P" "$F/cgroup" "$SH"
+  _run_quiesce
   [ "$status" -ne 0 ]
-  printf '%s\n' "$output" > "$BATS_TEST_TMPDIR/out"
+  local out="$BATS_TEST_TMPDIR/out"
+  printf '%s\n' "$output" > "$out"
   assert_contains "$output" "still in the cgroup of actions-runner.service after SIGKILL: 999990"
   # Order: drain, stop, SIGINT to the Listener, SIGKILL to the cgroup's leftover and the Listener.
-  local out="$BATS_TEST_TMPDIR/out"
   assert_precedes "$out" '^drained=yes$' '^STOP$'
   assert_precedes "$out" '^STOP$' '^signalled=1$'
   assert_precedes "$out" '^signalled=1$' '^SIG -INT 999999$'
   assert_precedes "$out" '^SIG -INT 999999$' '^SIG -KILL '
   assert_grep -qE '^SIG -KILL (.* )?999990( |$)' "$out"
   assert_grep -qE '^SIG -KILL (.* )?999999( |$)' "$out"
-  # A Worker of the account still running is a job in progress: the drain reports it, then the stop
-  # follows. An empty cgroup keeps this second run from waiting out the cgroup deadline.
-  _fake_proc 999997 Runner.Worker "$(id -u)" -5000 "$UCG" 0 4026531837
+}
+
+@test "gh-runner: quiesce reports a running Worker as not drained, then stops the unit" {
+  # A Worker of the account is a job in progress. With no drain time left, the drain says so, and the stop
+  # still follows. No Listener and an empty cgroup: nothing else for quiesce to wait on.
+  _fake_runner
+  mkdir -p "$F/cgroup$UCG"
   : > "$F/cgroup$UCG/cgroup.procs"
-  run bash -c 'kill() { echo "SIG $*"; }; export -f kill; exec env PATH="$1:$PATH" RUNNER_ENV_FILE="$2" RUNNER_PROC_ROOT="$3" RUNNER_CGROUP_ROOT="$4" RUNNER_DRAIN_SECONDS=0 RUNNER_STOP_GRACE_SECONDS=0 RUNNER_KILL_WAIT_SECONDS=0 "$5" quiesce' _ "$F/bin" "$F/runner.env" "$P" "$F/cgroup" "$SH"
+  _fake_proc 999997 Runner.Worker "$(id -u)" -5000 "$UCG" 0 4026531837
+  _run_quiesce
+  local out="$BATS_TEST_TMPDIR/out"
   printf '%s\n' "$output" > "$out"
   assert_precedes "$out" '^drained=no$' '^STOP$'
 }
@@ -675,6 +667,23 @@ _fake_proc() {
   printf '%s (%s) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 0 0\n' "$1" "$2" "$ticks" > "$d/stat"
   printf '0::%s\n' "$5" > "$d/cgroup"
   ln -s "user:[$7]" "$d/ns/user"
+}
+
+# _run_quiesce: run deploy.sh quiesce against the fakes, with a systemctl stub that prints STOP for the
+# unit's stop and kill replaced by an exported function that prints each signal. kill is a bash builtin,
+# so a PATH stub cannot see it; the function must be what a child bash calls, or deploy.sh would signal
+# real pids, so that is checked first.
+_run_quiesce() {
+  cat > "$F/bin/systemctl" <<STUB
+#!/usr/bin/env bash
+case "\$*" in
+  *--property=ControlGroup*) echo "$UCG" ;;
+  "--user stop actions-runner.service") echo STOP ;;
+esac
+STUB
+  chmod +x "$F/bin/systemctl"
+  [ "$(bash -c 'kill() { :; }; export -f kill; exec env bash -c "type -t kill"')" = "function" ]
+  run bash -c 'kill() { echo "SIG $*"; }; export -f kill; exec env PATH="$1:$PATH" RUNNER_ENV_FILE="$2" RUNNER_PROC_ROOT="$3" RUNNER_CGROUP_ROOT="$4" RUNNER_DRAIN_SECONDS=0 RUNNER_STOP_GRACE_SECONDS=0 RUNNER_KILL_WAIT_SECONDS=0 "$5" quiesce' _ "$F/bin" "$F/runner.env" "$P" "$F/cgroup" "$SH"
 }
 
 _run_deploy() {

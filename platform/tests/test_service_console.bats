@@ -392,7 +392,6 @@ _arg_pair() {
   [ "$d4" = "$d3" ]
   _run_build build "" "" ""
   [ "$status" -eq 0 ]
-  # Each flag is followed by its own value.
   _arg_pair --label "${label}=${d4}" "$args"
   _arg_pair -t localhost/console:test "$args"
   _arg_pair -f Containerfile "$args"
