@@ -719,8 +719,13 @@ flight = next(i for i, task in enumerate(tasks) if 'block' in task)
 assert slot < flight
 assert next(task for task in tasks if task['name'] == 'Place the reviewed checkout for local canary rendering')['when'] == 'local_mode | default(false) | bool'
 assert next(task for task in tasks if task['name'] == 'Read tracked changes in the deployed production checkout')['ansible.builtin.command']['argv'] == ['git', 'status', '--porcelain', '--untracked-files=no']
-assert next(task for task in tasks if task['name'] == 'Refuse a receiver not already deployed from the reviewed revision')['ansible.builtin.assert']['that'] == [
-    '_deployed_revision.stdout == expected_repository_sha', '_deployed_changes.stdout | length == 0']
+that = next(task for task in tasks if task['name'] == 'Refuse a receiver not already deployed from the reviewed revision')['ansible.builtin.assert']['that']
+checks = [Environment(undefined=StrictUndefined).compile_expression(item) for item in that]
+def receiver_passes(revision, changes):
+    return all(check(_deployed_revision={'stdout': revision}, expected_repository_sha='abc', _deployed_changes={'stdout': changes}) for check in checks)
+assert receiver_passes('abc', '')
+assert not receiver_passes('def', '')
+assert not receiver_passes('abc', ' M platform/x.yml')
 assert next(i for i, task in enumerate(tasks) if task['name'] == 'Require a cleared production canary marker') < flight
 route = next(task for task in tasks if task['name'] == 'Require the production route values already deployed')
 assert route['ansible.builtin.command']['argv'][1] == '-Fxq'
@@ -3003,12 +3008,27 @@ for name in ('scrape-agentgateway.yml.j2', 'scrape-dgx-spark.yml.j2'):
 
 alerts = (deploy / 'templates/alerts.yml.j2').read_text()
 assert f"'service': '{caddy_target['service']}'" in alerts
-assert 'target.job | default(\'caddy\')' in alerts
-assert 'target.instance | to_json' in alerts
-assert 'target.service | to_json' in alerts
-assert 'target.cluster | default(o11y_cluster | default(\'agent-cloud-local\'))' in alerts
-assert 'target.environment | default(o11y_environment' in alerts
-assert 'service: {{ target.service | to_json }}' in alerts
+alert_env = Environment(undefined=StrictUndefined, trim_blocks=True)
+alert_env.filters['bool'] = bool
+alert_env.filters['to_json'] = json.dumps
+alert_template = alert_env.from_string(alerts)
+def missing_rule(**values):
+    doc = yaml.safe_load(alert_template.render(
+        o11y_expected_metrics_targets=[{'uid': 'o11y_missing_x', 'service': 'o11y/caddy #1', 'instance': 'caddy:2021'}],
+        o11y_expected_metrics_targets_reviewed=True, local_mode=False,
+        o11y_alerts_enabled=True, o11y_receiver_loss_alerts_reviewed=True,
+        o11y_backend_drop_alerts_reviewed=True, **values))
+    rules = [r for g in doc['groups'] for r in g['rules'] if r['uid'] == 'o11y_missing_x']
+    assert len(rules) == 1
+    return rules[0]
+rule = missing_rule(o11y_cluster='c1', o11y_environment='e1')
+assert rule['labels'] == {'severity': 'critical', 'job': 'caddy', 'instance': 'caddy:2021',
+    'service': 'o11y/caddy #1', 'owner': 'platform-operations', 'environment': 'e1', 'cluster': 'c1'}
+assert rule['data'][0]['model']['expr'] == 'absent_over_time(up{job="caddy",instance="caddy:2021",service="o11y/caddy #1",cluster="c1",environment="e1"}[5m])'
+rule = missing_rule()
+assert rule['labels'] == {'severity': 'critical', 'job': 'caddy', 'instance': 'caddy:2021',
+    'service': 'o11y/caddy #1', 'owner': 'platform-operations', 'environment': 'prod', 'cluster': 'agent-cloud-local'}
+assert rule['data'][0]['model']['expr'] == 'absent_over_time(up{job="caddy",instance="caddy:2021",service="o11y/caddy #1",cluster="agent-cloud-local",environment="prod"}[5m])'
 PY
 }
 
