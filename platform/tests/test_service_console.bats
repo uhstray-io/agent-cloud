@@ -672,16 +672,18 @@ DRIVER
   printf '{}\n' > "$gate/config/workflow.json"
   _run_gate verify "" "$gate" "$fns" "$driver" "$calls"
   [ "$status" -eq 0 ]
-  # The start step hands config/workflow.json to compose_up_if_changed in both branches.
+  # The start step hands config/scope.json and config/workflow.json to compose_up_if_changed in both branches.
   touch "$gate/compose.local.yml"
   _run_gate start true "$gate" "$fns" "$driver" "$calls"
   [ "$status" -eq 0 ]
   [ "$(grep -c '' "$calls")" -eq 1 ]
   assert_grep -qE '(^| )config/workflow\.json( |$)' "$calls"
+  assert_grep -qE '(^| )config/scope\.json( |$)' "$calls"
   _run_gate start "" "$gate" "$fns" "$driver" "$calls"
   [ "$status" -eq 0 ]
   [ "$(grep -c '' "$calls")" -eq 1 ]
   assert_grep -qE '(^| )config/workflow\.json( |$)' "$calls"
+  assert_grep -qE '(^| )config/scope\.json( |$)' "$calls"
 }
 
 @test "console: provision play is a separate localhost play that refuses extra vars setting internal names" {

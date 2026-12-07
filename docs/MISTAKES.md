@@ -117,7 +117,7 @@ and why.
 | 2.37 | A credential probe passed on the operator's own git login: the App token mint had failed, the stored password was empty, and a global helper answered; the probe tag was pushed under the operator's identity | Wrong-reason pass | 1 | Test (`platform/tests/test_release_version_playbook.py`) for the playbook; workstation probes Convention |
 | 2.38 | A mutation check swapped one character for another and restored the file within the same second; Python kept loading the mutant's cached bytecode, and the next test run tested the mutant (widens 2.28) | Wrong-reason result | 1 | Convention (a fresh `PYTHONPYCACHEPREFIX` per mutation run) |
 | 2.39 | A "no user is signed in after a refused callback" test asked with the pre-sign-in cookie, which could never show a user; a callback that stored the user and then refused stayed green | False-green test | 2 | Test (`callback_with_a_wrong_nonce_is_refused` and `callback_with_a_token_signed_by_another_key_is_refused` probe with the cookie the refusal sets; leak mutant red) |
-| 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) | False-green test | 1 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) |
+| 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) | False-green test | 2 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) — **x2** (2026-12-07: a prune rewrite (#1304) checked one recreate input where the BATS original pinned two, and matched a probe command by its end where the original pinned the whole command) |
 | 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28; widened by 2.45) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
 | 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested) | False-green coverage claim | 2 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class Convention |
@@ -1652,7 +1652,8 @@ check this rule asks for. The v0.16.0 handoffs now state the quirk and the remov
 
 **Occurrence 12 — date not recorded.** The batch coordinator's own record, the list it kept of its mistakes for this ledger, lists this as candidate 4. The coordinator is the Claude session that sequences a batch's owner sessions, and a batch is the set of pull requests that make up one release. Owner 01 is the owner session for the batch's backup-recovery units. The coordinator relayed owner 01's claim that a dry run "refuses and names every guest" without verifying it. The record gives no date. Why the rule did not fire: the coordinator's own record gives no reason.
 
-**Occurrence 13 — 2026-12-06.** The coordinator of batch prune-tests wrote into brief 09 (unit U09, AC-1514) that `platform/tests/test_service_launch_gate.bats:170` is the surviving guard for the console's `AGENTS.md` symlink check, and so the check in `platform/tests/test_service_console.bats:423` could be deleted. That came from a scout's report, which called the three checks "the same check copied into three service test files". The coordinator read the five lines of the test and not the file's `setup()`. Each file's `setup()` binds `DEPLOY_DIR` to its own service directory (`test_service_launch_gate.bats:15`, `test_service_console.bats:21`), so the launch-gate test reads the launch-gate's `AGENTS.md` and never the console's. The U09 owner read both `setup()` functions in its verify pass and refuted the claim before anything was deleted; the same claim was also in brief 10 for `test_service_plane_mcp.bats`, and its owner was told to keep that check. Why the rule did not fire: the claim arrived as a duplicate finding with `file:line` evidence for both tests, so it looked like a read of the repository rather than a subagent's claim. The brief's refute pass did not catch it either, because the fact it was given named the test's lines, not the variable that decides which file the test reads.
+**Occurrence 13 — 2026-12-06.** The coordinator of batch prune-tests wrote into brief 09 (unit U09, AC-1514) that, at `dc8319262`, `platform/tests/test_service_launch_gate.bats:170` is the surviving guard for the console's `AGENTS.md` symlink check, and so the check in `platform/tests/test_service_console.bats:423` could be deleted. That came from a scout's report, which called the three checks "the same check copied into three service test files". The coordinator read the five lines of the test and not the file's `setup()`. Each file's `setup()` binds `DEPLOY_DIR` to its own service directory (`test_service_launch_gate.bats:15`, `test_service_console.bats:21`), so the launch-gate test reads the launch-gate's `AGENTS.md` and never the console's. The U09 owner read both `setup()` functions in its verify pass and refuted the claim before anything was deleted; the same claim was also in brief 10 for `test_service_plane_mcp.bats`, and its owner was told to keep that check. Why the rule did not fire: the claim arrived as a duplicate finding with `file:line` evidence for both tests, so it looked like a read of the repository rather than a subagent's claim. The brief's refute pass did not catch it either, because the fact it was given named the test's lines, not the variable that decides which file the test reads.
+
 ### 1.29 Briefed an executor about a task's behaviour from its name (widens 1.26)
 
 **Occurrences: 23** — 2026-11-02, 2026-11-03, 2026-11-04, 2026-11-05, 2026-11-07, 2026-11-04 (recorded late), 2026-11-08, 2026-11-09, 2026-11-10, 2026-11-10, 2026-11-10, 2026-11-11, 2026-11-12, 2026-11-12, 2026-11-16, 2026-11-16, 2026-11-16, 2026-11-20, 2026-11-19 (recorded late), 2026-11-21, 2026-11-26, 2026-11-29, 2026-11-30
@@ -3685,6 +3686,8 @@ nobody asked whether the code under test hands back the same one.
 
 ### 2.40 A port PR returned five times: checks copied from originals that could not fail, and comparisons weaker than the originals
 
+**Occurrences: 2** — 2026-11-18, 2026-12-07
+
 **What happened.** PR #1186 (AC-949) ported the git-hook and commit-gate tests from BATS and
 Python to Rust. It was returned five times. Returns 1 and 2 were correction dispatches from the
 PR's owner session to its executor, not posted on the PR. Return 1 was on `0381e46f`,
@@ -3761,6 +3764,22 @@ other 7 were strengthened; no check re-runs it. The
 return-3 fix, `bats_is_already_running_while_pytest_runs`, holds the fake bats until the fake
 pytest releases it (`FAKE_BATS_RELEASE`, `7fa584cc`). In that sweep a copy of the hook made
 sequential turned it red.
+
+**Occurrence 2 — 2026-12-07.** PR #1304 (AC-1514, unit U09 of batch prune-tests) rewrote BATS tests that grepped
+code text into tests that run or render the code. The review round on `43384e71f` found two rewrites that compared
+less than their originals. The console start test checked that `config/workflow.json` is a recreate input of each
+`compose_up_if_changed` call, where the original pinned `config/scope.json config/workflow.json` in both calls, so
+dropping `config/scope.json` from `platform/services/console/deployment/deploy.sh:136` or `:138` went red on the
+base and stayed green on the head. The github-runner order test matched the probe task by a command ending in
+`deploy.sh procs`, where the original pinned `"{{ _deploy_dir }}/deploy.sh procs"`. Setting each original beside
+its rewrite then found two more of the same kind in the quiesce test, which no review had named: a `systemctl`
+stub that answered any ` stop ` call where the original pinned `systemctl --user stop "$UNIT"`, and a configure
+check that split the original's one message into two halves. The pull request's parity sweep had passed: every one
+of its 50 mutants that the base caught was red on the head. Its mutants came from the verdict table's list of
+behaviours to assert, written before the rewrites, not from the literals each original pinned. Why the rule did
+not fire: it says "a port compares exactly what the original compared", and I read a rewrite in place, in the same
+language and under the same test name, as not a port. The correction checks each pinned literal and adds one mutant
+for each to the sweep; each is red on the corrected head.
 
 ### 2.41 A stop-point test passed when the play died one task before the stop (widens 2.28)
 

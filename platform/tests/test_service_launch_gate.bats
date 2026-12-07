@@ -3,8 +3,9 @@
 #
 # The gate is the only identity that may ask Semaphore to launch on an agent's behalf, so its container is
 # held to a fixed shape: read-only source, config and certificate directory; a declared bind; no capability
-# and no privilege gain; restart always; a deploy script that hashes what the process reads at start and
-# never the leaf, which the process re-reads itself. The app's behaviour is tested in test_launch_gate*.py.
+# and no privilege gain; a deploy script that hashes what the process reads at start and
+# never the leaf, which the process re-reads itself. Restart always is held by platform/tests/suite/restart_policy.rs.
+# The app's behaviour is tested in test_launch_gate*.py.
 #
 # Run: bats platform/tests/test_service_launch_gate.bats
 

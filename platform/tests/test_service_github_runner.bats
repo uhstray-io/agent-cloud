@@ -86,8 +86,7 @@ EOF
   grep -qF 'config.calls' "$RH/config.sh"
   [ ! -e "$BATS_TEST_TMPDIR/config.calls" ]
   [ "$(cat "$RH/.runner")" = "$before" ]
-  assert_contains "$output" "already configured"
-  assert_contains "$output" "leaving registration intact"
+  assert_contains "$output" "already configured — leaving registration intact"
 }
 
 @test "gh-runner: the version pin cannot be undone by a self-update" {
@@ -618,7 +617,7 @@ PYTHON
 #!/usr/bin/env bash
 case "\$*" in
   *--property=ControlGroup*) echo "$UCG" ;;
-  *" stop "*) echo STOP ;;
+  "--user stop actions-runner.service") echo STOP ;;
 esac
 STUB
   chmod +x "$F/bin/systemctl"
@@ -631,7 +630,7 @@ STUB
   assert_contains "$output" "still in the cgroup of actions-runner.service after SIGKILL: 999990"
   # Order: drain, stop, SIGINT to the Listener, SIGKILL to the cgroup's leftover and the Listener.
   local out="$BATS_TEST_TMPDIR/out"
-  assert_precedes "$out" '^drained=' '^STOP$'
+  assert_precedes "$out" '^drained=yes$' '^STOP$'
   assert_precedes "$out" '^STOP$' '^signalled=1$'
   assert_precedes "$out" '^signalled=1$' '^SIG -INT 999999$'
   assert_precedes "$out" '^SIG -INT 999999$' '^SIG -KILL '
@@ -834,7 +833,7 @@ def is_start(t):
 
 def is_probe(t):
     c = mod(t, "command")
-    return isinstance(c, str) and c.endswith("deploy.sh procs") and t.get("register") == "_procs"
+    return isinstance(c, str) and c == "{{ _deploy_dir }}/deploy.sh procs" and t.get("register") == "_procs"
 
 def is_verify(t):
     a = mod(t, "assert")
