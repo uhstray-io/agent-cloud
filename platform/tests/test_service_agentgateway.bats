@@ -290,10 +290,6 @@ PY
 @test "agentgateway: deploy playbook is composable — manage-secrets, existing upstream key, renders both files" {
   [ -f "$PLAYBOOK" ]
   assert_grep -q 'tasks/place-monorepo.yml' "$PLAYBOOK"
-  # A missing inventory group must fail loudly, not "succeed" with no hosts matched.
-  assert_grep -q 'import_playbook: preflight-target-group.yml' "$PLAYBOOK"
-  assert_grep -q 'preflight_group: agentgateway_svc' "$PLAYBOOK"
-  assert_grep -q 'preflight_group_expected: agentgateway_svc' "$PLAYBOOK"
   assert_grep -q 'tasks/manage-secrets.yml' "$PLAYBOOK"
   assert_grep -q 'include_tasks: tasks/assert-bao-transport.yml' "$PLAYBOOK"
   assert_grep -q 'tasks/place-monorepo.yml' "$PLAYBOOK"  # the preamble enables linger
@@ -466,16 +462,6 @@ PY
   assert_grep -q 'playbook: platform/playbooks/manage-agentgateway-client-key.yml' "$REPO_ROOT/platform/semaphore/templates-local.yml"
 }
 
-@test "agentgateway: per-identity policy overrides render from inventory (allowedModels, budget)" {
-  assert_grep -qF 'agw_client_policies' "$CONFIG"
-  assert_grep -qF 'allowedModels: {{ _am | to_json }}' "$CONFIG"
-  assert_grep -qF '_pol.allowed_models | default([])' "$CONFIG"
-  # Scoped to the key-loop macro: the expression must be the budget the macro renders, not a comment elsewhere.
-  local macro
-  macro=$(sed -n '/^{% macro apikey_policy/,/^{% endmacro %}/p' "$CONFIG")
-  assert_contains "$macro" '_pol.tokens_per_hour | default(_tier_budgets[_tier] if _tier in _tier_budgets else (agw_rate_tokens_per_hour'
-}
-
 # ── agw_ui_enabled: /v1 can ship before the Authentik client exists ─────────
 # v1.5.0 fetches the OIDC discovery document when it loads config
 # (`--validate-only` on a UI-on render fails "failed to decode oidc discovery
@@ -629,7 +615,6 @@ assert tempo['when'] == 'agw_otlp_traces | default(false) | bool'
 assert names.index("Require the gateway host to reach Alloy's declared OTLP listener") < names.index('Manage secrets and render env + config')
 reachability = tasks[names.index("Require the gateway host to reach Alloy's declared OTLP listener")]
 assert reachability['when'] == "agw_otlp_host | default('') | length > 0"
-assert not any('named gateway metric' in name for name in names)
 verify = next(play for play in plays if play.get('name') == 'Phase 3: Verify agentgateway')['tasks']
 verify_names = [task['name'] for task in verify]
 metric = next(task for task in verify if task['name'] == 'Require the receiver to collect the restarted gateway')

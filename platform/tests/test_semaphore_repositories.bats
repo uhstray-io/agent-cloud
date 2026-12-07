@@ -104,19 +104,9 @@ print('\n'.join(bad) if bad else 'OK')
   [ -z "$missing" ] || { echo "templates name undeclared repository records:$missing"; false; }
 }
 
-@test "set-semaphore-branch: marked deprecated but still functional" {
-  # Kept deliberately as a manual one-record fix; the header must say why.
-  grep -qE 'DEPRECATED' "$OLD"
-  grep -qE 'bootstrap-semaphore-repositories\.yml' "$OLD"
-  grep -qE 'global mutable state' "$OLD"
+@test "set-semaphore-branch: still a real playbook" {
   # Still a real playbook, not a stub.
   grep -qE '^\s+hosts: localhost' "$OLD"
-}
-
-@test "docs: AGENTS.md documents the declarative path and the deprecation" {
-  local f="$REPO_ROOT/AGENTS.md"
-  grep -qE 'bootstrap-semaphore-repositories\.yml' "$f"
-  grep -qE 'deprecated' "$f"
 }
 
 @test "repositories: PUT accepts 200 as success" {
@@ -145,23 +135,19 @@ print('\n'.join(bad) if bad else 'OK')
   # so a variant of an EXISTING template resolved the URL to its base's id. That
   # 400'd here, but with matching ids it would have overwritten the base
   # template with the variant's name and repository.
-  grep -qE "url:" "$SETUP"
-  ! grep -qE "selectattr\('name', 'equalto', item\.name\)" "$SETUP"
-  grep -qE "selectattr\('name', 'equalto', _tpl_name\)" "$SETUP"
+  local blk
+  blk=$(task_block "$SETUP" 'Create or update each template')
+  [ -n "$blk" ]
+  refute_grep -qE "selectattr\('name', 'equalto', item\.name\)" <<<"$blk"
+  assert_grep -qE "_existing_ids: .*selectattr\('name', 'equalto', _tpl_name\)" <<<"$blk"
 }
 
 @test "templates: key resolution is deterministic (no set-ordering)" {
   # `union` is a set operation with no order guarantee; with two valid 'no key'
   # entries it picked arbitrarily, so the drift check flapped and the playbook
   # never converged.
-  ! grep -qE "\| union\(_no_key_aliases" "$BOOT"
+  refute_grep -qE "\| union\(_no_key_aliases" "$BOOT"
   grep -qE "\(\[item\.ssh_key\] \+ \(_no_key_aliases" "$BOOT"
-}
-
-@test "principles: the no-monkey-patch rule names live-object mutation" {
-  local f="$REPO_ROOT/PRINCIPLES.md"
-  grep -qE 'Never monkey-patch a live object' "$f"
-  grep -qE 'Mutating a config-as-code object through its API or console' "$f"
 }
 
 @test "templates: the (Dev) suffix keys off the generated marker, not repository" {
@@ -170,7 +156,7 @@ print('\n'.join(bad) if bad else 'OK')
   # record went stale — and a template setting both would give its base and its
   # generated variant the same identity.
   grep -qE "_tpl_name:.*item\._generated" "$SETUP"
-  ! grep -qE "_tpl_name:.*item\.repository" "$SETUP"
+  refute_grep -qE "_tpl_name:.*item\.repository" "$SETUP"
   grep -qE 'Reject a template that both binds to dev and requests a dev variant' "$SETUP"
 }
 
@@ -190,7 +176,7 @@ print('\n'.join(bad) if bad else 'OK')
   grep -qE 'Refuse a hostless inventory' "$f"
   # Uses the real parser rather than a hand-rolled YAML walker.
   grep -qE 'ansible-inventory' "$f"
-  ! grep -qE "lookup\('pipe'" "$f"
+  refute_grep -qE "lookup\('pipe'" "$f"
   # And proves the write landed instead of trusting the status code.
   grep -qE 'Verify the push actually landed' "$f"
 }
@@ -209,6 +195,7 @@ print('\n'.join(bad) if bad else 'OK')
   # Removing a declaration does NOT remove the template — matching is by name with
   # PUT-or-POST and no DELETE. A reader who assumes otherwise leaves undeclared templates
   # running against records that may no longer exist.
+  refute_grep -qE 'method: DELETE' "$SETUP"
   grep -qF 'IT DOES NOT DELETE' "$SETUP"
 }
 

@@ -7,6 +7,8 @@
 #
 # Run: bats platform/tests/test_service_authentik.bats
 
+load assert_helpers
+
 setup() {
   REPO_ROOT=$(git rev-parse --show-toplevel)
   DEPLOY_DIR="$REPO_ROOT/platform/services/authentik/deployment"
@@ -98,7 +100,7 @@ PY2
     [ -f "$f" ]
     grep -q 'authentik_providers_proxy.proxyprovider' "$f"
     grep -q 'mode: forward_single' "$f"
-    ! grep -qi 'client_secret' "$f"
+    refute_grep -qi 'client_secret' "$f"
   done
 }
 
@@ -115,8 +117,9 @@ PY2
   grep -q 'name, {{ slug }}' "$f"
   # gate's allowed set has admins+developers (quoted), NOT the no-access tier;
   # superuser break-glass.
-  grep -q '"platform-admins"' "$f" && grep -q '"platform-developers"' "$f"
-  ! grep -q '"platform-user"' "$f"
+  grep -q '"platform-admins"' "$f"
+  grep -q '"platform-developers"' "$f"
+  refute_grep -q '"platform-user"' "$f"
   grep -q 'is_superuser' "$f"
   grep -q 'authentik_policies.policybinding' "$f"
 }
