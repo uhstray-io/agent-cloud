@@ -120,9 +120,10 @@ and why.
 | 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) | False-green test | 1 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) |
 | 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28; widened by 2.45) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
-| 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested) | False-green coverage claim | 2 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class Convention |
+| 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44, 2.46) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested) | False-green coverage claim | 2 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class Convention |
 | 2.44 | Per-part pattern cases took one member of each character class and never a range's endpoints, and pinned an end anchor `$` with a trailing space but not a final newline (widens 2.43) | False-green coverage claim | 1 | Test (range-endpoint and final-newline cases for the Proxmox listener's patterns); class Convention, guard proposed AC-1342 |
 | 2.45 | A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context when a later task fails; the test stayed green with the guard disabled (widens 2.28, 2.41) | Wrong-reason pass | 1 | Test for one playbook (`test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only the resolve and its refusal); class Convention |
+| 2.46 | Widened a guard's pattern to accept a script's arguments and tested only that input; it also dropped a second `playbook_dir` path that the base refused (widens 2.43) | Regression | 1 | Test (`chain_files_refuses_a_second_playbook_dir_path_in_a_script_cmd`); class Convention |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -3895,6 +3896,43 @@ disabling its guard.
 
 **Enforced by.** Test for this playbook: `test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only
 `LIVE_TASKS[:2]`. The class: Convention.
+
+### 2.46 Widened a guard's pattern and tested only the input it was widened for (widens 2.43)
+
+**Occurrences: 1** — 2026-12-05
+
+**What happened.** The lanes test walks every file a playbook loads, so that a change to that file selects the
+playbook's test module (`platform/tests/suite/lanes.rs`, `chain_files`). On `dev` its pattern for a
+`{{ playbook_dir }}/<path>` string, `^\{\{\s*playbook_dir\s*\}\}/(.+)$`, captured everything after the prefix, so a
+`script` cmd with arguments was refused as a templated path and `deploy-o11y.yml`'s volume-capacity task needed an
+exception row. In PR #1299 (AC-1486, commit `9920b13db`) I narrowed the capture to `(\S+)` followed by optional
+arguments, removed the exception row, and added one fixture: a script followed by templated arguments. A second
+review of the PR (CodeRabbit 6212820041) found that the new pattern also accepts
+`{{ playbook_dir }}/files/s.py {{ playbook_dir }}/files/c.yml`: it loads the first file and silently drops the second,
+where `dev` refused the whole string. Under the batch's rule, a guard that allows what it refuses on the base is a
+regression, and the PR took a second review round and a second correction (batch proton-smtp, decision 81).
+
+**Root cause.** The change was judged by the one input it was made for. I tested that the widened pattern now accepts
+a script with arguments, and that a string with a line after the path is still not matched (the first review's
+near-miss case), but not what
+else the arguments part now swallows. The base's refusal of any `{` after the prefix also refused a second
+`playbook_dir` path, a property no test named, so removing it showed nothing.
+
+**The rule.** When a guard's pattern is widened, list the inputs the old pattern refused that the new one accepts,
+and give each class a test: accepted on purpose (the input the change is for), or still refused. Read the base's
+refusals as properties even when no test names them, and keep each one, or name its removal in the PR.
+
+Here the removal is named: a script path followed by templated arguments is now accepted on purpose
+(`chain_files_reads_a_script_cmd_up_to_its_arguments`), and a second `playbook_dir` path in the arguments is still
+refused. The walk applies the pattern to every string of the playbook, whatever its key, so a one-line
+`{{ playbook_dir }}/` path followed by words (a `debug` message, say) now loads that path, or every tracked file under
+it when it is a directory, where `dev` refused it as not tracked. Accepted on purpose: a loaded file must then be
+selected for the module by the area configuration, or `every_file_a_playbook_chain_loads_selects_its_module` fails,
+where on `dev` the refusal failed that test unless an exception row named it. That class has no test of its own yet:
+AC-1506.
+
+**Enforced by.** Test for this pattern: `chain_files_refuses_a_second_playbook_dir_path_in_a_script_cmd` in
+`platform/tests/suite/lanes.rs`, red on the regressed pattern. The class: Convention.
 
 ## 3. Acting on live state
 
