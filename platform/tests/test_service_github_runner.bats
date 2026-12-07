@@ -71,7 +71,23 @@ setup() {
 }
 
 @test "gh-runner: re-running configure leaves an existing registration intact" {
-  grep -qF 'already configured — leaving registration intact' "$SH"
+  _setup_sandbox
+  _existing_host 2.338.0 0.8.1
+  local before
+  before=$(cat "$RH/.runner")
+  cat > "$RH/config.sh" <<EOF
+#!/usr/bin/env bash
+echo "called \$*" >> "$BATS_TEST_TMPDIR/config.calls"
+EOF
+  chmod +x "$RH/config.sh"
+  run bash -c 'printf tok | env -u XDG_RUNTIME_DIR PATH="$1:$PATH" RUNNER_ENV_FILE="$2" RUNNER_STOP_WAIT=1 "$3" configure' _ "$STUBS" "$ENVF" "$SH"
+  [ "$status" -eq 0 ]
+  # The install inside configure must not have replaced the stub, or the next checks prove nothing.
+  grep -qF 'config.calls' "$RH/config.sh"
+  [ ! -e "$BATS_TEST_TMPDIR/config.calls" ]
+  [ "$(cat "$RH/.runner")" = "$before" ]
+  assert_contains "$output" "already configured"
+  assert_contains "$output" "leaving registration intact"
 }
 
 @test "gh-runner: the version pin cannot be undone by a self-update" {
@@ -81,9 +97,32 @@ setup() {
 }
 
 @test "gh-runner: a runner can be withdrawn without destroying its host" {
-  grep -qF 'cmd_remove()' "$SH"
-  grep -qF 'de-registered' "$SH"
-  grep -qF 'host left intact' "$SH"
+  _setup_sandbox
+  _existing_host 2.338.0 0.8.1
+  cat > "$RH/config.sh" <<EOF
+#!/usr/bin/env bash
+echo "argv=\$*" >> "$BATS_TEST_TMPDIR/config.calls"
+echo "tokenenv=\${ACTIONS_RUNNER_INPUT_TOKEN:-}" >> "$BATS_TEST_TMPDIR/config.calls"
+EOF
+  chmod +x "$RH/config.sh"
+  run bash -c 'printf tok-remove | env -u XDG_RUNTIME_DIR PATH="$1:$PATH" RUNNER_ENV_FILE="$2" RUNNER_STOP_WAIT=1 "$3" remove' _ "$STUBS" "$ENVF" "$SH"
+  [ "$status" -eq 0 ]
+  grep -qF 'config.calls' "$RH/config.sh"
+  assert_grep -qxF 'argv=remove' "$BATS_TEST_TMPDIR/config.calls"
+  assert_grep -qxF 'tokenenv=tok-remove' "$BATS_TEST_TMPDIR/config.calls"
+  # The token reaches the runner through its environment, never through argv.
+  refute_grep -qE '^argv=.*tok-remove' "$BATS_TEST_TMPDIR/config.calls"
+  refute_grep -qF -- '--token' "$BATS_TEST_TMPDIR/config.calls"
+  [ -d "$RH" ]
+  assert_contains "$output" "de-registered"
+  assert_contains "$output" "host left intact"
+  # Without a registration there is nothing to remove, and the runner is not called.
+  rm "$RH/.runner"
+  : > "$BATS_TEST_TMPDIR/config.calls"
+  run bash -c 'printf tok-remove | env -u XDG_RUNTIME_DIR PATH="$1:$PATH" RUNNER_ENV_FILE="$2" RUNNER_STOP_WAIT=1 "$3" remove' _ "$STUBS" "$ENVF" "$SH"
+  [ "$status" -eq 0 ]
+  [ ! -s "$BATS_TEST_TMPDIR/config.calls" ]
+  assert_contains "$output" "nothing to remove"
 }
 
 @test "gh-runner: isolation is host-configured, not workflow-requested" {
@@ -105,11 +144,32 @@ setup() {
 
 @test "gh-runner: cleanup clears repository content but keeps the runner's own caches" {
   # Deleting _tool/_temp/_actions every job makes each build slower for no isolation
-  # gain — they hold no repository content.
+  # gain — they hold no repository content. docker is a logging stub: the hook prunes
+  # containers and volumes through whatever docker is first on PATH.
   local H="$D/templates/job-cleanup.sh.j2"
-  grep -qF "! -name '_tool'" "$H"
-  grep -qF "! -name '_temp'" "$H"
-  grep -qF 'rm -rf' "$H"
+  local home="$BATS_TEST_TMPDIR/runner-home" W="$BATS_TEST_TMPDIR/runner-home/_work" rendered="$BATS_TEST_TMPDIR/job-cleanup.sh"
+  sed "s|{{ github_runner_home }}|$home|g" "$H" > "$rendered"
+  refute_grep -qF '{{' "$rendered"
+  mkdir -p "$W/repo" "$W/_tool" "$W/_temp" "$W/_actions" "$BATS_TEST_TMPDIR/docker-stubs"
+  echo "job" > "$W/repo/file"
+  echo "tool" > "$W/_tool/x"
+  echo "temp" > "$W/_temp/x"
+  echo "action" > "$W/_actions/x"
+  echo "loose" > "$W/loose"
+  cat > "$BATS_TEST_TMPDIR/docker-stubs/docker" <<EOF
+#!/usr/bin/env bash
+echo "docker \$*" >> "$BATS_TEST_TMPDIR/docker.log"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/docker-stubs/docker"
+  run env PATH="$BATS_TEST_TMPDIR/docker-stubs:$PATH" bash "$rendered"
+  [ "$status" -eq 0 ]
+  # Repository content goes; the runner's own caches stay.
+  [ ! -e "$W/repo" ]
+  [ ! -e "$W/loose" ]
+  [ -f "$W/_tool/x" ]
+  [ -f "$W/_temp/x" ]
+  [ -f "$W/_actions/x" ]
+  assert_grep -qF 'container prune -f' "$BATS_TEST_TMPDIR/docker.log"
 }
 
 @test "gh-runner: the unit restarts the runner and is not severed mid-build" {
@@ -544,23 +604,38 @@ PYTHON
 }
 
 @test "gh-runner: quiesce drains, stops, signals Listeners gracefully, then kills the rest" {
-  local fn
-  fn=$(sed -n '/^cmd_quiesce() {$/,/^}$/p' "$SH")
-  [ -n "$fn" ]
-  assert_contains "$fn" 'account_pids Runner.Worker'
-  assert_contains "$fn" 'systemctl --user stop "$UNIT" || rc=$?'
-  assert_contains "$fn" 'kill -INT $listeners'
-  assert_contains "$fn" 'kill -KILL $left'
-  assert_contains "$fn" 'error "still in the cgroup of $UNIT after SIGKILL: $left"'
-  # Order: drain, stop, SIGINT, SIGKILL.
-  local d st i k
-  d=$(printf '%s\n' "$fn" | grep -nF 'account_pids Runner.Worker' | head -n 1 | cut -d: -f1)
-  st=$(printf '%s\n' "$fn" | grep -nF 'systemctl --user stop' | head -n 1 | cut -d: -f1)
-  i=$(printf '%s\n' "$fn" | grep -nF 'kill -INT' | head -n 1 | cut -d: -f1)
-  k=$(printf '%s\n' "$fn" | grep -nF 'kill -KILL' | head -n 1 | cut -d: -f1)
-  [ "$d" -lt "$st" ]
-  [ "$st" -lt "$i" ]
+  # Proof that the exported kill function below reaches deploy.sh: it is what this test relies on.
+  _fake_runner
+  mkdir -p "$F/cgroup$UCG"
+  echo 999990 > "$F/cgroup$UCG/cgroup.procs"
+  _fake_proc 999999 Runner.Listener "$(id -u)" -5000 "$UCG" 0 4026531837
+  cat > "$F/bin/systemctl" <<STUB
+#!/usr/bin/env bash
+case "\$*" in
+  *--property=ControlGroup*) echo "$UCG" ;;
+  *" stop "*) echo STOP ;;
+esac
+STUB
+  chmod +x "$F/bin/systemctl"
+  run bash -c 'kill() { echo "SIG $*"; }; export -f kill; exec env PATH="$1:$PATH" RUNNER_ENV_FILE="$2" RUNNER_PROC_ROOT="$3" RUNNER_CGROUP_ROOT="$4" RUNNER_DRAIN_SECONDS=0 RUNNER_STOP_GRACE_SECONDS=0 RUNNER_KILL_WAIT_SECONDS=1 "$5" quiesce' _ "$F/bin" "$F/runner.env" "$P" "$F/cgroup" "$SH"
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" > "$BATS_TEST_TMPDIR/out"
+  assert_contains "$output" "still in the cgroup of"
+  local d s g i k
+  d=$(grep -n '^drained=' "$BATS_TEST_TMPDIR/out" | head -n 1 | cut -d: -f1)
+  s=$(grep -nxF 'STOP' "$BATS_TEST_TMPDIR/out" | head -n 1 | cut -d: -f1)
+  g=$(grep -nxF 'signalled=1' "$BATS_TEST_TMPDIR/out" | head -n 1 | cut -d: -f1)
+  i=$(grep -nxF 'SIG -INT 999999' "$BATS_TEST_TMPDIR/out" | head -n 1 | cut -d: -f1)
+  k=$(grep -n '^SIG -KILL' "$BATS_TEST_TMPDIR/out" | head -n 1 | cut -d: -f1)
+  [ -n "$d" ] && [ -n "$s" ] && [ -n "$g" ] && [ -n "$i" ] && [ -n "$k" ]
+  [ "$d" -lt "$s" ]
+  [ "$s" -lt "$g" ]
+  [ "$g" -lt "$i" ]
   [ "$i" -lt "$k" ]
+  local kline
+  kline=$(grep -n '^SIG -KILL' "$BATS_TEST_TMPDIR/out" | head -n 1 | cut -d: -f2-)
+  assert_contains "$kline" "999990"
+  assert_contains "$kline" "999999"
 }
 
 # A fabricated /proc and a stub systemctl for `deploy.sh procs` and `quiesce`.
@@ -722,20 +797,69 @@ STUB
 
 @test "gh-runner: the deploy verifies the Listener after the start, not only the unit" {
   local PB="$BATS_TEST_DIRNAME/../playbooks/deploy-github-runner.yml"
-  local block
-  block=$(sed -n '/^    - name: "Require one Listener, in the unit.s cgroup, started after .env, with no no_new_privs"$/,/^    - name: /p' "$PB")
-  [ -n "$block" ]
-  assert_contains "$block" '- _runner_converged | difference(_procs.stdout_lines) | length == 0'
-  assert_contains "$block" 'when: not ansible_check_mode'
-  # The probe it judges is the one taken after the start.
-  local probe
-  probe=$(sed -n '/^    - name: "Read the runner.s Listener and Worker processes after the start"$/,/^    - name: /p' "$PB")
-  assert_contains "$probe" 'ansible.builtin.command: "{{ _deploy_dir }}/deploy.sh procs"'
-  assert_contains "$probe" 'register: _procs'
-  local p v
-  p=$(grep -nF '    - name: "Read the runner'"'"'s Listener and Worker processes after the start"' "$PB" | cut -d: -f1)
-  v=$(grep -nF '    - name: "Reload the account'"'"'s systemd and start the runner"' "$PB" | cut -d: -f1)
-  [ "$v" -lt "$p" ]
+  local CHECK="$BATS_TEST_TMPDIR/check-order.py"
+  cat > "$CHECK" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1]) as fh:
+    plays = yaml.safe_load(fh) or []
+
+flat = []
+
+def walk(tasks):
+    for t in tasks or []:
+        if not isinstance(t, dict):
+            continue
+        if any(k in t for k in ("block", "rescue", "always")):
+            walk(t.get("block"))
+            walk(t.get("rescue"))
+            walk(t.get("always"))
+        else:
+            flat.append(t)
+
+for play in plays:
+    if not isinstance(play, dict):
+        continue
+    for key in ("pre_tasks", "tasks", "post_tasks"):
+        walk(play.get(key))
+
+def mod(t, short):
+    return t.get("ansible.builtin." + short, t.get(short))
+
+def is_start(t):
+    a = mod(t, "systemd_service")
+    return isinstance(a, dict) and a.get("name") == "actions-runner.service" and "started" in str(a.get("state"))
+
+def is_probe(t):
+    c = mod(t, "command")
+    return isinstance(c, str) and c.endswith("deploy.sh procs") and t.get("register") == "_procs"
+
+def is_verify(t):
+    a = mod(t, "assert")
+    if not isinstance(a, dict):
+        return False
+    that = a.get("that")
+    that = that if isinstance(that, list) else [that]
+    return ("_runner_converged | difference(_procs.stdout_lines) | length == 0" in that
+            and "not ansible_check_mode" in str(t.get("when")))
+
+def one(name, pred):
+    hits = [i for i, t in enumerate(flat) if pred(t)]
+    if len(hits) != 1:
+        sys.exit("%s: %d matching tasks, want exactly 1" % (name, len(hits)))
+    return hits[0]
+
+s = one("start", is_start)
+p = one("probe", is_probe)
+v = one("verify", is_verify)
+if not (s < p < v):
+    sys.exit("order wrong: start=%d probe=%d verify=%d" % (s, p, v))
+print("order ok: start=%d probe=%d verify=%d" % (s, p, v))
+PY
+  run python3 -B "$CHECK" "$PB"
+  [ "$status" -eq 0 ]
+  assert_contains "$output" "order ok"
 }
 
 # ── install / upgrade, exercised ──────────────────────────────────────────────

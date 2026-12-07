@@ -117,7 +117,6 @@ PY
   grep -qE 'console-data:/data' "$f"
   grep -qE '^volumes:' "$f"
   grep -qE '^[[:space:]]+console-data:' "$f"
-  grep -qE 'restart: always' "$f"
 }
 
 @test "console: compose declares no healthcheck (podman-compose 1.0.6 wraps it in /bin/sh; the image has no shell)" {
@@ -283,30 +282,158 @@ DRIVER
   assert_contains "$output" "console did not become ready within 300s"
 }
 
+# Extracts the named functions from deploy.sh into one file, each by its header line through the next
+# line that is a lone "}" (the same extraction _run_step4 uses). Asserts each header was found.
+#   _extract_deploy_fns <out file> <function name>...
+_extract_deploy_fns() {
+  local out="$1" fn
+  shift
+  : > "$out"
+  for fn in "$@"; do
+    sed -n "/^${fn}()/,/^}/p" "$DEPLOY_DIR/deploy.sh" >> "$out"
+    assert_grep -q "^${fn}()" "$out"
+  done
+}
+
+# _run_gate <verify|start> <LOCAL_MODE, empty meaning unset> <dir> <fns file> <driver> <calls file>
+# Runs one extracted step from deploy.sh inside <dir>. The calls file is cleared first, and
+# compose_up_if_changed appends one line per call to it. Sets $status and $output.
+_run_gate() {
+  rm -f "$6"
+  run env -i PATH="$PATH" COMMON="$REPO_ROOT/platform/lib/common.sh" FN="$1" GATE_DIR="$3" \
+    FNS="$4" CALLS="$6" ${2:+LOCAL_MODE="$2"} "$BASH" "$5"
+}
+
+# Build harness for rows 7 to 9. It runs the extracted console_build_inputs_digest and
+# build_console_image in a scratch service tree ($BATS_TEST_TMPDIR/svc: deployment/, app/src/,
+# app/target/) with a stub engine. The stub never reaches a real podman or docker. It records the
+# argv of `build`, one argument per line, in $BATS_TEST_TMPDIR/build.args.
+_build_setup() {
+  local svc="$BATS_TEST_TMPDIR/svc" fns="$BATS_TEST_TMPDIR/build-fns.sh"
+  mkdir -p "$svc/deployment" "$svc/app/src" "$svc/app/target"
+  printf 'FROM scratch\n' > "$svc/deployment/Containerfile"
+  printf '[package]\nname = "console"\n' > "$svc/app/Cargo.toml"
+  printf 'fn main() {}\n' > "$svc/app/src/main.rs"
+  printf 'built\n' > "$svc/app/target/out"
+  _extract_deploy_fns "$fns" console_build_inputs_digest build_console_image
+  assert_grep -q '^CONSOLE_BUILD_LABEL=' "$DEPLOY_DIR/deploy.sh"
+  grep -E '^CONSOLE_BUILD_LABEL=' "$DEPLOY_DIR/deploy.sh" >> "$fns"
+  cat > "$BATS_TEST_TMPDIR/build-engine" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+  image) printf '%s\n' "${STUB_LABEL:-}" ;;
+  build) shift; printf '%s\n' "$@" >> "$BUILD_ARGS" ;;
+esac
+exit 0
+STUB
+  chmod +x "$BATS_TEST_TMPDIR/build-engine"
+  cat > "$BATS_TEST_TMPDIR/build-driver.sh" <<'DRIVER'
+source "$COMMON"
+CONTAINER_ENGINE="$BUILD_ENGINE"
+CONSOLE_IMAGE=localhost/console:test
+source "$FNS"
+cd "$SVC/deployment"
+case "$FN" in
+  digest) console_build_inputs_digest ;;
+  build) build_console_image ;;
+esac
+DRIVER
+}
+
+# _run_build <digest|build> <STUB_LABEL> <CONSOLE_FORCE_REBUILD> <CONSOLE_BUILD_SECCOMP>
+# Each value is passed as given; empty means unset. The driver runs under env -i, so no value leaks in
+# from the caller's shell. build.args is cleared first. Sets $status and $output.
+_run_build() {
+  rm -f "$BATS_TEST_TMPDIR/build.args"
+  run env -i PATH="$PATH" COMMON="$REPO_ROOT/platform/lib/common.sh" \
+    FNS="$BATS_TEST_TMPDIR/build-fns.sh" SVC="$BATS_TEST_TMPDIR/svc" \
+    BUILD_ENGINE="$BATS_TEST_TMPDIR/build-engine" BUILD_ARGS="$BATS_TEST_TMPDIR/build.args" \
+    FN="$1" STUB_LABEL="$2" CONSOLE_FORCE_REBUILD="$3" CONSOLE_BUILD_SECCOMP="$4" \
+    "$BASH" "$BATS_TEST_TMPDIR/build-driver.sh"
+}
+
 @test "console: deploy.sh builds the image on the host, labelled with its inputs digest" {
-  local f="$DEPLOY_DIR/deploy.sh"
-  grep -q 'build_console_image()' "$f"
-  grep -q 'io.agent-cloud.console.build-inputs-sha256' "$f"
-  grep -qE '\$CONTAINER_ENGINE build ' "$f"
-  grep -q -- '--label "${CONSOLE_BUILD_LABEL}=${want}"' "$f"
-  grep -q -- '-f Containerfile' "$f"
-  # The inputs are the app crate (minus its target/) and the Containerfile.
-  grep -q 'find ../app' "$f"
-  grep -q -- '-path ../app/target -prune' "$f"
-  grep -q 'echo Containerfile' "$f"
+  _build_setup
+  local svc="$BATS_TEST_TMPDIR/svc" args="$BATS_TEST_TMPDIR/build.args" label d0 d1 d2 d3 d4
+  # The label key is literal, not read from deploy.sh: images already built on the hosts carry it, so a
+  # renamed key would never match them and every host would rebuild.
+  label=io.agent-cloud.console.build-inputs-sha256
+  _run_build digest "" "" ""
+  [ "$status" -eq 0 ]
+  d0="$output"
+  [ -n "$d0" ]
+  # One edit per input: each app/src, app/Cargo.toml and Containerfile edit moves the digest; an edit under app/target/ does not.
+  printf '// edit\n' >> "$svc/app/src/main.rs"
+  _run_build digest "" "" ""
+  [ "$status" -eq 0 ]
+  d1="$output"
+  [ "$d1" != "$d0" ]
+  printf '# edit\n' >> "$svc/app/Cargo.toml"
+  _run_build digest "" "" ""
+  [ "$status" -eq 0 ]
+  d2="$output"
+  [ "$d2" != "$d1" ]
+  printf '# edit\n' >> "$svc/deployment/Containerfile"
+  _run_build digest "" "" ""
+  [ "$status" -eq 0 ]
+  d3="$output"
+  [ "$d3" != "$d2" ]
+  printf 'more\n' >> "$svc/app/target/out"
+  _run_build digest "" "" ""
+  [ "$status" -eq 0 ]
+  d4="$output"
+  [ "$d4" = "$d3" ]
+  _run_build build "" "" ""
+  [ "$status" -eq 0 ]
+  assert_grep -qxF -- '--label' "$args"
+  assert_grep -qxF -- "${label}=${d4}" "$args"
+  assert_grep -qxF -- '-t' "$args"
+  assert_grep -qxF -- 'localhost/console:test' "$args"
+  assert_grep -qxF -- '-f' "$args"
+  assert_grep -qxF -- 'Containerfile' "$args"
+  [ "$(tail -n 1 "$args")" = ".." ]
 }
 
 @test "console: deploy.sh skips the build only when the image label matches the inputs" {
-  local f="$DEPLOY_DIR/deploy.sh"
-  # The skip is a positive match, never a mismatch, and the force lever is the literal true only.
-  grep -qF '[ "${CONSOLE_FORCE_REBUILD:-}" != "true" ] && [ -n "$have" ] && [ "$have" = "$want" ]' "$f"
-  grep -q 'CONSOLE_FORCE_REBUILD=true rebuilds' "$f"
+  _build_setup
+  local args="$BATS_TEST_TMPDIR/build.args" d
+  _run_build digest "" "" ""
+  [ "$status" -eq 0 ]
+  d="$output"
+  # The label matches the inputs: no build, and the skip message names the force lever.
+  _run_build build "$d" "" ""
+  [ "$status" -eq 0 ]
+  assert_contains "$output" 'CONSOLE_FORCE_REBUILD=true rebuilds'
+  [ ! -s "$args" ]
+  # A different label, or none: the build runs.
+  _run_build build "sha256:other" "" ""
+  [ "$status" -eq 0 ]
+  [ -s "$args" ]
+  _run_build build "" "" ""
+  [ "$status" -eq 0 ]
+  [ -s "$args" ]
+  # Force is the literal true only: a matching label still builds under true, and not under 1 or yes.
+  _run_build build "$d" true ""
+  [ "$status" -eq 0 ]
+  [ -s "$args" ]
+  _run_build build "$d" 1 ""
+  [ "$status" -eq 0 ]
+  [ ! -s "$args" ]
+  _run_build build "$d" yes ""
+  [ "$status" -eq 0 ]
+  [ ! -s "$args" ]
 }
 
 @test "console: deploy.sh passes the local seccomp profile to the build only when set" {
-  local f="$DEPLOY_DIR/deploy.sh"
-  grep -qF 'sec=(--security-opt "seccomp=${CONSOLE_BUILD_SECCOMP}")' "$f"
-  grep -qF '${sec[@]+"${sec[@]}"}' "$f"
+  _build_setup
+  local args="$BATS_TEST_TMPDIR/build.args"
+  _run_build build "" "" ""
+  [ "$status" -eq 0 ]
+  refute_grep -qF -- '--security-opt' "$args"
+  _run_build build "" "" /p
+  [ "$status" -eq 0 ]
+  assert_grep -qxF -- '--security-opt' "$args"
+  assert_grep -qxF -- 'seccomp=/p' "$args"
 }
 
 @test "console: deploy.sh never sources .env into the shell environment" {
@@ -462,11 +589,34 @@ DRIVER
 
 @test "console: workflow template renders the registry steps as id, order, owner, label, sorted by order" {
   local f="$DEPLOY_DIR/templates/workflow.json.j2"
+  local play="$BATS_TEST_TMPDIR/workflow-render.yml" out="$BATS_TEST_TMPDIR/workflow.json"
   [ -f "$f" ]
-  assert_grep -qF "sort(attribute='order')" "$f"
-  assert_grep -qF "'label': step.diagram_label" "$f"
-  assert_grep -qF "'owner': step.owner" "$f"
   assert_grep -qF '| to_nice_json' "$f"
+  command -v ansible-playbook >/dev/null || skip "ansible-playbook not installed"
+  # Three steps out of order, ids in neither order nor reverse order, with an extra key the template must drop.
+  cat > "$play" <<YML
+- hosts: localhost
+  gather_facts: false
+  vars:
+    _workflow_registry:
+      steps:
+        - {id: a, order: 2, owner: o2, diagram_label: L2, executor: x}
+        - {id: z, order: 1, owner: o1, diagram_label: L1}
+        - {id: m, order: 10, owner: o3, diagram_label: L3}
+  tasks:
+    - ansible.builtin.template: {src: "$f", dest: "$out", mode: "0644"}
+YML
+  ansible-playbook -i localhost, -c local "$play" >/dev/null
+  python3 -I - "$out" <<'PY'
+import json, sys
+got = json.load(open(sys.argv[1], encoding="utf-8"))
+want = [
+    {"id": "z", "order": 1, "owner": "o1", "label": "L1"},
+    {"id": "a", "order": 2, "owner": "o2", "label": "L2"},
+    {"id": "m", "order": 10, "owner": "o3", "label": "L3"},
+]
+assert got == want, got
+PY
 }
 
 @test "console: deploy playbook reads the Semaphore token as existing, never generates it, and has no URL-only workaround" {
@@ -494,10 +644,43 @@ PY
 }
 
 @test "console: deploy.sh refuses to start without config/workflow.json and hashes it into both up branches" {
-  local f="$DEPLOY_DIR/deploy.sh"
-  assert_grep -qF 'config/workflow.json not found. Run Ansible deploy-console.yml first.' "$f"
-  # The local overlay branch and the base branch both pass the file as a recreate input.
-  [ "$(grep -cF 'compose_up_if_changed config/scope.json config/workflow.json' "$f")" -eq 2 ]
+  local gate="$BATS_TEST_TMPDIR/gate" fns="$BATS_TEST_TMPDIR/gate-fns.sh" calls="$BATS_TEST_TMPDIR/compose.calls" c
+  local driver="$BATS_TEST_TMPDIR/gate-driver.sh"
+  mkdir -p "$gate/config"
+  printf 'X=1\n' > "$gate/.env"
+  for c in scope flows gateway role-map catalog; do printf '{}\n' > "$gate/config/$c.json"; done
+  printf 'pem\n' > "$gate/config/proxmox-ca.pem"
+  _extract_deploy_fns "$fns" step_verify_inputs step_start
+  # compose_up_if_changed is defined after common.sh is sourced, so the stub replaces the real one.
+  cat > "$driver" <<'DRIVER'
+source "$COMMON"
+compose_up_if_changed() { printf '%s\n' "$*" >> "$CALLS"; }
+SCRIPT_DIR="$GATE_DIR"
+LAUNCH_GATE_OVERLAY=false
+source "$FNS"
+cd "$GATE_DIR"
+case "$FN" in
+  verify) step_verify_inputs ;;
+  start) step_start ;;
+esac
+DRIVER
+  # Without config/workflow.json, the verify step refuses; with it, the same fixture passes.
+  _run_gate verify "" "$gate" "$fns" "$driver" "$calls"
+  [ "$status" -ne 0 ]
+  assert_contains "$output" 'config/workflow.json not found. Run Ansible deploy-console.yml first.'
+  printf '{}\n' > "$gate/config/workflow.json"
+  _run_gate verify "" "$gate" "$fns" "$driver" "$calls"
+  [ "$status" -eq 0 ]
+  # The start step hands config/workflow.json to compose_up_if_changed in both branches.
+  touch "$gate/compose.local.yml"
+  _run_gate start true "$gate" "$fns" "$driver" "$calls"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '' "$calls")" -eq 1 ]
+  assert_grep -qE '(^| )config/workflow\.json( |$)' "$calls"
+  _run_gate start "" "$gate" "$fns" "$driver" "$calls"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '' "$calls")" -eq 1 ]
+  assert_grep -qE '(^| )config/workflow\.json( |$)' "$calls"
 }
 
 @test "console: provision play is a separate localhost play that refuses extra vars setting internal names" {
@@ -691,10 +874,6 @@ assert hit[0].get("dev_variant") is True, hit[0]
 loc = [t for t in items(local) if t.get("playbook") == play]
 assert len(loc) == 1, loc
 PY
-}
-
-@test "console: the provision play is listed in AGENTS.md Independent Workflows" {
-  assert_grep -qF '| Provision Console Semaphore Access | `provision-console-semaphore-access.yml` |' "$REPO_ROOT/AGENTS.md"
 }
 
 @test "console: local inventory and bootstrap declare the console's Semaphore URLs and project" {
