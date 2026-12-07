@@ -123,7 +123,8 @@ PY2
   member=$(awk '/id: policy-platform-member$/{f=1} f&&/^  - model:/{exit} f' "$f")
   assert_contains "$member" '"platform-admins"'
   assert_contains "$member" '"platform-developers"'
-  refute_grep -qE "[\"']platform-user[\"']" <<<"$member"
+  # The refusal reads the whole template: no policy in it may admit the no-access tier.
+  refute_grep -qE "[\"']platform-user[\"']" "$f"
   grep -q 'is_superuser' "$f"
   grep -q 'authentik_policies.policybinding' "$f"
 }

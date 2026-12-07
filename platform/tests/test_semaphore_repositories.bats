@@ -205,13 +205,15 @@ def methods(node):
     if isinstance(node, dict):
         for key, value in node.items():
             if key == 'method':
-                yield str(value)
+                yield value
             yield from methods(value)
     elif isinstance(node, list):
         for value in node:
             yield from methods(value)
 found = list(methods(playbook_yaml.load(Path(sys.argv[1]))))
 assert found, 'no method values parsed'
+# A tagged value (`!unsafe DELETE`) loads as None with the tolerant loader: refuse it.
+assert all(isinstance(m, str) for m in found), found
 assert not [m for m in found if 'delete' in m.lower()], found
 PY
   grep -qF 'IT DOES NOT DELETE' "$SETUP"
