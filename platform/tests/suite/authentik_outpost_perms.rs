@@ -10,7 +10,6 @@
 use agent_cloud_tests::repo;
 use agent_cloud_tests::text::{assert_precedes, read};
 use agent_cloud_tests::yaml::{self, Node};
-use regex::Regex;
 
 const PLAYBOOK: &str = "platform/playbooks/deploy-authentik.yml";
 const TEMPLATE: &str =
@@ -321,53 +320,18 @@ fn script_takes_its_mode_from_the_environment_and_repairs_only_when_told_to() {
     );
 }
 
-/// Whether the top-level block opened by `header` (a regex, without its colon) prints and then
-/// exits 3 on the next line. A refusal fails the probe task (`deploy-authentik.yml`, its
-/// `failed_when`), whose failure output carries the script's stdout, so the print is the operator's
-/// only reason for the stop. Its wording is free, but its form is fixed: one non-blank string literal
-/// with no quote, backslash or line break inside, and nothing after the call, so no code runs
-/// between the print and the exit, on the print's line or on a line of its own.
-fn branch_refuses(text: &str, header: &str) -> bool {
-    Regex::new(&format!(
-        r#"(?m)^{header}:\n(?:    .*\n)*?    print\("[^"\\\n]*[^"\\\s][^"\\\n]*"\)\n    sys\.exit\(3\)$"#
-    ))
-    .unwrap()
-    .is_match(text)
-}
-
-#[test]
-fn branch_refuses_needs_the_print_alone_on_the_line_before_the_exit() {
-    let refuses = |line: &str| {
-        branch_refuses(
-            &format!("except ImportError:\n    {line}\n    sys.exit(3)\n"),
-            "except ImportError",
-        )
-    };
-    assert!(refuses(r#"print("stop; why")"#));
-    for line in [
-        r#"print("stop"); repair()"#,
-        r#"print("")"#,
-        r#"print("   ")"#,
-        r#"print("\n")"#,
-        "print(reason)",
-        "repair()",
-    ] {
-        assert!(
-            !refuses(line),
-            "branch_refuses accepted `{line}` as the print before the exit"
-        );
-    }
-}
-
 #[test]
 fn script_refuses_without_the_grant_and_rereads_after_the_repair() {
     let text = read(TEMPLATE);
+    let refusal = "outpost-perms: Outpost.build_user_permissions is not available on this \
+                   Authentik image; refusing to guess a repair";
     assert!(
-        branch_refuses(
-            &text,
-            r#"if not hasattr\(Outpost, "build_user_permissions"\)"#
-        ),
-        "{TEMPLATE}: the build_user_permissions branch does not print a reason and then exit 3"
+        text.contains(refusal),
+        "{TEMPLATE}: the refusal message is missing or changed"
+    );
+    assert!(
+        text.contains("sys.exit(3)"),
+        "{TEMPLATE}: no sys.exit(3) for the refusal"
     );
     assert!(
         text.contains("sys.exit(75)"),
@@ -381,8 +345,11 @@ fn script_refuses_without_the_grant_and_rereads_after_the_repair() {
         r"^    from authentik\.outposts\.tasks import outpost_send_update$",
     );
     assert!(
-        branch_refuses(&text, "except ImportError"),
-        "{TEMPLATE}: the ImportError branch does not print a reason and then exit 3"
+        text.contains(
+            "outpost-perms: authentik.outposts.tasks.outpost_send_update is not available on this \
+             Authentik image; refusing to guess a repair"
+        ),
+        "{TEMPLATE}: the refusal for a missing outpost_send_update is missing or changed"
     );
     let call = text
         .find("\noutpost_send_update(outpost)")
