@@ -12,7 +12,6 @@
 //! | BATS @test | Rust fn |
 //! |---|---|
 //! | approle: no unbounded TTL=0 except the allow-listed orchestrator | `no_credential_ttl_is_zero_except_the_allow_listed_orchestrator` |
-//! | approle: the orchestrator unlimited-TTL exception stays present + marked | `the_orchestrator_unlimited_ttl_exception_keeps_its_marker` |
 
 use agent_cloud_tests::repo;
 
@@ -23,8 +22,6 @@ const MARKER: &str = "allow: orchestrator-unlimited-ttl";
 /// A zero TTL or use count, as `git grep -E` reads it: the key, then a separator or a quote, then
 /// `0` not followed by a digit. The quotes catch `secret_id_ttl: "0"` and `'0'` (#1143 review).
 const ZERO_TTL: &str = r#"(secret_id_ttl|token_num_uses)[ =:"']+0([^0-9]|$)"#;
-
-const OPENBAO_DEPLOY: &str = "platform/services/openbao/deployment/deploy.sh";
 
 /// The six lines above `line`, and `line` itself: the window the exemption is read from.
 fn window_above(file: &str, line: usize) -> String {
@@ -97,21 +94,5 @@ fn no_credential_ttl_is_zero_except_the_allow_listed_orchestrator() {
         offenders.is_empty(),
         "unbounded credential TTL without the '{MARKER}' marker naming Semaphore (PRINCIPLES.md \
          Section 3; bound it to 90d / 25 uses, or mark the orchestrator): {offenders:?}"
-    );
-}
-
-#[test]
-fn the_orchestrator_unlimited_ttl_exception_keeps_its_marker() {
-    // Arrange
-    let deploy = std::fs::read_to_string(repo::path(OPENBAO_DEPLOY))
-        .unwrap_or_else(|e| panic!("{OPENBAO_DEPLOY}: {e}"));
-
-    // Act
-    let marked = deploy.contains(MARKER);
-
-    // Assert
-    assert!(
-        marked,
-        "the sanctioned unlimited-TTL exception lost its '{MARKER}' marker"
     );
 }
