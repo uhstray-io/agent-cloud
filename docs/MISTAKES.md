@@ -73,11 +73,12 @@ and why.
 | 1.41 | Reported a state carried across a context compaction without reading it again (a mutation result in #1190's description) — **x2** (2026-11-29: cited a batch decision by a number that is another decision's) — **x3** (2026-11-30: called a production check-mode run plan-named, and named a guest no cleanup pair declares, from a draft older than a compaction; the plan reserved the run for the operator) | Unverified claim | 3 | Convention; guard proposed (count 3, AC-1336) |
 | 1.42 | Read a send's message id as delivery | Unverified claim | 2 | Convention |
 | 1.43 | Wrote a time into the batch record without reading the clock (widened by 1.46) | Unverified claim | 10 | Convention; guard proposed (count 3, AC-1085) |
-| 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15) | Unverified claim | 7 | Convention; proof-sentence table proposed (AC-1088) |
+| 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15; widened by 1.49) | Unverified claim | 7 | Convention; proof-sentence table proposed (AC-1088) |
 | 1.45 | Counted a pull request's undismissed reviews from the first page of an API list, then "corrected" a right ledger line from that read (widens 1.35) | Unverified claim | 1 | Convention |
 | 1.46 | Named the `dev` commit a local merge took in without reading the merge (widens 1.43) | Unverified claim | 1 | Convention |
 | 1.47 | A coordinator put unverified facts into questions and records for the operator (widens 1.35) | Unverified claim | 5 | Convention; guard proposed as Plane AC-1403 |
 | 1.48 | Said no test was cited anywhere, from a search whose paths did not exist (widens 1.19) | Unverified claim | 1 | Convention |
+| 1.49 | Chose the mutants for a rewritten test's parity claim from the new test's inputs, not from what the old check refused (widens 1.44) | Unverified claim | 1 | Convention |
 | 2.1 | Test compiled a pattern as raw file text, not as the runtime decodes it | False-green test | 1 | Test |
 | 2.2 | Test pinned the vulnerable form of a security check in place | False-green test | 1 | Test |
 | 2.3 | Negative assertion aborted under `set -e` because a no-match grep exits 1 | False-green test | 1 | Convention |
@@ -2216,7 +2217,7 @@ The proposal is AC-1336.
 
 **Occurrence 6 — 2026-12-07.** #1303 (AC-1512, unit U07 of batch prune-tests) deleted the BATS test "local-dev clean-deploy: the function does not invent a confirmation". The pull request body and the unit's verdict file said the tests that run `scripts/local-dev.sh` with no or an empty confirmation cover it, and two mutants of `confirm="${2:-}"` that fill an empty confirmation in from the service name were run to show it. The review round (issue comment 7472431105, on head `25c61a359`) ran a third mutant that rewrites a confirmation the caller did give (`[ "$confirm" = "$svc" ] && confirm="${svc}-local"`): the deleted test caught it on the base and no test caught it on the head. The test was restored. Why the rule did not fire: the coverage sentence did name fixtures that go red, but only for the empty path; the deleted test was a check of the whole function body, and the mutants were chosen from the surviving tests' cases instead of from everything the deleted test refused.
 
-**Occurrence 7 — 2026-12-07.** #1303 was returned a second time (issue comment 7472865086, on head `013c54bec`). The pull request body said the rewritten Makefile test for `local-clean-deploy-%` fails on every mutant of the recipe that the old text check failed on, and listed the mutants run. The list held only mutants that drop, requote or hard-code a part of the recipe; the test only ever used the target `local-clean-deploy-dns`. The review ran two recipe mutants that rewrite the service name (`$(subst -,_,$*)` and `$(firstword $(subst -, ,$*))`): the old text check caught both on the base, and the test passed both on the head. The test now runs a hyphenated service name. Why the rule did not fire: the parity sentence named fixtures that go red, but the mutant list was drawn from the test's own inputs instead of from every change of the recipe text the old check refused, the same choice as occurrence 6.
+**Occurrence 7 — 2026-12-07.** #1303 was returned a second time (issue comment 7472865086, on head `013c54bec`). The pull request body said the rewritten Makefile test for `local-clean-deploy-%` fails on every mutant of the recipe that the old text check failed on, and listed the mutants run. The list held only mutants that drop, requote or hard-code a part of the recipe; the test only ever used the target `local-clean-deploy-dns`. The review ran two recipe mutants that rewrite the service name (`$(subst -,_,$*)` and `$(firstword $(subst -, ,$*))`): the old text check caught both on the base, and the test passed both on the head. The test now runs a hyphenated service name. Why the rule did not fire: the parity sentence named fixtures that go red, but the mutant list was drawn from the test's own inputs instead of from every change of the recipe text the old check refused, the same choice as occurrence 6. 1.49 widens the rule to cover how the mutants are chosen.
 
 ### 1.45 Counted a pull request's undismissed reviews from the first page of an API list (widens 1.35)
 
@@ -2271,6 +2272,18 @@ The proposal is AC-1336.
 **Root cause.** A negative claim was drawn from a search that could not establish it. A search for a missing path reports an error, not "no match", and the error was silenced, so a search that never ran looked the same as one that found nothing.
 
 **The rule.** A claim that a name is found nowhere comes from a search run from the repository root that reads the name as a literal string (`git grep -n -F -- <name>`) and exits 1, with no error suppressed. A claim that covers the worktree, not only committed files, also passes `--untracked`. An exit status other than 0 or 1 is a failed search, and a failed search supports no claim. This widens 1.19 from a host's state to a search of code and documents.
+
+**Enforced by.** Convention.
+
+### 1.49 Chose the mutants for a rewritten test's parity claim from the new test's inputs, not from what the old check refused (widens 1.44)
+
+**Occurrences: 1** — 2026-12-07
+
+**What happened.** #1303 (AC-1512, unit U07 of batch prune-tests) was returned twice on the same cause, recorded as occurrences 6 and 7 of 1.44. Each time the pull request body said a remaining or rewritten test catches every mutant that the old one caught, and listed mutants that went red. Each time the review found a mutant the old test caught and the new one did not: a rewrite of a confirmation the caller gave (round 1, issue comment 7472431105), and a rewrite of a hyphenated service name in the `local-clean-deploy-%` recipe (round 2, issue comment 7472865086).
+
+**Root cause.** The mutants were chosen by looking at what the new test feeds in (the values and names it uses), so every mutant on the list was one the new test could see. The old tests were text checks of a function body and a recipe line: they refused any change of that text, and the changes the new tests miss were never on the list. 1.44 asks for a fixture that goes red, and each list had one; it says nothing about where the mutants come from.
+
+**The rule.** A claim that a rewritten or remaining test catches what a deleted or replaced check caught lists mutants drawn from the guarded code, not from the new test: for each part of the guarded line or body (each argument, each expansion, each quoting, each branch), at least one change of that part. For an old check that matched text, that means a change to each token the match covered that changes what the code does; a change that does nothing cannot be caught by any test that runs the code, and the claim names it as such. Each mutant is run on both tests. This widens 1.44 from naming a fixture to choosing what it is tried against.
 
 **Enforced by.** Convention.
 

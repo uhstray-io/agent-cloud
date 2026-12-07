@@ -73,8 +73,9 @@ printf '%s\n' "\$@" > "$args"
 EOF
   chmod +x "$stub"
   # A hyphenated service name, so a recipe that rewrites the name changes it. The value carries a
-  # space and a single quote, so a recipe that quotes it any other way splits or changes it.
-  confirm="step-ca-local x'y"
+  # double space and a single quote, so a recipe that quotes it any other way, or passes it through
+  # $(strip), splits or changes it.
+  confirm="step-ca-local  x'y"
   printf '%s\n' clean-deploy step-ca "$confirm" > "$expected"
   run make -s -C "$REPO_ROOT" LOCAL_DEV="$stub" local-clean-deploy-step-ca CONFIRM_RESET="$confirm"
   [ "$status" -eq 0 ]
