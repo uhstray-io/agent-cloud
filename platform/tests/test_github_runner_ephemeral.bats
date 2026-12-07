@@ -463,6 +463,19 @@ quarantine() { echo quarantine >> "$TEST_DIR/order"; exit 9; }'
   run sup "$defs; cmd_loop"
   [ "$status" -eq 0 ]
   [ "$(tr '\n' ' ' < "$T/order")" = "reset seed manager " ]
+  # A step that fails quarantines at once: no later step runs.
+  local step want
+  for step in do_reset seed_home start_user_manager; do
+    : > "$T/order"
+    run sup "$defs; $step() { echo failed >> \"\$TEST_DIR/order\"; return 1; }; cmd_loop"
+    [ "$status" -eq 9 ]
+    case $step in
+      do_reset) want="failed quarantine " ;;
+      seed_home) want="reset failed quarantine " ;;
+      start_user_manager) want="reset seed failed quarantine " ;;
+    esac
+    [ "$(tr '\n' ' ' < "$T/order")" = "$want" ]
+  done
   # do_reset itself starts nothing.
   refute_grep -q 'start_user_manager' <(sed -n '/^do_reset() {$/,/^}$/p' "$SUP")
 }
