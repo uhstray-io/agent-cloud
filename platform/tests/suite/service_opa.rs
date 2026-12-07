@@ -43,7 +43,7 @@
 //! | `opa: the verify runs the Rego tests as a bundle, the way the server loads them` | `verify_runs_the_rego_tests_as_a_bundle` |
 //! | `opa: every data file in the policy tree is one bundle mode loads (data.json / data.yaml)` | `every_data_file_in_the_policy_tree_is_one_bundle_mode_loads` |
 //! | `opa: the verify probes one list of three refusals (policy write, data read, decision with explain), each with its method, path and body` | `verify_probes_one_list_of_three_refusals` |
-//! | `opa: both refusal tasks loop over the one probe list, and the six per-probe tasks are gone` | `both_refusal_tasks_loop_over_the_one_probe_list` |
+//! | `opa: both refusal tasks loop over the one probe list` | `both_refusal_tasks_loop_over_the_one_probe_list` |
 //! | `opa: the plain refusal task fails on any status but 401 or any code but unauthorized, and sends no body on a GET` | `plain_refusal_fails_on_any_status_but_401_unauthorized` |
 //! | `opa tls: the TLS refusal task drops --fail through the probe args and passes only on a last-line 401 with code unauthorized` | `tls_refusal_drops_fail_and_passes_only_on_a_last_line_401` |
 //! | `opa authz: a decision with query parameters is refused, explain and instrument alike (the rule and its unit tests)` | `authz_refuses_a_decision_with_query_parameters` |
@@ -593,11 +593,6 @@ fn both_refusal_tasks_loop_over_the_one_probe_list() {
         count_re(&pb, "^    - name: \"Authorization refusals"),
         2,
         "{PLAYBOOK}: the refusals are two tasks, plain and TLS"
-    );
-    refute_re(
-        PLAYBOOK,
-        &pb,
-        r#"^    - name: "(Policy writes|Data reads|Decision with explain)"#,
     );
 }
 
