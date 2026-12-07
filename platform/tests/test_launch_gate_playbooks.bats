@@ -152,6 +152,10 @@ assert isinstance(default, ast.Dict), m.group(1)
 callers = [key.value for key in default.keys]
 assert callers == ["skynet", "console"], callers
 assert [ast.unparse(value) for value in default.values] == ["_launch_gate_role_agents", "_launch_gate_role_agents"], m.group(1)
+# Every caller the default names has its token declared in the list, and that list is exactly the token secrets declared.
+assert v["_launch_gate_token_callers"] == callers, v["_launch_gate_token_callers"]
+token_secrets = [d["name"][len("caller_"):-len("_token")] for d in v["_secret_definitions"] if d["name"].startswith("caller_")]
+assert token_secrets == v["_launch_gate_token_callers"], token_secrets
 PY
 }
 
@@ -217,12 +221,13 @@ play = [p for p in yaml.safe_load(open(sys.argv[1], encoding="utf-8")) if "hosts
 tasks = {t["name"]: t for t in play["tasks"] if "name" in t}
 caller = tasks["Hold the caller and template the verify play probes with"]["ansible.builtin.set_fact"]
 # The caller choice is rendered in the next test.
-template = Environment().from_string(caller["_launch_gate_probe_template"]).render(_launch_gate_allowlist=["first-template", "second-template"])
+env = Environment()
+template = env.from_string(caller["_launch_gate_probe_template"]).render(_launch_gate_allowlist=["first-template", "second-template"])
 assert template == "first-template", template
 agent = tasks["Hold the agent the verify play probes with (the probe caller's first agent)"]["ansible.builtin.set_fact"]
 callers = {"skynet": ["x-agent", "y-agent"], "console": ["c-agent", "d-agent"]}
 for probe_caller, want in (("skynet", "x-agent"), ("console", "c-agent")):
-    got = Environment().from_string(agent["_launch_gate_probe_agent"]).render(_launch_gate_callers=callers, _launch_gate_probe_caller=probe_caller)
+    got = env.from_string(agent["_launch_gate_probe_agent"]).render(_launch_gate_callers=callers, _launch_gate_probe_caller=probe_caller)
     assert got == want, (probe_caller, got)
 PY
 }
@@ -321,22 +326,12 @@ PY
 @test "launch-gate deploy: deploy.sh gets the engine, LOCAL_MODE and FORCE_RECREATE, and a change is read from DEPLOY_CHANGED" {
   python3 - "$DEPLOY" <<'PY'
 import sys, yaml
-from jinja2 import Environment
 play = [p for p in yaml.safe_load(open(sys.argv[1], encoding="utf-8")) if "hosts" in p][1]
 run = next(t for t in play["tasks"] if t.get("name") == "Run deploy.sh (container lifecycle)")
 env = run["environment"]
 assert env["CONTAINER_ENGINE"] == "{{ _engine }}", env
 assert "LOCAL_MODE" in env and "FORCE_RECREATE" in env, env
-# Ansible reads changed_when as a bare conditional: render it as Ansible does and read the True or False it yields.
-def changed(lines):
-    cw = run["changed_when"]
-    conds = cw if isinstance(cw, list) else [cw]
-    ctx = {"_deploy": {"stdout_lines": lines, "stdout": "\n".join(lines)}}
-    return all(Environment().from_string("{% if " + str(c) + " %}True{% else %}False{% endif %}").render(**ctx) == "True" for c in conds)
-assert changed(["DEPLOY_CHANGED=true"]), run["changed_when"]
-assert changed(["Step 1", "DEPLOY_CHANGED=true", "done"]), run["changed_when"]
-for lines in (["DEPLOY_CHANGED=false"], [], ["XDEPLOY_CHANGED=true"], ["DEPLOY_CHANGED=true trailing"]):
-    assert not changed(lines), lines
+# The changed status read from DEPLOY_CHANGED is evaluated, with the other deploys, in test_compose_up_if_changed.bats.
 assert run["when"] == "not ansible_check_mode", run["when"]
 PY
 }

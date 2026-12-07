@@ -10,6 +10,7 @@ setup() {
   COMMON="$REPO_ROOT/platform/lib/common.sh"
   cat > "$BATS_TEST_TMPDIR/engine" <<'STUB'
 #!/usr/bin/env bash
+echo "$*" >> "$(dirname "$0")/engine.log"
 case "$1" in
   # The format must carry the OOM flag and health, or a crash loop's cause stays hidden.
   inspect) case "$*" in
@@ -79,19 +80,13 @@ redact() { bash -c "source '$COMMON'; redact_secrets" <<<"$1"; }
   mkdir -p "$ready"
   printf '#!/bin/sh\nexit 1\n' > "$ready/gateway-addr.sh"
   chmod +x "$ready/gateway-addr.sh"
-  cat > "$ready/engine" <<'STUB'
-#!/usr/bin/env bash
-echo "$*" >> "$(dirname "$0")/engine.log"
-exec "$(dirname "$0")/../engine" "$@"
-STUB
-  chmod +x "$ready/engine"
   sed -n '/^step_wait_ready()/,/^}/p' "$REPO_ROOT/platform/services/agentgateway/deployment/deploy.sh" > "$ready/ready.sh"
-  run bash -c "source '$COMMON'; source '$ready/ready.sh'; sleep() { :; }; SCRIPT_DIR='$ready'; CONTAINER_ENGINE='$ready/engine'; step_wait_ready"
+  run bash -c "source '$COMMON'; source '$ready/ready.sh'; sleep() { :; }; SCRIPT_DIR='$ready'; CONTAINER_ENGINE='$BATS_TEST_TMPDIR/engine'; step_wait_ready"
   [ "$status" -ne 0 ]
   printf '%s\n' "$output" > "$ready/ready.out"
   assert_precedes "$ready/ready.out" 'Readiness probe, verbose' 'readiness did not respond'
   assert_precedes "$ready/ready.out" 'Diagnostics for agentgateway:' 'readiness did not respond'
-  assert_grep -qF 'getent hosts agentgateway' "$ready/engine.log"
+  assert_grep -qF 'getent hosts agentgateway' "$BATS_TEST_TMPDIR/engine.log"
 }
 
 @test "dump_container_diagnostics: an engine without --timestamps still prints the log" {

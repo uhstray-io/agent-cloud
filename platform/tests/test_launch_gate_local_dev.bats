@@ -102,15 +102,14 @@ assert host["dns_site"] == "local" and host["dns_zone"] == "agent-cloud.test", (
 assert host["launch_gate_semaphore_url"] == "http://local-semaphore:3000", host["launch_gate_semaphore_url"]
 assert host["launch_gate_opa_url"] == "http://opa:8181", host["launch_gate_opa_url"]
 assert re.fullmatch(r"docker[.]io/library/python@sha256:[0-9a-f]{64}", host["launch_gate_image"]), host["launch_gate_image"]
-assert host["ansible_host"] == "127.0.0.1", host["ansible_host"]
-assert host["ansible_user"] == "semaphore", host["ansible_user"]
-assert host["service_name"] == "launch-gate", host["service_name"]
-assert host["monorepo_deploy_path"] == "platform/services/launch-gate/deployment", host["monorepo_deploy_path"]
-assert host["container_engine"] == "podman", host["container_engine"]
-assert str(host["launch_gate_semaphore_project"]) == "1", host["launch_gate_semaphore_project"]
-assert host["local_home_dir"] == "/var/lib/agent-cloud-deploy", host["local_home_dir"]
+want = {"ansible_host": "127.0.0.1", "ansible_user": "semaphore", "service_name": "launch-gate",
+        "monorepo_deploy_path": "platform/services/launch-gate/deployment", "container_engine": "podman",
+        "launch_gate_semaphore_project": "1", "local_home_dir": "/var/lib/agent-cloud-deploy"}
+got = {k: str(host.get(k)) for k in want}
+assert got == want, got
 # An inventory may not define a variable whose name starts with an underscore (refuse-internal-extra-vars.yml).
-assert not [k for k in host if k.startswith("_")], [k for k in host if k.startswith("_")]
+internal = [k for k in host if k.startswith("_")]
+assert not internal, internal
 # The leaf must read back as a list (the plugin's literal_eval), declared the way deploy-launch-gate.yml's assert requires.
 leaves = host["internal_leaves"]
 assert isinstance(leaves, list) and len(leaves) == 1, leaves
@@ -243,7 +242,8 @@ PY
 
 @test "launch-gate local-dev: the deploy re-issues the gate's leaf when it has under 7 days left, in local-dev only" {
   # No Renew Internal Certs run exists locally and a local Clean Deploy keeps certs/, so without this the
-  # local leaf (720h by default) would expire and stay expired.
+  # local leaf (720h by default) would expire and stay expired. This test pins the validity check; the
+  # re-issue it feeds (_mint_reissue) is asserted in test_launch_gate_playbooks.bats, with the CA host choice.
   python3 - "$DEPLOY" <<'PY'
 import sys, yaml
 play = [p for p in yaml.safe_load(open(sys.argv[1], encoding="utf-8")) if "hosts" in p][0]

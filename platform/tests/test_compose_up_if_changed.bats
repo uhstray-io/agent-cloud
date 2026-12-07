@@ -482,8 +482,9 @@ SH
 
 # ── playbooks read the line ──────────────────────────────────────────────────
 @test "deploy playbooks derive changed from DEPLOY_CHANGED, not changed_when: true" {
+  python3 -c "import ansible" >/dev/null 2>&1 || skip "ansible-core not importable by python3"
   local pb
-  for pb in deploy-authentik.yml deploy-o11y.yml deploy-opa.yml; do
+  for pb in deploy-authentik.yml deploy-o11y.yml deploy-opa.yml deploy-launch-gate.yml; do
     python3 - "$REPO_ROOT/platform/playbooks/$pb" <<'PY'
 import sys
 from pathlib import Path
@@ -493,12 +494,15 @@ plays = playbook_yaml.load(Path(sys.argv[1]))
 tasks = [t for p in plays for t in playbook_yaml.tasks(p.get("tasks", []))
          if t.get("name") == "Run deploy.sh (container lifecycle)"]
 assert len(tasks) == 1, tasks
-import jinja2
+# Evaluated by Ansible's own conditional evaluator, as the task's changed status is. stdout is
+# given too, so an expression that reads the joined text instead of the lines is judged as well.
+from ansible.parsing.dataloader import DataLoader
+from ansible.template import Templar, trust_as_template
 expr = tasks[0]["changed_when"]
-env = jinja2.Environment()
 def changed(lines):
-    tpl = env.from_string("{% if " + expr + " %}True{% else %}False{% endif %}")
-    return tpl.render(_deploy={"stdout_lines": lines, "stdout": "\n".join(lines)}) == "True"
+    t = Templar(loader=DataLoader(), variables={"_deploy": {"stdout_lines": lines, "stdout": "\n".join(lines)}})
+    conds = expr if isinstance(expr, list) else [expr]
+    return all(t.evaluate_conditional(trust_as_template(c) if isinstance(c, str) else c) for c in conds)
 cases = [(["DEPLOY_CHANGED=true"], True), (["Step 1", "DEPLOY_CHANGED=true", "done"], True),
          (["DEPLOY_CHANGED=false"], False), ([], False), (["XDEPLOY_CHANGED=true"], False),
          (["DEPLOY_CHANGED=true trailing"], False)]

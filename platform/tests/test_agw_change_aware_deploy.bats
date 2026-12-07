@@ -386,23 +386,24 @@ last() { printf '%s' "${lines[${#lines[@]}-1]}"; }
 
 @test "agw change-aware: the deploy task's changed status comes from deploy.sh's result line" {
   local pb="$REPO_ROOT/platform/playbooks/deploy-agentgateway.yml"
+  python3 -c "import ansible" >/dev/null 2>&1 || skip "ansible-core not importable by python3"
   local blk; blk=$(task_block "$pb" 'Run deploy.sh (container lifecycle)')
   python3 - "$pb" <<'PY'
-import re, sys
+import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[2] / "platform/tests"))
 import playbook_yaml
-from jinja2 import Environment
+from ansible.parsing.dataloader import DataLoader
+from ansible.template import Templar, trust_as_template
 plays = playbook_yaml.load(Path(sys.argv[1]))
 tasks = [t for p in plays for t in playbook_yaml.tasks(p.get("tasks", []))
          if t.get("name") == "Run deploy.sh (container lifecycle)"]
 assert len(tasks) == 1, tasks
 expr = tasks[0]["changed_when"]
-env = Environment()
-env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None
+# Ansible's own conditional evaluator, so its `match` test and its refusal of a non-boolean result apply.
 def changed(lines):
-    tpl = env.from_string("{% if " + expr + " %}True{% else %}False{% endif %}")
-    return tpl.render(_deploy={"stdout_lines": lines, "stdout": "\n".join(lines)}) == "True"
+    t = Templar(loader=DataLoader(), variables={"_deploy": {"stdout_lines": lines, "stdout": "\n".join(lines)}})
+    return t.evaluate_conditional(trust_as_template(expr) if isinstance(expr, str) else expr)
 cases = [(["Step 6", "deploy-result: recreated (config changed)"], True), (["deploy-result: unchanged"], False),
          ([], False), (["x deploy-result: recreated"], False)]
 for lines, want in cases:

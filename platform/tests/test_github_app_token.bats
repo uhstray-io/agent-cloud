@@ -147,8 +147,8 @@ STRIP
   # rc=127-style confusion is what made the original failure take three runs to
   # diagnose: the message blamed the key when the tool was absent.
   local nc="$BATS_TEST_TMPDIR/nocrypto"
-  mkdir -p "$nc/cryptography"
-  printf '%s\n' 'raise ImportError("stub: cryptography is absent")' > "$nc/cryptography/__init__.py"
+  mkdir -p "$nc"
+  printf '%s\n' 'raise ImportError("stub: cryptography is absent")' > "$nc/cryptography.py"
   run bash -c "PYTHONPATH='$nc' python3 '$LIB' installation-id --issuer 1 --org o --key - < '$KEY'"
   [ "$status" -ne 0 ]
   assert_contains "$output" "the 'cryptography' package is unavailable"
