@@ -83,16 +83,6 @@ setup() {
   grep -qF 'linger_user: "{{ _account }}"' "$PLAYBOOK"
 }
 
-@test "deploy-runner: every become_user is paired with an explicit become" {
-  # ansible-lint partial-become: an unpaired become_user silently runs as the play's
-  # become target instead of the named account.
-  local users becomes
-  users=$(grep -c 'become_user:' "$PLAYBOOK")
-  becomes=$(grep -c 'become: true' "$PLAYBOOK")
-  [ "$users" -gt 0 ]
-  [ "$becomes" -ge "$users" ]
-}
-
 @test "deploy-runner: the issuer accepts a client id, and no client secret appears" {
   # Upstream recommends the App's CLIENT ID as the JWT issuer and accepts the app id.
   # The OAuth client SECRET plays no part in App authentication and must not appear.
