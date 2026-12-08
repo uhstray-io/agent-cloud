@@ -22,6 +22,10 @@
 # `no` counts as handled only from a declared one-shot container, verify-service-persistence.yml's
 # criterion; a long-running container on `no` gets the unit like any other.
 #
+# A target_service that names no populated inventory group (unset, unknown or empty) is refused
+# by the guard play below, before any host is changed. The guard does not read the group's
+# hosts itself: it proves the group is populated, as verify-service-persistence.yml's guard does.
+#
 # Idempotent and check-mode safe (--check reports what would change, writes nothing).
 #
 # Usage (Semaphore): -e target_service=honcho_svc
@@ -30,6 +34,17 @@
 # internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
 - name: "Refuse extra vars that set internal names"
   ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+
+# A play whose hosts: matches nothing exits 0 with no change, which reads as success, so refuse it first.
+- name: "Refuse a target group that matches no hosts"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: "Require target_service to name a populated inventory group"
+      ansible.builtin.assert:
+        that: (groups.get(target_service | default(''), []) | length) > 0
+        fail_msg: "target_service '{{ target_service | default('') }}' matches no hosts in this inventory: nothing would be checked."
 
 - name: "Ensure the service starts at boot: {{ target_service | default('(unset)') }}"
   hosts: "{{ target_service | default('ungrouped') }}"

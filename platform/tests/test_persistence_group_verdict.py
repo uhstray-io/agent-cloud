@@ -98,29 +98,47 @@ SUDO = (
 )
 
 
-def _production_run(tmp_path: Path, rootful: bool, *extra: str, playbook: Path = PLAYBOOK, linger: str = "yes"):
-    """One production host on rootless or rootful podman, with test doubles first on PATH: podman answers as
-    FAKE_ENGINE, loginctl reports Linger=<linger>, getent names testuser at a home with no boot unit, sudo runs its
-    argument, and systemctl reports every unit disabled. Nothing real is started or read."""
+def _systemctl_double(docker_enabled: bool) -> str:
+    """Prints `enabled` and exits 0 only for `systemctl is-enabled docker.service` when docker_enabled;
+    every other unit, and docker.service when not enabled, prints `disabled` and exits 1."""
+    return (
+        "#!/bin/sh\n"
+        f'if [ "$2" = docker.service ] && [ "{int(docker_enabled)}" = 1 ]; then echo enabled; exit 0; fi\n'
+        "echo disabled\nexit 1\n"
+    )
+
+
+def _doubles(tmp_path: Path, linger: str, docker_enabled: bool = False) -> dict:
+    """The test doubles first on PATH: podman and docker answer as FAKE_ENGINE, loginctl reports
+    Linger=<linger>, getent names testuser at a home with no boot unit, sudo runs its argument, and
+    systemctl reports every unit disabled except docker.service when docker_enabled. Returns the env."""
     bindir = tmp_path / "bin"
     bindir.mkdir()
     doubles = {
         "podman": FAKE_ENGINE,
+        "docker": FAKE_ENGINE,
         "loginctl": f"#!/bin/sh\necho Linger={linger}\n",
         "getent": f'#!/bin/sh\necho "testuser:x:1000:1000::{tmp_path / "home"}:/bin/sh"\n',
         "sudo": SUDO,
-        "systemctl": "#!/bin/sh\necho disabled\nexit 1\n",
+        "systemctl": _systemctl_double(docker_enabled),
     }
     for name, body in doubles.items():
         (bindir / name).write_text(body)
         (bindir / name).chmod(0o755)
+    return {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}
+
+
+def _production_run(tmp_path: Path, rootful: bool, *extra: str, playbook: Path = PLAYBOOK, linger: str = "yes",
+                    engine: str = "podman", docker_enabled: bool = False):
+    """One production host on rootless or rootful podman (or docker, with engine="docker"), with the
+    _doubles on PATH. Nothing real is started or read."""
+    env = _doubles(tmp_path, linger, docker_enabled)
     inventory = tmp_path / "inventory.ini"
     inventory.write_text(
         "[demo_svc]\nalpha ansible_connection=local compose_working_dir=/srv/good\n\n"
-        "[demo_svc:vars]\nservice_name=demo\nlocal_mode=false\ncontainer_engine=podman\nlinger_user=testuser\n"
+        f"[demo_svc:vars]\nservice_name=demo\nlocal_mode=false\ncontainer_engine={engine}\nlinger_user=testuser\n"
         + ("podman_rootful=true\n" if rootful else "")
     )
-    env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}
     return harness_sandbox.run_playbook(
         playbook, tmp_path, "-e", "target_service=demo_svc", *extra, inventory=inventory, env=env,
     )
@@ -191,3 +209,85 @@ def test_verify_forged_rootless_podman_without_limit_is_refused_at_run_start(tmp
     proc = _production_run(tmp_path, False, "-e", forge(tmp_path))
     assert proc.returncode != 0, proc.stdout[-3000:]
     assert "Refusing to run: _rootless_podman set from outside the playbook" in proc.stdout, proc.stdout[-3000:]
+
+
+# --- Docker: docker.service must be enabled at boot, read on the target's own unit (AC-1560) -----------------------
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_verify_docker_passes_when_docker_service_is_enabled_at_boot(tmp_path, check):
+    proc = _production_run(tmp_path, False, *(["--check"] if check else []), engine="docker", docker_enabled=True)
+    result = _result(proc.stdout)
+    assert result["status"] == "pass", result
+    assert result["evidence"]["boot_unit"] == {"alpha": "enabled"}, result
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_verify_docker_fails_when_docker_service_is_not_enabled_at_boot(tmp_path, check):
+    proc = _production_run(tmp_path, False, *(["--check"] if check else []), engine="docker", docker_enabled=False)
+    result = _result(proc.stdout)
+    assert result["status"] == "fail", result
+    assert "docker.service is not enabled" in result["error"], result
+    assert "podman-restart.service" not in result["error"], result
+    assert result["evidence"]["boot_unit"] == {"alpha": "disabled"}, result
+
+
+def _docker_local_run(tmp_path: Path, *extra: str):
+    """A -local host on docker: the docker double is the engine, so the local-dev branch runs."""
+    env = _doubles(tmp_path, linger="yes", docker_enabled=False)
+    inventory = tmp_path / "inventory.ini"
+    inventory.write_text(
+        "[demo_svc]\nalpha-local ansible_connection=local compose_working_dir=/srv/good\n\n"
+        "[demo_svc:vars]\nservice_name=demo\nlocal_mode=true\ncontainer_engine=docker\n"
+    )
+    return harness_sandbox.run_playbook(
+        PLAYBOOK, tmp_path, "-e", "target_service=demo_svc", *extra, inventory=inventory, env=env,
+    )
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_verify_docker_on_local_dev_does_not_check_the_boot_unit(tmp_path, check):
+    proc = _docker_local_run(tmp_path, *(["--check"] if check else []))
+    assert proc.returncode == 0, proc.stdout[-3000:]
+    result = _result(proc.stdout)
+    assert result["status"] == "pass", result
+    assert result["evidence"]["boot_unit"] == {"alpha-local": "not-applicable"}, result
+
+
+@pytest.mark.parametrize("rootful", [False, True])
+def test_verify_podman_failure_never_names_docker_service(tmp_path, rootful):
+    # Every unit is disabled in this run, so the podman boot-unit failure is the one expected.
+    result = _result(_production_run(tmp_path, rootful).stdout)
+    assert result["status"] == "fail", result
+    assert "podman-restart.service is not enabled" in result["error"], result
+    assert "docker.service" not in result["error"], result
+
+
+# --- Ensure refuses a target group that matches no hosts (AC-1560) ------------------------------------------------
+
+GUARD_TARGETS = [
+    pytest.param((), id="unset"),
+    pytest.param(("-e", "target_service=no_such_svc"), id="absent"),
+    pytest.param(("-e", "target_service=empty_svc"), id="empty"),
+]
+
+
+@pytest.mark.parametrize("target", GUARD_TARGETS)
+def test_ensure_refuses_a_target_group_that_matches_no_hosts(tmp_path, target):
+    env = _doubles(tmp_path, linger="yes")
+    inventory = tmp_path / "inventory.ini"
+    inventory.write_text(
+        "[demo_svc]\nalpha ansible_connection=local compose_working_dir=/srv/good\n\n"
+        "[empty_svc]\n\n"
+        "[demo_svc:vars]\nservice_name=demo\nlocal_mode=false\ncontainer_engine=podman\nlinger_user=testuser\n"
+    )
+    proc = harness_sandbox.run_playbook(ENSURE, tmp_path, *target, inventory=inventory, env=env)
+    assert proc.returncode != 0, proc.stdout[-3000:]
+    assert "matches no hosts in this inventory" in proc.stdout, proc.stdout[-3000:]
+    statuses = task_statuses(proc.stdout)
+    for task in (
+        "Rootless podman: linger and the user boot unit",
+        "Rootful podman: the system boot unit",
+        "Docker: the engine starts at boot",
+    ):
+        assert task not in statuses, proc.stdout[-3000:]
