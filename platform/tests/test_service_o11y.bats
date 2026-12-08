@@ -2039,7 +2039,7 @@ inf_doc = yaml.safe_load(render_alerts.render(local_mode=False, o11y_alerts_enab
                                               dgx_spark_scrape_enabled=True, o11y_inference_probe_enabled=True))
 local_live, prod_live, inf_live = live_of(local_doc), live_of(prod_doc), live_of(inf_doc)
 inference = [rule for rule in inf_live if rule['uid'].startswith('inference_')]
-assert len(inference) == 10, [rule['uid'] for rule in inference]
+assert len(inference) == 11, [rule['uid'] for rule in inference]
 assert next(rule for rule in local_live if rule['uid'] == 'o11y_receiver_root_disk_low')['isPaused'] is True
 assert verify_rules(local_live, local_doc)
 assert verify_rules(prod_live, prod_doc)
@@ -3507,7 +3507,7 @@ for scrape in (False, True):
     names = [group['name'] for group in groups]
     if not scrape:
         assert names == ['service-telemetry'], names
-assert names == ['service-telemetry', 'inference-failing', 'telemetry-missing', 'memory-thermal', 'benchmark-gate', 'kv-pool-trial'], names
+assert names == ['service-telemetry', 'inference-failing', 'telemetry-missing', 'memory-thermal', 'benchmark-gate', 'kv-pool-trial', 'inference-recovery'], names
 
 placeholder = 'inference_benchmark_gate_placeholder'
 for enabled in (False, True):
@@ -3523,10 +3523,14 @@ for enabled in (False, True):
         assert [rule['uid'] for rule in rules['memory-thermal']] == ['inference_node_memavailable_low', 'inference_node_memfree_low']
         assert [rule['uid'] for rule in rules['benchmark-gate']] == [placeholder]
         assert [rule['uid'] for rule in rules['kv-pool-trial']] == ['inference_kv_pool_trial_stop_line']
+        assert [rule['uid'] for rule in rules['inference-recovery']] == ['inference_vllm_not_recovered']
         active = enabled and canary is None
         for rule in (rule for group in rules.values() for rule in group):
             assert rule['uid'].startswith('inference_') and not rule['uid'].startswith('o11y_')
-            assert seconds(rule['for']) >= 300, (rule['uid'], rule['for'])
+            if rule['uid'] == 'inference_vllm_not_recovered':
+                assert rule['for'] == '0s', rule['for']
+            else:
+                assert seconds(rule['for']) >= 300, (rule['uid'], rule['for'])
             assert rule['labels']['cluster'] == 'dgx-spark' and rule['labels']['environment'] == 'prod'
             assert rule['labels']['owner'] == 'platform-operations'
             assert rule['annotations']['runbook_url'] == 'https://github.com/uhstray-io/dgx-spark/blob/main/docs/VLLM-BRINGUP.md'
@@ -3781,7 +3785,7 @@ assert listed['o11y_scheduled_job_silent']['data'][0]['relativeTimeRange'] == {'
 # alongside the inference rules when the scrape is off.
 inference = ['inference_queue_stalled', 'inference_queue_depth_high', 'inference_target_down', 'inference_vllm_metrics_absent',
              'inference_node_memavailable_low', 'inference_node_memfree_low',
-             'inference_benchmark_gate_placeholder', 'inference_kv_pool_trial_stop_line']
+             'inference_benchmark_gate_placeholder', 'inference_kv_pool_trial_stop_line', 'inference_vllm_not_recovered']
 probe = ['inference_probe_failing', 'inference_probe_stale']
 availability = ['o11y_endpoint_probe_failed', 'o11y_endpoint_probe_missing']
 storage = ['o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent',
@@ -3922,7 +3926,8 @@ for scrape in (False, True):
             if enabled:
                 assert rule['notification_settings']['receiver'] == 'agent-cloud-ops'
         failing, stale = found['inference_probe_failing'][1], found['inference_probe_stale'][1]
-        assert failing['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'lt', 'params': [0.5]}
+        assert failing['data'][3]['refId'] == 'D' and failing['data'][3]['model']['expression'] == 'C'
+        assert failing['data'][3]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [0.5]}
         assert stale['data'][0]['model']['expr'].startswith('time() - ')
         assert stale['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [900]}
         # A stopped timer leaves the last success value standing; only no-data alerting sees it.
@@ -3936,10 +3941,145 @@ for scrape in (False, True):
 _, found = rules(o11y_alerts_enabled=True, dgx_spark_scrape_enabled=True, o11y_inference_probe_enabled=True)
 missing = found['inference_vllm_metrics_absent'][1]
 assert missing['data'][0]['model']['expr'] == 'absent(vllm:num_requests_running{job="dgx-spark-vllm",cluster="dgx-spark"})'
-assert found['inference_target_down'][1]['data'][0]['model']['expr'] == 'up{cluster="dgx-spark"}'
+assert found['inference_target_down'][1]['data'][0]['model']['expr'] == '(up{cluster="dgx-spark",job!="dgx-spark-vllm"} < bool 0.5) or 2 * (up{cluster="dgx-spark",job="dgx-spark-vllm"} < bool 0.5)'
 for uid, (_, rule) in found.items():
     for name in re.findall(r'vllm:[A-Za-z0-9_:]+', rule['data'][0]['model']['expr']):
         assert name in vllm, (uid, name)
+PY
+}
+
+@test "o11y: DGX vLLM recovery alert and planned-hold suppression" {
+  python3 - "$DEPLOY_DIR/templates/alerts.yml.j2" <<'PY'
+import json
+import sys
+
+import yaml
+from jinja2 import Environment, StrictUndefined
+
+env = Environment(undefined=StrictUndefined, trim_blocks=True)
+env.filters['bool'] = bool
+env.filters['to_json'] = json.dumps
+source = open(sys.argv[1], encoding='utf-8').read()
+template = env.from_string(source)
+
+LIFECYCLE = '{service="vllm",node="spark-1"} | json | _SYSTEMD_UNIT="vllm-lifecycle.service" | line_format "{{.MESSAGE}}" | json'
+MAINT = 'sum(count_over_time(' + LIFECYCLE + ' | state="INHIBITED" and reason="maintenance_owned" [2m]))'
+BUSY = 'sum(count_over_time(' + LIFECYCLE + ' | state="UNKNOWN" and reason="busy" [2m]))'
+# A hold is any maintenance_owned line, or at least 4 busy lines, in 2 minutes (decision 24).
+HOLD = '(' + MAINT + ' or vector(0)) + ((' + BUSY + ' > 3) or vector(0))'
+HOLD_NOW = '((' + MAINT + ' > 0) or (' + BUSY + ' > 3))'
+OPERATOR = '(sum(count_over_time(' + LIFECYCLE + ' | state="OPERATOR_REQUIRED" [2m])) > 0)'
+PEER = ('(((sum(count_over_time(' + LIFECYCLE + ' | state="WAITING_PEER" [2m])) > 0) and (sum(count_over_time('
+        + LIFECYCLE + ' | state="WAITING_PEER" [2m] offset 8m)) > 0)) unless (sum(count_over_time('
+        + LIFECYCLE + ' | state!="" | state!="WAITING_PEER" [10m])) > 0))')
+STUCK = ('(((sum(count_over_time(' + LIFECYCLE + ' | state!="" [2m] offset 43m)) > 0) unless (sum(count_over_time('
+         + LIFECYCLE + ' | state=~"SERVING|DEGRADED" [45m])) > 0)) unless (sum(count_over_time('
+         + LIFECYCLE + ' | state="INHIBITED" and reason="maintenance_owned" [45m])) > 0))')
+NOT_BACK = '((' + OPERATOR + ' or ' + PEER + ') or ' + STUCK + ') unless ' + HOLD_NOW
+
+
+def render(**values):
+    base = dict(local_mode=False, o11y_expected_metrics_targets=[], dgx_spark_scrape_enabled=True,
+                o11y_inference_probe_enabled=True, o11y_alerts_enabled=True, dgx_spark_head_name='spark-1')
+    base.update(values)
+    doc = yaml.safe_load(template.render(**base))
+    return doc, {rule['uid']: rule for group in doc['groups'] for rule in group['rules']}
+
+
+doc, found = render()
+new = found['inference_vllm_not_recovered']
+assert new['condition'] == 'B', new['condition']
+assert new['for'] == '0s', new['for']
+assert new['noDataState'] == 'OK', new['noDataState']
+assert new['data'][0]['datasourceUid'] == 'loki', new['data'][0]
+assert new['data'][0]['model']['queryType'] == 'instant', new['data'][0]['model']
+assert new['data'][0]['relativeTimeRange'] == {'from': 2700, 'to': 0}, new['data'][0]['relativeTimeRange']
+expr = new['data'][0]['model']['expr']
+# The 45-minute grace counts maintenance_owned only, never busy (decision 24).
+assert 'reason="busy" [45m]' not in expr, expr
+assert expr == NOT_BACK, expr
+assert new['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [0]}
+assert new['annotations']['dashboard_url'] == '/d/inference-fleet-health'
+
+# Each window and the node follow the inventory knobs; the default windows must not survive.
+_, over = render(o11y_dgx_spark_lifecycle_node='spark-9', o11y_dgx_spark_recovery_minutes=30,
+                 o11y_dgx_spark_waiting_peer_minutes=15)
+moved = over['inference_vllm_not_recovered']
+moved_expr = moved['data'][0]['model']['expr']
+for part in ['node="spark-9"', 'offset 28m', 'offset 13m', '[15m]']:
+    assert part in moved_expr, (part, moved_expr)
+assert moved_expr.count('[30m]') == 2, moved_expr
+for part in ['[45m]', 'offset 43m', 'offset 8m', '[10m]', 'node="spark-1"']:
+    assert part not in moved_expr, (part, moved_expr)
+
+# Without the knob the node is dgx_spark_head_name (spark-1 in render()); the template names no instance host.
+assert 'spark-1' not in source
+assert moved['data'][0]['relativeTimeRange'] == {'from': 1800, 'to': 0}, moved['data'][0]['relativeTimeRange']
+assert '30 minutes' in moved['annotations']['summary'] and '15 minutes' in moved['annotations']['summary']
+
+# The three held rules run the hold query, then combine it with their own math under condition D.
+held = {
+    'inference_probe_failing': '($A < 0.5) && ($H == 0)',
+    'inference_vllm_metrics_absent': '($A > 0.5) && ($H == 0)',
+    'inference_target_down': '($A > 0.5) && !(($A > 1.5) && ($H > 0))',
+}
+for uid, math in held.items():
+    rule = found[uid]
+    assert rule['condition'] == 'D', (uid, rule['condition'])
+    assert [row['refId'] for row in rule['data']] == ['A', 'H', 'C', 'D'], uid
+    hold = rule['data'][1]
+    assert hold['datasourceUid'] == 'loki' and hold['relativeTimeRange'] == {'from': 120, 'to': 0}, uid
+    assert hold['model']['queryType'] == 'instant', (uid, hold['model'])
+    assert hold['model']['expr'] == HOLD, (uid, hold['model']['expr'])
+    maths = rule['data'][2]['model']
+    assert maths['type'] == 'math' and maths['expression'] == math, (uid, maths)
+    threshold = rule['data'][3]['model']
+    assert threshold['type'] == 'threshold' and threshold['expression'] == 'C', (uid, threshold)
+    assert threshold['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [0.5]}, uid
+
+# Unheld rules keep the single-query shape.
+for uid in ['inference_queue_stalled', 'inference_queue_depth_high', 'inference_node_memavailable_low',
+            'inference_node_memfree_low', 'inference_kv_pool_trial_stop_line', 'inference_probe_stale']:
+    assert found[uid]['condition'] == 'B' and len(found[uid]['data']) == 2, uid
+
+# Pause and withdrawal follow the switches that govern the whole file.
+_, off = render(o11y_alerts_enabled=False)
+assert off['inference_vllm_not_recovered']['isPaused'] is True
+assert 'notification_settings' not in off['inference_vllm_not_recovered']
+doc_off, found_off = render(dgx_spark_scrape_enabled=False)
+assert 'inference_vllm_not_recovered' not in found_off
+assert 'inference_vllm_not_recovered' in [entry['uid'] for entry in doc_off['deleteRules']]
+PY
+}
+
+@test "o11y: the deploy refuses DGX recovery windows of 2 minutes or less, or not whole minutes" {
+  python3 - "$REPO_ROOT" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+from jinja2 import Environment
+
+sys.path.insert(0, str(Path(sys.argv[1]) / "platform/tests"))
+from o11y_preflight_fixture import task as find_task
+
+task = find_task(Path(sys.argv[1]) / 'platform/playbooks/deploy-o11y.yml',
+                 'Require whole-minute DGX vLLM recovery windows longer than the 2-minute query window')
+assert task['when'] == 'dgx_spark_scrape_enabled | default(false) | bool', task['when']
+env = Environment()
+env.tests['match'] = lambda value, pattern: re.match(pattern, value) is not None
+checks = [env.compile_expression(line) for line in task['ansible.builtin.assert']['that']]
+
+
+def passes(**values):
+    return all(check(**values) for check in checks)
+
+
+assert passes()
+assert passes(o11y_dgx_spark_recovery_minutes=30, o11y_dgx_spark_waiting_peer_minutes='3')
+for bad in [2, 0, -5, '30m', 'x', 2.5, 30.5, '030']:
+    assert not passes(o11y_dgx_spark_recovery_minutes=bad), bad
+    assert not passes(o11y_dgx_spark_waiting_peer_minutes=bad), bad
 PY
 }
 
