@@ -30,7 +30,7 @@
 #     - {vmid: <vmid>, name: <vm name>, onboot: true}
 #
 # Refusals before any write, each naming its reason (every refusal runs in check mode too):
-#   - the declaration is malformed, or proxmox_vm_boot or any knob was sent as an extra var;
+#   - the declaration is malformed, or proxmox_vm_boot was sent as an extra var (the wait knobs are public and may be);
 #   - the target node is not listed by GET /nodes, is not online, reports no uptime, or any other node is not online
 #     (named);
 #   - the API answers from the target node itself (GET /cluster/status shows the target with local true): the reboot
