@@ -104,3 +104,39 @@ def test_unbound_template_has_no_environment_memberships(template):
 ])
 def test_malformed_or_contradictory_membership_metadata_stays_unknown(template):
     assert publication.template_environment_memberships(template) is None
+
+
+# A template that keeps a long-lived input (persistent_inputs) takes no AppRole pair. Its
+# declared names are the only allowed inputs; the names below are synthetic.
+KEEP = "FIXTURE_KEEP"
+
+
+def keep(name=KEEP, type_="env", id_=7):
+    return {"id": id_, "name": name, "type": type_}
+
+
+def test_a_declared_persistent_input_is_clean():
+    assert rule(env([keep()]), persistent_inputs=(KEEP,)) == []
+
+
+def test_an_empty_environment_is_clean_for_a_persistent_template():
+    # Publication binds the empty environment before the key is placed.
+    assert rule(env([]), persistent_inputs=(KEEP,)) == []
+
+
+def test_an_undeclared_input_is_a_leftover_for_a_persistent_template():
+    assert rule(env([keep(), keep("FIXTURE_OTHER", id_=8)]), persistent_inputs=(KEEP,)) == [
+        "leftover inputs: FIXTURE_OTHER"]
+
+
+def test_the_app_role_pair_is_a_leftover_for_a_persistent_template():
+    auth_names = ", ".join(sorted(publication.SEED_AUTH_INPUTS))
+    assert rule(env(AUTH), persistent_inputs=(KEEP,)) == [f"leftover inputs: {auth_names}"]
+
+
+def test_a_duplicate_declared_input_is_named_for_a_persistent_template():
+    assert rule(env([keep(), keep(id_=8)]), persistent_inputs=(KEEP,)) == [f"duplicate input: {KEEP}"]
+
+
+def test_a_declared_input_not_of_env_type_is_named_for_a_persistent_template():
+    assert rule(env([keep(type_="var")]), persistent_inputs=(KEEP,)) == ["input not of env type"]

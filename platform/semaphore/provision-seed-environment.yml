@@ -40,6 +40,14 @@
           seed_template must name a templates.yml entry that declares
           isolated_environment; declared: {{ _seed_names | join(', ') }}
 
+    - name: "Refuse a template that keeps persistent inputs"
+      ansible.builtin.assert:
+        that: _base.persistent_inputs is not defined
+        fail_msg: >-
+          seed_template names a template that keeps persistent inputs; such a template never
+          takes the AppRole pair. Its environment is created by full publication and filled by
+          scripts/semaphore-persistent-input.py.
+
     - name: "Require explicit reviewed bindings"
       ansible.builtin.assert:
         that:

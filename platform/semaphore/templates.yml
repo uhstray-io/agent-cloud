@@ -2004,6 +2004,22 @@ templates:
         default_value: "plain"
         required: false
 
+  # Unseals the production OpenBao after each reboot of its VM (AC-1554). A sealed OpenBao
+  # cannot serve any secret, so this runs on a schedule and needs no operator at the console.
+  # The unseal key is never a survey field or an extra var: Semaphore persists both. It is
+  # placed as the OPENBAO_UNSEAL_KEY environment secret of this template's own isolated
+  # environment with scripts/semaphore-persistent-input.py: a copy held off the OpenBao VM, so
+  # the unseal needs no access to the VM.
+  # The schedule stays inactive until the key is placed and the first runs pass.
+  - name: Unseal OpenBao (Dev)
+    playbook: platform/playbooks/unseal-openbao.yml
+    repository: agent-cloud dev
+    isolated_environment: OpenBao unseal input (Dev)
+    persistent_inputs: [OPENBAO_UNSEAL_KEY]
+    schedule:
+      cron: "*/5 * * * *"
+      active: false
+
   - name: Rotate Semaphore Operator Token
     playbook: platform/playbooks/rotate-semaphore-api-token.yml
     dev_variant: true

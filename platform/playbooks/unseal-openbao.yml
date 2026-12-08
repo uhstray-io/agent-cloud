@@ -1,0 +1,179 @@
+---
+# unseal-openbao.yml — unseal the production OpenBao from a key held in an isolated Semaphore
+# environment (AC-1554).
+#
+# Why. The production OpenBao comes back sealed after every reboot of its VM, and nothing
+# downstream can read a secret until it is unsealed. This play runs on a schedule from the
+# Unseal OpenBao (Dev) template, so a sealed instance is unsealed on the next run without an
+# operator at the console. A copy of the unseal key is held in that template's own isolated
+# Semaphore environment (OpenBao unseal input (Dev)), off the OpenBao VM, so the unseal needs no
+# access to the VM. The VM's own init file still holds the key
+# (plan/development/01-secrets-credentials.md, "Measured cost of problem 2").
+#
+# How the key arrives. The key arrives ONLY as the process environment variable
+# OPENBAO_UNSEAL_KEY, placed there with scripts/semaphore-persistent-input.py. It is never an
+# extra var and never a survey field, because Semaphore persists both in its database and
+# serves them back over its API. The play reads the variable in one task only, and that task
+# and the one that sends the key are no_log.
+#
+# What it does not do. It logs in to nothing: no AppRole, no token, no KV read or write. Its only
+# requests are GET /v1/sys/seal-status (no token needed), one POST /v1/sys/unseal with the key,
+# and a second GET of seal-status to prove the instance is unsealed.
+#
+# Refusals, before any key is sent. The transport guard refuses a cleartext OpenBao endpoint, and
+# the address guard refuses an address the inventory does not declare. The response shape must be
+# as documented, the instance must be initialized with a threshold of one and one share, and the
+# key must be non-empty. Production is initialized with one share and a threshold of one
+# (platform/services/openbao/deployment/deploy.sh:62), so any other shape is a rebuilt or different
+# instance, and that instance never receives the key.
+#
+# Check mode (--check) sends no unseal request. It reads seal-status, checks the key is present,
+# and says what it would send.
+#
+# Caller passes nothing. The OpenBao address comes from the inventory (openbao_addr) or the
+# OPENBAO_ADDR environment variable, as in the seed playbooks.
+
+# An extra var outranks every value this playbook computes, so refuse any that sets an
+# internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+
+- name: "Unseal OpenBao from the isolated unseal key"
+  hosts: localhost
+  gather_facts: false
+  become: false
+  vars:
+    _bao_url: "{{ openbao_addr | default(lookup('env', 'OPENBAO_ADDR'), true) | default('', true) }}"
+  tasks:
+    # The key goes only to the address the inventory declares. An extra var outranks the
+    # inventory, and a templated one can pass the address guard below and still resolve to
+    # another address in the POST (tasks/assert-bao-addr-declared.yml, "What it does NOT stop"),
+    # so the name alone refuses the run. Names only (filter_plugins/extra_var_names.py).
+    - name: "Refuse an OpenBao address given as an extra var"
+      ansible.builtin.assert:
+        that: "'openbao_addr' not in ('' | extra_var_names)"
+        fail_msg: >-
+          openbao_addr was given as an extra var. The unseal key goes only to the address the
+          inventory declares; launch without it.
+        quiet: true
+
+    # Refuse a cleartext OpenBao endpoint: the unseal key crosses this connection.
+    - name: "Refuse a cleartext OpenBao endpoint"
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ _bao_url }}"
+    - name: "Refuse an OpenBao address that is not the inventory's"
+      ansible.builtin.include_tasks: tasks/assert-bao-addr-declared.yml
+
+    - name: "Refuse a seed input this template does not declare"
+      ansible.builtin.include_tasks: tasks/assert-seed-inputs-declared.yml
+      vars:
+        _si_allowed: []
+
+    # seal-status needs no token and carries no secret, so this read stays visible.
+    - name: "Read the OpenBao seal status before unsealing"
+      ansible.builtin.uri:
+        url: "{{ _bao_url }}/v1/sys/seal-status"
+        method: GET
+        status_code: 200
+        follow_redirects: none
+      register: _unseal_status_before
+      changed_when: false
+      check_mode: false
+
+    - name: "Refuse a seal-status response of an unexpected shape"
+      ansible.builtin.assert:
+        that:
+          - _unseal_status_before.json.sealed is boolean
+          - _unseal_status_before.json.initialized is boolean
+          - _unseal_status_before.json.t is integer
+          - _unseal_status_before.json.n is integer
+        fail_msg: >-
+          The seal-status response lacks sealed or initialized as a boolean, or t and n as
+          integers. The instance at {{ _bao_url }} is not the OpenBao this play expects.
+        quiet: true
+
+    - name: "Show the OpenBao seal status"
+      ansible.builtin.debug:
+        msg: >-
+          sealed={{ _unseal_status_before.json.sealed }}
+          initialized={{ _unseal_status_before.json.initialized }}
+          t={{ _unseal_status_before.json.t }} n={{ _unseal_status_before.json.n }}
+
+    - name: "Stop when OpenBao is already unsealed"
+      ansible.builtin.debug:
+        msg: "OpenBao is already unsealed; nothing sent."
+      when: not _unseal_status_before.json.sealed
+
+    - name: "End the play when OpenBao is already unsealed"
+      ansible.builtin.meta: end_play
+      when: not _unseal_status_before.json.sealed
+
+    # A rebuilt or different instance must never receive the key: production has one share and
+    # a threshold of one (platform/services/openbao/deployment/deploy.sh:62).
+    - name: "Refuse to send the unseal key to an instance that is not the production shape"
+      ansible.builtin.assert:
+        that:
+          - _unseal_status_before.json.initialized | bool
+          - _unseal_status_before.json.t == 1
+          - _unseal_status_before.json.n == 1
+        fail_msg: >-
+          Refused: OpenBao is sealed but is not initialized with threshold 1 and 1 share (initialized={{
+          _unseal_status_before.json.initialized }}, t={{ _unseal_status_before.json.t }}, n={{
+          _unseal_status_before.json.n }}). A rebuilt or different instance never receives the key.
+        quiet: true
+
+    # The lookup lives only in this task's vars, so the key is in no play var, fact or register.
+    - name: "Refuse an empty unseal key"
+      ansible.builtin.assert:
+        that:
+          - _unseal_key | length > 0
+        fail_msg: >-
+          Refused: the OpenBao unseal key is empty. Place it with scripts/semaphore-persistent-input.py
+          in the OpenBao unseal input (Dev) environment before the schedule runs.
+        quiet: true
+      vars:
+        _unseal_key: "{{ lookup('env', 'OPENBAO_UNSEAL_KEY') }}"
+      no_log: true
+
+    - name: "Show what check mode would send"
+      ansible.builtin.debug:
+        msg: "check mode: OpenBao is sealed; would send the unseal key"
+      when: ansible_check_mode
+
+    # The one request that carries the key. Its response is never registered or printed.
+    - name: "Send the unseal key to OpenBao"
+      ansible.builtin.uri:
+        url: "{{ _bao_url }}/v1/sys/unseal"
+        method: POST
+        body_format: json
+        body:
+          key: "{{ _unseal_key }}"
+        status_code: 200
+        follow_redirects: none
+      vars:
+        _unseal_key: "{{ lookup('env', 'OPENBAO_UNSEAL_KEY') }}"
+      no_log: true
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: "Read the OpenBao seal status after unsealing"
+      ansible.builtin.uri:
+        url: "{{ _bao_url }}/v1/sys/seal-status"
+        method: GET
+        status_code: 200
+        follow_redirects: none
+      register: _unseal_status_after
+      changed_when: false
+      check_mode: false
+      when: not ansible_check_mode
+
+    - name: "Refuse a run that leaves OpenBao sealed"
+      ansible.builtin.assert:
+        that:
+          - not _unseal_status_after.json.sealed
+        fail_msg: >-
+          OpenBao is still sealed after the unseal request (sealed={{ _unseal_status_after.json.sealed }},
+          t={{ _unseal_status_after.json.t }}, n={{ _unseal_status_after.json.n }},
+          progress={{ _unseal_status_after.json.progress }}).
+      when: not ansible_check_mode
