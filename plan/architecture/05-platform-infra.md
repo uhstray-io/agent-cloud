@@ -1261,18 +1261,37 @@ in that state is refused by name; its deploy recreates it with `always`.
 The real fix is moving these services to the composable layout, whose deploys recreate every
 container from the repo compose.
 
+### Proxmox VM start at boot
+
+`platform/playbooks/converge-proxmox-vm-boot.yml` holds the start-at-boot settings of the Proxmox
+guests, and the boot delay of the nodes, to two inventory variables in site-config. `proxmox_vm_boot`
+lists each declared guest with its `vmid`, its `name` and its `onboot` flag. A declared guest may also
+set `order` and `up`. When a guest sets `order`, the converge writes it into the guest's Proxmox
+startup setting, and it adds `up` when `up` is declared. `proxmox_node_boot_delay` maps each node name
+to that node's `startall-onboot-delay`, in seconds from 0 to 300. The start order applies only between
+guests on one node. HA-managed guests (guests on the cluster's HA resource list) ignore `onboot` and
+the start order, so the converge reports them and never changes them. Undeclared guests and templates
+are never changed. Clean shutdown is separate work (AC-1555). The recovery steps after a power loss are
+in `docs/runbooks/power-outage-recovery.md`.
+
 ### What this does not cover
 
 - **OpenBao comes back sealed.** Production uses manual Shamir unseal, so a reboot still
   needs a human. Transit auto-unseal is the planned fix
-  (`plan/development/01-secrets-credentials.md`, problem 2 and phase B2).
+  (`plan/development/01-secrets-credentials.md`, problem 2 and phase B2). Auto-unseal is
+  AC-1554, and it is not done.
 - **Start order within a boot unit** is the container listing's order. `podman-compose`
   v1.0.6's source passes `--requires` for `depends_on`, so for containers it created, starting
   an app also starts its database; the podman-compose version that created the production
   containers is unverified. "Started" is not "accepting connections", either: an app on no
   restart policy that exits on a refused connection is not retried, and whether Semaphore
   retries its database is unverified.
-- **No automation reboots a host to prove any of this.** See `docs/MISTAKES.md` 10.15.
+- **Reboot proofs.** `Reboot Host (Dev)` (`platform/semaphore/templates.yml:1626`) reboots one service
+  host and proves it by its kernel boot id. `Reboot Proxmox Node (Dev)` (`platform/semaphore/templates.yml:2674`)
+  reboots one Proxmox node with Ceph `noout` set around it. It proves the node rebooted by an uptime below
+  the reading taken before the request and at or below the seconds since the request. Then it proves that
+  every declared onboot VM on that node runs again. Whether a live node reboot completes within its timeouts
+  is unverified until its first live run. See `docs/MISTAKES.md` 10.15.
 
 ---
 
