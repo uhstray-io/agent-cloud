@@ -6,6 +6,7 @@
 //!   it is run against the real file.
 //! - A reboot refused before any write: Ceph noout already set, an HA guest on the target, another node offline, the
 //!   target answering the API (local: true), Ceph not HEALTH_OK, and a token without Sys.PowerMgmt on the node.
+//! - A noout that still reads set after the clear fails the run.
 //! - A dry run (check mode) sends only GET requests and names the declared onboot VMs on the target. Check mode sends
 //!   no POST or PUT, for the reboot and for the clear.
 //! - A real reboot sets noout, requests the reboot, waits for the node to come back and for the declared VMs to run,
@@ -14,7 +15,7 @@
 //!   fails the run naming the VM, and noout is cleared. The node's `until` polls again after its first answer.
 //! - `reboot_action=clear-noout` sends exactly one PUT value=0 when noout is set, reads it back, and sends nothing
 //!   when it is not set.
-//! - The API token and its secret never appear in any output.
+//! - The API token and its secret never appear in the output of a passing or a failing reboot.
 //!
 //! The behavioural tests run the play through ansible-playbook on localhost against a fake Proxmox API (`http::Server`).
 //! The credentials come from a fake `_pve_data`, and the OpenBao transport and the HTTPS assert are replaced, as the
@@ -23,7 +24,7 @@
 //! the secret are sentinels, and the node names are fake.
 
 use agent_cloud_tests::http::{Mock, Server, matchers};
-use agent_cloud_tests::{playbook, process, repo, seed};
+use agent_cloud_tests::{forgeries, playbook, process, repo, seed};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -53,7 +54,8 @@ fn boot() -> Value {
 }
 
 /// The inventory vars of localhost for a run with `target_node`, `confirm_reboot` and `reboot_action`. The wait knobs
-/// are small: a poll each second, and at most three polls for the node and two for the VMs.
+/// are small: a poll each second, and at most four attempts for the node and three for the VMs (Ansible makes
+/// retries + 1 attempts, and retries are the timeout divided by the poll delay).
 fn host_vars(target: &str, confirm: &str, action: &str) -> Value {
     json!({
         "target_node": target,
@@ -337,24 +339,14 @@ fn a_dry_run_sends_only_gets_and_names_the_expected_vms() {
 }
 
 #[test]
-fn check_mode_sends_no_post_or_put_for_the_reboot_or_the_clear() {
-    // Act: the reboot, with everything valid.
-    let (reboot_server, reboot) =
-        converge(&healthy(), host_vars(TARGET, TARGET, "reboot"), None, true);
-
-    // Act: the clear, with noout set.
+fn check_mode_sends_no_put_for_the_clear() {
+    // Act: the clear, with noout set. The reboot's dry run is a_dry_run_sends_only_gets_and_names_the_expected_vms.
     let mut set = healthy();
     set.noout_before = true;
     let (clear_server, clear) =
         converge(&set, host_vars(TARGET, TARGET, "clear-noout"), None, true);
 
     // Assert
-    assert!(reboot.ok, "{}", reboot.out);
-    assert!(
-        writes(&reboot_server).is_empty(),
-        "{:?}",
-        writes(&reboot_server)
-    );
     assert!(clear.ok, "{}", clear.out);
     assert!(
         clear.out.contains("Would clear Ceph noout"),
@@ -387,22 +379,24 @@ fn a_reboot_action_outside_the_enum_is_refused_before_any_request() {
 }
 
 #[test]
-fn a_boot_declaration_sent_as_an_extra_var_is_refused_before_any_request() {
-    // Act
-    let extra = json!({"proxmox_vm_boot": boot()}).to_string();
-    let (server, out) = converge(
-        &healthy(),
-        host_vars(TARGET, TARGET, "reboot"),
-        Some(extra),
-        false,
-    );
+fn a_boot_declaration_sent_as_an_extra_var_is_refused_before_any_request_in_every_spelling() {
+    for forgery in forgeries::templated_forgeries("proxmox_vm_boot", boot(), json!([])) {
+        // Act
+        let dir = TempDir::new().unwrap();
+        let (server, out) = converge(
+            &healthy(),
+            host_vars(TARGET, TARGET, "reboot"),
+            Some(forgery.extra_vars(dir.path())),
+            false,
+        );
 
-    // Assert
-    refused_before_any_request(
-        &server,
-        &out,
-        "proxmox_vm_boot is declared in inventory only",
-    );
+        // Assert
+        refused_before_any_request(
+            &server,
+            &out,
+            "proxmox_vm_boot is declared in inventory only",
+        );
+    }
 }
 
 #[test]
@@ -514,6 +508,7 @@ fn a_real_reboot_sets_noout_reboots_the_node_and_clears_noout_after_the_vms_run(
     // Assert
     assert!(out.ok, "{}", out.out);
     assert_eq!(writes(&server), reboot_writes());
+    seed::assert_never_printed(&out.out, &[("api_token", SECRET), ("token_id", TOKEN_ID)]);
     // The preflight read and one poll see the long uptime; the next poll sees uptime zero and the node is back.
     assert_eq!(
         count(&server, &format!("GET {NODES}")),
@@ -541,6 +536,7 @@ fn a_reboot_request_that_proxmox_refuses_still_clears_noout() {
         out.out
     );
     assert_eq!(writes(&server), reboot_writes());
+    seed::assert_never_printed(&out.out, &[("api_token", SECRET), ("token_id", TOKEN_ID)]);
 }
 
 #[test]
@@ -621,27 +617,6 @@ fn clear_noout_with_noout_unset_writes_nothing_and_passes() {
 }
 
 #[test]
-fn the_api_token_and_its_secret_never_appear_in_the_output() {
-    // Arrange: a reboot that passes and one that fails, both with the token in play.
-    let (_server, passed) = converge(
-        &rebooted(),
-        host_vars(TARGET, TARGET, "reboot"),
-        None,
-        false,
-    );
-    let mut failing = rebooted();
-    failing.reboot_status = 500;
-    let (_server, failed) = converge(&failing, host_vars(TARGET, TARGET, "reboot"), None, false);
-
-    // Assert
-    assert!(passed.ok, "{}", passed.out);
-    assert!(!failed.ok, "{}", failed.out);
-    for out in [&passed.out, &failed.out] {
-        seed::assert_never_printed(out, &[("api_token", SECRET), ("token_id", TOKEN_ID)]);
-    }
-}
-
-#[test]
 fn a_stale_small_uptime_from_the_old_boot_does_not_prove_a_reboot() {
     // Arrange: the node booted two seconds before the run and never reboots. Every GET /nodes keeps answering that
     // uptime, so it soon falls below the seconds since the request; only a reading below the preflight uptime proves
@@ -687,4 +662,23 @@ fn a_target_that_reports_no_uptime_is_refused_before_any_write() {
 
     // Assert
     refused_before_any_write(&server, &out, "reports no uptime");
+}
+
+#[test]
+fn a_noout_that_still_reads_set_after_the_clear_fails_the_run() {
+    // Arrange: the reboot succeeds, but the flags read after the clear still show noout set.
+    let mut api = rebooted();
+    api.noout_after = true;
+
+    // Act
+    let (server, out) = converge(&api, host_vars(TARGET, TARGET, "reboot"), None, false);
+
+    // Assert
+    assert!(!out.ok, "{}", out.out);
+    assert!(
+        out.out.contains("Require noout to read back unset"),
+        "{}",
+        out.out
+    );
+    assert_eq!(writes(&server), reboot_writes());
 }

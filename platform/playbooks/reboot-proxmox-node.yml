@@ -95,13 +95,25 @@
     _mode: "{{ reboot_action | default('reboot') | string }}"
     _poll_delay: "{{ reboot_node_poll_delay | default(10) | int }}"
     # The wait for the node and the wait for the VMs: each retries its timeout divided by the poll delay.
-    _node_retries: "{{ [((reboot_node_up_timeout | default(1200) | int) // (reboot_node_poll_delay | default(10) | int)), 1] | max }}"
-    _vm_retries: "{{ [((reboot_node_vm_timeout | default(900) | int) // (reboot_node_poll_delay | default(10) | int)), 1] | max }}"
+    _node_retries: "{{ [((reboot_node_up_timeout | default(1200) | int) // (_poll_delay | int)), 1] | max }}"
+    _vm_retries: "{{ [((reboot_node_vm_timeout | default(900) | int) // (_poll_delay | int)), 1] | max }}"
     _knob_pattern: '^[1-9][0-9]*\Z'
     _vm_running_now: >-
       {{ ((_vm_poll.json | default({}, true)).data | default([], true)) | selectattr('status', 'equalto', 'running')
          | map(attribute='vmid') | list }}
-    _vm_ok_expr: "{{ ((_expected_vmids | default([])) | difference(_vm_running_now)) | length == 0 }}"
+    # The expected VMs not running in the latest poll. Lazy: read again at each retry of the VM wait.
+    _vm_missing: "{{ (_expected_vmids | default([])) | difference(_vm_running_now) }}"
+    # The target's row in the latest node poll (one row per node). Lazy: read again at each retry of the node wait.
+    _poll_target: >-
+      {{ ((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
+         | selectattr('uptime', 'defined') | list }}
+    # Ceph's health object from GET /cluster/ceph/status; only its status and check codes are ever printed.
+    _ceph_health: "{{ ((_ceph_read.json | default({}, true)).data | default({}, true)).health | default({}, true) }}"
+    # The vmids of HA resources (sid vm:<vmid> or ct:<vmid>) whose guest is on the target node.
+    _ha_target_vmids: >-
+      {{ _ha_read.json.data | default([], true) | selectattr('sid', 'match', '^(vm|ct):[0-9]+\Z')
+         | map(attribute='sid') | map('regex_replace', '^(vm|ct):', '') | map('int')
+         | select('in', _target_vmids) | list }}
   tasks:
     - name: Require target_node to be a Proxmox node name
       ansible.builtin.assert:
@@ -152,16 +164,6 @@
       ansible.builtin.assert:
         that: _boot_problems | length == 0
         fail_msg: "Refused before any request: {{ _boot_problems }}."
-
-    - name: Keep the declared boot entries
-      ansible.builtin.set_fact:
-        _declared_boot: "{{ proxmox_vm_boot }}"
-
-    - name: Keep the run mode flags
-      ansible.builtin.set_fact:
-        _noout_set: false
-        _reboot_now: "{{ (_mode == 'reboot') and (not ansible_check_mode) }}"
-        _clear_now: "{{ (_mode == 'clear-noout') and (not ansible_check_mode) }}"
 
     - name: Refuse public cleartext OpenBao transport
       ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
@@ -297,16 +299,10 @@
 
     - name: Refuse an HA resource that runs on the target node
       ansible.builtin.assert:
-        that: >-
-          (_ha_read.json.data | default([], true)
-            | selectattr('sid', 'match', '^(vm|ct):[0-9]+\Z')
-            | map(attribute='sid') | map('regex_replace', '^(vm|ct):', '') | map('int')
-            | select('in', _target_vmids) | list | length) == 0
+        that: _ha_target_vmids | length == 0
         fail_msg: >-
           Refused before any write: an HA resource runs on node {{ _target }}. Its guests (vmid):
-          {{ _ha_read.json.data | default([], true) | selectattr('sid', 'match', '^(vm|ct):[0-9]+\Z')
-             | map(attribute='sid') | map('regex_replace', '^(vm|ct):', '') | map('int')
-             | select('in', _target_vmids) | join(', ') }}.
+          {{ _ha_target_vmids | join(', ') }}.
       when: _mode == 'reboot'
 
     - name: Read the Ceph status
@@ -324,13 +320,10 @@
     # Only the status and the check codes are printed; the messages are not.
     - name: Require Ceph health OK before the reboot
       ansible.builtin.assert:
-        that: >-
-          (_ceph_read.status | default(-1) | int) == 200
-          and (((_ceph_read.json | default({}, true)).data | default({}, true)).health | default({}, true)).status | default('') == 'HEALTH_OK'
+        that: (_ceph_health.status | default('')) == 'HEALTH_OK'
         fail_msg: >-
-          Refused before any write: Ceph health is
-          {{ ((((_ceph_read.json | default({}, true)).data | default({}, true)).health | default({}, true)).status | default('unknown')) }}
-          (check codes: {{ (((_ceph_read.json | default({}, true)).data | default({}, true)).health | default({}, true)).checks | default({}, true) | list | join(', ') or 'none' }}).
+          Refused before any write: Ceph health is {{ _ceph_health.status | default('unknown') }}
+          (check codes: {{ _ceph_health.checks | default({}, true) | list | join(', ') or 'none' }}).
           A reboot needs HEALTH_OK.
       when: _mode == 'reboot'
 
@@ -400,7 +393,7 @@
     # Expected VMs are the declared onboot VMs whose vmid runs on the target node now. Vmids are reported by name.
     - name: Keep the declared onboot VMs that run on the target node
       ansible.builtin.set_fact:
-        _expected_vmids: "{{ _declared_boot | selectattr('onboot', 'equalto', true) | map(attribute='vmid') | list | select('in', _target_vmids) | list }}"
+        _expected_vmids: "{{ proxmox_vm_boot | selectattr('onboot', 'equalto', true) | map(attribute='vmid') | list | select('in', _target_vmids) | list }}"
       no_log: true
       when: _mode == 'reboot'
 
@@ -408,7 +401,7 @@
       ansible.builtin.debug:
         msg: >-
           Expected to run again after the reboot of {{ _target }} (declared onboot, on this node):
-          {{ (_declared_boot | selectattr('vmid', 'in', _expected_vmids) | map(attribute='name', default='(no name)') | list) | join(', ') or 'none' }}
+          {{ (proxmox_vm_boot | selectattr('vmid', 'in', _expected_vmids) | map(attribute='name', default='(no name)') | list) | join(', ') or 'none' }}
           (vmid {{ _expected_vmids | join(', ') or 'none' }}).
       when: _mode == 'reboot'
 
@@ -431,13 +424,9 @@
     # always: runs whatever happens in the block, so a failed reboot still clears noout.
     - name: Set Ceph noout, reboot the node and prove it came back
       when:
-        - _reboot_now | bool
+        - _mode == 'reboot'
         - not ansible_check_mode
       block:
-        - name: Mark noout as set before the write that sets it
-          ansible.builtin.set_fact:
-            _noout_set: true
-
         - name: Set Ceph noout around the reboot
           ansible.builtin.uri:
             url: "{{ _pve_host }}/api2/json/cluster/ceph/flags/noout"
@@ -489,16 +478,12 @@
           register: _node_poll
           # The node answers online with an uptime below the one read before the request (a newer boot, whatever the
           # sample's age) and no greater than the seconds since the request (that boot came after the request).
-          # Inline, not in vars, so now() is evaluated at each retry.
+          # now() stays inline, not in vars, so it is evaluated at each retry; _poll_target is a lazy play var.
           until: >-
             (_node_poll.status | default(-1) | int) == 200
-            and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
-            | selectattr('status', 'equalto', 'online') | selectattr('uptime', 'defined') | list | length) > 0)
-            and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
-            | selectattr('uptime', 'defined') | map(attribute='uptime') | first)
-            <= ((now(utc=true).timestamp() | int) - (_reboot_at | int)))
-            and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
-            | selectattr('uptime', 'defined') | map(attribute='uptime') | first) < (_uptime_before | int))
+            and (_poll_target | selectattr('status', 'equalto', 'online') | list | length) > 0
+            and (_poll_target | first).uptime <= ((now(utc=true).timestamp() | int) - (_reboot_at | int))
+            and (_poll_target | first).uptime < (_uptime_before | int)
           retries: "{{ _node_retries }}"
           delay: "{{ _poll_delay }}"
           failed_when: false
@@ -508,13 +493,9 @@
           ansible.builtin.assert:
             that: >-
               (_node_poll.status | default(-1) | int) == 200
-              and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
-              | selectattr('status', 'equalto', 'online') | selectattr('uptime', 'defined') | list | length) > 0)
-              and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
-              | selectattr('uptime', 'defined') | map(attribute='uptime') | first)
-              <= ((now(utc=true).timestamp() | int) - (_reboot_at | int)))
-              and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
-              | selectattr('uptime', 'defined') | map(attribute='uptime') | first) < (_uptime_before | int))
+              and (_poll_target | selectattr('status', 'equalto', 'online') | list | length) > 0
+              and (_poll_target | first).uptime <= ((now(utc=true).timestamp() | int) - (_reboot_at | int))
+              and (_poll_target | first).uptime < (_uptime_before | int)
             fail_msg: "{{ _target }} did not come back online, within reboot_node_up_timeout, with an uptime below the one read before the request and at or below the time since the request."
 
         - name: Wait for the expected VMs to run again
@@ -524,7 +505,7 @@
             headers:
               Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
           register: _vm_poll
-          until: _vm_ok_expr | bool
+          until: _vm_missing | length == 0
           retries: "{{ _vm_retries }}"
           delay: "{{ _poll_delay }}"
           failed_when: false
@@ -532,10 +513,10 @@
 
         - name: Require every expected VM to run again
           ansible.builtin.assert:
-            that: _vm_ok_expr | bool
+            that: _vm_missing | length == 0
             fail_msg: >-
               {{ _target }} rebooted, but these declared onboot VMs are not running within reboot_node_vm_timeout
-              (vmid): {{ _expected_vmids | difference(_vm_running_now) | join(', ') }}.
+              (vmid): {{ _vm_missing | join(', ') }}.
 
       always:
         - name: Clear Ceph noout after the reboot, retried to 200
@@ -553,13 +534,11 @@
           delay: "{{ _poll_delay }}"
           failed_when: false
           no_log: true
-          when: _noout_set | bool
 
         - name: Require Proxmox to clear noout
           ansible.builtin.assert:
             that: (_noout_clear.status | default(-1) | int) == 200
             fail_msg: "Proxmox did not clear Ceph noout (HTTP {{ _noout_clear.status | default(-1) }}). Launch this template with reboot_action=clear-noout."
-          when: _noout_set | bool
 
         - name: Read the Ceph flags back after clearing noout
           ansible.builtin.uri:
@@ -570,8 +549,6 @@
               Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
           register: _flags_after
           no_log: true
-          check_mode: false
-          when: _noout_set | bool
 
         - name: Require noout to read back unset
           ansible.builtin.assert:
@@ -580,13 +557,12 @@
                | map(attribute='value') | list | first | default(false) | bool) == false
             fail_msg: "Ceph noout still reads set after the clear."
           no_log: true
-          when: _noout_set | bool
 
     # ---- Writes: clear-noout only ----
 
     - name: Clear Ceph noout only, without a reboot
       when:
-        - _clear_now | bool
+        - _mode == 'clear-noout'
         - not ansible_check_mode
         - _noout_on | bool
       block:
@@ -617,7 +593,6 @@
               Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
           register: _clear_readback
           no_log: true
-          check_mode: false
 
         - name: Require noout to read back unset
           ansible.builtin.assert:
