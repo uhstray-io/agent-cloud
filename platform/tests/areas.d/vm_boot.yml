@@ -1,0 +1,10 @@
+# The VM boot convergence helper: the operations it plans for guest and node boot settings, its refusals
+# and confirm gate, and the authorize and verify checks (suite/vm_boot.rs, cli tier). It reuses the cleanup
+# helper, which reuses the survey helper, so a change to either selects this area.
+paths:
+  - "platform/playbooks/files/vm_boot.py"
+  # Files it loads (the cleanup helper, and through it the survey helper).
+  - "platform/playbooks/files/cleanup_backup_archives.py"
+  - "platform/playbooks/files/survey_backup_storage.py"
+tiers:
+  cli: [vm_boot]

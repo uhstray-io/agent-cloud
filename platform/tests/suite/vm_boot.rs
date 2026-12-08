@@ -1,0 +1,697 @@
+//! The VM boot convergence helper, `platform/playbooks/files/vm_boot.py` (cli tier): the declaration
+//! refusals, the live targets it checks and lists, the operations `plan` makes to hold each declared
+//! guest's `onboot` and `startup` and each declared node's `startall-onboot-delay` (in node-then-guest
+//! order, with HA-managed guests, undeclared guests, templates and extra startup keys reported and
+//! never written), the sha256 and confirm gate, the privileges `authorize` requires, and the read-back
+//! `verify` makes after the writes.
+//!
+//! Each test runs the helper on a payload with the shape the playbook sends. Each guard test changes
+//! exactly one thing in a payload that is otherwise converged, so that guard alone decides the outcome.
+
+use agent_cloud_tests::process::scrubbed;
+use agent_cloud_tests::repo;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const HELPER: &str = "platform/playbooks/files/vm_boot.py";
+
+fn run(mode: &str, payload: &Value) -> (bool, Value) {
+    let home = TempDir::new().expect("a temporary home");
+    let script = repo::path(HELPER);
+    let out = scrubbed("python3", home.path())
+        .args(["-I", script.to_str().expect("utf-8 path"), mode])
+        .write_stdin(payload.to_string())
+        .assert()
+        .get_output()
+        .clone();
+    let stdout: Value = serde_json::from_slice(&out.stdout).expect("JSON stdout");
+    (out.status.success(), stdout)
+}
+
+fn ok(mode: &str, payload: &Value) -> Value {
+    let (success, out) = run(mode, payload);
+    assert!(success, "{out}");
+    out
+}
+
+fn refusal(mode: &str, payload: &Value) -> String {
+    let (success, out) = run(mode, payload);
+    assert!(!success, "expected a refusal: {out}");
+    out["refusal"].as_str().expect("refusal text").to_string()
+}
+
+/// The declaration: guest 101 (qemu, web) boots with its node, startup order 2 and up 30; node n1 waits 30 s.
+fn declaration(vm_boot: Value, node_delay: Value) -> Value {
+    json!({"vm_boot": vm_boot, "node_delay": node_delay})
+}
+
+fn web() -> Value {
+    json!({"vmid": 101, "name": "web", "onboot": true, "order": 2, "up": 30})
+}
+
+fn base_declaration() -> Value {
+    declaration(json!([web()]), json!({"n1": 30}))
+}
+
+/// The live guests: 101 (qemu, web) and 102 (lxc, cache) on n1, a template 900 on n2, all nodes online.
+fn live_vms() -> Value {
+    json!([
+        {"vmid": 101, "node": "n1", "type": "qemu", "name": "web", "template": 0, "status": "running"},
+        {"vmid": 102, "node": "n1", "type": "lxc", "name": "cache", "template": 0, "status": "running"},
+        {"vmid": 900, "node": "n2", "type": "qemu", "name": "base", "template": 1, "status": "stopped"},
+    ])
+}
+
+fn live_nodes() -> Value {
+    json!([{"node": "n1", "status": "online"}, {"node": "n2", "status": "online"}])
+}
+
+/// One ansible uri loop result for a guest's config read.
+fn vm_read(vmid: u64, node: &str, kind: &str, data: Value) -> Value {
+    json!({"item": {"vmid": vmid, "node": node, "type": kind}, "status": 200, "json": {"data": data}})
+}
+
+fn node_read(node: &str, data: Value) -> Value {
+    json!({"item": node, "status": 200, "json": {"data": data}})
+}
+
+/// A converged payload: 101 has onboot 1 and startup "order=2,up=30", and n1 has a 30 s delay.
+fn converged() -> Value {
+    json!({"declaration": base_declaration(), "vms": live_vms(), "nodes": live_nodes(), "ha": [],
+           "vm_configs": [vm_read(101, "n1", "qemu", json!({"onboot": 1, "startup": "order=2,up=30"}))],
+           "node_configs": [node_read("n1", json!({"startall-onboot-delay": 30}))],
+           "confirm_apply": "", "check_mode": true})
+}
+
+fn with(mut payload: Value, key: &str, value: Value) -> Value {
+    payload[key] = value;
+    payload
+}
+
+fn plan(payload: &Value) -> Value {
+    ok("plan", payload)
+}
+
+fn paths(out: &Value) -> Vec<String> {
+    out["operations"]
+        .as_array()
+        .expect("operations")
+        .iter()
+        .map(|op| op["path"].as_str().expect("path").to_string())
+        .collect()
+}
+
+#[test]
+fn a_converged_payload_plans_no_operations() {
+    let out = plan(&converged());
+    assert_eq!(out["operations"], json!([]));
+    assert_eq!(out["apply"], json!(false));
+}
+
+#[test]
+fn a_bool_vmid_is_refused() {
+    let mut entry = web();
+    entry["vmid"] = json!(true);
+    let payload = with(
+        converged(),
+        "declaration",
+        declaration(json!([entry]), json!({})),
+    );
+    assert!(refusal("targets", &payload).contains("has a vmid that is not an integer from"));
+}
+
+#[test]
+fn a_duplicate_vmid_is_refused() {
+    let payload = with(
+        converged(),
+        "declaration",
+        declaration(json!([web(), web()]), json!({"n1": 30})),
+    );
+    assert!(refusal("targets", &payload).contains("vmid 101 is declared twice"));
+}
+
+#[test]
+fn up_without_order_is_refused() {
+    let entry = json!({"vmid": 101, "name": "web", "onboot": true, "up": 30});
+    let payload = with(
+        converged(),
+        "declaration",
+        declaration(json!([entry]), json!({"n1": 30})),
+    );
+    assert!(refusal("targets", &payload).contains("declares up without order"));
+}
+
+#[test]
+fn an_unknown_declaration_key_is_refused() {
+    let entry =
+        json!({"vmid": 101, "name": "web", "onboot": true, "order": 2, "up": 30, "colour": "red"});
+    let payload = with(
+        converged(),
+        "declaration",
+        declaration(json!([entry]), json!({"n1": 30})),
+    );
+    assert!(refusal("targets", &payload).contains("unknown key colour"));
+}
+
+#[test]
+fn a_node_delay_above_300_is_refused() {
+    let payload = with(
+        converged(),
+        "declaration",
+        declaration(json!([web()]), json!({"n1": 301})),
+    );
+    assert!(refusal("targets", &payload).contains("node_delay for node n1"));
+}
+
+#[test]
+fn a_bool_node_delay_is_refused() {
+    let payload = with(
+        converged(),
+        "declaration",
+        declaration(json!([web()]), json!({"n1": true})),
+    );
+    assert!(refusal("targets", &payload).contains("node_delay for node n1"));
+}
+
+#[test]
+fn a_bad_node_name_is_refused() {
+    let payload = with(
+        converged(),
+        "declaration",
+        declaration(json!([web()]), json!({"-bad": 30})),
+    );
+    assert!(refusal("targets", &payload).contains("is not a node name"));
+}
+
+#[test]
+fn a_live_guest_on_a_node_name_that_is_not_a_node_name_is_refused() {
+    let mut vms = live_vms();
+    vms[0]["node"] = json!("n 1");
+    let payload = json!({"declaration": declaration(json!([]), json!({})), "vms": vms, "nodes": live_nodes()});
+    assert!(
+        refusal("targets", &payload)
+            .contains("is on the node name 'n 1', which is not a node name")
+    );
+}
+
+#[test]
+fn a_live_type_that_is_neither_qemu_nor_lxc_is_refused() {
+    let mut vms = live_vms();
+    vms[0]["type"] = json!("vm");
+    let payload = json!({"declaration": declaration(json!([]), json!({})), "vms": vms, "nodes": live_nodes()});
+    assert!(
+        refusal("targets", &payload).contains("has the type 'vm', which is neither qemu nor lxc")
+    );
+}
+
+#[test]
+fn a_declared_vmid_missing_from_the_listing_is_refused() {
+    let entry = json!({"vmid": 103, "name": "db", "onboot": false});
+    let payload = with(
+        converged(),
+        "declaration",
+        declaration(json!([entry]), json!({})),
+    );
+    assert!(
+        refusal("targets", &payload)
+            .contains("vmid 103 is declared but is not in the guest listing")
+    );
+}
+
+#[test]
+fn a_declared_template_is_refused() {
+    let entry = json!({"vmid": 900, "name": "base", "onboot": false});
+    let payload = with(
+        converged(),
+        "declaration",
+        declaration(json!([entry]), json!({})),
+    );
+    assert!(refusal("targets", &payload).contains("templates are never declared"));
+}
+
+#[test]
+fn a_name_mismatch_is_refused() {
+    let entry = json!({"vmid": 101, "name": "wrong", "onboot": true, "order": 2, "up": 30});
+    let payload = with(
+        converged(),
+        "declaration",
+        declaration(json!([entry]), json!({})),
+    );
+    assert!(refusal("targets", &payload).contains("is named 'web' live"));
+}
+
+#[test]
+fn a_guest_on_an_offline_node_is_refused() {
+    let nodes = json!([{"node": "n1", "status": "offline"}, {"node": "n2", "status": "online"}]);
+    let payload = with(
+        with(
+            converged(),
+            "declaration",
+            declaration(json!([web()]), json!({})),
+        ),
+        "nodes",
+        nodes,
+    );
+    assert!(refusal("targets", &payload).contains("is on node 'n1', which is not online"));
+}
+
+#[test]
+fn a_node_delay_on_an_unknown_node_is_refused() {
+    let payload = with(
+        converged(),
+        "declaration",
+        declaration(json!([]), json!({"n9": 30})),
+    );
+    assert!(refusal("targets", &payload).contains("node_delay names node n9"));
+}
+
+#[test]
+fn a_node_delay_on_an_offline_node_is_refused() {
+    let nodes = json!([{"node": "n1", "status": "online"}, {"node": "n2", "status": "offline"}]);
+    let payload = with(
+        with(
+            converged(),
+            "declaration",
+            declaration(json!([]), json!({"n2": 30})),
+        ),
+        "nodes",
+        nodes,
+    );
+    assert!(refusal("targets", &payload).contains("node_delay names node n2"));
+}
+
+#[test]
+fn every_target_problem_is_named_in_one_refusal() {
+    let entry = json!({"vmid": 101, "name": "wrong", "onboot": true, "order": 2, "up": 30});
+    let payload = with(
+        with(
+            converged(),
+            "declaration",
+            declaration(
+                json!([entry, {"vmid": 103, "name": "db", "onboot": false}]),
+                json!({}),
+            ),
+        ),
+        "nodes",
+        live_nodes(),
+    );
+    let text = refusal("targets", &payload);
+    assert!(text.contains("is named 'web' live"), "{text}");
+    assert!(
+        text.contains("vmid 103 is declared but is not in the guest listing"),
+        "{text}"
+    );
+}
+
+#[test]
+fn targets_lists_the_declared_guests_sorted_with_their_type_kept() {
+    let entries = json!([
+        {"vmid": 102, "name": "cache", "onboot": false},
+        web(),
+    ]);
+    let payload = json!({"declaration": declaration(entries, json!({"n1": 30})), "vms": live_vms(),
+                         "nodes": live_nodes()});
+    assert_eq!(
+        ok("targets", &payload),
+        json!({"vms": [{"vmid": 101, "node": "n1", "type": "qemu"}, {"vmid": 102, "node": "n1", "type": "lxc"}],
+               "nodes": ["n1"]})
+    );
+}
+
+#[test]
+fn an_empty_declaration_is_legal_and_every_live_guest_is_undeclared() {
+    let payload = with(
+        with(
+            converged(),
+            "declaration",
+            declaration(json!([]), json!({})),
+        ),
+        "vm_configs",
+        json!([]),
+    );
+    let out = plan(&payload);
+    assert_eq!(out["operations"], json!([]));
+    let live: Vec<u64> = live_vms()
+        .as_array()
+        .expect("live guests")
+        .iter()
+        .filter(|row| row["template"] == json!(0))
+        .map(|row| row["vmid"].as_u64().expect("vmid"))
+        .collect();
+    let undeclared: Vec<u64> = out["undeclared"]
+        .as_array()
+        .expect("undeclared")
+        .iter()
+        .map(|row| row["vmid"].as_u64().expect("vmid"))
+        .collect();
+    assert_eq!(undeclared, live);
+}
+
+#[test]
+fn an_undeclared_guest_is_never_an_operation() {
+    let payload = with(
+        converged(),
+        "vms",
+        json!([
+            {"vmid": 101, "node": "n1", "type": "qemu", "name": "web", "template": 0, "status": "running"},
+            {"vmid": 102, "node": "n1", "type": "lxc", "name": "cache", "template": 0, "status": "running"},
+        ]),
+    );
+    let payload = with(
+        payload,
+        "vm_configs",
+        json!([vm_read(
+            101,
+            "n1",
+            "qemu",
+            json!({"onboot": 1, "startup": "order=2,up=30"})
+        )]),
+    );
+    let payload = with(
+        payload,
+        "declaration",
+        declaration(json!([web()]), json!({"n1": 30})),
+    );
+    let out = plan(&payload);
+    assert_eq!(out["operations"], json!([]));
+    assert_eq!(out["undeclared"][0]["vmid"], json!(102));
+}
+
+#[test]
+fn a_template_is_ignored_and_counted() {
+    let out = plan(&converged());
+    assert_eq!(out["templates"], json!(1));
+    assert!(
+        out["undeclared"]
+            .as_array()
+            .expect("undeclared")
+            .iter()
+            .all(|row| row["vmid"] != json!(900))
+    );
+    assert!(!paths(&out).iter().any(|path| path.contains("/900/")));
+}
+
+#[test]
+fn an_absent_order_with_a_live_startup_deletes_it() {
+    let entry = json!({"vmid": 101, "name": "web", "onboot": true});
+    let payload = with(
+        converged(),
+        "declaration",
+        declaration(json!([entry]), json!({})),
+    );
+    let payload = with(
+        payload,
+        "vm_configs",
+        json!([vm_read(
+            101,
+            "n1",
+            "qemu",
+            json!({"onboot": 1, "startup": "order=2,up=30"})
+        )]),
+    );
+    let payload = with(payload, "node_configs", json!([]));
+    let out = plan(&payload);
+    assert_eq!(
+        out["operations"],
+        json!([{"method": "PUT", "path": "nodes/n1/qemu/101/config",
+                                          "body": {"delete": "startup"}}])
+    );
+}
+
+#[test]
+fn a_bare_number_startup_is_the_order() {
+    let entry = json!({"vmid": 101, "name": "web", "onboot": true, "order": 2});
+    let payload = with(
+        converged(),
+        "declaration",
+        declaration(json!([entry]), json!({})),
+    );
+    let payload = with(
+        payload,
+        "vm_configs",
+        json!([vm_read(
+            101,
+            "n1",
+            "qemu",
+            json!({"onboot": 1, "startup": "2"})
+        )]),
+    );
+    let payload = with(payload, "node_configs", json!([]));
+    let out = plan(&payload);
+    assert_eq!(out["operations"], json!([]));
+    assert_eq!(out["startup_extra"], json!([]));
+}
+
+#[test]
+fn a_down_key_is_reported_and_rewritten_to_the_declared_value() {
+    let payload = with(
+        converged(),
+        "vm_configs",
+        json!([vm_read(
+            101,
+            "n1",
+            "qemu",
+            json!({"onboot": 1, "startup": "order=2,up=30,down=60"})
+        )]),
+    );
+    let out = plan(&payload);
+    assert_eq!(
+        out["startup_extra"],
+        json!([{"vmid": 101, "startup": "order=2,up=30,down=60"}])
+    );
+    assert_eq!(
+        out["operations"][0]["body"],
+        json!({"startup": "order=2,up=30"})
+    );
+}
+
+#[test]
+fn an_ha_managed_guest_gets_no_operation_and_is_listed() {
+    let payload = with(
+        with(converged(), "ha", json!([{"sid": "vm:101"}])),
+        "vm_configs",
+        json!([vm_read(
+            101,
+            "n1",
+            "qemu",
+            json!({"onboot": 0, "startup": ""})
+        )]),
+    );
+    let out = plan(&payload);
+    assert_eq!(out["operations"], json!([]));
+    assert_eq!(out["ha_managed"], json!([{"vmid": 101, "name": "web"}]));
+}
+
+#[test]
+fn node_operations_come_before_vm_operations() {
+    let payload = with(
+        with(
+            converged(),
+            "declaration",
+            declaration(json!([web()]), json!({"n1": 10})),
+        ),
+        "vm_configs",
+        json!([vm_read(
+            101,
+            "n1",
+            "qemu",
+            json!({"onboot": 0, "startup": "order=2,up=30"})
+        )]),
+    );
+    let out = plan(&payload);
+    assert_eq!(
+        paths(&out),
+        vec![
+            "nodes/n1/config".to_string(),
+            "nodes/n1/qemu/101/config".to_string()
+        ]
+    );
+}
+
+#[test]
+fn an_absent_onboot_counts_as_false() {
+    let entry = json!({"vmid": 101, "name": "web", "onboot": false});
+    let payload = with(
+        converged(),
+        "declaration",
+        declaration(json!([entry]), json!({})),
+    );
+    let payload = with(
+        payload,
+        "vm_configs",
+        json!([vm_read(101, "n1", "qemu", json!({}))]),
+    );
+    let payload = with(payload, "node_configs", json!([]));
+    assert_eq!(plan(&payload)["operations"], json!([]));
+}
+
+/// Two declared guests whose startup both differ, so the operations are the sha's whole input.
+fn two_guests() -> Value {
+    let entries = json!([
+        {"vmid": 101, "name": "web", "onboot": true, "order": 2, "up": 30},
+        {"vmid": 102, "name": "cache", "onboot": true, "order": 1},
+    ]);
+    json!({"declaration": declaration(entries, json!({})), "vms": live_vms(), "nodes": live_nodes(), "ha": [],
+           "vm_configs": [
+               vm_read(101, "n1", "qemu", json!({"onboot": 0, "startup": "order=9"})),
+               vm_read(102, "n1", "lxc", json!({"onboot": 0})),
+           ],
+           "node_configs": [], "confirm_apply": "", "check_mode": true})
+}
+
+#[test]
+fn the_sha_is_stable_across_runs_and_input_order() {
+    let first = plan(&two_guests());
+    assert_eq!(first["sha256"], plan(&two_guests())["sha256"]);
+    let mut reversed = two_guests();
+    reversed["vm_configs"] = json!([
+        vm_read(102, "n1", "lxc", json!({"onboot": 0})),
+        vm_read(
+            101,
+            "n1",
+            "qemu",
+            json!({"onboot": 0, "startup": "order=9"})
+        ),
+    ]);
+    reversed["vms"] = json!([
+        live_vms()[2].clone(),
+        live_vms()[1].clone(),
+        live_vms()[0].clone()
+    ]);
+    let second = plan(&reversed);
+    assert_eq!(first["operations"], second["operations"]);
+    assert_eq!(first["sha256"], second["sha256"]);
+}
+
+#[test]
+fn a_real_run_with_the_wrong_confirm_is_refused_naming_the_sha() {
+    let sha = plan(&two_guests())["sha256"]
+        .as_str()
+        .expect("sha")
+        .to_string();
+    let payload = with(
+        with(two_guests(), "check_mode", json!(false)),
+        "confirm_apply",
+        json!("0"),
+    );
+    assert!(refusal("plan", &payload).contains(&sha));
+}
+
+#[test]
+fn check_mode_never_refuses_on_confirm_and_applies_nothing() {
+    let payload = with(two_guests(), "confirm_apply", json!("0"));
+    let out = plan(&payload);
+    assert_eq!(out["apply"], json!(false));
+    assert!(!out["operations"].as_array().expect("operations").is_empty());
+}
+
+#[test]
+fn the_right_confirm_on_a_real_run_applies() {
+    let sha = plan(&two_guests())["sha256"]
+        .as_str()
+        .expect("sha")
+        .to_string();
+    let payload = with(
+        with(two_guests(), "check_mode", json!(false)),
+        "confirm_apply",
+        json!(sha),
+    );
+    assert_eq!(plan(&payload)["apply"], json!(true));
+}
+
+#[test]
+fn needed_names_the_privilege_of_each_operation() {
+    let payload = with(
+        with(
+            two_guests(),
+            "declaration",
+            declaration(json!([web()]), json!({"n1": 10})),
+        ),
+        "vm_configs",
+        json!([vm_read(
+            101,
+            "n1",
+            "qemu",
+            json!({"onboot": 0, "startup": "order=9"})
+        )]),
+    );
+    let payload = with(
+        payload,
+        "node_configs",
+        json!([node_read("n1", json!({"startall-onboot-delay": 30}))]),
+    );
+    let out = plan(&payload);
+    let ops = out["operations"].as_array().expect("operations");
+    let mut expected = Vec::new();
+    if ops
+        .iter()
+        .any(|op| op["path"].as_str().expect("path").split('/').count() == 3)
+    {
+        expected.push(json!(["Sys.Modify", "/"]));
+    }
+    for op in ops {
+        let parts: Vec<&str> = op["path"].as_str().expect("path").split('/').collect();
+        if parts.len() == 5 {
+            expected.push(json!(["VM.Config.Options", format!("/vms/{}", parts[3])]));
+        }
+    }
+    assert_eq!(ops.len(), 2, "one node op and one VM op: {out}");
+    assert_eq!(out["needed"], json!(expected));
+}
+
+#[test]
+fn a_config_read_that_is_not_200_is_refused() {
+    let mut payload = converged();
+    payload["vm_configs"] = json!([{"item": {"vmid": 101, "node": "n1", "type": "qemu"}, "status": 500,
+                                    "json": {"data": {}}}]);
+    let text = refusal("plan", &payload);
+    assert!(text.contains("vm 101") && text.contains("500"), "{text}");
+}
+
+fn perms(path: &str, privileges: Value) -> Value {
+    json!({"item": path, "status": 200, "json": {"data": {path: privileges}}})
+}
+
+#[test]
+fn authorize_passes_when_the_token_holds_every_needed_privilege() {
+    let payload = json!({"needed": [["Sys.Modify", "/"], ["VM.Config.Options", "/vms/101"]],
+                         "permission_reads": [perms("/", json!({"Sys.Modify": 1})),
+                                              perms("/vms/101", json!({"VM.Config.Options": 0}))]});
+    assert_eq!(ok("authorize", &payload)["authorized"], json!(2));
+}
+
+#[test]
+fn authorize_refuses_a_missing_vm_config_options() {
+    let payload = json!({"needed": [["Sys.Modify", "/"], ["VM.Config.Options", "/vms/101"]],
+                         "permission_reads": [perms("/", json!({"Sys.Modify": 1})), perms("/vms/101", json!({}))]});
+    assert!(refusal("authorize", &payload).contains("missing VM.Config.Options on /vms/101"));
+}
+
+#[test]
+fn authorize_refuses_a_missing_sys_modify() {
+    let payload = json!({"needed": [["Sys.Modify", "/"], ["VM.Config.Options", "/vms/101"]],
+                         "permission_reads": [perms("/", json!({})),
+                                              perms("/vms/101", json!({"VM.Config.Options": 1}))]});
+    assert!(refusal("authorize", &payload).contains("missing Sys.Modify on /"));
+}
+
+#[test]
+fn verify_passes_on_a_converged_payload() {
+    let out = ok("verify", &converged());
+    assert_eq!(out, json!({"verified": {"vms": 1, "nodes": 1}}));
+}
+
+#[test]
+fn verify_refuses_naming_a_target_that_does_not_hold_its_declaration() {
+    let payload = with(
+        converged(),
+        "vm_configs",
+        json!([vm_read(
+            101,
+            "n1",
+            "qemu",
+            json!({"onboot": 0, "startup": "order=2,up=30"})
+        )]),
+    );
+    assert!(refusal("verify", &payload).contains("vm 101"));
+}
