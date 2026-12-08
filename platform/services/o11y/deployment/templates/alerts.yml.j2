@@ -846,28 +846,47 @@ groups:
 {# The synthetic probe rules read the probe's textfile samples, scraped by the
    receiver-host job, so they follow o11y_inference_probe_enabled instead of the
    DGX scrape; turning the probe off deletes them the same way. #}
-{% set _inference_uids = ['inference_queue_stalled', 'inference_queue_depth_high', 'inference_target_down', 'inference_vllm_metrics_absent', 'inference_node_memavailable_low', 'inference_node_memfree_low', 'inference_benchmark_gate_placeholder', 'inference_kv_pool_trial_stop_line'] %}
+{% set _inference_uids = ['inference_queue_stalled', 'inference_queue_depth_high', 'inference_target_down', 'inference_vllm_metrics_absent', 'inference_node_memavailable_low', 'inference_node_memfree_low', 'inference_benchmark_gate_placeholder', 'inference_kv_pool_trial_stop_line', 'inference_vllm_not_recovered'] %}
 {% set _probe_uids = ['inference_probe_failing', 'inference_probe_stale'] %}
 {% set _dgx_on = dgx_spark_scrape_enabled | default(false) | bool %}
 {% set _probe_on = o11y_inference_probe_enabled | default(false) | bool %}
 {% set _inference_active = o11y_alerts_enabled | default(false) | bool and o11y_alert_canary_service is not defined %}
 {% set _runbook = 'https://github.com/uhstray-io/dgx-spark/blob/main/docs/VLLM-BRINGUP.md' %}
-{% macro inference_rule(uid, title, expr, evaluator, threshold, for_, severity, service, summary, description, dashboard, from_=600, no_data='OK', paused=none) %}
+{# A planned maintenance hold and the vLLM recovery state are read from the vLLM lifecycle
+   journal in Loki, not from a metric: the DGX Spark lifecycle service logs them, and fluent-bit
+   ships that journal to Loki with the labels service and node. Decision 15 of batch
+   power-outage leaves the expected-target rules untouched and suppresses only the vLLM-facing
+   rules named in the hold rules. Each query window is at most 2 minutes wide (the lifecycle logs
+   about every 20 seconds), so a state change inside one window can show both states; that
+   ceiling is accepted. The node label and the recovery and waiting-peer windows are inventory
+   knobs, and the defaults here are the Spark defaults. #}
+{% set _lifecycle_node = o11y_dgx_spark_lifecycle_node | default('spark-1') %}
+{% set _recovery_minutes = o11y_dgx_spark_recovery_minutes | default(45) | int %}
+{% set _waiting_peer_minutes = o11y_dgx_spark_waiting_peer_minutes | default(10) | int %}
+{% set _lifecycle = '{service="vllm",node=' ~ (_lifecycle_node | to_json) ~ '} | json | _SYSTEMD_UNIT="vllm-lifecycle.service" | line_format "{{.MESSAGE}}" | json' %}
+{% set _hold_match = ' | state="INHIBITED" | reason="maintenance_owned"' %}
+{% set _hold_logql = 'sum(count_over_time(' ~ _lifecycle ~ _hold_match ~ ' [2m])) or vector(0)' %}
+{% macro inference_rule(uid, title, expr, evaluator, threshold, for_, severity, service, summary, description, dashboard, from_=600, no_data='OK', paused=none, datasource='prometheus', hold_math=none) %}
       - uid: {{ uid }}
         title: {{ title | to_json }}
-        condition: B
+        condition: {{ 'D' if hold_math is not none else 'B' }}
         data:
           - refId: A
             relativeTimeRange: { from: {{ from_ }}, to: 0 }
-            datasourceUid: prometheus
+            datasourceUid: {{ datasource }}
             model:
               editorMode: code
               expr: {{ expr | to_json }}
+{% if datasource == 'loki' %}
+              queryType: instant
+{% else %}
               instant: true
               range: false
+{% endif %}
               intervalMs: 1000
               maxDataPoints: 43200
               refId: A
+{% if hold_math is none %}
           - refId: B
             datasourceUid: __expr__
             model:
@@ -882,6 +901,40 @@ groups:
               intervalMs: 1000
               maxDataPoints: 43200
               refId: B
+{% else %}
+          - refId: H
+            relativeTimeRange: { from: 120, to: 0 }
+            datasourceUid: loki
+            model:
+              editorMode: code
+              expr: {{ _hold_logql | to_json }}
+              queryType: instant
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: H
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              expression: {{ hold_math | to_json }}
+              type: math
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+          - refId: D
+            datasourceUid: __expr__
+            model:
+              expression: C
+              type: threshold
+              conditions:
+                - evaluator: { type: gt, params: [0.5] }
+                  operator: { type: and }
+                  query: { params: [D] }
+                  reducer: { type: last, params: [] }
+                  type: query
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: D
+{% endif %}
         noDataState: {{ no_data }}
         execErrState: KeepLast
         for: {{ for_ }}
@@ -944,7 +997,7 @@ groups:
      'lt', 0.5, '5m', 'critical', 'vllm',
      'The synthetic chat completion through the public inference hostname has failed for five minutes.',
      'Health can answer while completions fail. Check the gateway route, the upstream key and the served model name against the probe target.',
-     '/d/inference-latency-capacity') }}
+     '/d/inference-latency-capacity', hold_math='($A < 0.5) && ($H == 0)') }}
 {{ inference_rule('inference_probe_stale', 'Synthetic inference probe has not reported',
      'time() - max by (model_name) (inference_probe_last_run_timestamp_seconds{job="receiver-host"})',
      'gt', 900, '5m', 'warning', 'o11y/receiver-host',
@@ -960,17 +1013,17 @@ groups:
     interval: 60s
     rules:
 {{ inference_rule('inference_target_down', 'DGX Spark scrape target down',
-     'up{cluster="dgx-spark"}',
+     '(up{cluster="dgx-spark",job!="dgx-spark-vllm"} < bool 0.5) or 2 * (up{cluster="dgx-spark",job="dgx-spark-vllm"} < bool 0.5)',
      'lt', 0.5, '5m', 'critical', 'dgx-spark',
-     'A DGX Spark node, GPU or vLLM scrape target has been unreachable for five minutes.',
+     'A DGX Spark node, GPU or vLLM scrape target has been unreachable for five minutes. The vLLM scrape target is not reported while the vLLM lifecycle logs a planned maintenance hold.',
      'The job and node labels name the target. Without it the inference alerts above cannot fire; check the host and its exporter before trusting a quiet board.',
-     '/d/inference-fleet-health') }}
+     '/d/inference-fleet-health', hold_math='($A > 0.5) && !(($A > 1.5) && ($H > 0))') }}
 {{ inference_rule('inference_vllm_metrics_absent', 'vLLM metric families absent',
      'absent(vllm:num_requests_running{job="dgx-spark-vllm",cluster="dgx-spark"})',
      'gt', 0.5, '5m', 'critical', 'vllm',
      'The vLLM scrape has returned no request metrics for five minutes.',
      'The endpoint can answer while serving is down or the metric names changed after an image bump. Compare the scrape against the recorded vLLM metric list.',
-     '/d/inference-latency-capacity') }}
+     '/d/inference-latency-capacity', hold_math='($A > 0.5) && ($H == 0)') }}
   - orgId: 1
     name: memory-thermal
     folder: agent-cloud
@@ -1018,6 +1071,21 @@ groups:
      '8 GiB KV pool trial stop line reached: a preemption, a pool peak of 0.90 or more, or a prefix-cache hit ratio under 0.75 on a day with at least 1 million prompt tokens.',
      'Trial of dgx-spark PR 57. Do not restart serving. Tell the operator the same day; the revert is prepared on branch trial/kv-pool-8g-revert.',
      '/d/inference-latency-capacity') }}
+  - orgId: 1
+    name: inference-recovery
+    folder: agent-cloud
+    interval: 60s
+    rules:
+{% set _operator = '(sum(count_over_time(' ~ _lifecycle ~ ' | state="OPERATOR_REQUIRED" [2m])) > 0)' %}
+{% set _peer = '(((sum(count_over_time(' ~ _lifecycle ~ ' | state="WAITING_PEER" [2m])) > 0) and (sum(count_over_time(' ~ _lifecycle ~ ' | state="WAITING_PEER" [2m] offset ' ~ (_waiting_peer_minutes - 2) ~ 'm)) > 0)) unless (sum(count_over_time(' ~ _lifecycle ~ ' | state!="" | state!="WAITING_PEER" [' ~ _waiting_peer_minutes ~ 'm])) > 0))' %}
+{% set _stuck = '(((sum(count_over_time(' ~ _lifecycle ~ ' | state!="" [2m] offset ' ~ (_recovery_minutes - 2) ~ 'm)) > 0) unless (sum(count_over_time(' ~ _lifecycle ~ ' | state=~"SERVING|DEGRADED" [' ~ _recovery_minutes ~ 'm])) > 0)) unless (sum(count_over_time(' ~ _lifecycle ~ _hold_match ~ ' [' ~ _recovery_minutes ~ 'm])) > 0))' %}
+{% set _not_back_expr = '((' ~ _operator ~ ' or ' ~ _peer ~ ') or ' ~ _stuck ~ ') unless (sum(count_over_time(' ~ _lifecycle ~ _hold_match ~ ' [2m])) > 0)' %}
+{{ inference_rule('inference_vllm_not_recovered', 'vLLM has not come back on the DGX Sparks',
+     _not_back_expr,
+     'gt', 0, '0s', 'critical', 'vllm',
+     'The vLLM lifecycle has logged no serving state for ' ~ _recovery_minutes ~ ' minutes, has waited ' ~ _waiting_peer_minutes ~ ' minutes for its peer node, or needs an operator.',
+     'Read the latest vllm-lifecycle state in Loki (service vllm, node ' ~ _lifecycle_node ~ '). OPERATOR_REQUIRED means the restart budget is spent; WAITING_PEER means the second node is not reachable. A planned maintenance hold (INHIBITED, maintenance_owned) keeps this quiet. Agent-cloud only alerts; recovery is the dgx-spark lifecycle.',
+     '/d/inference-fleet-health', from_=_recovery_minutes * 60, datasource='loki') }}
 {% endif %}
 {# Proxmox backup storage (o11y_otlp_http_tls_enabled). The rules read the storage gauges the
    Proxmox listener keeps. Thresholds come from inventory; the literal defaults appear only inside
