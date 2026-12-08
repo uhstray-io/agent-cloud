@@ -475,12 +475,12 @@
           # The node answers online with an uptime no greater than the seconds since the request: a boot after the request.
           # Inline, not in vars, so now() is evaluated at each retry.
           until: >-
-            {{ (_node_poll.status | default(-1) | int) == 200
+            (_node_poll.status | default(-1) | int) == 200
             and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
             | selectattr('status', 'equalto', 'online') | selectattr('uptime', 'defined') | list | length) > 0)
             and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
             | selectattr('uptime', 'defined') | map(attribute='uptime') | first)
-            <= ((now(utc=true).timestamp() | int) - (_reboot_at | int))) }}
+            <= ((now(utc=true).timestamp() | int) - (_reboot_at | int)))
           retries: "{{ _node_retries }}"
           delay: "{{ _poll_delay }}"
           failed_when: false
@@ -489,12 +489,12 @@
         - name: Require the node to come back up after the request
           ansible.builtin.assert:
             that: >-
-              {{ (_node_poll.status | default(-1) | int) == 200
+              (_node_poll.status | default(-1) | int) == 200
               and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
               | selectattr('status', 'equalto', 'online') | selectattr('uptime', 'defined') | list | length) > 0)
               and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
               | selectattr('uptime', 'defined') | map(attribute='uptime') | first)
-              <= ((now(utc=true).timestamp() | int) - (_reboot_at | int))) }}
+              <= ((now(utc=true).timestamp() | int) - (_reboot_at | int)))
             fail_msg: "{{ _target }} did not come back online with an uptime below the time since the reboot request within reboot_node_up_timeout."
 
         - name: Wait for the expected VMs to run again
