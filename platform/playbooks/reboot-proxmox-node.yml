@@ -35,6 +35,8 @@
 #     (named);
 #   - the API answers from the target node itself (GET /cluster/status shows the target with local true): the reboot
 #     would cut the API and the noout clear with it;
+#   - a declared onboot guest or an HA guest is missing from GET /cluster/resources (vmids named): a token without
+#     VM.Audit on a guest does not see it, and the HA refusal and the VM proof would pass without checking it;
 #   - an HA resource (sid vm:<vmid> or ct:<vmid>) names a guest whose node is the target (vmids named);
 #   - Ceph health is not HEALTH_OK (status and check codes named, never their messages);
 #   - Ceph noout is already set: someone else holds it, and this run would not know who set it;
@@ -109,11 +111,18 @@
          | selectattr('uptime', 'defined') | list }}
     # Ceph's health object from GET /cluster/ceph/status; only its status and check codes are ever printed.
     _ceph_health: "{{ ((_ceph_read.json | default({}, true)).data | default({}, true)).health | default({}, true) }}"
-    # The vmids of HA resources (sid vm:<vmid> or ct:<vmid>) whose guest is on the target node.
-    _ha_target_vmids: >-
+    # The vmids of HA resources (sid vm:<vmid> or ct:<vmid>).
+    _ha_vmids: >-
       {{ _ha_read.json.data | default([], true) | selectattr('sid', 'match', '^(vm|ct):[0-9]+\Z')
-         | map(attribute='sid') | map('regex_replace', '^(vm|ct):', '') | map('int')
-         | select('in', _target_vmids) | list }}
+         | map(attribute='sid') | map('regex_replace', '^(vm|ct):', '') | map('int') | list }}
+    # The HA vmids whose guest is on the target node.
+    _ha_target_vmids: "{{ _ha_vmids | select('in', _target_vmids) | list }}"
+    # The vmids the guest listing shows. Proxmox leaves out a guest the token lacks VM.Audit on, so a guest missing
+    # here has a node this run cannot see (AC-1605).
+    _visible_vmids: "{{ _vm_read.json.data | default([], true) | map(attribute='vmid') | list }}"
+    _hidden_vmids: >-
+      {{ (proxmox_vm_boot | selectattr('onboot', 'equalto', true) | map(attribute='vmid') | list + _ha_vmids)
+         | reject('in', _visible_vmids) | unique | list }}
   tasks:
     - name: Require target_node to be a Proxmox node name
       ansible.builtin.assert:
@@ -148,7 +157,8 @@
       ansible.builtin.set_fact:
         _boot_problems: >-
           {%- set ns = namespace(out=[]) -%}
-          {%- if (proxmox_vm_boot is not defined) or (proxmox_vm_boot is string) or (proxmox_vm_boot is not sequence) -%}
+          {%- if (proxmox_vm_boot is not defined) or (proxmox_vm_boot is string) or (proxmox_vm_boot is mapping)
+              or (proxmox_vm_boot is not sequence) -%}
           {%- set ns.out = ['proxmox_vm_boot must be a list of mappings with an integer vmid and a boolean onboot'] -%}
           {%- else -%}
           {%- for e in proxmox_vm_boot -%}
@@ -295,6 +305,16 @@
       ansible.builtin.set_fact:
         _target_vmids: "{{ _vm_read.json.data | default([], true) | selectattr('node', 'equalto', _target) | map(attribute='vmid') | list }}"
       no_log: true
+      when: _mode == 'reboot'
+
+    # A guest the listing leaves out would make the HA refusal and the VM proof pass without checking it.
+    - name: Refuse a declared onboot guest or an HA guest that the guest listing does not show
+      ansible.builtin.assert:
+        that: _hidden_vmids | length == 0
+        fail_msg: >-
+          Refused before any write: GET /cluster/resources does not list these declared onboot or HA guests (vmid):
+          {{ _hidden_vmids | join(', ') }}. The token may lack VM.Audit on /vms/<vmid>, or the guest no longer exists;
+          without it this run cannot see the guest's node.
       when: _mode == 'reboot'
 
     - name: Refuse an HA resource that runs on the target node

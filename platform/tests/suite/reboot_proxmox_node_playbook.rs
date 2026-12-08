@@ -681,3 +681,50 @@ fn a_noout_that_still_reads_set_after_the_clear_fails_the_run() {
     );
     assert_eq!(writes(&server), reboot_writes());
 }
+
+#[test]
+fn a_boot_declaration_given_as_a_mapping_is_refused_before_any_request() {
+    // Arrange: one entry written as a mapping, not a list of mappings (AC-1606).
+    let mut vars = host_vars(TARGET, TARGET, "reboot");
+    vars["proxmox_vm_boot"] = json!({"vmid": 101, "name": "app", "onboot": true});
+
+    // Act
+    let (server, out) = converge(&healthy(), vars, None, false);
+
+    // Assert
+    refused_before_any_request(&server, &out, "proxmox_vm_boot must be a list of mappings");
+}
+
+#[test]
+fn a_declared_onboot_vm_the_listing_does_not_show_is_refused_before_any_write() {
+    // Arrange: the token cannot see VM 101 (no VM.Audit), so the listing holds only VM 102 (AC-1605).
+    let mut api = healthy();
+    api.guests = json!({"data": [{"vmid": 102, "node": OTHER, "status": "running"}]});
+
+    // Act
+    let (server, out) = converge(&api, host_vars(TARGET, TARGET, "reboot"), None, false);
+
+    // Assert
+    refused_before_any_write(
+        &server,
+        &out,
+        "does not list these declared onboot or HA guests (vmid): 101",
+    );
+}
+
+#[test]
+fn an_ha_guest_the_listing_does_not_show_is_refused_before_any_write() {
+    // Arrange: HA resource vm:103 names a guest the token cannot see, so its node is unknown (AC-1605).
+    let mut api = healthy();
+    api.ha = json!({"data": [{"sid": "vm:103"}]});
+
+    // Act
+    let (server, out) = converge(&api, host_vars(TARGET, TARGET, "reboot"), None, false);
+
+    // Assert
+    refused_before_any_write(
+        &server,
+        &out,
+        "does not list these declared onboot or HA guests (vmid): 103",
+    );
+}
