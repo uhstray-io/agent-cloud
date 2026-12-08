@@ -15,12 +15,33 @@
   loop_control:
     label: "{{ item._publish_name }}"
 
+# A template that keeps a long-lived input (persistent_inputs) takes no AppRole pair and no
+# seed_inputs: its clean-rule check allows exactly the declared names, so a declaration that
+# is not a list of unique upper-case names, or that names the AppRole pair, must fail here.
+- name: "Validate declared persistent inputs"
+  ansible.builtin.assert:
+    that:
+      - item.persistent_inputs is not defined or (item.persistent_inputs is not string and item.persistent_inputs is sequence)
+      - item.persistent_inputs is not defined or (item.persistent_inputs | length > 0)
+      - item.persistent_inputs is not defined or (item.persistent_inputs | unique | list | length == item.persistent_inputs | length)
+      - item.persistent_inputs is not defined or (item.persistent_inputs | select('string') | list | length == item.persistent_inputs | length)
+      - item.persistent_inputs is not defined or (item.persistent_inputs | select('match', '^[A-Z][A-Z0-9_]*$') | list | length == item.persistent_inputs | length)
+      - item.persistent_inputs is not defined or (item.persistent_inputs | intersect(['BAO_ROLE_ID', 'BAO_SECRET_ID']) | length == 0)
+      - item.persistent_inputs is not defined or item.seed_inputs is not defined
+    fail_msg: >-
+      persistent_inputs must be a nonempty list of unique names matching ^[A-Z][A-Z0-9_]*$,
+      none of them BAO_ROLE_ID or BAO_SECRET_ID, and it cannot sit beside seed_inputs.
+  loop: "{{ _selected_templates | selectattr('isolated_environment', 'defined') | list }}"
+  loop_control:
+    label: "{{ item._publish_name }}"
+
 - name: "Build declared isolated environment ownership"
   ansible.builtin.set_fact:
     _isolated_specs: >-
       {{ _isolated_specs | default([]) +
          [{'name': item.isolated_environment ~ (' (Dev)' if (item._generated | default(false)) else ''),
-           'template': item._publish_name}] }}
+           'template': item._publish_name,
+           'persistent_inputs': item.persistent_inputs | default([])}] }}
   loop: "{{ _selected_templates | selectattr('isolated_environment', 'defined') | list }}"
   loop_control:
     label: "{{ item._publish_name }}"
@@ -105,7 +126,7 @@
     # No extra vars at all, an OpenBao address pin included: the seed run takes the address
     # from the inventory and an environment value would override it (2026-09-25). The
     # provisioner alone sets _isolated_legacy_pin_ok: it removes an earlier version's pin.
-    _problems: "{{ _content.json | seed_environment_problems(_isolated_legacy_pin_ok | default(false) | bool) }}"
+    _problems: "{{ _content.json | seed_environment_problems(_isolated_legacy_pin_ok | default(false) | bool, persistent_inputs=item.persistent_inputs) }}"
   when: _isolated_contents.results[_i].json is defined
   loop: "{{ _isolated_specs }}"
   loop_control:

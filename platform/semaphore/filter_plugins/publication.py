@@ -134,7 +134,7 @@ def survey_enum_option_problems(templates):
 SEED_AUTH_INPUTS = ("BAO_ROLE_ID", "BAO_SECRET_ID")
 
 
-def seed_environment_problems(environment, legacy_pin_ok=False):
+def seed_environment_problems(environment, legacy_pin_ok=False, persistent_inputs=()):
     """Why a dedicated seed environment is not safe to bind a seed template to.
 
     The ONE definition of a clean isolated seed environment, shared by full publication
@@ -150,6 +150,12 @@ def seed_environment_problems(environment, legacy_pin_ok=False):
     (tasks/assert-bao-addr-declared.yml). An extra var in the environment would override
     the inventory, so a pin is itself the problem. `legacy_pin_ok` lets the provisioner,
     and only it, accept the pin earlier versions wrote, because it removes it.
+    `persistent_inputs` (a template's declared list, empty for every template that keeps no
+    long-lived input) replaces the AppRole rule for that template. A template that keeps a
+    long-lived input, such as Unseal OpenBao's key, never holds the AppRole pair, so with a
+    declaration the allowed input names are exactly the declared ones: each at most once, as
+    env type. A declared name that is absent is not a problem, because publication binds the
+    empty environment before the key is placed.
     Returns names only, never values; empty means clean.
     """
     problems = []
@@ -177,14 +183,23 @@ def seed_environment_problems(environment, legacy_pin_ok=False):
     if not isinstance(secrets, list):
         return problems + ["no secrets list; contents cannot be established"]
     names = [item.get("name") for item in secrets]
-    extra_inputs = sorted({str(n) for n in names} - set(SEED_AUTH_INPUTS))
-    if extra_inputs:
-        problems.append("leftover inputs: " + ", ".join(extra_inputs))
-    auth = [n for n in names if n in SEED_AUTH_INPUTS]
-    if len(auth) != len(set(auth)):
-        problems.append("duplicate AppRole inputs")
-    if set(auth) not in (set(), set(SEED_AUTH_INPUTS)):
-        problems.append("only one AppRole input")
+    if persistent_inputs:
+        allowed = set(persistent_inputs)
+        extra_inputs = sorted({str(n) for n in names} - allowed)
+        if extra_inputs:
+            problems.append("leftover inputs: " + ", ".join(extra_inputs))
+        for name in sorted(allowed):
+            if names.count(name) > 1:
+                problems.append(f"duplicate input: {name}")
+    else:
+        extra_inputs = sorted({str(n) for n in names} - set(SEED_AUTH_INPUTS))
+        if extra_inputs:
+            problems.append("leftover inputs: " + ", ".join(extra_inputs))
+        auth = [n for n in names if n in SEED_AUTH_INPUTS]
+        if len(auth) != len(set(auth)):
+            problems.append("duplicate AppRole inputs")
+        if set(auth) not in (set(), set(SEED_AUTH_INPUTS)):
+            problems.append("only one AppRole input")
     if any(item.get("type") != "env" for item in secrets):
         problems.append("input not of env type")
     return problems

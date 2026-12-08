@@ -424,6 +424,50 @@ class ScopedPublicationTests(unittest.TestCase):
                 self.assertEqual(self.writes, [])
                 self.assertEqual(self.records, before)
 
+    def test_full_publication_binds_a_persistent_environment_that_holds_only_its_declared_input(self):
+        # persistent_inputs: a template that keeps a long-lived input never takes the AppRole
+        # pair, so the declared name is the one input the clean rule allows.
+        declaration = {"name": NAME, "repository": "agent-cloud dev", "playbook": TEMPLATE["playbook"],
+                       "isolated_environment": "Isolated inputs", "persistent_inputs": ["FIXTURE_KEEP"]}
+        type(self).environments = [{"id": 500, "project_id": 1, "name": "Isolated inputs",
+                                    "json": "{}", "env": "{}",
+                                    "secrets": [{"id": 1, "name": "FIXTURE_KEEP", "type": "env"}]}]
+        code, output = self.run_play(full_catalog=True, _all_templates=[declaration])
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.records[0]["environment_id"], 500)
+
+    def test_full_publication_refuses_a_persistent_environment_holding_an_undeclared_input(self):
+        declaration = {"name": NAME, "repository": "agent-cloud dev", "playbook": TEMPLATE["playbook"],
+                       "isolated_environment": "Isolated inputs", "persistent_inputs": ["FIXTURE_KEEP"]}
+        type(self).environments = [{"id": 500, "project_id": 1, "name": "Isolated inputs",
+                                    "json": "{}", "env": "{}",
+                                    "secrets": [{"id": 1, "name": "FIXTURE_OTHER", "type": "env"}]}]
+        before = copy.deepcopy(self.records)
+        code, output = self.run_play(full_catalog=True, _all_templates=[declaration])
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("leftover inputs: FIXTURE_OTHER", output)
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.records, before)
+
+    def test_full_publication_refuses_a_malformed_persistent_declaration_before_any_write(self):
+        base = {"name": NAME, "repository": "agent-cloud dev", "playbook": TEMPLATE["playbook"],
+                "isolated_environment": "Isolated inputs"}
+        cases = {
+            "string": {"persistent_inputs": "FIXTURE_KEEP"},
+            "app role": {"persistent_inputs": ["BAO_ROLE_ID"]},
+            "lower-case": {"persistent_inputs": ["fixture_keep"]},
+            "beside seed_inputs": {"persistent_inputs": ["FIXTURE_KEEP"], "seed_inputs": ["FIXTURE_SEED"]},
+        }
+        for label, extra in cases.items():
+            with self.subTest(declaration=label):
+                self.setUp()
+                before = copy.deepcopy(self.records)
+                code, output = self.run_play(full_catalog=True, _all_templates=[base | extra])
+                self.assertNotEqual(code, 0, output)
+                self.assertIn("persistent_inputs must be a nonempty list", output)
+                self.assertEqual(self.writes, [])
+                self.assertEqual(self.records, before)
+
     def test_generated_variant_gets_distinct_declared_environment(self):
         declaration = {"name": "Seed fixture", "repository": "agent-cloud dev",
                        "playbook": TEMPLATE["playbook"], "_generated": True,

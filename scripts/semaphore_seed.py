@@ -215,6 +215,10 @@ def seed_target(api, decl, variant, inventory):
     """The template and environment for this declaration and variant, and the APPROVED
     repository and inventory the template must still be bound to. Every seed CLI resolves
     its target here, so none of them can skip or reorder a binding check."""
+    # A template that keeps persistent inputs never takes a seed: refused before any API call.
+    if decl.get("persistent_inputs"):
+        raise Refusal(f"Template {decl.get('name')} keeps persistent inputs; fill them with "
+                      "scripts/semaphore-persistent-input.py, not a seed CLI")
     template_name, environment_name = resolve_names(decl, variant)
     template_id, environment_id = locate(api, template_name, environment_name)
     return Target(template_id, environment_id, template_name, environment_name, decl["playbook"],
