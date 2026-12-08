@@ -695,10 +695,40 @@ leaves the file, so turning a flag off would otherwise leave the rules live and 
   newest `inference_probe_last_run_timestamp_seconds` is more than 15 minutes old, or no
   sample exists at all. The second rule matters because a stopped timer leaves the last
   success value in place, and the first rule alone would read that as healthy.
+  `inference_probe_failing` stays quiet during a planned hold (below).
 - `telemetry-missing`: any DGX Spark scrape target (`up{cluster="dgx-spark"}`) is down,
   or `vllm:num_requests_running` has been absent from the vLLM job, for five minutes
   (`inference_target_down`, `inference_vllm_metrics_absent`). Without these, a quiet
-  inference board can mean no data rather than no problem.
+  inference board can mean no data rather than no problem. During a planned hold the
+  vLLM target of `inference_target_down` and `inference_vllm_metrics_absent` stay quiet;
+  a down node or GPU target still alerts.
+- `inference-recovery`: one rule, `inference_vllm_not_recovered`, read from the vLLM
+  lifecycle journal in Loki (`service="vllm"`, the lifecycle node, unit
+  `vllm-lifecycle.service`). It fires at once (`for: 0s`) when the lifecycle logs
+  `OPERATOR_REQUIRED`, when it has logged only `WAITING_PEER` for the waiting-peer window,
+  or when it was logging at the start of the recovery window and has logged no `SERVING`
+  or `DEGRADED` state and no `maintenance_owned` hold since. A lifecycle that logs nothing
+  gives no data and stays quiet; the scrape rules above report vLLM down.
+
+**Planned hold.** The three held rules (`inference_probe_failing`, the vLLM target of
+`inference_target_down`, `inference_vllm_metrics_absent`) and `inference_vllm_not_recovered`
+stay quiet while the lifecycle is in a planned hold: in the last 2 minutes it logged an
+`INHIBITED` line with reason `maintenance_owned`, or at least 4 `UNKNOWN` lines with reason
+`busy`. The daemon logs `busy` on each 20-second tick while an operator command holds its
+lock, which a `prepare` can do for hours. The heavy inference check takes the same lock in
+three short sections, so up to 3 `busy` lines in 2 minutes are not a hold. Known limit: a
+lifecycle command that hangs while holding the lock keeps these rules quiet; the `busy`
+clause goes once dgx-spark item DGXSPARK-170 reports the held operation (Plane AC-1585). The
+held rules also depend on Loki: if Loki fails they enter their error state, which
+`o11y_alert_evaluations_failing` reports.
+
+Three inventory variables set the recovery rule:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `o11y_dgx_spark_lifecycle_node` | `dgx_spark_head_name` | The `node` label of the lifecycle journal in Loki |
+| `o11y_dgx_spark_recovery_minutes` | `45` | Minutes without a serving state before the rule fires; a whole number above 2 |
+| `o11y_dgx_spark_waiting_peer_minutes` | `10` | Minutes of `WAITING_PEER` only before the rule fires; a whole number above 2 |
 - `memory-thermal`: a node's `MemAvailable` stays under the memory guard's stall line
   (512 MiB) or its `MemFree` stays under the guard's floor (1 GiB) for five minutes. The
   guard kills the serving container well inside that time, so the alert means the guard
@@ -714,8 +744,8 @@ leaves the file, so turning a flag off would otherwise leave the rules live and 
   window and holds for 15 minutes. The group is removed when the trial ends, by a PR that
   deletes the group and lists its uid under `deleteRules` unconditionally.
 
-Every rule holds for at least five minutes and routes to the existing `agent-cloud-ops`
-Discord contact point. Their uids start with `inference_`. The deploy readback covers
+Every rule except `inference_vllm_not_recovered` holds for at least five minutes, and every
+rule routes to the existing `agent-cloud-ops` Discord contact point. Their uids start with `inference_`. The deploy readback covers
 them: it requires Grafana's live rules in the provisioned folders and groups to equal the
 rendered file, whatever the uid ("Require the live rule set to equal the provisioned
 rules" in `deploy-o11y.yml`). The drills check only the `o11y_` rules, so they do not

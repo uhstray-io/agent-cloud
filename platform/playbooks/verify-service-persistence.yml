@@ -13,6 +13,9 @@
 # and, on a Linux host running rootless podman:
 #   - the deploying user has systemd linger, so its containers start without a login
 #     (tasks/enable-linger.yml is what sets it)
+# and, on a Docker host (not local-dev):
+#   - docker.service is enabled, read from `systemctl is-enabled docker.service` (the boot
+#     start of Docker itself, which restarts the `always` containers; a disabled unit fails)
 #
 # The service's containers come from tasks/list-service-containers.yml (the compose
 # working_dir label, which says why).
@@ -115,16 +118,18 @@
       check_mode: false
       when: (_engine == 'podman' and not (groups['all'] | local_dev_inventory) and not (podman_rootful | default(false) | bool))
 
-    - name: "Rootful podman: is the system boot unit enabled?"
+    # The engine's own system unit, read on the target: podman-restart.service for rootful podman,
+    # docker.service for Docker (Docker restarts `always` containers itself once its unit starts).
+    # `systemctl is-enabled` prints "enabled" only for an enabled unit.
+    - name: "Rootful podman or Docker: is the system boot unit enabled?"
       ansible.builtin.command:
-        argv: [systemctl, is-enabled, podman-restart.service]
+        argv: [systemctl, is-enabled, "{{ 'docker.service' if _engine == 'docker' else 'podman-restart.service' }}"]
       register: _system_unit
       changed_when: false
       failed_when: false
       check_mode: false
       when:
-        - _engine == 'podman'
-        - podman_rootful | default(false) | bool
+        - _engine == 'docker' or (_engine == 'podman' and (podman_rootful | default(false) | bool))
         - not (groups['all'] | local_dev_inventory)
 
     # ensure-service-persistence.yml gives a rootful service whose containers are not on
@@ -184,8 +189,9 @@
                 | reject('in', _one_shot_done) | reject('in', _unit_started)
                 | map('regex_replace', '^', 'restart policy "no" but not a declared one-shot container (label agent-cloud.one-shot=true) that exited 0: ') | list)
              + (['linger is off for the deploying user'] if _linger_state == 'no' else [])
-             + (['podman-restart.service is not enabled '
-                 ~ ('for the deploying user' if (_boot_unit is not skipped) else '(system unit)')
+             + ([('docker.service is not enabled' if (_engine | default('podman')) == 'docker'
+                  else 'podman-restart.service is not enabled '
+                       ~ ('for the deploying user' if (_boot_unit is not skipped) else '(system unit)'))
                  ~ ': containers will not start at boot']
                 if _boot_unit_state == 'disabled' else []) }}
 

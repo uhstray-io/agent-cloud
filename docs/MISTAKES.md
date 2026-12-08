@@ -76,7 +76,7 @@ and why.
 | 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15) | Unverified claim | 6 | Convention; proof-sentence table proposed (AC-1088) |
 | 1.45 | Counted a pull request's undismissed reviews from the first page of an API list, then "corrected" a right ledger line from that read (widens 1.35) | Unverified claim | 1 | Convention |
 | 1.46 | Named the `dev` commit a local merge took in without reading the merge (widens 1.43) | Unverified claim | 1 | Convention |
-| 1.47 | A coordinator put unverified facts into questions and records for the operator (widens 1.35) | Unverified claim | 5 | Convention; guard proposed as Plane AC-1403 |
+| 1.47 | A coordinator put unverified facts into questions and records for the operator (widens 1.35) | Unverified claim | 6 | Convention; guard proposed as Plane AC-1403 |
 | 1.48 | Said no test was cited anywhere, from a search whose paths did not exist (widens 1.19) | Unverified claim | 1 | Convention |
 | 2.1 | Test compiled a pattern as raw file text, not as the runtime decodes it | False-green test | 1 | Test |
 | 2.2 | Test pinned the vulnerable form of a security check in place | False-green test | 1 | Test |
@@ -146,7 +146,7 @@ and why.
 | 3.19 | Grew the down Semaphore root, then ran an unbounded diagnostic before restarting it; the restart came ~11.5h later | Live state | 1 | Convention |
 | 3.20 | **x3** — Launched production Semaphore tasks at the top of the hour, into the scheduled burst; the shared inventory file was removed mid-parse, failing my task; the same race may have caused the four scheduled tasks that started with it to fail (inferred, not proven) (x2: three more launches in forbidden minutes, no failure; x3: 2026-12-04, two launches in forbidden minutes, one failed on the empty inventory) | Live state | 3 | Launcher guard proposed as Plane AC-1393; per-task inventory proposed; widened by 3.22 |
 | 3.21 | Merged and synced two shared-inventory switches for a mode never run in production (availability probes on, Alloy self-source declared native) before any proof run read them; every `Deploy o11y` refused until both were reverted (related: 3.15) | Live state | 1 | Convention (merge such a switch off; prove it first); read-only pre-enable gate run proposed |
-| 3.22 | **x3** — A manual launch in a minute 3.20 allows ran into the next schedule slot; the scheduled liveness check that started there failed on an empty shared inventory (link inferred from timing, not proven); widens 3.20 (x2: a check-mode run estimated from older runs ended 21 s into the next slot; that slot's task passed) | Live state | 3 | Convention (finish before the next slot, or accept and check); launcher duration check proposed; Plane AC-1402 |
+| 3.22 | **x4** — A manual launch in a minute 3.20 allows ran into the next schedule slot; the scheduled liveness check that started there failed on an empty shared inventory (link inferred from timing, not proven); widens 3.20 (x2: a check-mode run estimated from older runs ended 21 s into the next slot; that slot's task passed; x4: 2026-12-07, a launch went ahead while the read before it showed a scheduled task still running; that task passed) | Live state | 4 | Convention (finish before the next slot, or accept and check); launcher duration check proposed; Plane AC-1402 |
 | 3.23 | Ran an 18-minute production drill whose second deploy clones the moving `dev` head against a SHA pinned at launch; three merges landed mid-drill and the restore refused, leaving the drilled projection live | Live state | 1 | Convention |
 | 3.24 | A deploy placed files OPA reads only at startup and never restarted it; production OPA served its 2026-11-01 policies until 2026-11-12, twelve policy commits not live (widens 3.11) | Live state | 1 | Test for OPA (`opa:` cases in `test_compose_up_if_changed.bats`); general form Convention; verify gap AC-845 |
 | 3.25 | A read-only survey reported the latest node-wide Proxmox backup task failing for lack of space on 2026-10-14; it was filed as evidence for an o11y gate, not raised as an incident, and the nightly backups kept failing almost every night for four more weeks | Live state | 1 | Convention; backup-failure and backup-storage alert proposed |
@@ -2249,7 +2249,7 @@ The proposal is AC-1336.
 
 ### 1.47 A coordinator put unverified facts into questions and records for the operator (widens 1.35)
 
-**Occurrences: 5** — 2026-11-29, 2026-11-30, date not recorded, 2026-12-02, 2026-12-02
+**Occurrences: 6** — 2026-11-29, 2026-11-30, date not recorded, 2026-12-02, 2026-12-02, 2026-12-07
 
 **What happened.** On 2026-11-29 the coordinator of the v0.18.0 batch wrote decision 89 of the batch's decision index. The batch is the set of pull requests that make up release v0.18.0. The coordinator is the Claude session that sequences the batch's owner sessions and puts questions to the operator, the person who answers them. Decision 89 records a merge and gives a reason for it. That reason was the coordinator's own inference, written before it was checked. According to the coordinator's own record, the reason was first attributed to owner 01, the owner session for the batch's backup-recovery units. Owner 01 later confirmed the reason, and decision 89 now marks it as the coordinator's inference.
 
@@ -2266,6 +2266,8 @@ The proposal is AC-1336.
 **Occurrence 4 — 2026-12-02.** Decisions 109 and 110 asked the operator to approve a one-run survey of backup storage. Decision 109 named dispatch `ctx_71ad1fb789c0`, which is owner 01's session, as the runner. That session had stopped on a compaction error at 2026-12-02T01:41:57Z, before the answer, and it stopped again at 02:11:11Z, before decision 110. Neither launch ran. The record does not show that the runner's state was read before the question. Why the rule did not fire: the question was put and answered without that read.
 
 **Occurrence 5 — 2026-12-02.** Decision 117 set the pass test for the check-mode run of `Deploy step-ca (Dev)`, which replaced decision 116, as a recap count, `failed=0`. The launcher prints only the recap heading, so the coordinator read the count from the task status instead (decision 117). Why the rule did not fire: the decision does not record a read of the launcher's output before the pass test was written.
+
+**Occurrence 6 — 2026-12-07.** Draft 1 of the power-outage batch plan, the plan the operator approves before the batch starts, told the operator under option D2-B that the endpoint probes were not yet live, and the batch index records the claim as the probes sitting behind a review gate that had not passed. The endpoint probes are the Alloy blackbox checks that Grafana alerts on when a service's health address stops answering. They had been live in production since 2026-11-11 for authentik, openbao and semaphore: the enabled run of Deploy o11y (Dev), Semaphore task 15001, is recorded as done in item 2.3c.3 of the OpenSpec change estate-wide-observability-instrumentation (`plan/development/openspec/changes/estate-wide-observability-instrumentation/tasks.md:138`). Draft 2, which the operator approved, corrects it in finding F7. The claim reached the operator in a plan he had to decide on. Why the rule did not fire: the claim was written without reading that change's task list in the turn that wrote it; the record does not say what it was read from instead.
 
 ### 1.48 Said no test was cited anywhere, from a search whose paths did not exist (widens 1.19)
 
@@ -4752,7 +4754,7 @@ switch can be proven before it is merged. Related: 3.15 (unproven `dev` changes 
 
 ### 3.22 A launch in an allowed minute ran into the next schedule slot; the liveness check there failed on the shared inventory (link inferred)
 
-**Occurrences: 3** — 2026-11-10, 2026-11-27, 2026-12-02
+**Occurrences: 4** — 2026-11-10, 2026-11-27, 2026-12-02, 2026-12-07
 
 **What happened.** On 2026-11-10 I launched `Provision VM` at 23:08:00 UTC (task 14728) and `Resize VM` at
 23:09:41 UTC (task 14729), both in check mode, both in minutes 3.20's rule allows (:05 to :09). Each ran past
@@ -4795,6 +4797,8 @@ of a playbook that has changed since is the gap. The launcher duration check pro
 recent durations, which closes it.
 
 **Occurrence 3 — 2026-12-02.** According to the coordinator's record, a slot-wait loop (a loop that waits for an allowed launch minute) accepted minute :31 for the inspect run of the same leaf in decision 125, which launched at 03:31:04Z, outside the window. Why the rule did not fire: the coordinator's record names no separate cause.
+
+**Occurrence 4 — 2026-12-07.** According to the batch coordinator's record (batch agentgateway-updates, decision 93), the real launch of `Recover VM Guest (Dev)` (Semaphore task 27392) started at 20:35:15 UTC. The read of running tasks at 20:35:10 UTC showed scheduled task 27388 (template 234, 20:30:01 to 20:35:18 UTC) still running, and the launch went ahead because the command did not stop on that read. Task 27388 succeeded. Why the rule did not fire: the running-task read was a separate step whose result nothing acted on, so the launch was sequenced by the clock alone. `scripts/semaphore-launch.py` refuses only while the same template has a running task (`busy` check), not while another template's task runs. The launcher check proposed above (AC-1402) closes this case only if it also refuses while any task in the project is running.
 
 ### 3.23 A long drill pinned a SHA at launch but cloned the moving branch for its restore
 

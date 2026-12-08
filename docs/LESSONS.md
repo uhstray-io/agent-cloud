@@ -395,3 +395,15 @@ Superseded by L-033
 - **ACCEPTED:** #1307 (AC-1549, unit U28 of batch prune-tests), which adds the parity rule for rewritten tests to Part 1 of `plan/architecture/03-testing-ci-quality.md` as a paragraph under rule 9.
 - **DERIVED:** The Part 1 rules of `plan/architecture/03-testing-ci-quality.md` are cited by number from code comments, not only from Markdown: `platform/tests/src/lib.rs:8`, `platform/tests/src/lib.rs:571`, `platform/tests/suite/support.rs:182` and `platform/tests/suite/support_process.rs:3` cite "03 Part 1, rule 11". A new rule therefore goes as a paragraph under an existing rule or as the next number after the last one, never as an inserted number that renumbers the rules after it. Before renumbering any numbered rule list, search every tracked file, not only `*.md`, and ignore case, because a code comment may write "Rule 11" (`git grep -n -i 'rule <n>'`). No check enforces this.
 - **APPLIES TO:** Edits to numbered rule lists in `plan/architecture/` and `AGENTS.md`, in particular Part 1 of `plan/architecture/03-testing-ci-quality.md`.
+
+### L-066 · 2026-12-07 · playbooks
+
+- **ACCEPTED:** #1308 (AC-1557, unit U10 of batch agentgateway-updates), which types a fixed fsck line into a VM console through Proxmox `sendkey`, one key per request.
+- **DERIVED:** An Ansible task with `loop:` runs every item even after one fails, and fails only at the end. Where a later item must not run after an earlier one failed, the task registers its result and stops with `loop_control.break_when` on it (ansible-core 2.18 or later). Only the `sendkey` loop of `recover-vm-guest.yml` is pinned, by `test_typing_stops_at_the_first_failed_key_and_the_rescue_says_so`; no check covers the rule in general.
+- **APPLIES TO:** Loops in `platform/playbooks/` where an item depends on the ones before it: keys typed into a console, dependent writes.
+
+### L-067 · 2026-12-08 · o11y
+
+- **ACCEPTED:** #1310 (AC-1561, unit U4 of batch power-outage), which adds the `inference_vllm_not_recovered` alert and keeps three vLLM alerts quiet during a planned DGX maintenance hold read from the vLLM lifecycle journal in Loki.
+- **DERIVED:** An alert that treats a log line as "planned maintenance" must count only lines that nothing else produces. The dgx-spark lifecycle daemon logs `UNKNOWN`/`busy` whenever another process holds its lock: an operator command (a planned hold, one line per 20-second tick), and also the five-minute heavy inference check (unplanned, one line per collision). So the hold accepts `busy` only at 4 or more lines in 2 minutes, while `maintenance_owned`, which only a held operation logs, counts at one line. Before using a log line as a hold or a suppression signal, list every writer of that line in the source of the service that logs it, and set a count that the unplanned writers cannot reach. The thresholds of `alerts.yml.j2` are pinned by `test_service_o11y.bats` ("DGX vLLM recovery alert and planned-hold suppression"); no check covers the rule in general.
+- **APPLIES TO:** Grafana alert rules in `platform/services/o11y/deployment/templates/alerts.yml.j2` that read Loki to suppress or hold other alerts.

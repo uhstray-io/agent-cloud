@@ -1695,6 +1695,15 @@ templates:
         description: "Type the declared vm_vmid. The VM is hard-reset. No default on purpose."
         type: string
         required: true
+      - name: repair_root_at_initramfs
+        title: "Repair at the (initramfs) prompt"
+        description: "true: no reset. Types the fixed fsck line through Proxmox sendkey, only when the display is not serial, the agent is on in the VM config and fails 3 pings."
+        type: enum
+        required: false
+        default_value: "false"
+        values:
+          - { name: "No: hard-reset the VM", value: "false" }
+          - { name: "Yes: repair at the (initramfs) prompt, no reset", value: "true" }
 
   # Writes the boot fsck repair kernel parameter (fsck.repair=yes, through the grub drop-in
   # /etc/default/grub.d/90-agent-cloud-fsck.cfg) onto ONE existing host or every host of a <name>_svc
@@ -2627,6 +2636,28 @@ templates:
       - name: expected_repository_sha
         title: "Reviewed commit SHA"
         description: "Exact reviewed Dev revision for the metric server convergence"
+        type: string
+        required: true
+      - name: confirm_apply
+        title: "Confirm apply (sha256)"
+        description: "Leave empty with Semaphore's Dry run on for the first run. For the real run (Dry run off): the sha256 the dry run printed."
+        type: string
+        required: false
+
+  # Holds each Proxmox VM's start-at-boot settings (onboot, and startup order and up) and each named node's boot delay
+  # to the declarations in site-config's proxmox_vm_boot and proxmox_node_boot_delay (inventory vars, refused as extra
+  # vars). Dry run first: it prints the plan and its sha256 and writes nothing; the real run writes only when confirm_apply
+  # equals that sha256, after checking the token holds the privileges each planned write needs (the playbook header lists
+  # them). Only the guests the inventory declares are changed; undeclared guests and HA-managed guests are reported,
+  # never written.
+  - name: Converge Proxmox VM Boot (Dev)
+    playbook: platform/playbooks/converge-proxmox-vm-boot.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the VM boot convergence"
         type: string
         required: true
       - name: confirm_apply

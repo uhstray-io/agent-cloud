@@ -170,7 +170,7 @@ All default off, so declaring a value alone never starts a scrape or pages anyon
 
 | Variable | Effect |
 |---|---|
-| `dgx_spark_scrape_enabled` | Renders `config/scrape.d/dgx-spark.yml` and the `inference-failing`, `telemetry-missing`, `memory-thermal`, `benchmark-gate` and `kv-pool-trial` alert groups; off lists those rules under `deleteRules` |
+| `dgx_spark_scrape_enabled` | Renders `config/scrape.d/dgx-spark.yml` and the `inference-failing`, `telemetry-missing`, `inference-recovery`, `memory-thermal`, `benchmark-gate` and `kv-pool-trial` alert groups; off lists those rules under `deleteRules` |
 | `o11y_inference_probe_enabled` | Installs the five-minute probe timer and two probe rules; off removes only the probe artefacts. The shared textfile collector remains active for daily capacity samples |
 | `o11y_inference_probe_client_leaf` | With the probe enabled, sends it straight to the gateway's mutual-TLS listener as a gateway client identity, presenting this declared internal-CA client leaf; places the CA bundle beside the leaf and maps the gateway's name on this host (README, "Gateway client identity") |
 | `o11y_otlp_tls_enabled` | Defaults false. Enables mTLS on the existing OTLP gRPC listener only after the fixed receiver server leaf, same-host journal client leaf, authoritative CA bundle, and required `o11y_otlp_tls_server_name` are issued and validated. The journal collector must migrate with the receiver; source support is not live activation evidence. |
@@ -180,6 +180,7 @@ All default off, so declaring a value alone never starts a scrape or pages anyon
 | `o11y_alert_email` | The address of the email receiver `o11y_ops_email` on `agent-cloud-ops`. The receiver renders only with alerts enabled, mail on (`smtp_host` set), a non-blank address, and not during the drill canary; otherwise its uid is deleted. Commented out in the production inventory; the local-dev inventory sets it to a `.test` address |
 | `o11y_expected_metrics_targets_reviewed` | Defaults false; enables production per-target missing-telemetry rules only with alerts enabled and a reviewed bounded five-label target declaration. See README, “Expected metrics target contract.” |
 | `o11y_gateway_span_logs_enabled` | Also writes one Loki line per gateway span |
+| `o11y_dgx_spark_lifecycle_node`, `o11y_dgx_spark_recovery_minutes`, `o11y_dgx_spark_waiting_peer_minutes` | Values, not switches: the Loki `node` label of the vLLM lifecycle journal (default `dgx_spark_head_name`) and the two windows (default 45 and 10 minutes, whole numbers above 2) of `inference_vllm_not_recovered`. README, "Inference dashboards and alerts" |
 | `o11y_inference_queue_waiting_warn` | Threshold (default 6) for the `inference_queue_depth_high` warning: requests waiting on vLLM for 10 minutes. A number, not a switch; the rule renders only with `dgx_spark_scrape_enabled` |
 
 ## Conventions specific to this service

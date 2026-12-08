@@ -32,6 +32,7 @@ TOKEN_ID_VAR = {
     "converge-proxmox-backup-retention.yml": "_pve_token_id",
     "converge-proxmox-metric-server.yml": "_pve_token_id",
     "converge-proxmox-notification-webhook.yml": "_pve_token_id",
+    "converge-proxmox-vm-boot.yml": "_pve_token_id",
     "destroy-vm.yml": "_pve_token_id",
     "diagnose-vm-guest.yml": "_pve_token_id",
     "recover-vm-guest.yml": "_pve_token_id",
