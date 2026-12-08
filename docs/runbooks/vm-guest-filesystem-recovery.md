@@ -68,9 +68,11 @@ Run the steps in this order. Each later step assumes the earlier one.
 
 `Recover VM Guest (Dev)` can do this repair as code: launch it with `repair_root_at_initramfs`
 set to `true`, and the other fields as in section 3. It sends no reset. It refuses a VM
-with a serial display, which its key presses cannot reach, and it refuses unless the guest
-agent fails three pings. It then types a fixed line (`fsck.ext4 -fy` on the LVM root twice,
-then `exit`) and Enter into the console through Proxmox `sendkey`. The repo's VM template sets
+with a serial display, which its key presses cannot reach, and a VM whose guest agent is off
+in its Proxmox config. It refuses unless the guest agent fails three pings. It then types a
+fixed line (`fsck.ext4 -fy` on the LVM root twice, then `exit`) and Enter into the console
+through Proxmox `sendkey`. If one key request fails, typing stops there and Enter is not
+sent: open the console and clear the line by hand before you run it again. The repo's VM template sets
 that serial display (`platform/playbooks/provision-template.yml`); a check-mode run reports the
 display first. If the run fails, use the steps below.
 

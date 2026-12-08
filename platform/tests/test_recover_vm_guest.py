@@ -330,6 +330,11 @@ def test_the_key_names_decode_back_to_exactly_the_line_and_enter():
     assert keys[-1] == "ret"
 
 
+def test_each_punctuation_key_has_its_own_qemu_name():
+    # Written out here, not built from the filter's table: two swapped names would type a wrong device path.
+    assert qemu_sendkey.qemu_sendkeys("a.-/ ;9\n") == ["a", "dot", "minus", "slash", "spc", "semicolon", "9", "ret"]
+
+
 @pytest.mark.parametrize("char", ["A", "|", "$", "{", "\t"])
 def test_a_character_without_a_key_name_fails_before_any_key(char):
     from ansible.errors import AnsibleFilterError
@@ -354,7 +359,21 @@ def test_sendkey_is_one_put_per_key_over_the_key_list_with_no_log():
     assert uri["method"] == "PUT" and uri["url"].endswith("/qemu/{{ _vmid }}/sendkey")
     assert uri["body"] == {"key": "{{ item }}"}
     assert task["loop"] == "{{ _initramfs_fsck_keys }}"
-    assert task["no_log"] is True and "not ansible_check_mode" in _when(task)
+    assert task["no_log"] is True
+    assert "not ansible_check_mode" in _when(find_task("Repair mode: type, stopping at the first failed key"))
+
+
+def test_typing_stops_at_the_first_failed_key_and_the_rescue_says_so():
+    # A loop goes on after a failed item (ansible-core 2.20.8); break_when stops it, so no key after the
+    # failed one, Enter included, is sent.
+    task = find_task(SENDKEY_TASK)
+    assert task["register"] == "_typed"
+    assert task["loop_control"]["break_when"] == ["(_typed.status | default(-1)) != 200"]
+    block = find_task("Repair mode: type, stopping at the first failed key")
+    assert block["block"] == [task]
+    rescue = block["rescue"]
+    assert len(rescue) == 1 and "ansible.builtin.fail" in rescue[0]
+    assert "clear the line by hand" in rescue[0]["ansible.builtin.fail"]["msg"]
 
 
 def test_a_guard_sits_between_the_last_proxmox_read_and_the_first_key():
@@ -365,7 +384,7 @@ def test_a_guard_sits_between_the_last_proxmox_read_and_the_first_key():
     assert any(max(touches) < g < typing for g in guards)
 
 
-VGA_TASKS = ["Repair mode: record the display type",
+VGA_TASKS = ["Repair mode: record the display type and the agent setting",
              "Repair mode: refuse a VM whose display is a serial port"]
 HELD = {"json": {"data": {"/vms/101": {"VM.Console": 1, "VM.Audit": 1}}}}
 
@@ -385,6 +404,24 @@ def test_repair_mode_refuses_only_a_serial_display(tmp_path, config, passes):
     assert (rc == 0) is passes, out
     if not passes:
         assert "sendkey cannot reach a serial-only display" in out, out
+
+
+@needs_ansible
+@pytest.mark.parametrize("config, passes", [
+    ({"agent": "1"}, True),
+    ({"agent": "enabled=1,fstrim_cloned_disks=1"}, True),
+    ({"agent": "fstrim_cloned_disks=1,enabled=1"}, True),
+    ({}, False),
+    ({"agent": "0"}, False),
+    ({"agent": "enabled=0,fstrim_cloned_disks=1"}, False),
+], ids=["bare", "enabled-key", "enabled-later", "absent", "off", "enabled-0"])
+def test_repair_mode_refuses_a_vm_whose_guest_agent_is_off(tmp_path, config, passes):
+    # A booted VM with the agent off fails every ping just as a stuck one does.
+    rc, out = run_play(tmp_path, _honest(_repair=True, _vm_config={"json": {"data": config}}, _vm_perms=HELD),
+                       [find_task(VGA_TASKS[0]), find_task("Repair mode: refuse a VM whose guest agent is off")])
+    assert (rc == 0) is passes, out
+    if not passes:
+        assert "guest agent off" in out and "Nothing was typed" in out, out
 
 
 @needs_ansible

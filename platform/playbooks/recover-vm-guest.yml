@@ -269,13 +269,18 @@
           no_log: true
 
         # Selected fields only, from the no_log results above (docs/MISTAKES.md 4.6).
-        - name: "Repair mode: record the display type"
+        - name: "Repair mode: record the display type and the agent setting"
           ansible.builtin.set_fact:
             # vga is a property string whose default key is `type` (default std): `serial0` and
             # `type=serial0,memory=32` both select a serial display; an absent vga is std (apidoc.js).
             _vga_type: >-
               {{ (_vm_config.json.data.vga | default('std') | string).split(',')
                  | map('regex_replace', '^type=', '') | reject('search', '=') | first | default('std') }}
+            # agent is a property string whose default key is `enabled`: "1" or "enabled=1" anywhere in
+            # it turns the agent on (read as resize-vm.yml reads it); absent is off.
+            _agent_on: >-
+              {{ (_vm_config.json.data.agent | default('') | string).split(',')
+                 | select('match', '^(enabled=)?1$') | list | length > 0 }}
 
         - name: "Repair mode: refuse without VM.Console on the VM"
           ansible.builtin.assert:
@@ -292,6 +297,15 @@
             fail_msg: >-
               '{{ _name }}' (vmid {{ _vmid }}) has the serial display '{{ _vga_type }}', and sendkey cannot
               reach a serial-only display. Nothing was typed. Repair it by hand at the Proxmox console.
+
+        # The pings below read a guest as stuck when its agent does not answer. A VM whose agent is off in
+        # its config never answers, booted or not, so that reading holds only with the agent on.
+        - name: "Repair mode: refuse a VM whose guest agent is off"
+          ansible.builtin.assert:
+            that: _agent_on | bool
+            fail_msg: >-
+              '{{ _name }}' (vmid {{ _vmid }}) has the guest agent off in its Proxmox config, so a failed ping
+              cannot show that the guest is stuck. Nothing was typed. Check its console by hand.
 
         # Fails the run here, before any key is sent, if a character has no key name.
         - name: "Repair mode: turn the fixed line into key names"
@@ -351,19 +365,34 @@
           when: ansible_check_mode
 
         # One key per call (apidoc.js). Looped over the key names, never over a registered result; no_log
-        # because the request carries the token (docs/MISTAKES.md 4.6).
-        - name: "Repair mode: type the fsck line through Proxmox sendkey"
-          ansible.builtin.uri:
-            url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/qemu/{{ _vmid }}/sendkey"
-            method: PUT
-            body_format: form-urlencoded
-            body:
-              key: "{{ item }}"
-            status_code: [200]
-          loop: "{{ _initramfs_fsck_keys }}"
-          changed_when: true
-          no_log: true
+        # because the request carries the token (docs/MISTAKES.md 4.6). A loop goes on after a failed item,
+        # so break_when stops at the first failed key and the keys after it, Enter last, are never sent
+        # (ansible-core 2.18 and later; the runner pins 2.20.8).
+        - name: "Repair mode: type, stopping at the first failed key"
           when: not ansible_check_mode
+          block:
+            - name: "Repair mode: type the fsck line through Proxmox sendkey"
+              ansible.builtin.uri:
+                url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/qemu/{{ _vmid }}/sendkey"
+                method: PUT
+                body_format: form-urlencoded
+                body:
+                  key: "{{ item }}"
+                status_code: [200]
+              loop: "{{ _initramfs_fsck_keys }}"
+              register: _typed
+              loop_control:
+                break_when:
+                  - (_typed.status | default(-1)) != 200
+              changed_when: true
+              no_log: true
+          rescue:
+            - name: "Repair mode: stop after a failed key"
+              ansible.builtin.fail:
+                msg: >-
+                  A sendkey request to '{{ _name }}' (vmid {{ _vmid }}) failed, and typing stopped at that key.
+                  The console line may hold part of the fsck line; Enter was not sent after it. Open the
+                  Proxmox console and clear the line by hand before any re-run.
 
         - name: "Repair mode: report what was typed"
           ansible.builtin.debug:
