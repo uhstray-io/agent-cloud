@@ -3962,21 +3962,24 @@ env.filters['to_json'] = json.dumps
 template = env.from_string(open(sys.argv[1], encoding='utf-8').read())
 
 LIFECYCLE = '{service="vllm",node="spark-1"} | json | _SYSTEMD_UNIT="vllm-lifecycle.service" | line_format "{{.MESSAGE}}" | json'
-HOLD = 'sum(count_over_time(' + LIFECYCLE + ' | (state="INHIBITED" and reason="maintenance_owned") or (state="UNKNOWN" and reason="busy") [2m])) or vector(0)'
+MAINT = 'sum(count_over_time(' + LIFECYCLE + ' | state="INHIBITED" and reason="maintenance_owned" [2m]))'
+BUSY = 'sum(count_over_time(' + LIFECYCLE + ' | state="UNKNOWN" and reason="busy" [2m]))'
+# A hold is any maintenance_owned line, or at least 4 busy lines, in 2 minutes (decision 24).
+HOLD = '(' + MAINT + ' or vector(0)) + ((' + BUSY + ' > 3) or vector(0))'
+HOLD_NOW = '((' + MAINT + ' > 0) or (' + BUSY + ' > 3))'
 OPERATOR = '(sum(count_over_time(' + LIFECYCLE + ' | state="OPERATOR_REQUIRED" [2m])) > 0)'
 PEER = ('(((sum(count_over_time(' + LIFECYCLE + ' | state="WAITING_PEER" [2m])) > 0) and (sum(count_over_time('
         + LIFECYCLE + ' | state="WAITING_PEER" [2m] offset 8m)) > 0)) unless (sum(count_over_time('
         + LIFECYCLE + ' | state!="" | state!="WAITING_PEER" [10m])) > 0))')
 STUCK = ('(((sum(count_over_time(' + LIFECYCLE + ' | state!="" [2m] offset 43m)) > 0) unless (sum(count_over_time('
          + LIFECYCLE + ' | state=~"SERVING|DEGRADED" [45m])) > 0)) unless (sum(count_over_time('
-         + LIFECYCLE + ' | (state="INHIBITED" and reason="maintenance_owned") or (state="UNKNOWN" and reason="busy") [45m])) > 0))')
-NOT_BACK = ('((' + OPERATOR + ' or ' + PEER + ') or ' + STUCK + ') unless (sum(count_over_time('
-            + LIFECYCLE + ' | (state="INHIBITED" and reason="maintenance_owned") or (state="UNKNOWN" and reason="busy") [2m])) > 0)')
+         + LIFECYCLE + ' | state="INHIBITED" and reason="maintenance_owned" [45m])) > 0))')
+NOT_BACK = '((' + OPERATOR + ' or ' + PEER + ') or ' + STUCK + ') unless ' + HOLD_NOW
 
 
 def render(**values):
     base = dict(local_mode=False, o11y_expected_metrics_targets=[], dgx_spark_scrape_enabled=True,
-                o11y_inference_probe_enabled=True, o11y_alerts_enabled=True)
+                o11y_inference_probe_enabled=True, o11y_alerts_enabled=True, dgx_spark_head_name='spark-1')
     base.update(values)
     doc = yaml.safe_load(template.render(**base))
     return doc, {rule['uid']: rule for group in doc['groups'] for rule in group['rules']}
@@ -3995,13 +3998,16 @@ for part in ['node="spark-1"', '_SYSTEMD_UNIT="vllm-lifecycle.service"', 'line_f
              'state="OPERATOR_REQUIRED" [2m]', 'state="WAITING_PEER" [2m])', 'state="WAITING_PEER" [2m] offset 8m',
              'state!="" | state!="WAITING_PEER" [10m]', 'state!="" [2m] offset 43m',
              'state=~"SERVING|DEGRADED" [45m]',
-             '(state="INHIBITED" and reason="maintenance_owned") or (state="UNKNOWN" and reason="busy") [45m]',
-             '(state="INHIBITED" and reason="maintenance_owned") or (state="UNKNOWN" and reason="busy") [2m]']:
+             'state="INHIBITED" and reason="maintenance_owned" [45m]',
+             'state="INHIBITED" and reason="maintenance_owned" [2m])) > 0)',
+             'state="UNKNOWN" and reason="busy" [2m])) > 3)']:
     assert part in expr, (part, expr)
+# The 45-minute grace counts maintenance_owned only, never busy (decision 24).
+assert 'reason="busy" [45m]' not in expr, expr
 assert expr.count(' unless ') == 4, expr
-# One set intersection (the waiting-peer branch); the other four ' and ' sit inside the two hold label filters.
+# One set intersection (the waiting-peer branch); the other three ' and ' sit inside the hold label filters.
 assert expr.count(') > 0) and (sum') == 1, expr
-assert expr.count(' and ') == 5, expr
+assert expr.count(' and ') == 4, expr
 assert expr == NOT_BACK, expr
 assert new['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [0]}
 assert new['annotations']['dashboard_url'] == '/d/inference-fleet-health'
@@ -4016,6 +4022,12 @@ for part in ['node="spark-9"', 'offset 28m', 'offset 13m', '[15m]']:
 assert moved_expr.count('[30m]') == 2, moved_expr
 for part in ['[45m]', 'offset 43m', 'offset 8m', '[10m]', 'node="spark-1"']:
     assert part not in moved_expr, (part, moved_expr)
+
+# Without the knob the node is the DGX head node; the template names no instance host.
+_, head = render(dgx_spark_head_name='spark-7')
+assert 'node="spark-7"' in head['inference_vllm_not_recovered']['data'][0]['model']['expr']
+assert 'node="spark-7"' in head['inference_vllm_metrics_absent']['data'][1]['model']['expr']
+assert 'spark-1' not in open(sys.argv[1], encoding='utf-8').read()
 assert moved['data'][0]['relativeTimeRange'] == {'from': 1800, 'to': 0}, moved['data'][0]['relativeTimeRange']
 assert '30 minutes' in moved['annotations']['summary'] and '15 minutes' in moved['annotations']['summary']
 
@@ -4031,8 +4043,10 @@ for uid, math in held.items():
     assert [row['refId'] for row in rule['data']] == ['A', 'H', 'C', 'D'], uid
     hold = rule['data'][1]
     assert hold['datasourceUid'] == 'loki' and hold['relativeTimeRange'] == {'from': 120, 'to': 0}, uid
-    assert hold['model']['expr'] == HOLD and hold['model']['expr'].endswith('or vector(0)'), (uid, hold['model']['expr'])
-    for part in ['(state="INHIBITED" and reason="maintenance_owned")', '(state="UNKNOWN" and reason="busy")', '[2m]']:
+    assert hold['model']['queryType'] == 'instant', (uid, hold['model'])
+    assert hold['model']['expr'] == HOLD and hold['model']['expr'].endswith('or vector(0))'), (uid, hold['model']['expr'])
+    for part in ['state="INHIBITED" and reason="maintenance_owned" [2m])) or vector(0))',
+                 'state="UNKNOWN" and reason="busy" [2m])) > 3) or vector(0))']:
         assert part in hold['model']['expr'], (uid, part)
     maths = rule['data'][2]['model']
     assert maths['type'] == 'math' and maths['expression'] == math, (uid, maths)
@@ -4052,6 +4066,35 @@ assert 'notification_settings' not in off['inference_vllm_not_recovered']
 doc_off, found_off = render(dgx_spark_scrape_enabled=False)
 assert 'inference_vllm_not_recovered' not in found_off
 assert 'inference_vllm_not_recovered' in [entry['uid'] for entry in doc_off['deleteRules']]
+PY
+}
+
+@test "o11y: the deploy refuses DGX recovery windows of 2 minutes or less, or not whole minutes" {
+  python3 - "$REPO_ROOT/platform/playbooks/deploy-o11y.yml" <<'PY'
+import re
+import sys
+
+import yaml
+from jinja2 import Environment
+
+NAME = 'Require whole-minute DGX vLLM recovery windows longer than the 2-minute query window'
+tasks = [task for play in yaml.safe_load(open(sys.argv[1], encoding='utf-8')) for task in play.get('tasks', [])]
+task = next(task for task in tasks if task.get('name') == NAME)
+assert task['when'] == 'dgx_spark_scrape_enabled | default(false) | bool', task['when']
+env = Environment()
+env.tests['match'] = lambda value, pattern: re.match(pattern, value) is not None
+checks = [env.compile_expression(line) for line in task['ansible.builtin.assert']['that']]
+
+
+def passes(**values):
+    return all(check(**values) for check in checks)
+
+
+assert passes()
+assert passes(o11y_dgx_spark_recovery_minutes=30, o11y_dgx_spark_waiting_peer_minutes='3')
+for bad in [2, 0, -5, '30m', 'x', 2.5, 30.5]:
+    assert not passes(o11y_dgx_spark_recovery_minutes=bad), bad
+    assert not passes(o11y_dgx_spark_waiting_peer_minutes=bad), bad
 PY
 }
 

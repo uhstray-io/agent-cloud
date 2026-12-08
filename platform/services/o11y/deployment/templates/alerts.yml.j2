@@ -860,18 +860,25 @@ groups:
    about every 20 seconds), so a state change inside one window can show both states; that
    ceiling is accepted. The node label and the recovery and waiting-peer windows are inventory
    knobs, and the defaults here are the Spark defaults.
-   A hold is a line INHIBITED/maintenance_owned, or UNKNOWN/busy: while an operator command
-   (acquire, prepare, release and the others) holds the lifecycle's coordinator lock, which a
-   prepare can do for hours, the daemon logs only UNKNOWN/busy (decision 18 of batch
-   power-outage). Known limit: a command that hangs while holding the lock keeps the held
-   vLLM alerts quiet. The busy clause goes once dgx-spark reports the held operation while
-   busy (Plane DGXSPARK-170). #}
-{% set _lifecycle_node = o11y_dgx_spark_lifecycle_node | default('spark-1') %}
+   A hold is a line INHIBITED/maintenance_owned in the last 2 minutes, or at least 4 lines
+   UNKNOWN/busy in the last 2 minutes: while an operator command (acquire, prepare, release and
+   the others) holds the lifecycle's coordinator lock, which a prepare can do for hours, the
+   daemon logs only UNKNOWN/busy, one line per 20-second tick (decision 18 of batch
+   power-outage). The heavy inference check takes the same lock in three short sections, so a
+   tick that collides with one also logs busy; up to 3 busy lines in 2 minutes are therefore
+   not a hold (decision 24). The 45-minute grace of the not-recovered rule counts
+   maintenance_owned only. Known limit: a command that hangs while holding the lock keeps the
+   held vLLM alerts quiet. The busy clause goes once dgx-spark reports the held operation while
+   busy (Plane DGXSPARK-170). The node defaults to the DGX head node, where the lifecycle
+   coordinator runs. #}
+{% set _lifecycle_node = o11y_dgx_spark_lifecycle_node | default(dgx_spark_head_name | default('')) %}
 {% set _recovery_minutes = o11y_dgx_spark_recovery_minutes | default(45) | int %}
 {% set _waiting_peer_minutes = o11y_dgx_spark_waiting_peer_minutes | default(10) | int %}
 {% set _lifecycle = '{service="vllm",node=' ~ (_lifecycle_node | to_json) ~ '} | json | _SYSTEMD_UNIT="vllm-lifecycle.service" | line_format "{{.MESSAGE}}" | json' %}
-{% set _hold_match = ' | (state="INHIBITED" and reason="maintenance_owned") or (state="UNKNOWN" and reason="busy")' %}
-{% set _hold_logql = 'sum(count_over_time(' ~ _lifecycle ~ _hold_match ~ ' [2m])) or vector(0)' %}
+{% set _maint = 'sum(count_over_time(' ~ _lifecycle ~ ' | state="INHIBITED" and reason="maintenance_owned" [2m]))' %}
+{% set _busy = 'sum(count_over_time(' ~ _lifecycle ~ ' | state="UNKNOWN" and reason="busy" [2m]))' %}
+{% set _hold_logql = '(' ~ _maint ~ ' or vector(0)) + ((' ~ _busy ~ ' > 3) or vector(0))' %}
+{% set _hold_now = '((' ~ _maint ~ ' > 0) or (' ~ _busy ~ ' > 3))' %}
 {% macro inference_rule(uid, title, expr, evaluator, threshold, for_, severity, service, summary, description, dashboard, from_=600, no_data='OK', paused=none, datasource='prometheus', hold_math=none) %}
       - uid: {{ uid }}
         title: {{ title | to_json }}
@@ -1073,13 +1080,13 @@ groups:
     rules:
 {% set _operator = '(sum(count_over_time(' ~ _lifecycle ~ ' | state="OPERATOR_REQUIRED" [2m])) > 0)' %}
 {% set _peer = '(((sum(count_over_time(' ~ _lifecycle ~ ' | state="WAITING_PEER" [2m])) > 0) and (sum(count_over_time(' ~ _lifecycle ~ ' | state="WAITING_PEER" [2m] offset ' ~ (_waiting_peer_minutes - 2) ~ 'm)) > 0)) unless (sum(count_over_time(' ~ _lifecycle ~ ' | state!="" | state!="WAITING_PEER" [' ~ _waiting_peer_minutes ~ 'm])) > 0))' %}
-{% set _stuck = '(((sum(count_over_time(' ~ _lifecycle ~ ' | state!="" [2m] offset ' ~ (_recovery_minutes - 2) ~ 'm)) > 0) unless (sum(count_over_time(' ~ _lifecycle ~ ' | state=~"SERVING|DEGRADED" [' ~ _recovery_minutes ~ 'm])) > 0)) unless (sum(count_over_time(' ~ _lifecycle ~ _hold_match ~ ' [' ~ _recovery_minutes ~ 'm])) > 0))' %}
-{% set _not_back_expr = '((' ~ _operator ~ ' or ' ~ _peer ~ ') or ' ~ _stuck ~ ') unless (sum(count_over_time(' ~ _lifecycle ~ _hold_match ~ ' [2m])) > 0)' %}
+{% set _stuck = '(((sum(count_over_time(' ~ _lifecycle ~ ' | state!="" [2m] offset ' ~ (_recovery_minutes - 2) ~ 'm)) > 0) unless (sum(count_over_time(' ~ _lifecycle ~ ' | state=~"SERVING|DEGRADED" [' ~ _recovery_minutes ~ 'm])) > 0)) unless (sum(count_over_time(' ~ _lifecycle ~ ' | state="INHIBITED" and reason="maintenance_owned" [' ~ _recovery_minutes ~ 'm])) > 0))' %}
+{% set _not_back_expr = '((' ~ _operator ~ ' or ' ~ _peer ~ ') or ' ~ _stuck ~ ') unless ' ~ _hold_now %}
 {{ inference_rule('inference_vllm_not_recovered', 'vLLM has not come back on the DGX Sparks',
      _not_back_expr,
      'gt', 0, '0s', 'critical', 'vllm',
      'The vLLM lifecycle has logged no serving state for ' ~ _recovery_minutes ~ ' minutes, has waited ' ~ _waiting_peer_minutes ~ ' minutes for its peer node, or needs an operator.',
-     'Read the latest vllm-lifecycle state in Loki (service vllm, node ' ~ _lifecycle_node ~ '). OPERATOR_REQUIRED means the restart budget is spent; WAITING_PEER means the second node is not reachable. A planned maintenance hold (INHIBITED with maintenance_owned, or UNKNOWN with busy while an operator command holds the lifecycle lock) keeps this quiet. Known limit: a lifecycle command that hangs while holding the lock also keeps it quiet, until dgx-spark item DGXSPARK-170 lands. Agent-cloud only alerts; recovery is the dgx-spark lifecycle.',
+     'Read the latest vllm-lifecycle state in Loki (service vllm, node ' ~ _lifecycle_node ~ '). OPERATOR_REQUIRED means the lifecycle stopped recovering on its own: its restart budget is spent, a generation, credential, configuration or parked-node check failed, a quiet update failed, or an operator aborted or reset it; the reason field says which. WAITING_PEER means the second node is not reachable. A planned maintenance hold (INHIBITED with maintenance_owned, or at least 4 UNKNOWN lines with busy in 2 minutes while an operator command holds the lifecycle lock) keeps this quiet. Known limit: a lifecycle command that hangs while holding the lock also keeps it quiet, until dgx-spark item DGXSPARK-170 lands. Agent-cloud only alerts; recovery is the dgx-spark lifecycle.',
      '/d/inference-fleet-health', from_=_recovery_minutes * 60, datasource='loki') }}
 {% endif %}
 {# Proxmox backup storage (o11y_otlp_http_tls_enabled). The rules read the storage gauges the

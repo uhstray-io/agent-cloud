@@ -348,6 +348,16 @@
         fail_msg: "DGX scrape inventory needs the head address/name and enabled collector ports."
       when: dgx_spark_scrape_enabled | default(false) | bool
 
+    - name: "Require whole-minute DGX vLLM recovery windows longer than the 2-minute query window"
+      ansible.builtin.assert:
+        that:
+          - (o11y_dgx_spark_recovery_minutes | default(45) | string) is match('^[0-9]+$')
+          - (o11y_dgx_spark_waiting_peer_minutes | default(10) | string) is match('^[0-9]+$')
+          - o11y_dgx_spark_recovery_minutes | default(45) | int > 2
+          - o11y_dgx_spark_waiting_peer_minutes | default(10) | int > 2
+        fail_msg: "o11y_dgx_spark_recovery_minutes and o11y_dgx_spark_waiting_peer_minutes must be whole numbers above 2."
+      when: dgx_spark_scrape_enabled | default(false) | bool
+
     - name: "Require a complete declared agentgateway stats endpoint"
       ansible.builtin.assert:
         that:
