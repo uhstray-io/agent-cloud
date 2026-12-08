@@ -30,8 +30,11 @@ Do these checks before the next power loss, and again after any change to a node
 4. Check that the boot settings are converged. Launch `Converge Proxmox VM Boot (Dev)` with
    Semaphore's Dry run on and `confirm_apply` empty. Semaphore is the deploy system that runs the
    templates in `platform/semaphore/templates.yml`. A dry run sends only read requests and writes
-   nothing. If the plan lists no operations and no report rows, the live guests and node delays
-   already match site-config's `proxmox_vm_boot` and `proxmox_node_boot_delay`.
+   nothing. If the plan lists no operations, the declared guests and nodes already match
+   site-config's `proxmox_vm_boot` and `proxmox_node_boot_delay`. The plan's `report` rows are the
+   planned writes, one per changed guest or node. Its `undeclared`, `ha_managed`, `startup_extra` and
+   `nodes_without_delay` lists are information and appear even when nothing needs to change
+   (`platform/playbooks/files/vm_boot.py:263-325`).
 
 ## 2. When power returns
 
@@ -56,8 +59,8 @@ Check each node in this order.
    source and the outlet it is plugged into, including whether that outlet is on a UPS (an
    uninterruptible power supply). Remote power-on is not built: AC-1556 is the planned change that
    powers a node on through its management port (for example IPMI or iDRAC).
-2. Check Ceph health in the Proxmox UI. Ceph is the cluster's storage system (`docs/LESSONS.md:52`).
-   The planned reboot in section 5 refuses to start unless Ceph reads `HEALTH_OK`
+2. Check Ceph health in the Proxmox UI. `Reboot Proxmox Node (Dev)` sets the Ceph flag
+   `noout` around a reboot (`platform/playbooks/reboot-proxmox-node.yml:2-3`). The planned reboot in section 5 refuses to start unless Ceph reads `HEALTH_OK`
    (`platform/playbooks/reboot-proxmox-node.yml:41`).
 3. Continue with section 3 for OpenBao, then section 4 for the services.
 
@@ -159,5 +162,4 @@ Three planned changes are not built.
 - AC-1555: clean shutdown. The start-at-boot play does not declare a guest's shutdown delay, and its
   header says that clean shutdown is separate work under AC-1555
   (`platform/playbooks/converge-proxmox-vm-boot.yml:25-27`).
-- AC-1556: power-on of a node through its management port (IPMI or iDRAC). Until it is built, this
-  repository does not power a node on.
+- AC-1556: power-on of a node through its management port (for example IPMI or iDRAC).

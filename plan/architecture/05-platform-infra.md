@@ -1271,8 +1271,11 @@ startup setting, and it adds `up` when `up` is declared. `proxmox_node_boot_dela
 to that node's `startall-onboot-delay`, in seconds from 0 to 300. The start order applies only between
 guests on one node. HA-managed guests (guests on the cluster's HA resource list) ignore `onboot` and
 the start order, so the converge reports them and never changes them. Undeclared guests and templates
-are never changed. Clean shutdown is separate work (AC-1555). The recovery steps after a power loss are
-in `docs/runbooks/power-outage-recovery.md`.
+are never changed. Clean shutdown is separate work (AC-1555). The converge is not the only writer of
+`onboot`: Provision VM checks a guest's live `onboot` against its own per-host `vm_onboot`
+(`platform/playbooks/provision-vm.yml:129`, `:966-967`), so the two declarations can disagree; AC-1607
+tracks giving the setting one owner. The recovery steps after a power loss are in
+`docs/runbooks/power-outage-recovery.md`.
 
 ### What this does not cover
 
