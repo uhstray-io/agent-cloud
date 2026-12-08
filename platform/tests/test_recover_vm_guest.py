@@ -404,8 +404,11 @@ def test_repair_mode_refuses_a_token_without_vm_console(tmp_path, perms, passes)
 @needs_ansible
 @pytest.mark.parametrize("statuses, passes", [
     ([500, 500, -1], True),
+    ([596, 500, 500], True),
     ([500, 200, 500], False),
-], ids=["stuck", "answered-once"])
+    ([403, 403, 403], False),
+    ([500, 404, 500], False),
+], ids=["stuck", "stuck-596", "answered-once", "ping-refused", "wrong-path"])
 def test_repair_mode_refuses_a_guest_whose_agent_answers_any_ping(tmp_path, statuses, passes):
     pings = {"results": [{"status": s} for s in statuses]}
     rc, out = run_play(tmp_path, _honest(_repair=True, _stuck_pings=pings),
