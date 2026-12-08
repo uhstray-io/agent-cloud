@@ -7,7 +7,7 @@ prove that each part has come back. It is a template for any instance of agent-c
 host, node, address or guest of one site. Placeholders stand for instance values: `<node>` is a
 Proxmox node name, `<vmid>` is a Proxmox guest id, `<service>` is a service name, `<name>_svc` is the
 inventory group of that service, and `<vendor>`, `<setting name>`, `<value>` and `<date>` are the
-columns of the table in section 1. Read the real values from the site-config inventory and the
+cells to fill in the table in section 1. Read the real values from the site-config inventory and the
 Proxmox UI, never from this file.
 
 ## 1. Before power returns
@@ -35,23 +35,27 @@ Do these checks before the next power loss, and again after any change to a node
 
 ## 2. When power returns
 
-When power returns, each node starts by itself if its BIOS setting from section 1 is in place. Each
-node then waits for the number of seconds in its `startall-onboot-delay`. The converge sets that
-value from `proxmox_node_boot_delay`. After the wait, the node starts the guests that have `onboot`
-set, in the order each guest declares. `onboot` is the guest's start-at-boot flag.
+When power returns, each node starts by itself only if its BIOS setting from section 1 is in place.
+`onboot` is the guest's start-at-boot flag: it "Specifies whether a VM will be started during system
+bootup" ([qm(1)](https://pve.proxmox.com/pve-docs/qm.1.html), `--onboot`). Each node waits for its
+`startall-onboot-delay`, the "Initial delay in seconds, before starting all the Virtual Guests with
+on-boot enabled" ([pvenode(1)](https://pve.proxmox.com/pve-docs/pvenode.1.html)). The converge sets
+that value from `proxmox_node_boot_delay`. A guest's startup `order` is its start order priority, and
+its `up` is the delay before the next guest is started (qm(1), "Automatic Start and Shutdown of
+Virtual Machines").
 
-The start order applies only between guests on one node, so it does not order guests across nodes.
-An HA resource ignores `onboot` and the start order. An HA resource is a guest on the cluster's HA
-list, written `vm:<vmid>` or `ct:<vmid>` (`platform/playbooks/reboot-proxmox-node.yml:40`).
+The start order "can only be enforced between virtual machines running on the same host, not
+cluster-wide" (qm(1), same section), so it does not order guests across nodes. "VMs managed by the HA
+stack do not follow the start on boot and boot order options currently" (qm(1), same section). An HA
+resource is a guest on the cluster's HA list, written `vm:<vmid>` or `ct:<vmid>`
+(`platform/playbooks/reboot-proxmox-node.yml:40`).
 
 Check each node in this order.
 
 1. Check that the node is up. If it is not, check its BIOS setting from section 1, then its power
    source and the outlet it is plugged into, including whether that outlet is on a UPS (an
-   uninterruptible power supply, which is a battery backup). Remote power-on is not built. AC-1556
-   is the planned change that powers a node on through its management port (IPMI or iDRAC, the
-   vendor's remote management controllers). Until AC-1556 is built, this repository does not power a
-   node on.
+   uninterruptible power supply). Remote power-on is not built: AC-1556 is the planned change that
+   powers a node on through its management port (for example IPMI or iDRAC).
 2. Check Ceph health in the Proxmox UI. Ceph is the cluster's storage system (`docs/LESSONS.md:52`).
    The planned reboot in section 5 refuses to start unless Ceph reads `HEALTH_OK`
    (`platform/playbooks/reboot-proxmox-node.yml:41`).
@@ -83,7 +87,7 @@ after a reboot. It is AC-1554 and is not done (section 6).
 Run these checks in order. Set `target_service` to `<name>_svc` for each service that a template asks
 about.
 
-1. On a Docker host outside the local development inventory, `Verify Service Persistence` now fails
+1. On a Docker host outside the local development inventory, `Verify Service Persistence` fails
    when `docker.service` is not enabled. The message is "docker.service is not enabled: containers
    will not start at boot" (`platform/playbooks/verify-service-persistence.yml:122-126`,
    `:192-196`). If that happens, run `Ensure Service Persistence` on that group first. It sets the
@@ -94,7 +98,7 @@ about.
    `verify-service-persistence.yml`).
 3. Run `Verify Service Health`. It checks that the service answers HTTP 200 from its declared health
    URL (`platform/playbooks/README.md`, the row for `verify-service-health.yml`).
-4. Check that these alerts clear once the services answer again.
+4. Check in Grafana that none of these alerts is firing for a service you have recovered.
    - `o11y_service_down`, "Service telemetry scrape failed"
      (`platform/services/o11y/deployment/templates/alerts.yml.j2:20`).
    - `o11y_endpoint_probe_failed`, "Endpoint health check failed", and `o11y_endpoint_probe_missing`,
@@ -142,7 +146,8 @@ from a power loss.
 
 For one service host, use `Reboot Host (Dev)`. It reboots the one host in the group named by
 `target_service`, and it refuses unless `confirm_reboot` names that host (`platform/playbooks/reboot-host.yml`).
-It proves the reboot by the host's kernel boot id, a value that the kernel sets at each boot. Run
+It proves the reboot by reading the host's kernel boot id before and after
+(`platform/playbooks/reboot-host.yml:78`, `:97`). Run
 `Verify Service Persistence` before it and `Verify Service Health` after it (`AGENTS.md`, Independent
 Workflows).
 
