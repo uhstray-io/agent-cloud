@@ -30,7 +30,8 @@ TEMPLATE = "Unseal OpenBao (Dev)"
 DECL = cli.declaration(TEMPLATE)
 # A fixed date: the CLI's own clock could pass UTC midnight between a test's setup and its run.
 TODAY = "2026-01-02"
-BACKUP_BRANCH = "backup/openbao-unseal-key-" + TODAY
+BACKUP_BRANCH = cli.BACKUP_BRANCH_PREFIX + TODAY
+BACKUP_FILE = cli.BACKUP_PATHS[NAME]
 
 
 @pytest.fixture(autouse=True)
@@ -260,7 +261,7 @@ def make_clone(tmp_path):
     hooks = tmp_path / "no-hooks"
     hooks.mkdir()
     remote = tmp_path / "remote.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(remote)], env=clean_env(), check=True, timeout=60)
+    run_git(tmp_path, "init", "-q", "--bare", str(remote))
     clone = tmp_path / "site-config"
     clone.mkdir()
     run_git(clone, "init", "-q")
@@ -276,10 +277,14 @@ def make_clone(tmp_path):
     return clone, remote, hooks
 
 
+def write_backup_file(clone, content):
+    (clone / BACKUP_FILE).parent.mkdir(parents=True)
+    (clone / BACKUP_FILE).write_text(content)
+
+
 def commit_backup(clone, content):
-    (clone / "secrets/openbao").mkdir(parents=True)
-    (clone / "secrets/openbao/unseal_key.txt").write_text(content)
-    run_git(clone, "add", "--", "secrets/openbao/unseal_key.txt")
+    write_backup_file(clone, content)
+    run_git(clone, "add", "--", BACKUP_FILE)
     run_git(clone, "commit", "-q", "-m", "test: an existing backup")
 
 
@@ -289,12 +294,12 @@ def test_backup_writes_mode_0600_on_a_new_branch_and_pushes_nothing(monkeypatch,
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "wrong-repository"))
     api = FakeAPI()
     assert run_cli(monkeypatch, tmp_path, api, "--apply", "--site-config-dir", str(clone)) == 0
-    backup = clone / "secrets/openbao/unseal_key.txt"
+    backup = clone / BACKUP_FILE
     assert backup.read_text() == SECRET + "\n"
     assert stat.S_IMODE(backup.stat().st_mode) == 0o600
     assert run_git(clone, "rev-parse", "--abbrev-ref", "HEAD").strip() == BACKUP_BRANCH
     assert run_git(clone, "rev-list", "--count", "HEAD").strip() == "2"
-    assert run_git(clone, "show", "--name-only", "--format=", "HEAD").split() == ["secrets/openbao/unseal_key.txt"]
+    assert run_git(clone, "show", "--name-only", "--format=", "HEAD").split() == [BACKUP_FILE]
     assert run_git(clone, "log", "-1", "--format=%s").strip() == cli.BACKUP_MESSAGE
     assert refs(remote) == before_refs
     out = captured(capsys)
@@ -317,11 +322,8 @@ def test_an_identical_existing_backup_makes_no_branch_and_no_commit(monkeypatch,
 def test_an_identical_backup_that_head_does_not_hold_is_refused_with_no_semaphore_write(monkeypatch, tmp_path, capsys):
     # An ignored file passes the clean check, yet it is not a backup: nothing would push it.
     clone, _remote, _hooks = make_clone(tmp_path)
-    (clone / ".gitignore").write_text("secrets/\n")
-    run_git(clone, "add", "--", ".gitignore")
-    run_git(clone, "commit", "-q", "-m", "test: ignore secrets")
-    (clone / "secrets/openbao").mkdir(parents=True)
-    (clone / "secrets/openbao/unseal_key.txt").write_text(SECRET + "\n")
+    (clone / ".git/info/exclude").write_text("secrets/\n")
+    write_backup_file(clone, SECRET + "\n")
     api = FakeAPI()
     assert run_cli(monkeypatch, tmp_path, api, "--apply", "--site-config-dir", str(clone)) == 1
     assert writes_of(api) == []
@@ -335,7 +337,7 @@ def test_a_differing_existing_backup_is_refused_with_no_semaphore_write(monkeypa
     api = FakeAPI()
     assert run_cli(monkeypatch, tmp_path, api, "--apply", "--site-config-dir", str(clone)) == 1
     assert writes_of(api) == []
-    assert (clone / "secrets/openbao/unseal_key.txt").read_text() == "a different value\n"
+    assert (clone / BACKUP_FILE).read_text() == "a different value\n"
     assert branches(clone).split() == ["main"]
     captured(capsys)
 
