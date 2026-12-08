@@ -1263,38 +1263,50 @@ container from the repo compose.
 
 ### Proxmox VM start at boot
 
-`platform/playbooks/converge-proxmox-vm-boot.yml` holds the start-at-boot settings of the Proxmox
-guests, and the boot delay of the nodes, to two inventory variables in site-config. `proxmox_vm_boot`
-lists each declared guest with its `vmid`, its `name` and its `onboot` flag. A declared guest may also
-set `order` and `up`. When a guest sets `order`, the converge writes it into the guest's Proxmox
-startup setting, and it adds `up` when `up` is declared. `proxmox_node_boot_delay` maps each node name
-to that node's `startall-onboot-delay`, in seconds from 0 to 300. The start order applies only between
-guests on one node. HA-managed guests (guests on the cluster's HA resource list) ignore `onboot` and
-the start order, so the converge reports them and never changes them. Undeclared guests and templates
-are never changed. Clean shutdown is separate work (AC-1555). The converge is not the only writer of
-`onboot`: Provision VM checks a guest's live `onboot` against its own per-host `vm_onboot`
-(`platform/playbooks/provision-vm.yml:129`, `:966-967`), so the two declarations can disagree; AC-1607
-tracks giving the setting one owner. The recovery steps after a power loss are in
-`docs/runbooks/power-outage-recovery.md`.
+Proxmox starts a guest at node boot when the guest's `onboot` flag is set: it "Specifies whether a
+VM will be started during system bootup" ([qm(1)](https://pve.proxmox.com/pve-docs/qm.1.html),
+`--onboot`). Each node first waits its `startall-onboot-delay`, the "Initial delay in seconds,
+before starting all the Virtual Guests with on-boot enabled"
+([pvenode(1)](https://pve.proxmox.com/pve-docs/pvenode.1.html)). A guest's startup `order` sets
+its start order priority, and its `up` the delay before the next guest starts (qm(1), "Automatic
+Start and Shutdown of Virtual Machines"). Two limits from the same section of qm(1):
+
+- The order "can only be enforced between virtual machines running on the same host, not
+  cluster-wide".
+- "VMs managed by the HA stack do not follow the start on boot and boot order options
+  currently."
+
+`platform/playbooks/converge-proxmox-vm-boot.yml` (template `Converge Proxmox VM Boot (Dev)`) holds
+these settings to two site-config inventory variables. `proxmox_vm_boot` lists each declared guest
+with its `vmid`, `name` and `onboot`, and optionally `order` and `up`, which the converge writes into
+the guest's startup setting. `proxmox_node_boot_delay` maps each node name to its
+`startall-onboot-delay`. The converge reports HA-managed and undeclared guests and never changes
+them, and ignores templates. Its header gives the limits, privileges and confirm flow.
+
+The converge is not the only writer of `onboot`. Provision VM checks a guest's live `onboot`
+against its own per-host `vm_onboot` (`platform/playbooks/provision-vm.yml`, the VM config
+comparison), so the two declarations can disagree. AC-1607 tracks giving the setting one owner.
+
+`Reboot Proxmox Node (Dev)` (`platform/playbooks/reboot-proxmox-node.yml`) reboots one node with
+Ceph `noout` set around it and proves that the node rebooted and that its declared start-at-boot
+guests run again. `Reboot Host (Dev)` (`platform/playbooks/reboot-host.yml`) reboots one service
+host and proves it by its kernel boot id. The recovery steps after a power loss, and a planned
+reboot, are in `docs/runbooks/power-outage-recovery.md`.
 
 ### What this does not cover
 
 - **OpenBao comes back sealed.** Production uses manual Shamir unseal, so a reboot still
   needs a human. Transit auto-unseal is the planned fix
-  (`plan/development/01-secrets-credentials.md`, problem 2 and phase B2). Auto-unseal is
-  AC-1554, and it is not done.
+  (`plan/development/01-secrets-credentials.md`, problem 2 and phase B2).
 - **Start order within a boot unit** is the container listing's order. `podman-compose`
   v1.0.6's source passes `--requires` for `depends_on`, so for containers it created, starting
   an app also starts its database; the podman-compose version that created the production
   containers is unverified. "Started" is not "accepting connections", either: an app on no
   restart policy that exits on a refused connection is not retried, and whether Semaphore
   retries its database is unverified.
-- **Reboot proofs.** `Reboot Host (Dev)` (`platform/semaphore/templates.yml:1626`) reboots one service
-  host and proves it by its kernel boot id. `Reboot Proxmox Node (Dev)` (`platform/semaphore/templates.yml:2674`)
-  reboots one Proxmox node with Ceph `noout` set around it. It proves the node rebooted by an uptime below
-  the reading taken before the request and at or below the seconds since the request. Then it proves that
-  every declared onboot VM on that node runs again. Whether a live node reboot completes within its timeouts
-  is unverified until its first live run. See `docs/MISTAKES.md` 10.15.
+- **A live node reboot.** Whether `Reboot Proxmox Node (Dev)` completes within its timeouts is
+  unverified until its first live run (the template's comment in `platform/semaphore/templates.yml`).
+  See `docs/MISTAKES.md` 10.15.
 
 ---
 
