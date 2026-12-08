@@ -859,17 +859,23 @@ groups:
    rules named in the hold rules. Each query window is at most 2 minutes wide (the lifecycle logs
    about every 20 seconds), so a state change inside one window can show both states; that
    ceiling is accepted. The node label and the recovery and waiting-peer windows are inventory
-   knobs, and the defaults here are the Spark defaults. #}
+   knobs, and the defaults here are the Spark defaults.
+   A hold is a line INHIBITED/maintenance_owned, or UNKNOWN/busy: while an operator command
+   (acquire, prepare, release and the others) holds the lifecycle's coordinator lock, which a
+   prepare can do for hours, the daemon logs only UNKNOWN/busy (decision 18 of batch
+   power-outage). Known limit: a command that hangs while holding the lock keeps the held
+   vLLM alerts quiet. The busy clause goes once dgx-spark reports the held operation while
+   busy (Plane DGXSPARK-170). #}
 {% set _lifecycle_node = o11y_dgx_spark_lifecycle_node | default('spark-1') %}
 {% set _recovery_minutes = o11y_dgx_spark_recovery_minutes | default(45) | int %}
 {% set _waiting_peer_minutes = o11y_dgx_spark_waiting_peer_minutes | default(10) | int %}
 {% set _lifecycle = '{service="vllm",node=' ~ (_lifecycle_node | to_json) ~ '} | json | _SYSTEMD_UNIT="vllm-lifecycle.service" | line_format "{{.MESSAGE}}" | json' %}
-{% set _hold_match = ' | state="INHIBITED" | reason="maintenance_owned"' %}
+{% set _hold_match = ' | (state="INHIBITED" and reason="maintenance_owned") or (state="UNKNOWN" and reason="busy")' %}
 {% set _hold_logql = 'sum(count_over_time(' ~ _lifecycle ~ _hold_match ~ ' [2m])) or vector(0)' %}
 {% macro inference_rule(uid, title, expr, evaluator, threshold, for_, severity, service, summary, description, dashboard, from_=600, no_data='OK', paused=none, datasource='prometheus', hold_math=none) %}
       - uid: {{ uid }}
         title: {{ title | to_json }}
-        condition: {{ 'D' if hold_math is not none else 'B' }}
+        condition: {{ 'B' if hold_math is none else 'D' }}
         data:
           - refId: A
             relativeTimeRange: { from: {{ from_ }}, to: 0 }
@@ -886,22 +892,8 @@ groups:
               intervalMs: 1000
               maxDataPoints: 43200
               refId: A
-{% if hold_math is none %}
-          - refId: B
-            datasourceUid: __expr__
-            model:
-              expression: A
-              type: threshold
-              conditions:
-                - evaluator: { type: {{ evaluator }}, params: [{{ threshold }}] }
-                  operator: { type: and }
-                  query: { params: [B] }
-                  reducer: { type: last, params: [] }
-                  type: query
-              intervalMs: 1000
-              maxDataPoints: 43200
-              refId: B
-{% else %}
+{% set _cond = 'B' if hold_math is none else 'D' %}
+{% if hold_math is not none %}
           - refId: H
             relativeTimeRange: { from: 120, to: 0 }
             datasourceUid: loki
@@ -920,21 +912,21 @@ groups:
               intervalMs: 1000
               maxDataPoints: 43200
               refId: C
-          - refId: D
+{% endif %}
+          - refId: {{ _cond }}
             datasourceUid: __expr__
             model:
-              expression: C
+              expression: {{ 'A' if hold_math is none else 'C' }}
               type: threshold
               conditions:
-                - evaluator: { type: gt, params: [0.5] }
+                - evaluator: { type: {{ evaluator }}, params: [{{ threshold }}] }
                   operator: { type: and }
-                  query: { params: [D] }
+                  query: { params: [{{ _cond }}] }
                   reducer: { type: last, params: [] }
                   type: query
               intervalMs: 1000
               maxDataPoints: 43200
-              refId: D
-{% endif %}
+              refId: {{ _cond }}
         noDataState: {{ no_data }}
         execErrState: KeepLast
         for: {{ for_ }}
@@ -994,7 +986,7 @@ groups:
    standing, which the failing rule alone would read as healthy. #}
 {{ inference_rule('inference_probe_failing', 'Synthetic inference probe failing',
      'max by (model_name) (inference_probe_success{job="receiver-host"})',
-     'lt', 0.5, '5m', 'critical', 'vllm',
+     'gt', 0.5, '5m', 'critical', 'vllm',
      'The synthetic chat completion through the public inference hostname has failed for five minutes.',
      'Health can answer while completions fail. Check the gateway route, the upstream key and the served model name against the probe target.',
      '/d/inference-latency-capacity', hold_math='($A < 0.5) && ($H == 0)') }}
@@ -1012,9 +1004,12 @@ groups:
     folder: agent-cloud
     interval: 60s
     rules:
+{# The scrape-down query marks each DGX target 0 when up, 1 when a node or GPU target is down
+   and 2 when the vLLM target is down, so the hold math (refId C) can drop only the vLLM
+   series during a planned hold; the 2 and the 1.5 in hold_math move together. #}
 {{ inference_rule('inference_target_down', 'DGX Spark scrape target down',
      '(up{cluster="dgx-spark",job!="dgx-spark-vllm"} < bool 0.5) or 2 * (up{cluster="dgx-spark",job="dgx-spark-vllm"} < bool 0.5)',
-     'lt', 0.5, '5m', 'critical', 'dgx-spark',
+     'gt', 0.5, '5m', 'critical', 'dgx-spark',
      'A DGX Spark node, GPU or vLLM scrape target has been unreachable for five minutes.',
      'The job and node labels name the target. Without it the inference alerts above cannot fire; check the host and its exporter before trusting a quiet board. The vLLM scrape target is not reported while the vLLM lifecycle logs a planned maintenance hold.',
      '/d/inference-fleet-health', hold_math='($A > 0.5) && !(($A > 1.5) && ($H > 0))') }}
@@ -1084,7 +1079,7 @@ groups:
      _not_back_expr,
      'gt', 0, '0s', 'critical', 'vllm',
      'The vLLM lifecycle has logged no serving state for ' ~ _recovery_minutes ~ ' minutes, has waited ' ~ _waiting_peer_minutes ~ ' minutes for its peer node, or needs an operator.',
-     'Read the latest vllm-lifecycle state in Loki (service vllm, node ' ~ _lifecycle_node ~ '). OPERATOR_REQUIRED means the restart budget is spent; WAITING_PEER means the second node is not reachable. A planned maintenance hold (INHIBITED, maintenance_owned) keeps this quiet. Agent-cloud only alerts; recovery is the dgx-spark lifecycle.',
+     'Read the latest vllm-lifecycle state in Loki (service vllm, node ' ~ _lifecycle_node ~ '). OPERATOR_REQUIRED means the restart budget is spent; WAITING_PEER means the second node is not reachable. A planned maintenance hold (INHIBITED with maintenance_owned, or UNKNOWN with busy while an operator command holds the lifecycle lock) keeps this quiet. Known limit: a lifecycle command that hangs while holding the lock also keeps it quiet, until dgx-spark item DGXSPARK-170 lands. Agent-cloud only alerts; recovery is the dgx-spark lifecycle.',
      '/d/inference-fleet-health', from_=_recovery_minutes * 60, datasource='loki') }}
 {% endif %}
 {# Proxmox backup storage (o11y_otlp_http_tls_enabled). The rules read the storage gauges the

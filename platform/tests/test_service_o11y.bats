@@ -3962,16 +3962,16 @@ env.filters['to_json'] = json.dumps
 template = env.from_string(open(sys.argv[1], encoding='utf-8').read())
 
 LIFECYCLE = '{service="vllm",node="spark-1"} | json | _SYSTEMD_UNIT="vllm-lifecycle.service" | line_format "{{.MESSAGE}}" | json'
-HOLD = 'sum(count_over_time(' + LIFECYCLE + ' | state="INHIBITED" | reason="maintenance_owned" [2m])) or vector(0)'
+HOLD = 'sum(count_over_time(' + LIFECYCLE + ' | (state="INHIBITED" and reason="maintenance_owned") or (state="UNKNOWN" and reason="busy") [2m])) or vector(0)'
 OPERATOR = '(sum(count_over_time(' + LIFECYCLE + ' | state="OPERATOR_REQUIRED" [2m])) > 0)'
 PEER = ('(((sum(count_over_time(' + LIFECYCLE + ' | state="WAITING_PEER" [2m])) > 0) and (sum(count_over_time('
         + LIFECYCLE + ' | state="WAITING_PEER" [2m] offset 8m)) > 0)) unless (sum(count_over_time('
         + LIFECYCLE + ' | state!="" | state!="WAITING_PEER" [10m])) > 0))')
 STUCK = ('(((sum(count_over_time(' + LIFECYCLE + ' | state!="" [2m] offset 43m)) > 0) unless (sum(count_over_time('
          + LIFECYCLE + ' | state=~"SERVING|DEGRADED" [45m])) > 0)) unless (sum(count_over_time('
-         + LIFECYCLE + ' | state="INHIBITED" | reason="maintenance_owned" [45m])) > 0))')
+         + LIFECYCLE + ' | (state="INHIBITED" and reason="maintenance_owned") or (state="UNKNOWN" and reason="busy") [45m])) > 0))')
 NOT_BACK = ('((' + OPERATOR + ' or ' + PEER + ') or ' + STUCK + ') unless (sum(count_over_time('
-            + LIFECYCLE + ' | state="INHIBITED" | reason="maintenance_owned" [2m])) > 0)')
+            + LIFECYCLE + ' | (state="INHIBITED" and reason="maintenance_owned") or (state="UNKNOWN" and reason="busy") [2m])) > 0)')
 
 
 def render(**values):
@@ -3994,11 +3994,14 @@ expr = new['data'][0]['model']['expr']
 for part in ['node="spark-1"', '_SYSTEMD_UNIT="vllm-lifecycle.service"', 'line_format "{{.MESSAGE}}"',
              'state="OPERATOR_REQUIRED" [2m]', 'state="WAITING_PEER" [2m])', 'state="WAITING_PEER" [2m] offset 8m',
              'state!="" | state!="WAITING_PEER" [10m]', 'state!="" [2m] offset 43m',
-             'state=~"SERVING|DEGRADED" [45m]', 'state="INHIBITED" | reason="maintenance_owned" [45m]',
-             'state="INHIBITED" | reason="maintenance_owned" [2m]']:
+             'state=~"SERVING|DEGRADED" [45m]',
+             '(state="INHIBITED" and reason="maintenance_owned") or (state="UNKNOWN" and reason="busy") [45m]',
+             '(state="INHIBITED" and reason="maintenance_owned") or (state="UNKNOWN" and reason="busy") [2m]']:
     assert part in expr, (part, expr)
 assert expr.count(' unless ') == 4, expr
-assert expr.count(' and ') == 1, expr
+# One set intersection (the waiting-peer branch); the other four ' and ' sit inside the two hold label filters.
+assert expr.count(') > 0) and (sum') == 1, expr
+assert expr.count(' and ') == 5, expr
 assert expr == NOT_BACK, expr
 assert new['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [0]}
 assert new['annotations']['dashboard_url'] == '/d/inference-fleet-health'
@@ -4029,7 +4032,7 @@ for uid, math in held.items():
     hold = rule['data'][1]
     assert hold['datasourceUid'] == 'loki' and hold['relativeTimeRange'] == {'from': 120, 'to': 0}, uid
     assert hold['model']['expr'] == HOLD and hold['model']['expr'].endswith('or vector(0)'), (uid, hold['model']['expr'])
-    for part in ['state="INHIBITED"', 'reason="maintenance_owned"', '[2m]']:
+    for part in ['(state="INHIBITED" and reason="maintenance_owned")', '(state="UNKNOWN" and reason="busy")', '[2m]']:
         assert part in hold['model']['expr'], (uid, part)
     maths = rule['data'][2]['model']
     assert maths['type'] == 'math' and maths['expression'] == math, (uid, maths)
