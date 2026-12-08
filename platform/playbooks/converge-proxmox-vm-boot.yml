@@ -1,0 +1,404 @@
+---
+# converge-proxmox-vm-boot.yml — hold the start-at-boot settings of the declared Proxmox guests, and the node boot delay, to
+# the inventory declaration (AC-1559).
+#
+# Why: the 2026-12-07 power outage brought the cluster back with no declared boot order. Guests that should have come up
+# first started with the rest, and no node boot delay was set. This playbook makes those settings code, so a rebuilt node
+# or a re-declared guest converges from the same declaration.
+#
+# What it changes: only the start-at-boot settings of the guests the inventory declares, and the boot delay of the nodes
+# the inventory names. Two inventory variables (site-config only; never extra vars):
+#   proxmox_vm_boot: [{vmid: <vmid>, name: <guest name>, onboot: <true or false>, order: <order, optional>,
+#                      up: <seconds, optional>}, ...]
+#   proxmox_node_boot_delay: {<node name>: <seconds from 0 to 300>, ...}
+# A declared guest gets onboot set to its declared value. A guest with a declared order gets startup set to order=<order>,
+# with up=<up> added when one is declared. A guest with no declared order has its startup key removed. A named node gets
+# startall-onboot-delay set to its declared seconds. Every shape and value check is the helper's
+# (platform/playbooks/files/vm_boot.py), so one dry run names every gap in the declaration and in the live cluster.
+#
+# What it never changes: undeclared guests (reported only), templates (ignored), guests that an HA resource manages
+# (reported only, because HA ignores onboot and the start order), and the down key of a startup text (not managed, and
+# reported). Proxmox applies the start order only between guests on one node.
+#
+# The confirm flow: run it in dry run (check mode). It prints the plan and its sha256 and writes nothing. Review it, then
+# launch the real run with confirm_apply set to that sha256. The real run plans by the same code and writes only when the
+# plan hashes to the same value. A real run with any other confirm_apply is refused, and the refusal names the current
+# sha256. The sha256 is not secret.
+#
+# Privileges: a guest's start-at-boot write needs VM.Config.Options on /vms/<vmid> for that guest, and a node boot-delay
+# write needs Sys.Modify on /. The HA resource list and the node config reads need Sys.Audit on /. The helper decides from
+# the token's own privileges (GET access/permissions) and the play refuses before any write when one is missing. The
+# helper holds a privilege when its key is present (docs/LESSONS.md L-007).
+#
+# Writes, in order: the node boot delay first, then each declared guest in vmid order. Each write is one PUT. The first
+# write that does not answer 200 stops the rest (loop_control.break_when). Whatever happened, every declared guest and node
+# is read again and verified, and one final check names what was done, what failed (its HTTP status or "no answer", never
+# a body) and what was not attempted. No DELETE request is made; the removal of a startup key travels as a delete form
+# field on a PUT.
+#
+# TLS: the Proxmox API requests verify the certificate only when proxmox_validate_certs is true. The default is false, the
+# same switch the other Proxmox plays use.
+#
+# Check mode (a dry run) sends only GET requests and writes nothing. The write block is skipped whole in check mode.
+#
+# The token-bearing requests and the helper commands whose input carries their results are no_log. The plan, the counts
+# and every refusal are printed.
+
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+
+# The run writes boot settings with the Proxmox token and executes the helpers from the Dev checkout, so it runs only at
+# the exact commit a review approved (expected_repository_sha).
+- name: Require the exact reviewed checkout
+  ansible.builtin.import_playbook: require-reviewed-checkout.yml
+  vars:
+    _reviewed_checkout_payload_paths:
+      - platform/playbooks/converge-proxmox-vm-boot.yml
+      - platform/playbooks/files/vm_boot.py
+      - platform/playbooks/files/cleanup_backup_archives.py
+      - platform/playbooks/files/survey_backup_storage.py
+      - platform/semaphore/templates.yml
+
+- name: Converge Proxmox VM boot settings
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  module_defaults:
+    ansible.builtin.uri:
+      validate_certs: "{{ proxmox_validate_certs | default(false) | bool }}"
+      follow_redirects: none
+      method: GET
+      status_code: [200, 403]
+  vars:
+    _vm_boot: "{{ playbook_dir }}/files/vm_boot.py"
+    _bao_url: "{{ openbao_addr | default('') }}"
+    _bao_role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
+    _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
+  tasks:
+    - name: Refuse the VM boot declaration as an extra var
+      ansible.builtin.assert:
+        that: "'proxmox_vm_boot' not in ('' | extra_var_names)"
+        fail_msg: "proxmox_vm_boot is declared in inventory only (site-config), never as an extra var."
+
+    - name: Refuse the node boot delay declaration as an extra var
+      ansible.builtin.assert:
+        that: "'proxmox_node_boot_delay' not in ('' | extra_var_names)"
+        fail_msg: "proxmox_node_boot_delay is declared in inventory only (site-config), never as an extra var."
+
+    - name: Require the VM boot declaration
+      ansible.builtin.assert:
+        that: proxmox_vm_boot is defined
+        fail_msg: "Declare proxmox_vm_boot in site-config: a list of {vmid, name, onboot, order (optional), up (optional)}."
+
+    - name: Require the node boot delay declaration
+      ansible.builtin.assert:
+        that: proxmox_node_boot_delay is defined
+        fail_msg: "Declare proxmox_node_boot_delay in site-config: a mapping of node name to boot delay seconds."
+
+    # Each operator input is read once, here; every check and the helper read these facts.
+    - name: Keep the declaration and the confirm value
+      ansible.builtin.set_fact:
+        _declaration: "{{ {'vm_boot': proxmox_vm_boot, 'node_delay': proxmox_node_boot_delay} }}"
+        _confirm: "{{ confirm_apply | default('') | string }}"
+
+    - name: Require confirm_apply to be empty or a sha256
+      ansible.builtin.assert:
+        that: _confirm is match('^([0-9a-f]{64})?\Z')
+        fail_msg: "confirm_apply must be empty (dry run) or the 64-character sha256 a dry run printed."
+
+    - name: Refuse public cleartext OpenBao transport
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ _bao_url }}"
+
+    - name: Read Proxmox API credentials from OpenBao
+      ansible.builtin.set_fact:
+        _pve_data: "{{ lookup('community.hashi_vault.hashi_vault',
+          'secret/data/services/proxmox', url=_bao_url, auth_method='approle',
+          role_id=_bao_role_id, secret_id=_bao_secret_id) }}"
+      no_log: true
+
+    - name: Derive Proxmox API connection values
+      ansible.builtin.set_fact:
+        _pve_host: "{{ _pve_data.url | default('') }}"
+        _pve_token_id: "{{ _pve_data.token_id | default('') }}"
+        _pve_secret: "{{ _pve_data.api_token }}"
+      no_log: true
+
+    - name: Require Proxmox API over HTTPS
+      ansible.builtin.assert:
+        that: _pve_host is match('^https://')
+        fail_msg: "The Proxmox API URL from OpenBao must use HTTPS."
+
+    - name: Require the stored Proxmox token id
+      ansible.builtin.assert:
+        that: _pve_token_id | length > 0
+        fail_msg: >-
+          secret/services/proxmox has no token_id. Store the Proxmox API token id
+          (<user>@<realm>!<token-name>) beside api_token; there is no built-in default.
+
+    # These three answer every token (pve-manager PVE/API2/Version.pm, Nodes.pm, Cluster.pm), so any other answer fails here.
+    - name: Read the Proxmox version, nodes and guests
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/{{ item }}"
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      loop: [version, nodes, "cluster/resources?type=vm"]
+      register: _cluster_reads
+      no_log: true
+      check_mode: false
+
+    - name: Keep the Proxmox version for the report
+      ansible.builtin.set_fact:
+        _pve_version: "{{ _cluster_reads.results[0].json.data.version | default('') }}"
+      no_log: true
+
+    # The HA resource list answers 403 without Sys.Audit on / (pve-manager PVE/API2/HA/Resources.pm index).
+    - name: Read the HA resources
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/cluster/ha/resources"
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _ha_read
+      no_log: true
+      check_mode: false
+
+    - name: Require the HA resource list
+      ansible.builtin.assert:
+        that: _ha_read.status == 200
+        fail_msg: "VM boot convergence refused: the Proxmox token may not list the HA resources (needs Sys.Audit on /)."
+
+    - name: Collect the helper's targets
+      ansible.builtin.command:
+        argv: [python3, -I, "{{ _vm_boot }}", targets]
+        stdin: >-
+          {{ {'declaration': _declaration,
+              'vms': _cluster_reads.results[2].json.data,
+              'nodes': _cluster_reads.results[1].json.data} | to_json }}
+      register: _targets_run
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Require valid targets
+      ansible.builtin.assert:
+        that: _targets_run.rc == 0
+        fail_msg: "VM boot convergence refused: {{ (_targets_run.stdout | from_json).refusal | default('the targets helper failed') }}"
+
+    - name: Keep the targets
+      ansible.builtin.set_fact:
+        _targets: "{{ _targets_run.stdout | from_json }}"
+
+    # Exactly one read per target. VM and node config reads do not fail the task: the helper refuses any other
+    # answer by name.
+    - name: Read each declared guest's config
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/nodes/{{ item.node }}/{{ item.type }}/{{ item.vmid }}/config"
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      loop: "{{ _targets.vms }}"
+      register: _vm_configs
+      failed_when: false
+      no_log: true
+      check_mode: false
+
+    - name: Read each named node's config
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/nodes/{{ item }}/config"
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      loop: "{{ _targets.nodes }}"
+      register: _node_configs
+      failed_when: false
+      no_log: true
+      check_mode: false
+
+    - name: Collect the plan's input
+      ansible.builtin.set_fact:
+        _plan_input: >-
+          {{ {'declaration': _declaration,
+              'vms': _cluster_reads.results[2].json.data,
+              'nodes': _cluster_reads.results[1].json.data,
+              'ha': _ha_read.json.data,
+              'vm_configs': _vm_configs.results,
+              'node_configs': _node_configs.results,
+              'confirm_apply': _confirm,
+              'check_mode': ansible_check_mode} }}
+      no_log: true
+
+    - name: Plan the boot-setting changes
+      ansible.builtin.command:
+        argv: [python3, -I, "{{ _vm_boot }}", plan]
+        stdin: "{{ _plan_input | to_json }}"
+      register: _plan_run
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Require a valid plan
+      ansible.builtin.assert:
+        that: _plan_run.rc == 0
+        fail_msg: "VM boot convergence refused: {{ (_plan_run.stdout | from_json).refusal | default('the planner failed') }}"
+
+    - name: Keep the plan
+      ansible.builtin.set_fact:
+        _plan: "{{ _plan_run.stdout | from_json }}"
+
+    # Printed before anything that needs write rights, so a token without them still shows the plan. The operations are
+    # shown as method and path only; their bodies stay out of this report.
+    - name: Report the plan (a dry run writes nothing)
+      ansible.builtin.debug:
+        msg:
+          version: "{{ _pve_version }}"
+          report: "{{ _plan.report }}"
+          undeclared: "{{ _plan.undeclared }}"
+          ha_managed: "{{ _plan.ha_managed }}"
+          startup_extra: "{{ _plan.startup_extra }}"
+          nodes_without_delay: "{{ _plan.nodes_without_delay }}"
+          templates: "{{ _plan.templates }}"
+          operations: "{{ _plan.operations | map(attribute='method') | zip(_plan.operations | map(attribute='path'))
+            | map('join', ' ') | list }}"
+          sha256: "{{ _plan.sha256 }}"
+          apply: "{{ _plan.apply }}"
+
+    - name: Read the token's privileges on each path the plan writes
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/access/permissions?path={{ item | urlencode }}"
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      loop: "{{ _plan.needed | map('last') | unique | list }}"
+      register: _permission_reads
+      no_log: true
+      check_mode: false
+
+    - name: Check the token may make every planned write
+      ansible.builtin.command:
+        argv: [python3, -I, "{{ _vm_boot }}", authorize]
+        stdin: >-
+          {{ {'needed': _plan.needed, 'permission_reads': _permission_reads.results | default([])} | to_json }}
+      register: _authorize_run
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Require the token's write privileges
+      ansible.builtin.assert:
+        that: _authorize_run.rc == 0
+        fail_msg: "VM boot convergence refused: {{ (_authorize_run.stdout | from_json).refusal | default('the permission check failed') }}"
+
+    # The write runs only for a real run whose confirm_apply matches the plan's sha256 (any other value is refused by the
+    # helper), when the plan changes something, and not in check mode.
+    - name: Apply the planned boot-setting changes
+      # `not ansible_check_mode` stays on the block itself, not only in _plan.apply: the check-mode contract
+      # (platform/tests/test_check_mode_contract.py) reads the guard from the task.
+      when:
+        - _plan.apply
+        - not ansible_check_mode
+      block:
+        # From here on no task ends the run early: the first write that does not answer 200 stops the loop, and the
+        # boot settings are read again and verified in `always` whatever happened.
+        - name: Write each change
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/{{ item.path }}"
+            method: "{{ item.method }}"
+            body_format: form-urlencoded
+            body: "{{ item.body }}"
+            status_code: 200
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          loop: "{{ _plan.operations }}"
+          loop_control:
+            label: "{{ item.method }} {{ item.path }}"
+            break_when:
+              - (_writes.status | default(-1)) != 200
+          register: _writes
+          failed_when: false
+          no_log: true
+
+      always:
+        # Every write's outcome as method, path and status only: no response body leaves this task.
+        - name: Sort the writes into done, failed and not attempted
+          ansible.builtin.set_fact:
+            _outcome: >-
+              {%- set done = [] -%}{%- set failed = [] -%}{%- set results = _writes.results | default([]) -%}
+              {%- for r in results -%}{%- set status = r.status | default(-1) -%}
+              {%- if status == 200 -%}{%- set _ = done.append(r.item.method ~ ' ' ~ r.item.path) -%}
+              {%- else -%}{%- set _ = failed.append(r.item.method ~ ' ' ~ r.item.path ~ ' ('
+                 ~ ('no answer' if status == -1 else 'HTTP ' ~ status) ~ ')') -%}{%- endif -%}{%- endfor -%}
+              {%- set rest = (_plan.operations | default([]))[results | length:] -%}
+              {{ {'done': done, 'failed': failed,
+                  'not_attempted': rest | map(attribute='method') | zip(rest | map(attribute='path'))
+                    | map('join', ' ') | list} }}
+          no_log: true
+
+        - name: Read each declared guest's config again
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/nodes/{{ item.node }}/{{ item.type }}/{{ item.vmid }}/config"
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          loop: "{{ _targets.vms }}"
+          register: _vm_reread
+          failed_when: false
+          no_log: true
+          check_mode: false
+
+        - name: Read each named node's config again
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/nodes/{{ item }}/config"
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          loop: "{{ _targets.nodes }}"
+          register: _node_reread
+          failed_when: false
+          no_log: true
+          check_mode: false
+
+        - name: Verify the boot settings match the declaration
+          ansible.builtin.command:
+            argv: [python3, -I, "{{ _vm_boot }}", verify]
+            stdin: >-
+              {{ {'declaration': _declaration,
+                  'vms': _cluster_reads.results[2].json.data,
+                  'nodes': _cluster_reads.results[1].json.data,
+                  'ha': _ha_read.json.data,
+                  'vm_configs': _vm_reread.results | default([]),
+                  'node_configs': _node_reread.results | default([])} | to_json }}
+          register: _verify_run
+          failed_when: false
+          changed_when: false
+          check_mode: false
+          no_log: true
+
+        # The verifier prints one JSON document for every result and refusal it knows. Any other output fails the parse,
+        # which is ignored, and the next task makes it a refusal, so the check below still runs.
+        - name: Keep the verifier's result
+          ansible.builtin.set_fact:
+            _verify: "{{ _verify_run.stdout | from_json }}"
+          register: _verify_parse  # unread: ansible-lint's ignore-errors rule accepts a registered task
+          ignore_errors: true
+          no_log: true
+
+        - name: Treat a verifier with no result as a refusal
+          ansible.builtin.set_fact:
+            _verify: "{{ _verify if (_verify | default(none)) is mapping
+              else dict(refusal='the verifier gave no result') }}"
+          no_log: true
+
+        - name: Require every write done and the boot settings verified
+          ansible.builtin.assert:
+            that:
+              - _outcome.failed | length == 0
+              - _outcome.not_attempted | length == 0
+              - (_verify_run.rc | default(1)) == 0 and 'refusal' not in _verify
+            fail_msg: "VM boot convergence incomplete. Done: {{ _outcome.done | join('; ') or 'none' }}. Failed: {{
+              _outcome.failed | join('; ') or 'none' }}. Not attempted: {{ _outcome.not_attempted | join('; ')
+              or 'none' }}. Verify: {{ _verify.refusal | default('the boot settings match the declaration.') }}
+              A fresh dry run plans what is left."
+
+        - name: Report the convergence
+          ansible.builtin.debug:
+            msg: "{{ _verify }}"

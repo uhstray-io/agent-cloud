@@ -2635,6 +2635,27 @@ templates:
         type: string
         required: false
 
+  # Holds each Proxmox VM's start-at-boot settings (onboot, and startup order and up) and each named node's boot delay
+  # to the declarations in site-config's proxmox_vm_boot and proxmox_node_boot_delay (inventory vars, refused as extra
+  # vars). Dry run first: it prints the plan and its sha256 and writes nothing; the real run writes only when confirm_apply
+  # equals that sha256, after checking the token holds VM.Config.Options on each planned guest and Sys.Modify on /. Only
+  # the guests the inventory declares are changed; undeclared guests and HA-managed guests are reported, never written.
+  - name: Converge Proxmox VM Boot (Dev)
+    playbook: platform/playbooks/converge-proxmox-vm-boot.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the VM boot convergence"
+        type: string
+        required: true
+      - name: confirm_apply
+        title: "Confirm apply (sha256)"
+        description: "Leave empty with Semaphore's Dry run on for the first run. For the real run (Dry run off): the sha256 the dry run printed."
+        type: string
+        required: false
+
   # Holds the Proxmox notification webhook endpoint and matcher named in site-config's proxmox_notification_webhook (an
   # inventory var, refused as an extra var) to its declaration, so every vzdump notification is POSTed as OTLP-JSON logs
   # to the o11y receiver. Dry run first: it prints the plan and its sha256 and writes nothing; the real run writes only
