@@ -90,8 +90,6 @@ def backup_plan(site, name, value):
         raise Refusal("Site-config directory must be the top of a git work tree")
     if git(site, "status", "--porcelain").stdout.strip():
         raise Refusal("Site-config clone has uncommitted changes; commit or stash them first")
-    if git(site, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0:
-        raise Refusal(f"Backup branch {branch} already exists; resolve it before backing up again")
     path = site / relative
     if path.exists():
         if path.is_symlink() or not path.is_file():
@@ -100,6 +98,10 @@ def backup_plan(site, name, value):
             print("Site-config backup is already present with the same value; no branch and no commit.")
             return "present"
         raise Refusal("Existing backup file differs from the value; refused, nothing overwritten")
+    # Checked after the file, so a retry from the branch an earlier run made (the Semaphore
+    # write failed after the backup commit) finds the same value and goes on.
+    if git(site, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0:
+        raise Refusal(f"Backup branch {branch} already exists; resolve it before backing up again")
     return ("create", branch)
 
 

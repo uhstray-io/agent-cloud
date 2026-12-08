@@ -343,6 +343,19 @@ def test_an_existing_branch_of_that_name_is_refused_with_no_semaphore_write(monk
     assert "already exists" in captured(capsys).err
 
 
+def test_a_retry_from_the_backup_branch_with_the_same_value_goes_on(monkeypatch, tmp_path, capsys):
+    # An earlier run committed the backup on today's branch, then its Semaphore write failed.
+    clone, _remote, _hooks = make_clone(tmp_path)
+    run_git(clone, "switch", "-q", "-c", BACKUP_BRANCH)
+    commit_backup(clone, SECRET + "\n")
+    head = run_git(clone, "rev-parse", "HEAD")
+    api = FakeAPI()
+    assert run_cli(monkeypatch, tmp_path, api, "--apply", "--site-config-dir", str(clone)) == 0
+    assert run_git(clone, "rev-parse", "HEAD") == head
+    assert len(writes_of(api)) == 1
+    assert "already present" in captured(capsys).out
+
+
 def test_a_failed_commit_step_is_named_and_stops_before_semaphore(monkeypatch, tmp_path, capsys):
     clone, _remote, hooks = make_clone(tmp_path)
     hook = hooks / "pre-commit"

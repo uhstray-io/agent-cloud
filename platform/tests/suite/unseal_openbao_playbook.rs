@@ -13,6 +13,7 @@
 //! - A sealed instance that is not initialized, one with t 2, and one with n 3: each fails before any POST.
 //! - An extra var `OPENBAO_UNSEAL_KEY` with an empty environment variable: fails before any POST, and the extra var never
 //!   reaches the output.
+//! - An `openbao_addr` extra var, even one naming the declared address: refused before any request.
 //!
 //! Every run asserts that the key never appears in the output (`seed::assert_never_printed`).
 
@@ -242,4 +243,21 @@ fn an_extra_var_of_the_same_name_never_reaches_the_post_body() {
     assert!(!ok, "{output}");
     assert_eq!(sent(&server), vec![get_status()]);
     assert!(!output.contains(EXTRA_KEY), "the extra var was printed");
+}
+
+#[test]
+fn an_openbao_address_given_as_an_extra_var_is_refused_before_any_request() {
+    let server = Server::start();
+    mount_api(&server, production(true), Some(production(false)));
+    // The extra var names the same address the inventory declares, so only the name refuses.
+    let extra = json!({"openbao_addr": server.url()}).to_string();
+
+    let (ok, output) = run(&server, Some(KEY), Some(&extra), false, false);
+
+    assert!(!ok, "{output}");
+    assert!(sent(&server).is_empty(), "a request was sent");
+    assert!(
+        output.contains("openbao_addr was given as an extra var"),
+        "{output}"
+    );
 }

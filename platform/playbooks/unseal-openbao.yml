@@ -45,6 +45,18 @@
   vars:
     _bao_url: "{{ openbao_addr | default(lookup('env', 'OPENBAO_ADDR'), true) | default('', true) }}"
   tasks:
+    # The key goes only to the address the inventory declares. An extra var outranks the
+    # inventory, and a templated one can pass the address guard below and still resolve to
+    # another address in the POST (tasks/assert-bao-addr-declared.yml, "What it does NOT stop"),
+    # so the name alone refuses the run. Names only (filter_plugins/extra_var_names.py).
+    - name: "Refuse an OpenBao address given as an extra var"
+      ansible.builtin.assert:
+        that: "'openbao_addr' not in ('' | extra_var_names)"
+        fail_msg: >-
+          openbao_addr was given as an extra var. The unseal key goes only to the address the
+          inventory declares; launch without it.
+        quiet: true
+
     # Refuse a cleartext OpenBao endpoint: the unseal key crosses this connection.
     - name: "Refuse a cleartext OpenBao endpoint"
       ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
@@ -64,6 +76,7 @@
         url: "{{ _bao_url }}/v1/sys/seal-status"
         method: GET
         status_code: 200
+        follow_redirects: none
       register: _unseal_status_before
       changed_when: false
       check_mode: false
@@ -137,6 +150,7 @@
         body:
           key: "{{ _unseal_key }}"
         status_code: 200
+        follow_redirects: none
       vars:
         _unseal_key: "{{ lookup('env', 'OPENBAO_UNSEAL_KEY') }}"
       no_log: true
@@ -148,6 +162,7 @@
         url: "{{ _bao_url }}/v1/sys/seal-status"
         method: GET
         status_code: 200
+        follow_redirects: none
       register: _unseal_status_after
       changed_when: false
       check_mode: false
