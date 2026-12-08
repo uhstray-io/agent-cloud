@@ -883,9 +883,10 @@ groups:
 {% set _hold_logql = '(' ~ _maint ~ ' or vector(0)) + ((' ~ _busy ~ ' > ' ~ _busy_over ~ ') or vector(0))' %}
 {% set _hold_now = '((' ~ _maint ~ ' > 0) or (' ~ _busy ~ ' > ' ~ _busy_over ~ '))' %}
 {% macro inference_rule(uid, title, expr, evaluator, threshold, for_, severity, service, summary, description, dashboard, from_=600, no_data='OK', paused=none, datasource='prometheus', hold_math=none) %}
+{% set _cond = 'B' if hold_math is none else 'D' %}
       - uid: {{ uid }}
         title: {{ title | to_json }}
-        condition: {{ 'B' if hold_math is none else 'D' }}
+        condition: {{ _cond }}
         data:
           - refId: A
             relativeTimeRange: { from: {{ from_ }}, to: 0 }
@@ -902,7 +903,6 @@ groups:
               intervalMs: 1000
               maxDataPoints: 43200
               refId: A
-{% set _cond = 'B' if hold_math is none else 'D' %}
 {% if hold_math is not none %}
           - refId: H
             relativeTimeRange: { from: 120, to: 0 }
