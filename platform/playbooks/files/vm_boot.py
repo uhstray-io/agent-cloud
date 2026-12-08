@@ -270,9 +270,7 @@ def _compute(decl, data):
             )
             names.append(f"node {node}")
             report.append({"target": f"node {node}", "before": {"delay": live}, "after": {"delay": want}})
-    # Sys.Modify on / covers every node op, and a QEMU guest's startup set or delete: qemu-server checks it for
-    # that key because start order changes host behaviour. pve-container does not, so an LXC guest needs only
-    # VM.Config.Options.
+    # Only node ops are in `operations` yet. A QEMU guest's startup set or delete adds Sys.Modify below (docstring).
     sys_modify = bool(operations)
     for vmid in sorted(decl["vms"]):
         entry = decl["vms"][vmid]

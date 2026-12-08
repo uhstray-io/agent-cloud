@@ -659,6 +659,18 @@ fn needed_for(entry: Value, read: Value) -> Value {
 }
 
 #[test]
+fn a_node_delay_change_alone_needs_sys_modify_on_root() {
+    let payload = with(
+        converged(),
+        "node_configs",
+        json!([node_read("n1", json!({"startall-onboot-delay": 10}))]),
+    );
+    let out = plan(&payload);
+    assert_eq!(paths(&out), ["nodes/n1/config"], "{out}");
+    assert_eq!(out["needed"], json!([["Sys.Modify", "/"]]));
+}
+
+#[test]
 fn a_qemu_startup_change_needs_sys_modify_on_root() {
     let read = vm_read(
         101,

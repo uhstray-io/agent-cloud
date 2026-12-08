@@ -232,14 +232,20 @@ fn the_convergence_runs_only_at_the_reviewed_commit_with_every_executed_helper_p
     }
 }
 
+/// The play's write block with its own `when`, its body replaced by a marker and its `always` section dropped.
+fn marker_block(play: &Value) -> Value {
+    let mut block = task(play, BLOCK);
+    block["block"] =
+        json!([{"name": "Marker", "ansible.builtin.debug": {"msg": "WRITE-BLOCK-RAN"}}]);
+    block.as_object_mut().unwrap().remove("always");
+    block
+}
+
 #[test]
 fn the_write_block_runs_only_for_a_confirmed_real_run() {
     // Arrange: the play's block with its own `when`, its body replaced by a marker.
     let play = converge_play();
-    let mut block = task(&play, BLOCK);
-    block["block"] =
-        json!([{"name": "Marker", "ansible.builtin.debug": {"msg": "WRITE-BLOCK-RAN"}}]);
-    block.as_object_mut().unwrap().remove("always");
+    let block = marker_block(&play);
     let with = |apply: bool| {
         vec![
             json!({"name": "Plan", "ansible.builtin.set_fact": {"_plan": {"apply": apply}}}),
@@ -268,16 +274,8 @@ fn the_write_block_runs_only_for_a_confirmed_real_run() {
 fn a_missing_privilege_stops_the_run_before_the_write_block() {
     // Arrange: the privilege tasks come before the block, and the read loop covers the plan's `needed`.
     let play = converge_play();
-    let names: Vec<String> = tasks(&play)
-        .iter()
-        .map(|t| t["name"].as_str().unwrap_or_default().to_string())
-        .collect();
-    let at = |name: &str| {
-        names
-            .iter()
-            .position(|n| n == name)
-            .unwrap_or_else(|| panic!("no task named {name:?}"))
-    };
+    let all = tasks(&play);
+    let at = |name: &str| all.iter().position(|t| t["name"] == name).expect(name);
     let (read, check, require) = (
         "Read the token's privileges on each path the plan writes",
         "Check the token may make every planned write",
@@ -292,10 +290,7 @@ fn a_missing_privilege_stops_the_run_before_the_write_block() {
     );
     // The play's own check and require tasks, then its block with a marker body, after a plan that needs
     // Sys.Modify on / and a permission read that lacks it.
-    let mut block = task(&play, BLOCK);
-    block["block"] =
-        json!([{"name": "Marker", "ansible.builtin.debug": {"msg": "WRITE-BLOCK-RAN"}}]);
-    block.as_object_mut().unwrap().remove("always");
+    let block = marker_block(&play);
     let lacking = json!({"results": [{"item": "/", "status": 200,
                                       "json": {"data": {"/": {"Sys.Audit": 1}}}}]});
     let setup = json!({"name": "Plan", "ansible.builtin.set_fact": {
