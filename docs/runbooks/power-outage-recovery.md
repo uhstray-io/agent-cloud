@@ -36,10 +36,19 @@ Do these checks before the next power loss, and again after any change to a node
 3. Check that the boot settings are converged. Launch `Converge Proxmox VM Boot (Dev)` with
    Semaphore's Dry run on, `expected_repository_sha` set to the reviewed `dev` commit, and
    `confirm_apply` empty. The dry run writes nothing. A plan with no operations means the declared
-   guests and nodes already match site-config's `proxmox_vm_boot` and `proxmox_node_boot_delay`.
-   The plan also lists guests it leaves alone (undeclared and HA-managed guests); those lists are
-   information. If the plan has operations, launch the template again with Dry run off and
-   `confirm_apply` set to the sha256 the dry run printed.
+   nodes, and the declared guests that are not HA-managed, already match site-config's
+   `proxmox_vm_boot` and `proxmox_node_boot_delay`.
+   - The converge skips HA-managed guests before it compares their settings
+     (`platform/playbooks/files/vm_boot.py`, the HA check in the plan), so an empty plan says
+     nothing about them. It lists them under `ha_managed`. Check each one's settings in the
+     Proxmox UI; HA ignores `onboot` and the start order anyway (section 11 of
+     `plan/architecture/05-platform-infra.md`).
+   - The plan also lists undeclared guests; that list is information.
+4. If the plan has operations, read its `startup_extra` list first. Each guest listed there carries
+   a shutdown delay (`down`) in its live startup setting, or a startup setting the converge cannot
+   parse. A real run that rewrites or removes that guest's startup drops its `down` value
+   (header of `platform/playbooks/converge-proxmox-vm-boot.yml`). Then launch the template again
+   with Dry run off and `confirm_apply` set to the sha256 the dry run printed.
 
 ## 2. When power returns
 
@@ -51,8 +60,13 @@ own start-at-boot guests, in their declared order, after its boot delay.
    UPS (an uninterruptible power supply). Remote power-on is not built yet (section 6).
 2. Once the nodes are up, check Ceph health once, in the Proxmox UI, and note whether the Ceph
    flag `noout` is set. Do not clear it yet: see section 3, step 4.
-3. Note any guest that does not come back, for section 3, step 3.
-4. Continue with section 3. Every Semaphore template that reads a secret, those in sections 3 to
+3. A guest that stays stopped has to be started by hand in the Proxmox UI: no template here
+   starts one, and `Recover VM Guest (Dev)` refuses a VM that is not running
+   (`platform/playbooks/recover-vm-guest.yml`, "Refuse to reset a VM that is not running"). Start
+   it and wait until Proxmox reports it `running`. Start the Semaphore guest first if it is
+   stopped, and confirm that Semaphore answers before you launch any template.
+4. Note any guest that is running but did not come back to service, for section 3.
+5. Continue with section 3. Every Semaphore template that reads a secret, those in sections 3 to
    5 included, fails until OpenBao is unsealed.
 
 ## 3. Unseal OpenBao
@@ -63,20 +77,34 @@ that would repair other services. Why, and the plan to remove the step, are in
 `plan/development/01-secrets-credentials.md`, under "Measured cost of problem 2 — the 2026-09-19
 reboot".
 
-1. Confirm that the OpenBao container is running.
+1. Confirm that the OpenBao guest answers and that the OpenBao container is running. If the
+   OpenBao guest itself has a failed root filesystem, go to step 5 first.
 2. Unseal it with `bao operator unseal` and the unseal key shards. Manual unseal is one of the
    permitted direct SSH cases in `plan/architecture/04-credentials-access.md`, section 2, "Direct
    SSH Access (PERMITTED scenarios)". The same row says what you must not do in that session:
    modify policies, create tokens, or write secrets.
 3. A guest that did not come back, whose console shows `Input/output error` or stops at the
    `(initramfs)` prompt, is the case of `docs/runbooks/vm-guest-filesystem-recovery.md`. Its
-   `Recover VM Guest (Dev)` template reads the Proxmox token from OpenBao, so it needs this
-   section done first. The console steps of its section 4, typed by hand in the Proxmox UI, do
-   not. If that guest is the OpenBao guest itself, use those console steps.
+   `Recover VM Guest (Dev)` template reads the Proxmox token from OpenBao
+   (`platform/playbooks/recover-vm-guest.yml`, the `_pve_data` lookup), so it needs this section
+   done first.
 4. If the Ceph flag `noout` was set (section 2, step 2), find out who set it before clearing it.
    A planned reboot that was interrupted leaves it set (section 5, step 4), but someone may also
    hold it on purpose for maintenance, and the reboot playbook cannot tell which. Clear it as
    section 5, step 4 says only when it was left by an interrupted reboot run.
+5. When the OpenBao guest itself has a failed root filesystem, `Recover VM Guest (Dev)` cannot
+   recover it: the template reads the Proxmox token from OpenBao, which is on that guest.
+   - If its boot stopped at the `(initramfs)` prompt, type the console steps of section 4 of
+     `docs/runbooks/vm-guest-filesystem-recovery.md` by hand in the Proxmox UI. They need no
+     OpenBao. Then return to step 1.
+   - If its console shows `Input/output error` but no `(initramfs)` prompt, this repository has
+     no recovery path for it. The incident that `Recover VM Guest (Dev)` was built after was
+     recovered with "the Proxmox UI Reset button plus a manual fsck" (header of
+     `platform/playbooks/recover-vm-guest.yml`). Unverified: that a hand reset of the OpenBao
+     guest is safe for its data and brings it back. A hand reset is not one of the permitted
+     direct-access cases in section 2 of `plan/architecture/04-credentials-access.md`, so it needs
+     the operator's approval for that reset. Afterwards, follow "Post-SSH Reconciliation" in the
+     same section: record what was done, and redeploy through Semaphore once OpenBao is unsealed.
 
 ## 4. Verify
 
@@ -88,9 +116,12 @@ Set `target_service` to `<name>_svc` for each service group.
 2. Run `Verify Service Persistence (Dev)` on each group. It checks that every container starts at
    boot.
 3. Run `Verify Service Health` on each group. It checks that the service answers on its declared
-   health URL.
-4. When every group has passed, check once in Grafana that none of these alerts is firing:
-   `o11y_service_down`, `o11y_endpoint_probe_failed` and `o11y_endpoint_probe_missing`
+   health URL. A group that declares neither `health_url` nor `service_url` with `health_path`
+   fails it with "no declared health_url or service_url + health_path"
+   (`platform/playbooks/verify-service-health.yml`). For such a group, check that the service
+   answers by hand, and record the gap for site-config, where the health path is declared.
+4. When every group has passed, or has been checked by hand, check once in Grafana that none of
+   these alerts is firing: `o11y_service_down`, `o11y_endpoint_probe_failed` and `o11y_endpoint_probe_missing`
    (`platform/services/o11y/deployment/templates/alerts.yml.j2`).
 5. The alert `inference_vllm_not_recovered` reports that vLLM on the inference nodes has not come
    back. It only detects: recovery belongs to the inference nodes' own lifecycle, outside this
@@ -110,9 +141,12 @@ refusal and the reboot proof are in the header of `platform/playbooks/reboot-pro
 3. The run sets the Ceph flag `noout` around the reboot, proves the node rebooted, and fails,
    naming the vmid, if a declared start-at-boot guest on that node does not run again. It clears
    `noout` when it ends.
-4. If Semaphore cancels or times out the run, `noout` stays set and the next run refuses. Launch
-   the same template with `reboot_action` set to `clear-noout`, with the same approval as a
-   reboot. It only clears the flag and never reboots. Never change Ceph by hand.
+4. `noout` stays set, and the next run refuses, when Semaphore cancels or times out the run, or
+   when the clear fails after its retries; the run then fails and names `clear-noout` as the
+   recovery (`platform/playbooks/reboot-proxmox-node.yml`, "Proxmox did not clear Ceph noout").
+   Confirm in the Proxmox UI that `noout` is set, then launch the same template with
+   `reboot_action` set to `clear-noout`, with the same approval as a reboot. It only clears the
+   flag and never reboots. Never change Ceph by hand.
 
 For one service host instead of a node, use `Reboot Host (Dev)`, as its row in `AGENTS.md`
 (Independent Workflows) says.
