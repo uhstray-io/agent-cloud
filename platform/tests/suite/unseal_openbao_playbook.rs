@@ -53,7 +53,7 @@ fn mount_api(server: &Server, before: Value, after: Option<Value>) {
         server.mount(
             Mock::given(matchers::method("GET"))
                 .and(matchers::path(STATUS))
-                .respond_with(seed::reply(200, &after))
+                .respond_with(seed::reply(200, after))
                 .with_priority(2),
         );
     }

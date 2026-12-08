@@ -88,6 +88,11 @@ def backup_plan(site, name, value):
         if path.is_symlink() or not path.is_file():
             raise Refusal("Existing backup path is not a regular file; refused")
         if path.read_text() == value + "\n":
+            # The file alone is not a backup: an ignored file passes the clean check above and
+            # would never be pushed. Only a committed copy in HEAD counts.
+            committed = git(site, "show", f"HEAD:{relative}")
+            if committed.returncode != 0 or committed.stdout != value + "\n":
+                raise Refusal("Backup file holds the value but HEAD does not; commit it before placing the input")
             print("Site-config backup is already present with the same value; no branch and no commit.")
             return None
         raise Refusal("Existing backup file differs from the value; refused, nothing overwritten")
