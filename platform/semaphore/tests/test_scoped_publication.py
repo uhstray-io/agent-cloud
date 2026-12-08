@@ -565,6 +565,14 @@ class ScopedPublicationTests(unittest.TestCase):
         self.assertIn("seed_template must name a templates.yml entry that declares", output)
         self.assertEqual(self.writes, [])
 
+    def test_provisioner_refuses_a_template_that_keeps_persistent_inputs(self):
+        # Unseal OpenBao (Dev) declares persistent_inputs, so the provisioner never takes the
+        # AppRole pair for it, whatever its isolated environment holds.
+        code, output = self.run_play(provision=True, seed_template="Unseal OpenBao (Dev)")
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("seed_template names a template that keeps persistent inputs", output)
+        self.assertEqual(self.writes, [])
+
     def test_provisioner_isolates_the_openbao_key_seed(self):
         self.prepare_seed_template()
         self.records[0].update(name="Seed OpenBao Key (Dev)", playbook="platform/playbooks/seed-openbao-key.yml")
