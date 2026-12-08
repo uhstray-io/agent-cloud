@@ -154,9 +154,12 @@
       no_log: true
       check_mode: false
 
-    - name: Keep the Proxmox version for the report
+    # Named once here, so no later task depends on the order of the loop above.
+    - name: Keep the Proxmox version, nodes and guests
       ansible.builtin.set_fact:
         _pve_version: "{{ _cluster_reads.results[0].json.data.version | default('') }}"
+        _live_nodes: "{{ _cluster_reads.results[1].json.data }}"
+        _live_vms: "{{ _cluster_reads.results[2].json.data }}"
       no_log: true
 
     # The HA resource list answers 403 without Sys.Audit on / (pve-manager PVE/API2/HA/Resources.pm index).
@@ -179,8 +182,8 @@
         argv: [python3, -I, "{{ _vm_boot }}", targets]
         stdin: >-
           {{ {'declaration': _declaration,
-              'vms': _cluster_reads.results[2].json.data,
-              'nodes': _cluster_reads.results[1].json.data} | to_json }}
+              'vms': _live_vms,
+              'nodes': _live_nodes} | to_json }}
       register: _targets_run
       failed_when: false
       changed_when: false
@@ -224,8 +227,8 @@
       ansible.builtin.set_fact:
         _plan_input: >-
           {{ {'declaration': _declaration,
-              'vms': _cluster_reads.results[2].json.data,
-              'nodes': _cluster_reads.results[1].json.data,
+              'vms': _live_vms,
+              'nodes': _live_nodes,
               'ha': _ha_read.json.data,
               'vm_configs': _vm_configs.results,
               'node_configs': _node_configs.results,
@@ -367,8 +370,8 @@
             argv: [python3, -I, "{{ _vm_boot }}", verify]
             stdin: >-
               {{ {'declaration': _declaration,
-                  'vms': _cluster_reads.results[2].json.data,
-                  'nodes': _cluster_reads.results[1].json.data,
+                  'vms': _live_vms,
+                  'nodes': _live_nodes,
                   'ha': _ha_read.json.data,
                   'vm_configs': _vm_reread.results | default([]),
                   'node_configs': _node_reread.results | default([])} | to_json }}

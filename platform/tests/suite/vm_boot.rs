@@ -284,16 +284,12 @@ fn a_node_delay_on_an_offline_node_is_refused() {
 fn every_target_problem_is_named_in_one_refusal() {
     let entry = json!({"vmid": 101, "name": "wrong", "onboot": true, "order": 2, "up": 30});
     let payload = with(
-        with(
-            converged(),
-            "declaration",
-            declaration(
-                json!([entry, {"vmid": 103, "name": "db", "onboot": false}]),
-                json!({}),
-            ),
+        converged(),
+        "declaration",
+        declaration(
+            json!([entry, {"vmid": 103, "name": "db", "onboot": false}]),
+            json!({}),
         ),
-        "nodes",
-        live_nodes(),
     );
     let text = refusal("targets", &payload);
     assert!(text.contains("is named 'web' live"), "{text}");

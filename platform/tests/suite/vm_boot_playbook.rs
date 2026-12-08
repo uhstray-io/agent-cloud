@@ -365,11 +365,8 @@ fn block_vars(host: &str) -> Value {
         "_vm_boot": helper(),
         "_declaration": {"vm_boot": vm_boot(), "node_delay": node_delay()},
         "_targets": {"vms": [{"vmid": 101, "node": "n1", "type": "qemu"}], "nodes": ["n1"]},
-        "_cluster_reads": {"results": [
-            {"json": {"data": {"version": "9.0.0"}}},
-            {"json": {"data": live_nodes()}},
-            {"json": {"data": live_vms()}}
-        ]},
+        "_live_nodes": live_nodes(),
+        "_live_vms": live_vms(),
         "_ha_read": {"status": 200, "json": {"data": []}},
         "_pve_host": host,
         "_pve_token_id": "t",
@@ -377,13 +374,9 @@ fn block_vars(host: &str) -> Value {
     })
 }
 
-fn run_block_with(vars: Value, check: bool) -> Run {
-    let play = converge_play();
-    run(vec![task(&play, BLOCK)], vars, None, check)
-}
-
 fn run_block(host: &str, check: bool) -> Run {
-    run_block_with(block_vars(host), check)
+    let play = converge_play();
+    run(vec![task(&play, BLOCK)], block_vars(host), None, check)
 }
 
 fn reply(status: u16, body: Value) -> ResponseTemplate {

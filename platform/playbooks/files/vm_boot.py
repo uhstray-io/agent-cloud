@@ -227,15 +227,13 @@ def _parse_startup(text):
 
 
 def _desired_startup(entry):
-    """The declared startup as (text or None when no order is declared, {key: int} it parses to)."""
+    """The declared startup text, or None when no order is declared."""
     if entry.get("order") is None:
-        return None, {}
+        return None
     text = f"order={entry['order']}"
-    values = {"order": entry["order"]}
     if entry.get("up") is not None:
         text += f",up={entry['up']}"
-        values["up"] = entry["up"]
-    return text, values
+    return text
 
 
 def _compute(decl, data):
@@ -257,16 +255,18 @@ def _compute(decl, data):
     if vm_problems or node_problems:
         raise Refusal(_joined("Proxmox's config reads do not cover the VM boot targets", vm_problems + node_problems))
 
-    node_ops, vm_ops, written, names, report, startup_extra, ha_managed = [], [], [], [], [], [], []
+    operations, names, needed, report, startup_extra, ha_managed = [], [], [], [], [], []
     for node in sorted(decl["node_delay"]):
         live = int(node_reads[node].get("startall-onboot-delay", 0))
         want = decl["node_delay"][node]
         if live != want:
-            node_ops.append(
+            operations.append(
                 {"method": "PUT", "path": f"nodes/{node}/config", "body": {"startall-onboot-delay": str(want)}}
             )
             names.append(f"node {node}")
             report.append({"target": f"node {node}", "before": {"delay": live}, "after": {"delay": want}})
+    if operations:
+        needed.append(["Sys.Modify", "/"])
     for vmid in sorted(decl["vms"]):
         entry = decl["vms"][vmid]
         if vmid in ha:
@@ -280,17 +280,19 @@ def _compute(decl, data):
         parsed = _parse_startup(live_text)
         if parsed is None or "down" in parsed:
             startup_extra.append({"vmid": vmid, "startup": live_text})
-        want_text, want_values = _desired_startup(entry)
+        want_text = _desired_startup(entry)
         body = {}
         if live_onboot != want_onboot:
             body["onboot"] = str(want_onboot)
         if want_text is None and live_text:
             body["delete"] = "startup"
-        elif parsed != want_values:
+        elif parsed != _parse_startup(want_text or ""):
             body["startup"] = want_text
         if body:
-            vm_ops.append({"method": "PUT", "path": f"nodes/{row['node']}/{row['type']}/{vmid}/config", "body": body})
-            written.append(vmid)
+            operations.append(
+                {"method": "PUT", "path": f"nodes/{row['node']}/{row['type']}/{vmid}/config", "body": body}
+            )
+            needed.append(["VM.Config.Options", f"/vms/{vmid}"])
             names.append(f"vm {vmid}")
             report.append(
                 {
@@ -299,9 +301,6 @@ def _compute(decl, data):
                     "after": {"onboot": want_onboot, "startup": want_text},
                 }
             )
-    operations = node_ops + vm_ops
-    needed = [["Sys.Modify", "/"]] if node_ops else []
-    needed += [["VM.Config.Options", f"/vms/{vmid}"] for vmid in written]
     result = {
         "operations": operations,
         "report": report,
