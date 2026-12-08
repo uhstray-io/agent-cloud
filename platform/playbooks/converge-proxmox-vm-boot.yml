@@ -2,9 +2,10 @@
 # converge-proxmox-vm-boot.yml — hold the start-at-boot settings of the declared Proxmox guests, and the node boot delay, to
 # the inventory declaration (AC-1559).
 #
-# Why: the 2026-12-07 power outage brought the cluster back with no declared boot order. Guests that should have come up
-# first started with the rest, and no node boot delay was set. This playbook makes those settings code, so a rebuilt node
-# or a re-declared guest converges from the same declaration.
+# Why: after the 2026-12-07 power outage, the guests' start-at-boot settings and the nodes' boot delays were found to be
+# declared nowhere: whatever the Proxmox UI last held was the only record. This playbook makes those settings code, so the
+# DNS, CA and OpenBao guests can be declared to start first and a rebuilt node or a re-declared guest converges from the
+# same declaration.
 #
 # What it changes: only the start-at-boot settings of the guests the inventory declares, and the boot delay of the nodes
 # the inventory names. Two inventory variables (site-config only; never extra vars):
