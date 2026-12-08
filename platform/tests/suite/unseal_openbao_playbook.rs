@@ -49,7 +49,7 @@ fn mount_api(server: &Server, before: Value, after: Option<Value>) {
             .up_to_n_times(1)
             .with_priority(1),
     );
-    if let Some(after) = after.clone() {
+    if let Some(after) = &after {
         server.mount(
             Mock::given(matchers::method("GET"))
                 .and(matchers::path(STATUS))

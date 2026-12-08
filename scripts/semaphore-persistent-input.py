@@ -39,9 +39,9 @@ from semaphore_seed import (  # noqa: E402
     Refusal,
     declaration,
     one_line,
-    persistent_preflight,
     persistent_target,
     place_persistent_input,
+    preflight,
 )
 
 # The site-config file each persistent input is backed up to, relative to the clone's top.
@@ -144,7 +144,7 @@ def main():
         value = one_line(sys.stdin.read(), "The input value on stdin")
         api = API(args.url, args.project, Path(args.token_file).read_text().strip())
         target = persistent_target(api, decl, args.inventory)
-        _template, before = persistent_preflight(api, args.project, target, declared)
+        _template, before = preflight(api, args.project, target, declared)
         if not args.apply:
             verb = "replace" if any(item.get("name") == args.input for item in before.get("secrets", [])) else "create"
             print(f"Template {target.template_name!r} in {target.environment_name!r}: every preflight check passed.")
@@ -158,7 +158,7 @@ def main():
             branch = backup_plan(args.site_config_dir, args.input, value)
             if branch:
                 write_backup(args.site_config_dir, args.input, value, branch)
-        place_persistent_input(api, args.project, target, before, args.input, value)
+        place_persistent_input(api, args.project, target, declared, before, args.input, value)
         if not args.site_config_dir:
             print(WARNING, file=sys.stderr)
     except Refusal as error:

@@ -238,6 +238,10 @@ def branches(clone):
     return run_git(clone, "branch", "--format=%(refname:short)")
 
 
+def snapshot(clone):
+    return run_git(clone, "rev-parse", "HEAD"), run_git(clone, "status", "--porcelain"), branches(clone)
+
+
 def refs(remote):
     return run_git(remote, "for-each-ref", "--format=%(refname) %(objectname)")
 
@@ -369,13 +373,10 @@ def test_a_directory_that_is_not_a_work_tree_is_refused_with_no_semaphore_write(
 
 def test_a_dry_run_with_site_config_writes_nothing_in_the_clone(monkeypatch, tmp_path, capsys):
     clone, _remote, _hooks = make_clone(tmp_path)
-    before = (run_git(clone, "rev-parse", "HEAD"), run_git(clone, "status", "--porcelain"),
-              branches(clone))
+    before = snapshot(clone)
     api = FakeAPI()
     assert run_cli(monkeypatch, tmp_path, api, "--site-config-dir", str(clone)) == 0
-    after = (run_git(clone, "rev-parse", "HEAD"), run_git(clone, "status", "--porcelain"),
-             branches(clone))
-    assert after == before
+    assert snapshot(clone) == before
     assert not (clone / "secrets").exists()
     assert writes_of(api) == []
     captured(capsys)

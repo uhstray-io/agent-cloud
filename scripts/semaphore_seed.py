@@ -240,6 +240,11 @@ def one_line(text, label):
     return value
 
 
+def without_secrets(env):
+    """The environment's non-secret fields, which a write of its inputs must leave unchanged."""
+    return {k: v for k, v in env.items() if k != "secrets"}
+
+
 def environment_body(env, operations):
     # Preserve ALL fields returned by the server, replacing only operation data.
     return {**env, "secrets": operations}
@@ -249,7 +254,7 @@ def bound_template(api, target):
     """The template checks every read-only preflight shares: the live template is the approved
     one (name, playbook, app, arguments, environment), bound to the approved repository and
     inventory, and no other template uses the environment or a task is running in it.
-    Returns the live template. Shared by preflight() and persistent_preflight(): one copy."""
+    Returns the live template. Shared by preflight() and place_persistent_input(): one copy."""
     template_id, expected_env = target.template_id, target.environment_id
     template = api(f"/templates/{template_id}")
     if (template.get("playbook") != target.playbook
@@ -266,8 +271,12 @@ def bound_template(api, target):
     return template
 
 
-def preflight(api, project, target):
+def preflight(api, project, target, persistent_inputs=()):
     """Every read-only check a seed makes before its first write. Returns (template, env).
+
+    With `persistent_inputs` (a template that keeps long-lived inputs), the environment is clean
+    by the rule for that template instead: only the declared names, each at most once, and no
+    AppRole requirement, because such a template never holds the AppRole pair.
 
     Dry run, the read-only access check and the real seed all call this, so none of them
     can launch or stage against a template the others would refuse. The target's
@@ -286,9 +295,13 @@ def preflight(api, project, target):
     # the two AppRole inputs, no plaintext env vars, no extra vars (an OpenBao address pin
     # would override the inventory's). A leftover of ANY name means an earlier run did not
     # finish, or something else writes here; its task may still need it (review of PR #205).
-    problems = seed_environment_problems(before)
+    problems = seed_environment_problems(before, persistent_inputs=persistent_inputs)
     if problems:
-        raise Refusal("Seed environment requires reconciliation before staging: " + "; ".join(problems))
+        kind, write = (("Persistent-input environment", "placing the input") if persistent_inputs
+                       else ("Seed environment", "staging"))
+        raise Refusal(f"{kind} requires reconciliation before {write}: " + "; ".join(problems))
+    if persistent_inputs:
+        return template, before
     # The rule allows an environment with no AppRole yet (a fresh provision); a seed needs it.
     if {item["name"] for item in before.get("secrets", [])} != set(_rule.SEED_AUTH_INPUTS):
         raise Refusal("Provision both AppRole inputs in the isolated environment before staging")
@@ -318,8 +331,7 @@ def stage_and_seed(api, project, target, values, *, extra=None,
           f"inputs {', '.join(sorted(values))}", flush=True)
     api(env_path, environment_body(before, operations))
     staged = api(env_path)
-    if {k: v for k, v in staged.items() if k != "secrets"} != {
-            k: v for k, v in before.items() if k != "secrets"}:
+    if without_secrets(staged) != without_secrets(before):
         raise Refusal("Environment configuration changed; retain inputs for reconciliation")
     created = [item for item in staged.get("secrets", []) if item.get("name") in values]
     if (len(created) != len(values) or {item["name"] for item in created} != set(values)
@@ -368,33 +380,16 @@ def stage_and_seed(api, project, target, values, *, extra=None,
 def persistent_target(api, decl, inventory):
     """The target for a declaration that keeps persistent inputs. Always variant main, because
     a persistent input is placed in the production isolated environment, never the dev one.
-    seed_target() refuses such a declaration; the caller has checked that it declares them."""
+    seed_target() refuses such a declaration, and this one refuses any other."""
+    if not decl.get("persistent_inputs"):
+        raise Refusal(f"Template {decl.get('name')} declares no persistent_inputs")
     return _resolve_target(api, decl, "main", inventory)
 
 
-def persistent_preflight(api, project, target, persistent_inputs):
-    """Every read-only check before a persistent input is placed. Returns (template, env).
-
-    The template checks are the shared ones (bound_template). The environment is read LAST and
-    must be clean by the shared rule for a template with persistent inputs: only the declared
-    names, each at most once, as env type. There is no AppRole requirement: this template never
-    holds the AppRole pair. Any problem is a refusal that names the problems, never a value.
-    """
-    template = bound_template(api, target)
-    before = api(f"/environment/{target.environment_id}")
-    if before.get("project_id") != project or before.get("id") != target.environment_id:
-        raise Refusal("Environment identity differs")
-    problems = seed_environment_problems(before, persistent_inputs=persistent_inputs)
-    if problems:
-        raise Refusal("Persistent-input environment requires reconciliation before placing the input: "
-                      + "; ".join(problems))
-    return template, before
-
-
-def place_persistent_input(api, project, target, before, name, value):
+def place_persistent_input(api, project, target, persistent_inputs, before, name, value):
     """Create or replace ONE declared persistent input in its isolated environment. Never deletes.
 
-    `before` is the environment persistent_preflight() read and checked. The template checks run
+    `before` is the environment preflight() read and checked for `persistent_inputs`. The template checks run
     again here (a backup commit may sit between the two), and the environment must still equal
     `before`, which covers the clean rule and its identity. One PUT of the whole environment with
     one operation: `update` (keeping the existing input's id) when an input of that name exists,
@@ -402,6 +397,8 @@ def place_persistent_input(api, project, target, before, name, value):
     input of that name with env type, and, for an update, the same id. Prints names, ids and
     "created" or "replaced" only, never the value.
     """
+    if name not in persistent_inputs:
+        raise Refusal(f"Input {name!r} is not one of the declared persistent inputs")
     bound_template(api, target)
     env_path = f"/environment/{target.environment_id}"
     # The same equality check stage_and_seed makes: refuse a change made since preflight read it.
@@ -417,8 +414,7 @@ def place_persistent_input(api, project, target, before, name, value):
     print(f"Placing input {name} in environment {target.environment_id}, project {project}", flush=True)
     api(env_path, environment_body(before, [operation]))
     staged = api(env_path)
-    if {k: v for k, v in staged.items() if k != "secrets"} != {
-            k: v for k, v in before.items() if k != "secrets"}:
+    if without_secrets(staged) != without_secrets(before):
         raise Refusal("Environment configuration changed; reconcile the persistent input before retrying")
     placed = [item for item in staged.get("secrets", []) if item.get("name") == name]
     if (len(placed) != 1 or placed[0].get("type") != "env" or not isinstance(placed[0].get("id"), int)
