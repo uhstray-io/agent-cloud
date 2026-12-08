@@ -684,15 +684,21 @@ fn a_noout_that_still_reads_set_after_the_clear_fails_the_run() {
 
 #[test]
 fn a_boot_declaration_given_as_a_mapping_is_refused_before_any_request() {
-    // Arrange: one entry written as a mapping, not a list of mappings (AC-1606).
-    let mut vars = host_vars(TARGET, TARGET, "reboot");
-    vars["proxmox_vm_boot"] = json!({"vmid": 101, "name": "app", "onboot": true});
+    // An empty mapping has no entry for the entry check to refuse, so only the list check stops it (AC-1606).
+    for declaration in [
+        json!({}),
+        json!({"vmid": 101, "name": "app", "onboot": true}),
+    ] {
+        // Arrange
+        let mut vars = host_vars(TARGET, TARGET, "reboot");
+        vars["proxmox_vm_boot"] = declaration;
 
-    // Act
-    let (server, out) = converge(&healthy(), vars, None, false);
+        // Act
+        let (server, out) = converge(&healthy(), vars, None, false);
 
-    // Assert
-    refused_before_any_request(&server, &out, "proxmox_vm_boot must be a list of mappings");
+        // Assert
+        refused_before_any_request(&server, &out, "proxmox_vm_boot must be a list of mappings");
+    }
 }
 
 #[test]

@@ -120,9 +120,9 @@
     # The vmids the guest listing shows. Proxmox leaves out a guest the token lacks VM.Audit on, so a guest missing
     # here has a node this run cannot see (AC-1605).
     _visible_vmids: "{{ _vm_read.json.data | default([], true) | map(attribute='vmid') | list }}"
-    _hidden_vmids: >-
-      {{ (proxmox_vm_boot | selectattr('onboot', 'equalto', true) | map(attribute='vmid') | list + _ha_vmids)
-         | reject('in', _visible_vmids) | unique | list }}
+    _hidden_vmids: "{{ (_onboot_vmids + _ha_vmids) | difference(_visible_vmids) }}"
+    # The vmids the boot declaration marks onboot.
+    _onboot_vmids: "{{ proxmox_vm_boot | selectattr('onboot', 'equalto', true) | map(attribute='vmid') | list }}"
   tasks:
     - name: Require target_node to be a Proxmox node name
       ansible.builtin.assert:
@@ -307,7 +307,6 @@
       no_log: true
       when: _mode == 'reboot'
 
-    # A guest the listing leaves out would make the HA refusal and the VM proof pass without checking it.
     - name: Refuse a declared onboot guest or an HA guest that the guest listing does not show
       ansible.builtin.assert:
         that: _hidden_vmids | length == 0
@@ -413,7 +412,7 @@
     # Expected VMs are the declared onboot VMs whose vmid runs on the target node now. Vmids are reported by name.
     - name: Keep the declared onboot VMs that run on the target node
       ansible.builtin.set_fact:
-        _expected_vmids: "{{ proxmox_vm_boot | selectattr('onboot', 'equalto', true) | map(attribute='vmid') | list | select('in', _target_vmids) | list }}"
+        _expected_vmids: "{{ _onboot_vmids | select('in', _target_vmids) | list }}"
       no_log: true
       when: _mode == 'reboot'
 
