@@ -76,7 +76,7 @@ and why.
 | 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15) | Unverified claim | 6 | Convention; proof-sentence table proposed (AC-1088) |
 | 1.45 | Counted a pull request's undismissed reviews from the first page of an API list, then "corrected" a right ledger line from that read (widens 1.35) | Unverified claim | 1 | Convention |
 | 1.46 | Named the `dev` commit a local merge took in without reading the merge (widens 1.43) | Unverified claim | 1 | Convention |
-| 1.47 | A coordinator put unverified facts into questions and records for the operator (widens 1.35) | Unverified claim | 6 | Convention; guard proposed as Plane AC-1403 |
+| 1.47 | A coordinator put unverified facts into questions and records for the operator (widens 1.35) | Unverified claim | 7 | Convention; guard proposed as Plane AC-1403 |
 | 1.48 | Said no test was cited anywhere, from a search whose paths did not exist (widens 1.19) | Unverified claim | 1 | Convention |
 | 2.1 | Test compiled a pattern as raw file text, not as the runtime decodes it | False-green test | 1 | Test |
 | 2.2 | Test pinned the vulnerable form of a security check in place | False-green test | 1 | Test |
@@ -2249,7 +2249,7 @@ The proposal is AC-1336.
 
 ### 1.47 A coordinator put unverified facts into questions and records for the operator (widens 1.35)
 
-**Occurrences: 6** — 2026-11-29, 2026-11-30, date not recorded, 2026-12-02, 2026-12-02, 2026-12-07
+**Occurrences: 7** — 2026-11-29, 2026-11-30, date not recorded, 2026-12-02, 2026-12-02, 2026-12-07, 2026-12-08
 
 **What happened.** On 2026-11-29 the coordinator of the v0.18.0 batch wrote decision 89 of the batch's decision index. The batch is the set of pull requests that make up release v0.18.0. The coordinator is the Claude session that sequences the batch's owner sessions and puts questions to the operator, the person who answers them. Decision 89 records a merge and gives a reason for it. That reason was the coordinator's own inference, written before it was checked. According to the coordinator's own record, the reason was first attributed to owner 01, the owner session for the batch's backup-recovery units. Owner 01 later confirmed the reason, and decision 89 now marks it as the coordinator's inference.
 
@@ -2268,6 +2268,8 @@ The proposal is AC-1336.
 **Occurrence 5 — 2026-12-02.** Decision 117 set the pass test for the check-mode run of `Deploy step-ca (Dev)`, which replaced decision 116, as a recap count, `failed=0`. The launcher prints only the recap heading, so the coordinator read the count from the task status instead (decision 117). Why the rule did not fire: the decision does not record a read of the launcher's output before the pass test was written.
 
 **Occurrence 6 — 2026-12-07.** Draft 1 of the power-outage batch plan, the plan the operator approves before the batch starts, told the operator under option D2-B that the endpoint probes were not yet live, and the batch index records the claim as the probes sitting behind a review gate that had not passed. The endpoint probes are the Alloy blackbox checks that Grafana alerts on when a service's health address stops answering. They had been live in production since 2026-11-11 for authentik, openbao and semaphore: the enabled run of Deploy o11y (Dev), Semaphore task 15001, is recorded as done in item 2.3c.3 of the OpenSpec change estate-wide-observability-instrumentation (`plan/development/openspec/changes/estate-wide-observability-instrumentation/tasks.md:138`). Draft 2, which the operator approved, corrects it in finding F7. The claim reached the operator in a plan he had to decide on. Why the rule did not fire: the claim was written without reading that change's task list in the turn that wrote it; the record does not say what it was read from instead.
+
+**Occurrence 7 — 2026-12-08.** At about 14:10Z the coordinator of the power-outage batch told the operator in chat that a backed-up OpenBao unseal key lives under `secrets/openbao/` in site-config. It cited `platform/services/openbao/deployment/README.md:38`. That line is an instruction to back the generated files up there, not a record that anyone did. In site-config, `git ls-tree -r --name-only origin/main secrets/` lists no path under `secrets/openbao/`, and `plan/development/01-secrets-credentials.md` says the key is only in the init file on the OpenBao VM: line 42 calls `site-config/secrets/openbao/` "referenced but **absent**", and lines 183 and 197 name the on-VM init file. The coordinator corrected the claim to the operator in chat the same day, and the batch index records the correction under decision 39. Why the rule did not fire: an instruction in a README was read as a statement of what exists, and the site-config tree was not read in the turn that made the claim.
 
 ### 1.48 Said no test was cited anywhere, from a search whose paths did not exist (widens 1.19)
 
