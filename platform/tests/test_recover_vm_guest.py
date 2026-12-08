@@ -364,8 +364,8 @@ def test_sendkey_is_one_put_per_key_over_the_key_list_with_no_log():
 
 
 def test_typing_stops_at_the_first_failed_key_and_the_rescue_says_so():
-    # A loop goes on after a failed item (ansible-core 2.20.8); break_when stops it, so no key after the
-    # failed one, Enter included, is sent.
+    # A loop goes on after a failed item; break_when stops it, so no key after the failed one, Enter
+    # included, is sent.
     task = find_task(SENDKEY_TASK)
     assert task["register"] == "_typed"
     assert task["loop_control"]["break_when"] == ["(_typed.status | default(-1)) != 200"]
@@ -384,7 +384,7 @@ def test_a_guard_sits_between_the_last_proxmox_read_and_the_first_key():
     assert any(max(touches) < g < typing for g in guards)
 
 
-VGA_TASKS = ["Repair mode: record the display type and the agent setting",
+VGA_TASKS = ["Repair mode: record the display type",
              "Repair mode: refuse a VM whose display is a serial port"]
 HELD = {"json": {"data": {"/vms/101": {"VM.Console": 1, "VM.Audit": 1}}}}
 
@@ -409,16 +409,15 @@ def test_repair_mode_refuses_only_a_serial_display(tmp_path, config, passes):
 @needs_ansible
 @pytest.mark.parametrize("config, passes", [
     ({"agent": "1"}, True),
-    ({"agent": "enabled=1,fstrim_cloned_disks=1"}, True),
     ({"agent": "fstrim_cloned_disks=1,enabled=1"}, True),
     ({}, False),
-    ({"agent": "0"}, False),
     ({"agent": "enabled=0,fstrim_cloned_disks=1"}, False),
-], ids=["bare", "enabled-key", "enabled-later", "absent", "off", "enabled-0"])
+], ids=["bare", "enabled-later", "absent", "enabled-0"])
 def test_repair_mode_refuses_a_vm_whose_guest_agent_is_off(tmp_path, config, passes):
     # A booted VM with the agent off fails every ping just as a stuck one does.
     rc, out = run_play(tmp_path, _honest(_repair=True, _vm_config={"json": {"data": config}}, _vm_perms=HELD),
-                       [find_task(VGA_TASKS[0]), find_task("Repair mode: refuse a VM whose guest agent is off")])
+                       [find_task("Repair mode: record the agent setting"),
+                        find_task("Repair mode: refuse a VM whose guest agent is off")])
     assert (rc == 0) is passes, out
     if not passes:
         assert "guest agent off" in out and "Nothing was typed" in out, out

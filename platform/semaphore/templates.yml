@@ -1697,7 +1697,7 @@ templates:
         required: true
       - name: repair_root_at_initramfs
         title: "Repair at the (initramfs) prompt"
-        description: "true: no reset. For a guest stopped at the (initramfs) prompt: only when its display is not serial and its guest agent fails 3 pings, type the fixed fsck line (fsck.ext4 -fy on the LVM root twice, then exit) through Proxmox sendkey."
+        description: "true: no reset. Types the fixed fsck line through Proxmox sendkey, only when the display is not serial, the agent is on in the VM config and fails 3 pings."
         type: enum
         required: false
         default_value: "false"

@@ -16,10 +16,11 @@
 # Repair mode (repair_root_at_initramfs=true), for a guest whose boot stopped at the BusyBox
 # `(initramfs)` prompt with "UNEXPECTED INCONSISTENCY; RUN fsck MANUALLY": there is no reset. The play
 # refuses unless the token holds VM.Console on the VM, refuses a serial display (sendkey presses keys
-# on the VM's keyboard, which a serial-only display never receives), and refuses unless the guest agent
-# fails three pings 10 s apart (a booted guest answers, so the mode never types into a healthy VM).
-# Then it types the constant `_initramfs_fsck_line` and Enter through Proxmox `sendkey`, one key per
-# call, and the guest-agent wait and play 2's SSH proof run as after a reset. Off: the playbook behaves
+# on the VM's keyboard, which a serial-only display never receives), refuses a VM whose guest agent is
+# off in its config, and refuses unless the guest agent fails three pings 10 s apart (a booted guest
+# answers, so the mode never types into a healthy VM). Then it types the constant `_initramfs_fsck_line`
+# and Enter through Proxmox `sendkey`, one key per call, stopping at the first failed key, and the
+# guest-agent wait and play 2's SSH proof run as after a reset. Off: the playbook behaves
 # exactly as without it.
 #
 # Identity: the declaration is the host in the `<target_service>_svc` group (vm_vmid,
@@ -269,13 +270,16 @@
           no_log: true
 
         # Selected fields only, from the no_log results above (docs/MISTAKES.md 4.6).
-        - name: "Repair mode: record the display type and the agent setting"
+        - name: "Repair mode: record the display type"
           ansible.builtin.set_fact:
             # vga is a property string whose default key is `type` (default std): `serial0` and
             # `type=serial0,memory=32` both select a serial display; an absent vga is std (apidoc.js).
             _vga_type: >-
               {{ (_vm_config.json.data.vga | default('std') | string).split(',')
                  | map('regex_replace', '^type=', '') | reject('search', '=') | first | default('std') }}
+
+        - name: "Repair mode: record the agent setting"
+          ansible.builtin.set_fact:
             # agent is a property string whose default key is `enabled`: "1" or "enabled=1" anywhere in
             # it turns the agent on (read as resize-vm.yml reads it); absent is off.
             _agent_on: >-
@@ -366,8 +370,8 @@
 
         # One key per call (apidoc.js). Looped over the key names, never over a registered result; no_log
         # because the request carries the token (docs/MISTAKES.md 4.6). A loop goes on after a failed item,
-        # so break_when stops at the first failed key and the keys after it, Enter last, are never sent
-        # (ansible-core 2.18 and later; the runner pins 2.20.8).
+        # so break_when (ansible-core 2.18 and later) stops at the first failed key and the keys after it,
+        # Enter last, are never sent.
         - name: "Repair mode: type, stopping at the first failed key"
           when: not ansible_check_mode
           block:
