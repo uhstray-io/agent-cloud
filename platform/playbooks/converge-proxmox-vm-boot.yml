@@ -18,8 +18,12 @@
 # (platform/playbooks/files/vm_boot.py), so one dry run names every gap in the declaration and in the live cluster.
 #
 # What it never changes: undeclared guests (reported only), templates (ignored), guests that an HA resource manages
-# (reported only, because HA ignores onboot and the start order), and the down key of a startup text (not managed, and
-# reported). Proxmox applies the start order only between guests on one node.
+# (reported only, because HA ignores onboot and the start order). Proxmox applies the start order only between guests on
+# one node.
+#
+# The down key of a startup text (the shutdown delay) is not declared here: clean shutdown is separate work (AC-1555). A
+# declared guest whose live startup carries down, or does not parse, is listed in startup_extra, and a real run that
+# rewrites or removes that guest's startup drops its down key with it.
 #
 # The confirm flow: run it in dry run (check mode). It prints the plan and its sha256 and writes nothing. Review it, then
 # launch the real run with confirm_apply set to that sha256. The real run plans by the same code and writes only when the
