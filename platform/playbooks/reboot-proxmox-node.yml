@@ -102,7 +102,7 @@
       {{ ((_vm_poll.json | default({}, true)).data | default([], true)) | selectattr('status', 'equalto', 'running')
          | map(attribute='vmid') | list }}
     # The expected VMs not running in the latest poll. Lazy: read again at each retry of the VM wait.
-    _vm_missing: "{{ (_expected_vmids | default([])) | difference(_vm_running_now) }}"
+    _vm_missing: "{{ _expected_vmids | difference(_vm_running_now) }}"
     # The target's row in the latest node poll (one row per node). Lazy: read again at each retry of the node wait.
     _poll_target: >-
       {{ ((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)

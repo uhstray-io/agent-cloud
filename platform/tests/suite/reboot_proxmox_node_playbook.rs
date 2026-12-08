@@ -15,7 +15,7 @@
 //!   fails the run naming the VM, and noout is cleared. The node's `until` polls again after its first answer.
 //! - `reboot_action=clear-noout` sends exactly one PUT value=0 when noout is set, reads it back, and sends nothing
 //!   when it is not set.
-//! - The API token and its secret never appear in the output of a passing or a failing reboot.
+//! - The API token and its secret never appear in the output of any run (checked in `converge`).
 //!
 //! The behavioural tests run the play through ansible-playbook on localhost against a fake Proxmox API (`http::Server`).
 //! The credentials come from a fake `_pve_data`, and the OpenBao transport and the HTTPS assert are replaced, as the
@@ -262,6 +262,7 @@ fn converge(api: &Api, vars: Value, extra: Option<String>, check: bool) -> (Serv
         &json!([reboot_play(&server.url())]),
     );
     let out = exec(&tmp, &path.display().to_string(), vars, extra, check);
+    seed::assert_never_printed(&out.out, &[("api_token", SECRET), ("token_id", TOKEN_ID)]);
     (server, out)
 }
 
@@ -273,12 +274,12 @@ fn sent(server: &Server) -> Vec<String> {
         .collect()
 }
 
-/// The POST and PUT requests, each as "METHOD path form-body", in arrival order.
+/// The POST, PUT and DELETE requests, each as "METHOD path form-body", in arrival order.
 fn writes(server: &Server) -> Vec<String> {
     server
         .requests()
         .iter()
-        .filter(|r| ["POST", "PUT"].contains(&r.method.as_str()))
+        .filter(|r| ["POST", "PUT", "DELETE"].contains(&r.method.as_str()))
         .map(|r| {
             let (method, path) = seed::record(r);
             format!("{method} {path} {}", String::from_utf8_lossy(&r.body))
@@ -314,7 +315,7 @@ fn refused_before_any_request(server: &Server, out: &Run, part: &str) {
     );
 }
 
-/// Refused with no write sent: the run is red, names the refusal, and no POST or PUT was sent.
+/// Refused with no write sent: the run is red, names the refusal, and no POST, PUT or DELETE was sent.
 fn refused_before_any_write(server: &Server, out: &Run, part: &str) {
     assert!(!out.ok, "{}", out.out);
     assert!(out.out.contains(part), "missing {part:?}: {}", out.out);
@@ -339,7 +340,7 @@ fn a_dry_run_sends_only_gets_and_names_the_expected_vms() {
 }
 
 #[test]
-fn check_mode_sends_no_put_for_the_clear() {
+fn check_mode_sends_no_write_for_the_clear() {
     // Act: the clear, with noout set. The reboot's dry run is a_dry_run_sends_only_gets_and_names_the_expected_vms.
     let mut set = healthy();
     set.noout_before = true;
@@ -508,7 +509,6 @@ fn a_real_reboot_sets_noout_reboots_the_node_and_clears_noout_after_the_vms_run(
     // Assert
     assert!(out.ok, "{}", out.out);
     assert_eq!(writes(&server), reboot_writes());
-    seed::assert_never_printed(&out.out, &[("api_token", SECRET), ("token_id", TOKEN_ID)]);
     // The preflight read and one poll see the long uptime; the next poll sees uptime zero and the node is back.
     assert_eq!(
         count(&server, &format!("GET {NODES}")),
@@ -536,7 +536,6 @@ fn a_reboot_request_that_proxmox_refuses_still_clears_noout() {
         out.out
     );
     assert_eq!(writes(&server), reboot_writes());
-    seed::assert_never_printed(&out.out, &[("api_token", SECRET), ("token_id", TOKEN_ID)]);
 }
 
 #[test]
