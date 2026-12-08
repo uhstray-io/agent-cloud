@@ -869,16 +869,19 @@ groups:
    not a hold (decision 24). The 45-minute grace of the not-recovered rule counts
    maintenance_owned only. Known limit: a command that hangs while holding the lock keeps the
    held vLLM alerts quiet. The busy clause goes once dgx-spark reports the held operation while
-   busy (Plane DGXSPARK-170). The node defaults to the DGX head node, where the lifecycle
-   coordinator runs. #}
+   busy (Plane DGXSPARK-170). The node defaults to the DGX head node: dgx-spark runs the
+   lifecycle coordinator there and fluent-bit labels its journal with the inventory host name
+   (dgx-spark telemetry/fluent-bit.conf.j2), which the closing Grafana read of the batch
+   confirms in production. #}
 {% set _lifecycle_node = o11y_dgx_spark_lifecycle_node | default(dgx_spark_head_name | default('')) %}
 {% set _recovery_minutes = o11y_dgx_spark_recovery_minutes | default(45) | int %}
 {% set _waiting_peer_minutes = o11y_dgx_spark_waiting_peer_minutes | default(10) | int %}
 {% set _lifecycle = '{service="vllm",node=' ~ (_lifecycle_node | to_json) ~ '} | json | _SYSTEMD_UNIT="vllm-lifecycle.service" | line_format "{{.MESSAGE}}" | json' %}
 {% set _maint = 'sum(count_over_time(' ~ _lifecycle ~ ' | state="INHIBITED" and reason="maintenance_owned" [2m]))' %}
 {% set _busy = 'sum(count_over_time(' ~ _lifecycle ~ ' | state="UNKNOWN" and reason="busy" [2m]))' %}
-{% set _hold_logql = '(' ~ _maint ~ ' or vector(0)) + ((' ~ _busy ~ ' > 3) or vector(0))' %}
-{% set _hold_now = '((' ~ _maint ~ ' > 0) or (' ~ _busy ~ ' > 3))' %}
+{% set _busy_over = 3 %}
+{% set _hold_logql = '(' ~ _maint ~ ' or vector(0)) + ((' ~ _busy ~ ' > ' ~ _busy_over ~ ') or vector(0))' %}
+{% set _hold_now = '((' ~ _maint ~ ' > 0) or (' ~ _busy ~ ' > ' ~ _busy_over ~ '))' %}
 {% macro inference_rule(uid, title, expr, evaluator, threshold, for_, severity, service, summary, description, dashboard, from_=600, no_data='OK', paused=none, datasource='prometheus', hold_math=none) %}
       - uid: {{ uid }}
         title: {{ title | to_json }}
