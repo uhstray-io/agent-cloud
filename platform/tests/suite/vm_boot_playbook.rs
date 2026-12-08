@@ -319,7 +319,7 @@ fn strings(value: &Value, out: &mut Vec<String>) {
 
 #[test]
 fn the_play_makes_no_delete_request() {
-    // Arrange: every string of the parsed play, and the play's whole text.
+    // Arrange: every string of the parsed play.
     let play = converge_play();
     let mut found = Vec::new();
     strings(&play, &mut found);
@@ -328,7 +328,7 @@ fn the_play_makes_no_delete_request() {
     // operation method, and the helper's operations are PUT only (suite/vm_boot.rs).
     let deletes: Vec<&String> = found
         .iter()
-        .filter(|s| s.eq_ignore_ascii_case("delete") || s.to_ascii_uppercase().contains("DELETE"))
+        .filter(|s| s.to_ascii_uppercase().contains("DELETE"))
         .collect();
     assert!(deletes.is_empty(), "{deletes:?}");
 }

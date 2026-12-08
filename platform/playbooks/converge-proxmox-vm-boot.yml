@@ -14,7 +14,7 @@
 #   proxmox_node_boot_delay: {<node name>: <seconds from 0 to 300>, ...}
 # A declared guest gets onboot set to its declared value. A guest with a declared order gets startup set to order=<order>,
 # with up=<up> added when one is declared. A guest with no declared order has its startup key removed. A named node gets
-# startall-onboot-delay set to its declared seconds. Every shape and value check is the helper's
+# startall-onboot-delay set to its declared seconds. Every check of the declaration's shapes and values is the helper's
 # (platform/playbooks/files/vm_boot.py), so one dry run names every gap in the declaration and in the live cluster.
 #
 # What it never changes: undeclared guests (reported only), templates (ignored), guests that an HA resource manages

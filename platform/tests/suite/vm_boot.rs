@@ -622,21 +622,11 @@ fn needed_names_the_privilege_of_each_operation() {
     );
     let out = plan(&payload);
     let ops = out["operations"].as_array().expect("operations");
-    let mut expected = Vec::new();
-    if ops
-        .iter()
-        .any(|op| op["path"].as_str().expect("path").split('/').count() == 3)
-    {
-        expected.push(json!(["Sys.Modify", "/"]));
-    }
-    for op in ops {
-        let parts: Vec<&str> = op["path"].as_str().expect("path").split('/').collect();
-        if parts.len() == 5 {
-            expected.push(json!(["VM.Config.Options", format!("/vms/{}", parts[3])]));
-        }
-    }
     assert_eq!(ops.len(), 2, "one node op and one VM op: {out}");
-    assert_eq!(out["needed"], json!(expected));
+    assert_eq!(
+        out["needed"],
+        json!([["Sys.Modify", "/"], ["VM.Config.Options", "/vms/101"]])
+    );
 }
 
 #[test]

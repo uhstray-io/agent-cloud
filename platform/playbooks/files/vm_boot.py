@@ -36,7 +36,7 @@ refused once, so one dry run names every gap. Refusals name the vmid, node or fi
              "/vms/<vmid>"] per VM op.
   authorize  {needed, permission_reads} -> refused unless the token holds every needed privilege, through
              cleanup_backup_archives.py's missing_privileges, which holds a privilege when its key is present.
-             An empty `needed` authorizes nothing and is {"authorized": 0}.
+             An empty `needed` is {"authorized": 0}.
   verify     {declaration, vms, nodes, ha, vm_configs, node_configs} -> the plan's operations recomputed as in check
              mode; refused naming each target ("vm <vmid>" or "node <node>") that does not hold its declaration yet.
              Otherwise {"verified": {"vms": declared guests not managed by HA, "nodes": declared node count}}.
@@ -142,16 +142,7 @@ def _declaration(raw):
             problems.append(f"node_delay for node {node} is not an integer from 0 to {DELAY_MAX}")
     if problems:
         raise Refusal(_joined("The VM boot declaration is not valid", problems))
-    vms = {}
-    for entry in entries:
-        vms[entry["vmid"]] = {
-            "vmid": entry["vmid"],
-            "name": entry["name"],
-            "onboot": entry["onboot"],
-            "order": entry.get("order"),
-            "up": entry.get("up"),
-        }
-    return {"vms": vms, "node_delay": dict(delays)}
+    return {"vms": {entry["vmid"]: entry for entry in entries}, "node_delay": dict(delays)}
 
 
 def _live(vms, nodes):
@@ -237,11 +228,11 @@ def _parse_startup(text):
 
 def _desired_startup(entry):
     """The declared startup as (text or None when no order is declared, {key: int} it parses to)."""
-    if entry["order"] is None:
+    if entry.get("order") is None:
         return None, {}
     text = f"order={entry['order']}"
     values = {"order": entry["order"]}
-    if entry["up"] is not None:
+    if entry.get("up") is not None:
         text += f",up={entry['up']}"
         values["up"] = entry["up"]
     return text, values
@@ -266,7 +257,7 @@ def _compute(decl, data):
     if vm_problems or node_problems:
         raise Refusal(_joined("Proxmox's config reads do not cover the VM boot targets", vm_problems + node_problems))
 
-    node_ops, vm_ops, report, startup_extra, ha_managed = [], [], [], [], []
+    node_ops, vm_ops, written, names, report, startup_extra, ha_managed = [], [], [], [], [], [], []
     for node in sorted(decl["node_delay"]):
         live = int(node_reads[node].get("startall-onboot-delay", 0))
         want = decl["node_delay"][node]
@@ -274,6 +265,7 @@ def _compute(decl, data):
             node_ops.append(
                 {"method": "PUT", "path": f"nodes/{node}/config", "body": {"startall-onboot-delay": str(want)}}
             )
+            names.append(f"node {node}")
             report.append({"target": f"node {node}", "before": {"delay": live}, "after": {"delay": want}})
     for vmid in sorted(decl["vms"]):
         entry = decl["vms"][vmid]
@@ -297,9 +289,9 @@ def _compute(decl, data):
         elif parsed != want_values:
             body["startup"] = want_text
         if body:
-            vm_ops.append(
-                (vmid, {"method": "PUT", "path": f"nodes/{row['node']}/{row['type']}/{vmid}/config", "body": body})
-            )
+            vm_ops.append({"method": "PUT", "path": f"nodes/{row['node']}/{row['type']}/{vmid}/config", "body": body})
+            written.append(vmid)
+            names.append(f"vm {vmid}")
             report.append(
                 {
                     "target": f"vm {vmid} {entry['name']}",
@@ -307,10 +299,9 @@ def _compute(decl, data):
                     "after": {"onboot": want_onboot, "startup": want_text},
                 }
             )
-    operations = node_ops + [op for _, op in vm_ops]
-    names = [f"node {op['path'].split('/')[1]}" for op in node_ops] + [f"vm {vmid}" for vmid, _ in vm_ops]
+    operations = node_ops + vm_ops
     needed = [["Sys.Modify", "/"]] if node_ops else []
-    needed += [["VM.Config.Options", f"/vms/{vmid}"] for vmid, _ in vm_ops]
+    needed += [["VM.Config.Options", f"/vms/{vmid}"] for vmid in written]
     result = {
         "operations": operations,
         "report": report,
@@ -350,14 +341,13 @@ def plan(data):
             "Dry-run first and confirm that value."
         )
     result["sha256"] = sha
-    result["apply"] = bool(operations) and not check_mode and confirm == sha
+    # A real run whose confirm differs was refused above, so a real run here is confirmed.
+    result["apply"] = bool(operations) and not check_mode
     return result
 
 
 def authorize(data):
     needed = data["needed"]
-    if not needed:
-        return {"authorized": 0}
     privileges = cleanup.privileges_from(data["permission_reads"])
     missing = cleanup.missing_privileges(needed, privileges)
     if missing:
