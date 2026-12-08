@@ -1695,6 +1695,15 @@ templates:
         description: "Type the declared vm_vmid. The VM is hard-reset. No default on purpose."
         type: string
         required: true
+      - name: repair_root_at_initramfs
+        title: "Repair at the (initramfs) prompt"
+        description: "true: no reset. For a guest stopped at the (initramfs) prompt: only when its display is not serial and its guest agent fails 3 pings, type the fixed fsck line (fsck.ext4 -fy on the LVM root twice, then exit) through Proxmox sendkey."
+        type: enum
+        required: false
+        default_value: "false"
+        values:
+          - { name: "No: hard-reset the VM", value: "false" }
+          - { name: "Yes: repair at the (initramfs) prompt, no reset", value: "true" }
 
   # Writes the boot fsck repair kernel parameter (fsck.repair=yes, through the grub drop-in
   # /etc/default/grub.d/90-agent-cloud-fsck.cfg) onto ONE existing host or every host of a <name>_svc

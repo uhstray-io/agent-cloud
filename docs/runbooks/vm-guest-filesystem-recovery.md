@@ -66,6 +66,13 @@ Run the steps in this order. Each later step assumes the earlier one.
 
 ## 4. The manual fallback at the (initramfs) prompt
 
+`Recover VM Guest (Dev)` can do this repair as code: launch it with `repair_root_at_initramfs`
+set to `true`, and the other fields as in section 3. It sends no reset. It refuses a VM
+with a serial display, which its key presses cannot reach, and it refuses unless the guest
+agent fails three pings. It then types a fixed line (`fsck.ext4 -fy` on the LVM root twice,
+then `exit`) and Enter into the console through Proxmox `sendkey`. If the run fails, use the
+steps below.
+
 Use this when the boot stops at the `(initramfs)` prompt:
 
 1. Open the VM console in the Proxmox UI.

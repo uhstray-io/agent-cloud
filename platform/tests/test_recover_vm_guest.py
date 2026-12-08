@@ -10,6 +10,7 @@ ansible-playbook.
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 
 import forgeries
@@ -117,8 +118,11 @@ def test_the_template_is_the_dev_repository_with_its_own_environment_and_no_defa
     assert "dev_variant" not in tpl
     assert tpl["isolated_environment"] == "Recover VM Guest inputs (Dev)"
     survey = {v["name"]: v for v in tpl["survey_vars"]}
-    assert set(survey) == {"target_service", "target_host", "confirm_recover"}
+    assert set(survey) == {"target_service", "target_host", "confirm_recover", "repair_root_at_initramfs"}
     assert survey["target_service"]["required"] is True
+    repair = survey["repair_root_at_initramfs"]
+    assert repair["required"] is False and repair["default_value"] == "false"
+    assert {v["value"] for v in repair["values"]} == {"false", "true"}
     assert survey["target_host"]["required"] is False
     assert survey["confirm_recover"]["required"] is True
     assert "default_value" not in survey["confirm_recover"]
@@ -287,3 +291,135 @@ def test_no_extra_identity_var_passes_the_extra_var_refusal(tmp_path):
     rc, out = run_play(tmp_path, _honest(), [find_task("Refuse extra vars that name the VM identity")],
                        filter_path=True)
     assert rc == 0, out
+
+
+# ── repair mode: type the fsck line at the (initramfs) prompt through sendkey, no reset ──────────
+
+EXPECTED_LINE = ("fsck.ext4 -fy /dev/mapper/ubuntu--vg-ubuntu--lv; "
+                 "fsck.ext4 -fy /dev/mapper/ubuntu--vg-ubuntu--lv; exit")
+SENDKEY_TASK = "Repair mode: type the fsck line through Proxmox sendkey"
+# The QKeyCode names this line needs, copied from QEMU's enum (qapi/ui.json, QEMU v8.2.2, lines 957-980). A name
+# outside the enum would make Proxmox refuse the key mid-line, so every name the filter returns must be here.
+QKEYCODE = set("abcdefghijklmnopqrstuvwxyz1234567890") | {"dot", "minus", "slash", "spc", "semicolon", "ret"}
+
+_spec = importlib.util.spec_from_file_location("qemu_sendkey", FILTER_DIR / "qemu_sendkey.py")
+qemu_sendkey = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(qemu_sendkey)
+
+
+def _when(task):
+    when = task.get("when", [])
+    return when if isinstance(when, list) else [when]
+
+
+def _blocks():
+    return {t["name"]: t for t in PLAYS[3]["tasks"] if "block" in t}
+
+
+def test_the_typed_line_is_the_decided_constant_and_no_variable_reaches_it():
+    assert PLAY_VARS["_initramfs_fsck_line"] == EXPECTED_LINE
+    assert find_task("Repair mode: turn the fixed line into key names")["ansible.builtin.set_fact"] == {
+        "_initramfs_fsck_keys": "{{ (_initramfs_fsck_line ~ '\n') | qemu_sendkeys }}"}  # YAML decodes \\n
+
+
+def test_the_key_names_decode_back_to_exactly_the_line_and_enter():
+    keys = qemu_sendkey.qemu_sendkeys(EXPECTED_LINE + "\n")
+    assert set(keys) <= QKEYCODE, set(keys) - QKEYCODE
+    decode = {**{c: c for c in qemu_sendkey._PLAIN}, **{v: k for k, v in qemu_sendkey._NAMED.items()}}
+    assert "".join(decode[k] for k in keys) == EXPECTED_LINE + "\n"
+    assert keys[-1] == "ret"
+
+
+@pytest.mark.parametrize("char", ["A", "|", "$", "{", "\t"])
+def test_a_character_without_a_key_name_fails_before_any_key(char):
+    from ansible.errors import AnsibleFilterError
+    with pytest.raises(AnsibleFilterError, match="nothing was typed"):
+        qemu_sendkey.qemu_sendkeys("fsck" + char)
+
+
+def test_off_by_default_and_the_reset_and_the_repair_are_exclusive_blocks():
+    assert PLAY_VARS["_repair"] == "{{ repair_root_at_initramfs | default(false) | bool }}"
+    blocks = _blocks()
+    assert blocks["Reset the VM"]["when"] == "not _repair"
+    assert any(_is_reset(t) for t in blocks["Reset the VM"]["block"])
+    for name in ("Repair mode: refuse unless the console can take the keys and the guest is stuck",
+                 "Repair mode: type the fixed line"):
+        assert blocks[name]["when"] == "_repair"
+        assert not any(_is_reset(t) for t in blocks[name]["block"])
+
+
+def test_sendkey_is_one_put_per_key_over_the_key_list_with_no_log():
+    task = find_task(SENDKEY_TASK)
+    uri = task["ansible.builtin.uri"]
+    assert uri["method"] == "PUT" and uri["url"].endswith("/qemu/{{ _vmid }}/sendkey")
+    assert uri["body"] == {"key": "{{ item }}"}
+    assert task["loop"] == "{{ _initramfs_fsck_keys }}"
+    assert task["no_log"] is True and "not ansible_check_mode" in _when(task)
+
+
+def test_a_guard_sits_between_the_last_proxmox_read_and_the_first_key():
+    tasks = _flat()
+    typing = next(i for i, t in enumerate(tasks) if t.get("name") == SENDKEY_TASK)
+    guards = [i for i, t in enumerate(tasks) if t.get("ansible.builtin.include_tasks") == GUARD_INCLUDE]
+    touches = [i for i in range(typing) if _is_uri(tasks[i])]
+    assert any(max(touches) < g < typing for g in guards)
+
+
+VGA_TASKS = ["Repair mode: record the display type and the console privilege",
+             "Repair mode: refuse a VM whose display is a serial port"]
+HELD = {"json": {"data": {"/vms/101": {"VM.Console": 1, "VM.Audit": 1}}}}
+
+
+@needs_ansible
+@pytest.mark.parametrize("config, passes", [
+    ({}, True),
+    ({"vga": "std"}, True),
+    ({"vga": "qxl,memory=32"}, True),
+    ({"vga": "memory=32"}, True),
+    ({"vga": "serial0"}, False),
+    ({"vga": "type=serial0,memory=32"}, False),
+    ({"vga": "serial3"}, False),
+], ids=["absent", "std", "qxl", "type-omitted", "serial0", "type-key", "serial3"])
+def test_repair_mode_refuses_only_a_serial_display(tmp_path, config, passes):
+    rc, out = run_play(tmp_path, _honest(_repair=True, _vm_config={"json": {"data": config}}, _vm_perms=HELD),
+                       [find_task(n) for n in VGA_TASKS])
+    assert (rc == 0) is passes, out
+    if not passes:
+        assert "sendkey cannot reach a serial-only display" in out, out
+
+
+@needs_ansible
+@pytest.mark.parametrize("perms, passes", [
+    (HELD, True),
+    ({"json": {"data": {"/vms/101": {"VM.Audit": 1}}}}, False),
+    ({"json": {"data": {}}}, False),
+], ids=["held", "audit-only", "no-path"])
+def test_repair_mode_refuses_a_token_without_vm_console(tmp_path, perms, passes):
+    rc, out = run_play(tmp_path, _honest(_repair=True, _vm_config={"json": {"data": {}}}, _vm_perms=perms),
+                       [find_task(VGA_TASKS[0]), find_task("Repair mode: refuse without VM.Console on the VM")])
+    assert (rc == 0) is passes, out
+    if not passes:
+        assert "does not hold VM.Console" in out, out
+
+
+@needs_ansible
+@pytest.mark.parametrize("statuses, passes", [
+    ([500, 500, -1], True),
+    ([500, 200, 500], False),
+], ids=["stuck", "answered-once"])
+def test_repair_mode_refuses_a_guest_whose_agent_answers_any_ping(tmp_path, statuses, passes):
+    pings = {"results": [{"status": s} for s in statuses]}
+    rc, out = run_play(tmp_path, _honest(_repair=True, _stuck_pings=pings),
+                       [find_task("Repair mode: refuse a guest whose agent answers")])
+    assert (rc == 0) is passes, out
+    if not passes:
+        assert "Nothing was typed" in out, out
+
+
+@needs_ansible
+def test_the_key_list_is_built_by_the_play_with_the_filter(tmp_path):
+    tasks = [find_task("Repair mode: turn the fixed line into key names"),
+             {"name": "show", "ansible.builtin.debug": {"msg": "KEYS={{ _initramfs_fsck_keys | join(',') }}"}}]
+    rc, out = run_play(tmp_path, _honest(_repair=True), tasks, filter_path=True)
+    assert rc == 0, out
+    assert "KEYS=" + ",".join(qemu_sendkey.qemu_sendkeys(EXPECTED_LINE + "\n")) in out, out

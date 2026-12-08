@@ -11,6 +11,16 @@
 # Usage (Semaphore template "Recover VM Guest (Dev)", or the command line):
 #   -e target_service=<name> -e target_host=<host>   (target_host only when the group declares more than one)
 #   -e confirm_recover=<vm_vmid>                     (must equal the declared vm_vmid; no default)
+#   -e repair_root_at_initramfs=true                 (optional; the repair mode below; default false)
+#
+# Repair mode (repair_root_at_initramfs=true), for a guest whose boot stopped at the BusyBox
+# `(initramfs)` prompt with "UNEXPECTED INCONSISTENCY; RUN fsck MANUALLY": there is no reset. The play
+# refuses unless the token holds VM.Console on the VM, refuses a serial display (sendkey presses keys
+# on the VM's keyboard, which a serial-only display never receives), and refuses unless the guest agent
+# fails three pings 10 s apart (a booted guest answers, so the mode never types into a healthy VM).
+# Then it types the constant `_initramfs_fsck_line` and Enter through Proxmox `sendkey`, one key per
+# call, and the guest-agent wait and play 2's SSH proof run as after a reset. Off: the playbook behaves
+# exactly as without it.
 #
 # Identity: the declaration is the host in the `<target_service>_svc` group (vm_vmid,
 # vm_name, vm_node). The live VM must MATCH it on vmid AND name AND node, or nothing
@@ -30,8 +40,9 @@
 # first host after the debug line that says it would prove SSH.
 #
 # What it does NOT do: it does not redeploy the service (AGENTS.md Critical Deployment Rule
-# 3), and it does not run or configure fsck. If the guest still fails after the reset, play 2
-# fails and the guest must be repaired by hand through the Proxmox console.
+# 3), and it does not configure fsck; it runs fsck only in repair mode, at the (initramfs) prompt.
+# If the guest still fails after the reset or the repair, play 2 fails and the guest must be
+# repaired by hand through the Proxmox console.
 #
 # Secrets: the Proxmox token and the SSH key cross only in `no_log` tasks. The uri results
 # carry the token in their headers, so no task here prints one whole (docs/MISTAKES.md 4.6).
@@ -89,6 +100,19 @@
     _vmid: "{{ _decl.vm_vmid | default('') }}"
     _name: "{{ _decl.vm_name | default(target_service) }}"
     _node: "{{ _decl.vm_node | default('') }}"
+
+    # A Semaphore survey field arrives as a string; `bool` reads "false" and "" as false.
+    _repair: "{{ repair_root_at_initramfs | default(false) | bool }}"
+
+    # The one line repair mode types, then Enter. A constant: console typing is command execution, so
+    # no survey, extra or inventory var reaches it (an extra var naming this `_` var is refused by the
+    # first imported play, and no inventory may define a `_` var). The device is the root LV: the VM
+    # template installs with `storage: layout: name: lvm` (cloud-init/autoinstall-user-data.yml) and
+    # the 2026-12-07 console names it. Twice, unconditionally: e2fsck exits 1 after it corrects errors
+    # (e2fsprogs 1.47.0, e2fsck/e2fsck.h FSCK_NONDESTRUCT), so `a || b` would always run b anyway, and
+    # the 2026-12-05 hand repair needed two passes. `exit` leaves the panic shell, and initramfs-tools'
+    # checkfs() checks the root again before the boot goes on (0.142ubuntu25, scripts/functions).
+    _initramfs_fsck_line: "fsck.ext4 -fy /dev/mapper/ubuntu--vg-ubuntu--lv; fsck.ext4 -fy /dev/mapper/ubuntu--vg-ubuntu--lv; exit"
 
   tasks:
     # Refused before the first OpenBao or Proxmox request (the vars above are lazy, so this
@@ -220,77 +244,201 @@
           uptime={{ _cur.json.data.uptime | default('?') }}s,
           lock={{ _cur.json.data.lock | default('none') }}.
 
-    # Recorded for the report only; a ping that fails does not stop the reset, because a
-    # guest that does not answer the agent is the very case this playbook exists for.
-    # Skipped under check mode: it is a POST, and check mode sends only GETs.
-    - name: "Ping the guest agent before the reset (status code only)"
-      ansible.builtin.uri:
-        url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/qemu/{{ _vmid }}/agent/ping"
-        method: POST
-        status_code: [200, 500]
-        timeout: 5
-      register: _pre_ping
-      failed_when: false
-      changed_when: false
-      no_log: true
-      when: not ansible_check_mode
+    # ── Repair mode: type the fsck line at the (initramfs) prompt; no reset ──────────────────────
+    - name: "Repair mode: refuse unless the console can take the keys and the guest is stuck"
+      when: _repair
+      block:
+        # Reads, so they run under check mode too: a dry run tells whether the mode can work here.
+        - name: "Repair mode: read the VM config"
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/qemu/{{ _vmid }}/config"
+            method: GET
+          register: _vm_config
+          check_mode: false
+          no_log: true
 
-    - name: "Report the guest agent ping before the reset"
-      ansible.builtin.debug:
-        msg: "Guest agent ping before the reset: HTTP {{ _pre_ping.status }}."
-      when: not ansible_check_mode
+        # sendkey needs VM.Console on /vms/{vmid} (Proxmox API viewer, apidoc.js). A path missing from
+        # the reply means no privileges there; a privilege is held when its key is present
+        # (diagnose-vm-guest.yml reads it the same way).
+        - name: "Repair mode: read the token's privileges on the VM"
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/access/permissions?path={{ ('/vms/' ~ _vmid) | urlencode }}"
+            method: GET
+          register: _vm_perms
+          check_mode: false
+          no_log: true
 
-    - name: "Refresh reserved-target guard before the reset"
-      ansible.builtin.include_tasks: tasks/guard-o11y-restore-target.yml
-      vars:
-        _o11y_restore_target_guard_candidates: ["{{ _vmid }}"]
-      tags: [always]
+        # Selected fields only, from the no_log results above (docs/MISTAKES.md 4.6).
+        - name: "Repair mode: record the display type and the console privilege"
+          ansible.builtin.set_fact:
+            # vga is a property string whose default key is `type` (default std): `serial0` and
+            # `type=serial0,memory=32` both select a serial display; an absent vga is std (apidoc.js).
+            _vga_type: >-
+              {{ (_vm_config.json.data.vga | default('std') | string).split(',')
+                 | map('regex_replace', '^type=', '') | reject('search', '=') | first | default('std') }}
+            _console_held: "{{ 'VM.Console' in ((_vm_perms.json.data | default({})).get('/vms/' ~ _vmid, {}) | list) }}"
 
-    - name: "Dry run: report the planned reset"
-      ansible.builtin.debug:
-        msg: >-
-          check mode: VM {{ _vmid }} ('{{ _name }}') on {{ _node }} would be hard-reset (status/reset),
-          then the guest agent would be awaited and SSH proved in the next play. Nothing was changed.
-      when: ansible_check_mode
+        - name: "Repair mode: refuse without VM.Console on the VM"
+          ansible.builtin.assert:
+            that: _console_held | bool
+            fail_msg: >-
+              The Proxmox token does not hold VM.Console on /vms/{{ _vmid }}, which sendkey needs.
+              Nothing was typed. Repair '{{ _name }}' by hand at the Proxmox console.
 
-    - name: "Hard-reset the VM (Proxmox reset, the same as the UI Reset button)"
-      ansible.builtin.uri:
-        url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/qemu/{{ _vmid }}/status/reset"
-        method: POST
-        status_code: [200]
-      register: _reset
-      changed_when: _reset.json.data is defined
-      no_log: true
-      when: not ansible_check_mode
+        # sendkey presses keys on the VM's keyboard, which reaches a graphical console only. A serial
+        # display (the VM template's vga: serial0) never receives them.
+        - name: "Repair mode: refuse a VM whose display is a serial port"
+          ansible.builtin.assert:
+            that: not (_vga_type is match('serial'))
+            fail_msg: >-
+              '{{ _name }}' (vmid {{ _vmid }}) has the serial display '{{ _vga_type }}', and sendkey cannot
+              reach a serial-only display. Nothing was typed. Repair it by hand at the Proxmox console.
 
-    # The reset is a Proxmox task; its UPID is in _reset.json.data. A VM that was already running
-    # passes the wait below at once, so the task's own exit status is read here. Bounded like that wait
-    # (30 x 5 s), so a reset that takes longer than a minute is not failed early.
-    # No visible task prints _reset_task or _reset whole (docs/MISTAKES.md 4.6).
-    - name: "Wait for the reset task to finish"
-      ansible.builtin.uri:
-        url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/tasks/{{ _reset.json.data }}/status"
-        method: GET
-      register: _reset_task
-      until: >-
-        (_reset_task is succeeded) and ((_reset_task.json.data.status | default('')) == 'stopped')
-      retries: 30
-      delay: 5
-      changed_when: false
-      check_mode: false
-      no_log: true
-      when:
-        - not ansible_check_mode
-        - _reset.json.data is defined
+        # Fails the run here, before any key is sent, if a character has no key name.
+        - name: "Repair mode: turn the fixed line into key names"
+          ansible.builtin.set_fact:
+            _initramfs_fsck_keys: "{{ (_initramfs_fsck_line ~ '\n') | qemu_sendkeys }}"
 
-    - name: "Refuse: the reset task did not succeed"
-      ansible.builtin.assert:
-        that: (_reset_task.json.data.exitstatus | default('')) == 'OK'
-        fail_msg: >-
-          The Proxmox reset of vmid {{ _vmid }} ended with exit status
-          {{ _reset_task.json.data.exitstatus | default('not reported') }}; nothing was recovered.
-        quiet: true
-      when: not ansible_check_mode
+        # Three tries 10 s apart, all must fail: a guest that has booted answers the agent, and its
+        # console is then a login prompt, not the panic shell; a hand fix made first makes the run
+        # refuse. A POST, so skipped under check mode like the ping before a reset. Looped over a
+        # literal list, never over a registered result (docs/MISTAKES.md 4.6).
+        - name: "Repair mode: ping the guest agent three times"
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/qemu/{{ _vmid }}/agent/ping"
+            method: POST
+            status_code: [200, 500]
+            timeout: 5
+          register: _stuck_pings
+          loop: [1, 2, 3]
+          loop_control:
+            pause: 10
+          failed_when: false
+          changed_when: false
+          no_log: true
+          when: not ansible_check_mode
+
+        - name: "Repair mode: refuse a guest whose agent answers"
+          ansible.builtin.assert:
+            that: (_stuck_pings.results | map(attribute='status') | select('equalto', 200) | list | length) == 0
+            fail_msg: >-
+              '{{ _name }}' (vmid {{ _vmid }}) answered the guest agent, so it is not stuck at the (initramfs)
+              prompt. Nothing was typed. Run without repair_root_at_initramfs to reset it.
+          when: not ansible_check_mode
+
+    - name: "Repair mode: type the fixed line"
+      when: _repair
+      block:
+        - name: "Refresh reserved-target guard before typing"
+          ansible.builtin.include_tasks: tasks/guard-o11y-restore-target.yml
+          vars:
+            _o11y_restore_target_guard_candidates: ["{{ _vmid }}"]
+          tags: [always]
+
+        - name: "Dry run: report the planned repair"
+          ansible.builtin.debug:
+            msg: >-
+              check mode: '{{ _name }}' (vmid {{ _vmid }}) has display {{ _vga_type }}. A real run would ping its
+              guest agent three times, refuse if it answers, then type {{ _initramfs_fsck_line | length }}
+              characters and Enter ({{ _initramfs_fsck_keys | length }} sendkey calls): {{ _initramfs_fsck_line }}.
+              Nothing was changed.
+          when: ansible_check_mode
+
+        # One key per call (apidoc.js). Looped over the key names, never over a registered result; no_log
+        # because the request carries the token (docs/MISTAKES.md 4.6).
+        - name: "Repair mode: type the fsck line through Proxmox sendkey"
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/qemu/{{ _vmid }}/sendkey"
+            method: PUT
+            body_format: form-urlencoded
+            body:
+              key: "{{ item }}"
+            status_code: [200]
+          loop: "{{ _initramfs_fsck_keys }}"
+          changed_when: true
+          no_log: true
+          when: not ansible_check_mode
+
+        - name: "Repair mode: report what was typed"
+          ansible.builtin.debug:
+            msg: "Typed {{ _initramfs_fsck_keys | length }} keys at the console: {{ _initramfs_fsck_line }}, then Enter."
+          when: not ansible_check_mode
+
+    # ── Reset: the default ───────────────────────────────────────────────────────────────────────
+    - name: "Reset the VM"
+      when: not _repair
+      block:
+        # Recorded for the report only; a ping that fails does not stop the reset, because a
+        # guest that does not answer the agent is the very case this playbook exists for.
+        # Skipped under check mode: it is a POST, and check mode sends only GETs.
+        - name: "Ping the guest agent before the reset (status code only)"
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/qemu/{{ _vmid }}/agent/ping"
+            method: POST
+            status_code: [200, 500]
+            timeout: 5
+          register: _pre_ping
+          failed_when: false
+          changed_when: false
+          no_log: true
+          when: not ansible_check_mode
+
+        - name: "Report the guest agent ping before the reset"
+          ansible.builtin.debug:
+            msg: "Guest agent ping before the reset: HTTP {{ _pre_ping.status }}."
+          when: not ansible_check_mode
+
+        - name: "Refresh reserved-target guard before the reset"
+          ansible.builtin.include_tasks: tasks/guard-o11y-restore-target.yml
+          vars:
+            _o11y_restore_target_guard_candidates: ["{{ _vmid }}"]
+          tags: [always]
+
+        - name: "Dry run: report the planned reset"
+          ansible.builtin.debug:
+            msg: >-
+              check mode: VM {{ _vmid }} ('{{ _name }}') on {{ _node }} would be hard-reset (status/reset),
+              then the guest agent would be awaited and SSH proved in the next play. Nothing was changed.
+          when: ansible_check_mode
+
+        - name: "Hard-reset the VM (Proxmox reset, the same as the UI Reset button)"
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/qemu/{{ _vmid }}/status/reset"
+            method: POST
+            status_code: [200]
+          register: _reset
+          changed_when: _reset.json.data is defined
+          no_log: true
+          when: not ansible_check_mode
+
+        # The reset is a Proxmox task; its UPID is in _reset.json.data. A VM that was already running
+        # passes the wait below at once, so the task's own exit status is read here. Bounded like that wait
+        # (30 x 5 s), so a reset that takes longer than a minute is not failed early.
+        # No visible task prints _reset_task or _reset whole (docs/MISTAKES.md 4.6).
+        - name: "Wait for the reset task to finish"
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/nodes/{{ _node }}/tasks/{{ _reset.json.data }}/status"
+            method: GET
+          register: _reset_task
+          until: >-
+            (_reset_task is succeeded) and ((_reset_task.json.data.status | default('')) == 'stopped')
+          retries: 30
+          delay: 5
+          changed_when: false
+          check_mode: false
+          no_log: true
+          when:
+            - not ansible_check_mode
+            - _reset.json.data is defined
+
+        - name: "Refuse: the reset task did not succeed"
+          ansible.builtin.assert:
+            that: (_reset_task.json.data.exitstatus | default('')) == 'OK'
+            fail_msg: >-
+              The Proxmox reset of vmid {{ _vmid }} ended with exit status
+              {{ _reset_task.json.data.exitstatus | default('not reported') }}; nothing was recovered.
+            quiet: true
+          when: not ansible_check_mode
 
     - name: "Wait until the VM is running again and unlocked"
       ansible.builtin.uri:
@@ -328,9 +476,9 @@
       ansible.builtin.assert:
         that: _agent.status | default(0) == 200
         fail_msg: >-
-          '{{ _name }}' (vmid {{ _vmid }}) was reset but its guest agent did not answer within
-          the wait. The guest may not have booted: check its console in the Proxmox UI, repair
-          it by hand there, then run this template again.
+          '{{ _name }}' (vmid {{ _vmid }}) {{ 'had the fsck line typed at its console' if _repair
+          else 'was reset' }} but its guest agent did not answer within the wait. The guest may not
+          have booted: check its console in the Proxmox UI and repair it by hand there.
       when: not ansible_check_mode
 
     # Play 2 names its host from this fact; play 1 is skipped by --limit in some launches,
