@@ -3,9 +3,15 @@
 # rebooted and that its declared onboot VMs run again (AC-1562).
 #
 # Why: the 2026-12-07 outage took the Proxmox nodes down, and the recovery of each node's VMs after a boot was never
-# proven by a run. This play reboots one node on purpose and reads back the evidence: the node's uptime is below the time
-# since the reboot request (a boot after the request), and every declared onboot VM on that node is running again. A VM
-# that does not come back makes the run red and names its vmid (MISTAKES 10.15).
+# proven by a run. This play reboots one node on purpose and reads back the evidence: the node's uptime is below the
+# uptime read before the request and at or below the time since the request (a boot after the request), and every
+# declared onboot VM on that node is running again. A VM that does not come back makes the run red and names its vmid
+# (MISTAKES 10.15).
+#
+# Why the uptime read before the request: GET /nodes may serve an uptime sampled some time ago. For one boot, a later
+# sample never reports less uptime than an earlier one, so every reading of the old boot is at least the reading taken
+# before the request, however stale it is. An uptime below that reading can only come from a newer boot. The second
+# test, at or below the seconds since the request, rejects a boot made before the request by something else.
 #
 # Inputs (Semaphore survey, or extra vars for a stub run):
 #   - target_node:          the node to reboot: a name of letters, digits, '.' or '-', starting with a letter or digit.
@@ -25,7 +31,8 @@
 #
 # Refusals before any write, each naming its reason (every refusal runs in check mode too):
 #   - the declaration is malformed, or proxmox_vm_boot or any knob was sent as an extra var;
-#   - the target node is not listed by GET /nodes, is not online, or any other node is not online (named);
+#   - the target node is not listed by GET /nodes, is not online, reports no uptime, or any other node is not online
+#     (named);
 #   - the API answers from the target node itself (GET /cluster/status shows the target with local true): the reboot
 #     would cut the API and the noout clear with it;
 #   - an HA resource (sid vm:<vmid> or ct:<vmid>) names a guest whose node is the target (vmids named);
@@ -35,8 +42,8 @@
 # A privilege is held when its key is present, whatever its value (L-007).
 #
 # Write order (reboot): set Ceph noout (PUT value=1, the reading showed it unset, so the write only sets it), record
-# the epoch, POST the reboot (command=reboot), wait until the node answers online with uptime at or below the seconds
-# since the request, then wait until every expected VM (declared onboot, and on the target node) is running. The write
+# the epoch, POST the reboot (command=reboot), wait until the node answers online with an uptime below the one read
+# before the request and at or below the seconds since the request, then wait until every expected VM (declared onboot, and on the target node) is running. The write
 # block's always: section clears noout (PUT value=0, retried to 200) and reads the flag back whether or not the reboot
 # succeeded. Expected VMs are reported before any write.
 #
@@ -213,6 +220,8 @@
           {%- set ns.out = ns.out + ['node ' ~ _target ~ ' is not listed by GET /nodes'] -%}
           {%- elif (mine | first).status | default('') != 'online' -%}
           {%- set ns.out = ns.out + ['node ' ~ _target ~ ' is not online (status ' ~ ((mine | first).status | default('unknown') | string) ~ ')'] -%}
+          {%- elif not (((mine | first).uptime | default('')) is integer) -%}
+          {%- set ns.out = ns.out + ['node ' ~ _target ~ ' reports no uptime in GET /nodes; the reboot proof needs it'] -%}
           {%- endif -%}
           {%- for r in rows | rejectattr('node', 'equalto', _target) | selectattr('status', 'ne', 'online') -%}
           {%- set ns.out = ns.out + ['node ' ~ (r.node | default('?') | string) ~ ' is not online (status ' ~ (r.status | default('unknown') | string) ~ '); a reboot needs every node online'] -%}
@@ -224,6 +233,12 @@
       ansible.builtin.assert:
         that: _node_problems | length == 0
         fail_msg: "Refused before any write: {{ _node_problems }}."
+      when: _mode == 'reboot'
+
+    # Every later reading of this boot reports at least this uptime; the reboot proof needs a reading below it.
+    - name: Keep the target node's uptime before the reboot request
+      ansible.builtin.set_fact:
+        _uptime_before: "{{ _nodes_read.json.data | selectattr('node', 'equalto', _target) | map(attribute='uptime') | first | int }}"
       when: _mode == 'reboot'
 
     - name: Read the cluster status
@@ -393,7 +408,7 @@
       ansible.builtin.debug:
         msg: >-
           Expected to run again after the reboot of {{ _target }} (declared onboot, on this node):
-          {{ (_declared_boot | selectattr('vmid', 'in', _expected_vmids) | map(attribute='name') | list) | join(', ') or 'none' }}
+          {{ (_declared_boot | selectattr('vmid', 'in', _expected_vmids) | map(attribute='name', default='(no name)') | list) | join(', ') or 'none' }}
           (vmid {{ _expected_vmids | join(', ') or 'none' }}).
       when: _mode == 'reboot'
 
@@ -472,7 +487,8 @@
             headers:
               Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
           register: _node_poll
-          # The node answers online with an uptime no greater than the seconds since the request: a boot after the request.
+          # The node answers online with an uptime below the one read before the request (a newer boot, whatever the
+          # sample's age) and no greater than the seconds since the request (that boot came after the request).
           # Inline, not in vars, so now() is evaluated at each retry.
           until: >-
             (_node_poll.status | default(-1) | int) == 200
@@ -481,6 +497,8 @@
             and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
             | selectattr('uptime', 'defined') | map(attribute='uptime') | first)
             <= ((now(utc=true).timestamp() | int) - (_reboot_at | int)))
+            and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
+            | selectattr('uptime', 'defined') | map(attribute='uptime') | first) < (_uptime_before | int))
           retries: "{{ _node_retries }}"
           delay: "{{ _poll_delay }}"
           failed_when: false
@@ -495,7 +513,9 @@
               and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
               | selectattr('uptime', 'defined') | map(attribute='uptime') | first)
               <= ((now(utc=true).timestamp() | int) - (_reboot_at | int)))
-            fail_msg: "{{ _target }} did not come back online with an uptime below the time since the reboot request within reboot_node_up_timeout."
+              and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
+              | selectattr('uptime', 'defined') | map(attribute='uptime') | first) < (_uptime_before | int))
+            fail_msg: "{{ _target }} did not come back online, within reboot_node_up_timeout, with an uptime below the one read before the request and at or below the time since the request."
 
         - name: Wait for the expected VMs to run again
           ansible.builtin.uri:

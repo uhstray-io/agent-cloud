@@ -640,3 +640,51 @@ fn the_api_token_and_its_secret_never_appear_in_the_output() {
         seed::assert_never_printed(out, &[("api_token", SECRET), ("token_id", TOKEN_ID)]);
     }
 }
+
+#[test]
+fn a_stale_small_uptime_from_the_old_boot_does_not_prove_a_reboot() {
+    // Arrange: the node booted two seconds before the run and never reboots. Every GET /nodes keeps answering that
+    // uptime, so it soon falls below the seconds since the request; only a reading below the preflight uptime proves
+    // a newer boot.
+    let mut api = healthy();
+    api.nodes = json!({"data": [row(TARGET, "online", 2), row(OTHER, "online", UP_LONG)]});
+
+    // Act
+    let (server, out) = converge(&api, host_vars(TARGET, TARGET, "reboot"), None, false);
+
+    // Assert
+    assert!(!out.ok, "{}", out.out);
+    assert!(out.out.contains("did not come back online"), "{}", out.out);
+    assert_eq!(writes(&server), reboot_writes());
+}
+
+#[test]
+fn a_boot_entry_without_a_name_is_reported_by_vmid() {
+    // Arrange: the declared onboot VM on the target has no name.
+    let mut vars = host_vars(TARGET, TARGET, "reboot");
+    vars["proxmox_vm_boot"] = json!([{"vmid": 101, "onboot": true}]);
+
+    // Act
+    let (_server, out) = converge(&healthy(), vars, None, true);
+
+    // Assert
+    assert!(out.ok, "{}", out.out);
+    assert!(out.out.contains("(no name)"), "{}", out.out);
+    assert!(out.out.contains("(vmid 101)"), "{}", out.out);
+}
+
+#[test]
+fn a_target_that_reports_no_uptime_is_refused_before_any_write() {
+    // Arrange: GET /nodes lists the target online but without an uptime.
+    let mut api = healthy();
+    api.nodes = json!({"data": [
+        {"node": TARGET, "status": "online"},
+        row(OTHER, "online", UP_LONG)
+    ]});
+
+    // Act
+    let (server, out) = converge(&api, host_vars(TARGET, TARGET, "reboot"), None, false);
+
+    // Assert
+    refused_before_any_write(&server, &out, "reports no uptime");
+}
