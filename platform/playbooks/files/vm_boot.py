@@ -10,8 +10,8 @@ The declaration (an inventory var, passed through), exactly these keys:
    "node_delay": {node name: seconds (0 to 300), ...}}
 Each `vm_boot` entry needs vmid, name and onboot, and may carry order and up; any other key is refused. vmid is an
 integer from 100 to 999999999 and unique in the list, the list may be empty. up needs order. node_delay may be empty.
-Every problem in the declaration, and every problem with the live state it is checked against, is collected and
-refused once, so one dry run names every gap. Refusals name the vmid, node or field.
+Every problem in the declaration is collected and refused at once; a valid declaration then has every problem with
+the live state it is checked against collected and refused at once. Refusals name the vmid, node or field.
 
   targets    {declaration, vms, nodes}
              -> {"vms": [{"vmid", "node", "type"}] sorted by vmid, the declared guests, "nodes": the node_delay node
@@ -89,7 +89,7 @@ def _node_name(value):
 
 def _is_template(row):
     # Proxmox sends 0 or 1; the string "0" is not a template.
-    return row.get("template") in (1, "1", True)
+    return row.get("template") in (1, "1")
 
 
 def _joined(head, problems):
@@ -142,7 +142,7 @@ def _declaration(raw):
             problems.append(f"node_delay for node {node} is not an integer from 0 to {DELAY_MAX}")
     if problems:
         raise Refusal(_joined("The VM boot declaration is not valid", problems))
-    return {"vms": {entry["vmid"]: entry for entry in entries}, "node_delay": dict(delays)}
+    return {"vms": {entry["vmid"]: entry for entry in entries}, "node_delay": delays}
 
 
 def _live(vms, nodes):
@@ -247,7 +247,8 @@ def _compute(decl, data):
     vm_reads, vm_problems = _config_reads(
         data["vm_configs"],
         lambda read: int(read["item"]["vmid"]),
-        [(vmid, f"vm {vmid} on node {guests[vmid]['node']}") for vmid in sorted(decl["vms"])],
+        # An HA-managed guest gets no operation, so its config read is not required.
+        [(vmid, f"vm {vmid} on node {guests[vmid]['node']}") for vmid in sorted(decl["vms"]) if vmid not in ha],
     )
     node_reads, node_problems = _config_reads(
         data["node_configs"], lambda read: read["item"], [(node, f"node {node}") for node in sorted(decl["node_delay"])]

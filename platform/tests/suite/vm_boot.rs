@@ -479,6 +479,18 @@ fn an_ha_managed_guest_gets_no_operation_and_is_listed() {
 }
 
 #[test]
+fn an_ha_managed_guest_needs_no_config_read() {
+    let payload = with(
+        with(converged(), "ha", json!([{"sid": "vm:101"}])),
+        "vm_configs",
+        json!([]),
+    );
+    let out = plan(&payload);
+    assert_eq!(out["operations"], json!([]));
+    assert_eq!(out["ha_managed"], json!([{"vmid": 101, "name": "web"}]));
+}
+
+#[test]
 fn node_operations_come_before_vm_operations() {
     let payload = with(
         with(
