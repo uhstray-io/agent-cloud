@@ -637,6 +637,80 @@ fn needed_names_the_privilege_of_each_operation() {
     );
 }
 
+/// `needed` for one declared guest and its config read, with n1's delay already converged, so no node op adds
+/// Sys.Modify and only the guest's own write decides it.
+fn needed_for(entry: Value, read: Value) -> Value {
+    let payload = with(
+        with(
+            converged(),
+            "declaration",
+            declaration(json!([entry]), json!({"n1": 30})),
+        ),
+        "vm_configs",
+        json!([read]),
+    );
+    let out = plan(&payload);
+    assert_eq!(
+        out["operations"].as_array().expect("operations").len(),
+        1,
+        "{out}"
+    );
+    out["needed"].clone()
+}
+
+#[test]
+fn a_qemu_startup_change_needs_sys_modify_on_root() {
+    let read = vm_read(
+        101,
+        "n1",
+        "qemu",
+        json!({"onboot": 1, "startup": "order=9"}),
+    );
+    assert_eq!(
+        needed_for(web(), read),
+        json!([["Sys.Modify", "/"], ["VM.Config.Options", "/vms/101"]])
+    );
+}
+
+#[test]
+fn a_qemu_startup_delete_needs_sys_modify_on_root() {
+    let entry = json!({"vmid": 101, "name": "web", "onboot": true});
+    let read = vm_read(
+        101,
+        "n1",
+        "qemu",
+        json!({"onboot": 1, "startup": "order=2,up=30"}),
+    );
+    assert_eq!(
+        needed_for(entry, read),
+        json!([["Sys.Modify", "/"], ["VM.Config.Options", "/vms/101"]])
+    );
+}
+
+#[test]
+fn a_qemu_onboot_only_change_needs_vm_config_options_only() {
+    let read = vm_read(
+        101,
+        "n1",
+        "qemu",
+        json!({"onboot": 0, "startup": "order=2,up=30"}),
+    );
+    assert_eq!(
+        needed_for(web(), read),
+        json!([["VM.Config.Options", "/vms/101"]])
+    );
+}
+
+#[test]
+fn an_lxc_startup_change_needs_vm_config_options_only() {
+    let entry = json!({"vmid": 102, "name": "cache", "onboot": true, "order": 3});
+    let read = vm_read(102, "n1", "lxc", json!({"onboot": 1, "startup": "order=9"}));
+    assert_eq!(
+        needed_for(entry, read),
+        json!([["VM.Config.Options", "/vms/102"]])
+    );
+}
+
 #[test]
 fn a_config_read_that_is_not_200_is_refused() {
     let mut payload = converged();

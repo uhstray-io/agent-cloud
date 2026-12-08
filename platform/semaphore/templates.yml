@@ -2647,7 +2647,8 @@ templates:
   # Holds each Proxmox VM's start-at-boot settings (onboot, and startup order and up) and each named node's boot delay
   # to the declarations in site-config's proxmox_vm_boot and proxmox_node_boot_delay (inventory vars, refused as extra
   # vars). Dry run first: it prints the plan and its sha256 and writes nothing; the real run writes only when confirm_apply
-  # equals that sha256, after checking the token holds VM.Config.Options on each planned guest and Sys.Modify on /. Only
+  # equals that sha256, after checking the token holds VM.Config.Options on each planned guest, and Sys.Modify on / when a node delay or a
+  # QEMU guest's startup changes. Only
   # the guests the inventory declares are changed; undeclared guests and HA-managed guests are reported, never written.
   - name: Converge Proxmox VM Boot (Dev)
     playbook: platform/playbooks/converge-proxmox-vm-boot.yml

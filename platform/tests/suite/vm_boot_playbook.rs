@@ -264,6 +264,58 @@ fn the_write_block_runs_only_for_a_confirmed_real_run() {
     }
 }
 
+#[test]
+fn a_missing_privilege_stops_the_run_before_the_write_block() {
+    // Arrange: the privilege tasks come before the block, and the read loop covers the plan's `needed`.
+    let play = converge_play();
+    let names: Vec<String> = tasks(&play)
+        .iter()
+        .map(|t| t["name"].as_str().unwrap_or_default().to_string())
+        .collect();
+    let at = |name: &str| {
+        names
+            .iter()
+            .position(|n| n == name)
+            .unwrap_or_else(|| panic!("no task named {name:?}"))
+    };
+    let (read, check, require) = (
+        "Read the token's privileges on each path the plan writes",
+        "Check the token may make every planned write",
+        "Require the token's write privileges",
+    );
+    assert!(at(read) < at(check) && at(check) < at(require) && at(require) < at(BLOCK));
+    assert!(
+        task(&play, read)["loop"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("_plan.needed")
+    );
+    // The play's own check and require tasks, then its block with a marker body, after a plan that needs
+    // Sys.Modify on / and a permission read that lacks it.
+    let mut block = task(&play, BLOCK);
+    block["block"] =
+        json!([{"name": "Marker", "ansible.builtin.debug": {"msg": "WRITE-BLOCK-RAN"}}]);
+    block.as_object_mut().unwrap().remove("always");
+    let lacking = json!({"results": [{"item": "/", "status": 200,
+                                      "json": {"data": {"/": {"Sys.Audit": 1}}}}]});
+    let setup = json!({"name": "Plan", "ansible.builtin.set_fact": {
+        "_vm_boot": helper(),
+        "_plan": {"apply": true, "needed": [["Sys.Modify", "/"]]},
+        "_permission_reads": lacking}});
+
+    // Act
+    let out = run(
+        vec![setup, task(&play, check), task(&play, require), block],
+        json!({}),
+        None,
+        false,
+    );
+
+    // Assert
+    red_with(&out, &["VM boot convergence refused", "Sys.Modify"]);
+    assert!(!out.out.contains("WRITE-BLOCK-RAN"), "{}", out.out);
+}
+
 /// Every task of the play, block and always sections included.
 fn all_tasks(play: &Value) -> Vec<Value> {
     let mut out = Vec::new();

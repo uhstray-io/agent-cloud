@@ -31,8 +31,9 @@
 # plan hashes to the same value. A real run with any other confirm_apply is refused, and the refusal names the current
 # sha256. The sha256 is not secret.
 #
-# Privileges: a guest's start-at-boot write needs VM.Config.Options on /vms/<vmid> for that guest, and a node boot-delay
-# write needs Sys.Modify on /. The HA resource list and the node config reads need Sys.Audit on /. The helper decides from
+# Privileges: a guest's start-at-boot write needs VM.Config.Options on /vms/<vmid> for that guest. A node boot-delay
+# write needs Sys.Modify on /, and so does setting or deleting a QEMU guest's startup (qemu-server's own check for that
+# key; an LXC guest's startup needs VM.Config.Options only). The HA resource list and the node config reads need Sys.Audit on /. The helper decides from
 # the token's own privileges (GET access/permissions) and the play refuses before any write when one is missing. The
 # helper holds a privilege when its key is present (docs/LESSONS.md L-007).
 #

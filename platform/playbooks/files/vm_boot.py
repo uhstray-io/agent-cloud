@@ -32,8 +32,9 @@ the live state it is checked against collected and refused at once. Refusals nam
              declared guests that an HA resource manages, which get no operation. `startup_extra` lists a declared
              guest whose live startup carries a key other than order and up, or does not parse. `nodes_without_delay`
              and `templates` (the count of live templates, ignored) complete the picture. `needed` lists the privileges
-             the operations need: ["Sys.Modify", "/"] once when there is any node op, and ["VM.Config.Options",
-             "/vms/<vmid>"] per VM op.
+             the operations need: ["VM.Config.Options", "/vms/<vmid>"] per VM op, and ["Sys.Modify", "/"] once
+             when there is any node op or any QEMU op that sets or deletes startup (qemu-server checks Sys.Modify
+             on / for that key; pve-container does not).
   authorize  {needed, permission_reads} -> refused unless the token holds every needed privilege, through
              cleanup_backup_archives.py's missing_privileges, which holds a privilege when its key is present.
              An empty `needed` is {"authorized": 0}.
@@ -49,6 +50,9 @@ Proxmox behaviour relied on (owner-verified from the pve-docs apidoc, read 2026-
 - `GET|PUT nodes/<node>/qemu/<vmid>/config` and `nodes/<node>/lxc/<vmid>/config` carry onboot (a boolean, default 0)
   and startup (text of the form [[order=]N] [,up=N] [,down=N]). A PUT with delete=<key> removes the key.
 - `GET|PUT nodes/<node>/config` carries startall-onboot-delay (an integer from 0 to 300, default 0).
+- Setting or deleting startup on a QEMU guest also needs Sys.Modify on / (qemu-server `src/PVE/API2/Qemu.pm`,
+  `$check_vm_modify_config_perm`, read 2026-12-08; the apidoc shows only the endpoint's own check). pve-container's
+  `check_ct_modify_config_perm` asks VM.Config.Options only for onboot and startup.
 A refusal exits 1 with {"refusal": "..."}; any other error exits 1 with a generic refusal.
 """
 
@@ -266,8 +270,10 @@ def _compute(decl, data):
             )
             names.append(f"node {node}")
             report.append({"target": f"node {node}", "before": {"delay": live}, "after": {"delay": want}})
-    if operations:
-        needed.append(["Sys.Modify", "/"])
+    # Sys.Modify on / covers every node op, and a QEMU guest's startup set or delete: qemu-server checks it for
+    # that key because start order changes host behaviour. pve-container does not, so an LXC guest needs only
+    # VM.Config.Options.
+    sys_modify = bool(operations)
     for vmid in sorted(decl["vms"]):
         entry = decl["vms"][vmid]
         if vmid in ha:
@@ -294,6 +300,8 @@ def _compute(decl, data):
                 {"method": "PUT", "path": f"nodes/{row['node']}/{row['type']}/{vmid}/config", "body": body}
             )
             needed.append(["VM.Config.Options", f"/vms/{vmid}"])
+            if row["type"] == "qemu" and ("startup" in body or "delete" in body):
+                sys_modify = True
             names.append(f"vm {vmid}")
             report.append(
                 {
@@ -302,6 +310,8 @@ def _compute(decl, data):
                     "after": {"onboot": want_onboot, "startup": want_text},
                 }
             )
+    if sys_modify:
+        needed.insert(0, ["Sys.Modify", "/"])
     result = {
         "operations": operations,
         "report": report,
