@@ -35,6 +35,8 @@
   ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
 
 # A play whose hosts: matches nothing exits 0 with no change, which reads as success, so refuse it first.
+# Inline, as in verify-service-persistence.yml, because preflight-target-group.yml refuses a
+# survey-driven group such as target_service.
 - name: "Refuse a target group that matches no hosts"
   hosts: localhost
   connection: local

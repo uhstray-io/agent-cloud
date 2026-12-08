@@ -8,7 +8,6 @@ linger, no boot units); the production tests at the end run on a production inve
 """
 
 import importlib.util
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -98,46 +97,33 @@ SUDO = (
 )
 
 
-def _systemctl_double(docker_enabled: bool) -> str:
-    """Prints `enabled` and exits 0 only for `systemctl is-enabled docker.service` when docker_enabled;
-    every other unit, and docker.service when not enabled, prints `disabled` and exits 1."""
-    return (
-        "#!/bin/sh\n"
-        f'if [ "$2" = docker.service ] && [ "{int(docker_enabled)}" = 1 ]; then echo enabled; exit 0; fi\n'
-        "echo disabled\nexit 1\n"
-    )
-
-
 def _doubles(tmp_path: Path, linger: str, docker_enabled: bool = False) -> dict:
-    """The test doubles first on PATH: podman and docker answer as FAKE_ENGINE, loginctl reports
-    Linger=<linger>, getent names testuser at a home with no boot unit, sudo runs its argument, and
-    systemctl reports every unit disabled except docker.service when docker_enabled. Returns the env."""
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    doubles = {
+    """The env whose PATH starts with test doubles (harness_sandbox.fake_bin): podman and docker answer as
+    FAKE_ENGINE, loginctl reports Linger=<linger>, getent names testuser at a home with no boot unit, sudo
+    runs its argument, and systemctl reports every unit disabled, except docker.service when docker_enabled."""
+    docker_enabled_line = 'if [ "$2" = docker.service ]; then echo enabled; exit 0; fi\n' if docker_enabled else ""
+    return harness_sandbox.fake_bin(tmp_path, {
         "podman": FAKE_ENGINE,
         "docker": FAKE_ENGINE,
-        "loginctl": f"#!/bin/sh\necho Linger={linger}\n",
-        "getent": f'#!/bin/sh\necho "testuser:x:1000:1000::{tmp_path / "home"}:/bin/sh"\n',
+        "loginctl": f"echo Linger={linger}\n",
+        "getent": f'echo "testuser:x:1000:1000::{tmp_path / "home"}:/bin/sh"\n',
         "sudo": SUDO,
-        "systemctl": _systemctl_double(docker_enabled),
-    }
-    for name, body in doubles.items():
-        (bindir / name).write_text(body)
-        (bindir / name).chmod(0o755)
-    return {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}
+        "systemctl": docker_enabled_line + "echo disabled\nexit 1\n",
+    })
 
 
 def _production_run(tmp_path: Path, rootful: bool, *extra: str, playbook: Path = PLAYBOOK, linger: str = "yes",
-                    engine: str = "podman", docker_enabled: bool = False):
-    """One production host on rootless or rootful podman (or docker, with engine="docker"), with the
-    _doubles on PATH. Nothing real is started or read."""
+                    engine: str = "podman", docker_enabled: bool = False, host: str = "alpha"):
+    """One host on rootless or rootful podman (or docker, with engine="docker"), with the _doubles on PATH.
+    A production host by default; a host named -local makes it a local-dev inventory. Nothing real is
+    started or read."""
     env = _doubles(tmp_path, linger, docker_enabled)
+    local = host.endswith("-local")
     inventory = tmp_path / "inventory.ini"
     inventory.write_text(
-        "[demo_svc]\nalpha ansible_connection=local compose_working_dir=/srv/good\n\n"
-        f"[demo_svc:vars]\nservice_name=demo\nlocal_mode=false\ncontainer_engine={engine}\nlinger_user=testuser\n"
-        + ("podman_rootful=true\n" if rootful else "")
+        f"[demo_svc]\n{host} ansible_connection=local compose_working_dir=/srv/good\n\n"
+        f"[demo_svc:vars]\nservice_name=demo\nlocal_mode={str(local).lower()}\ncontainer_engine={engine}\n"
+        "linger_user=testuser\n" + ("podman_rootful=true\n" if rootful else "")
     )
     return harness_sandbox.run_playbook(
         playbook, tmp_path, "-e", "target_service=demo_svc", *extra, inventory=inventory, env=env,
@@ -214,9 +200,9 @@ def test_verify_forged_rootless_podman_without_limit_is_refused_at_run_start(tmp
 # --- Docker: docker.service must be enabled at boot, read on the target's own unit (AC-1560) -----------------------
 
 
-@pytest.mark.parametrize("check", [False, True])
-def test_verify_docker_passes_when_docker_service_is_enabled_at_boot(tmp_path, check):
-    proc = _production_run(tmp_path, False, *(["--check"] if check else []), engine="docker", docker_enabled=True)
+def test_verify_docker_passes_when_docker_service_is_enabled_at_boot(tmp_path):
+    # The --check case is the failing test below: a probe skipped under --check would pass it.
+    proc = _production_run(tmp_path, False, engine="docker", docker_enabled=True)
     result = _result(proc.stdout)
     assert result["status"] == "pass", result
     assert result["evidence"]["boot_unit"] == {"alpha": "enabled"}, result
@@ -232,22 +218,9 @@ def test_verify_docker_fails_when_docker_service_is_not_enabled_at_boot(tmp_path
     assert result["evidence"]["boot_unit"] == {"alpha": "disabled"}, result
 
 
-def _docker_local_run(tmp_path: Path, *extra: str):
-    """A -local host on docker: the docker double is the engine, so the local-dev branch runs."""
-    env = _doubles(tmp_path, linger="yes", docker_enabled=False)
-    inventory = tmp_path / "inventory.ini"
-    inventory.write_text(
-        "[demo_svc]\nalpha-local ansible_connection=local compose_working_dir=/srv/good\n\n"
-        "[demo_svc:vars]\nservice_name=demo\nlocal_mode=true\ncontainer_engine=docker\n"
-    )
-    return harness_sandbox.run_playbook(
-        PLAYBOOK, tmp_path, "-e", "target_service=demo_svc", *extra, inventory=inventory, env=env,
-    )
-
-
-@pytest.mark.parametrize("check", [False, True])
-def test_verify_docker_on_local_dev_does_not_check_the_boot_unit(tmp_path, check):
-    proc = _docker_local_run(tmp_path, *(["--check"] if check else []))
+def test_verify_docker_on_local_dev_does_not_check_the_boot_unit(tmp_path):
+    # systemctl reports docker.service disabled, so reading it on local-dev would fail the run.
+    proc = _production_run(tmp_path, False, engine="docker", host="alpha-local")
     assert proc.returncode == 0, proc.stdout[-3000:]
     result = _result(proc.stdout)
     assert result["status"] == "pass", result

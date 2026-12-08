@@ -118,16 +118,18 @@
       check_mode: false
       when: (_engine == 'podman' and not (groups['all'] | local_dev_inventory) and not (podman_rootful | default(false) | bool))
 
-    - name: "Rootful podman: is the system boot unit enabled?"
+    # The engine's own system unit, read on the target: podman-restart.service for rootful podman,
+    # docker.service for Docker (Docker restarts `always` containers itself once its unit starts).
+    # `systemctl is-enabled` prints "enabled" only for an enabled unit.
+    - name: "Rootful podman or Docker: is the system boot unit enabled?"
       ansible.builtin.command:
-        argv: [systemctl, is-enabled, podman-restart.service]
+        argv: [systemctl, is-enabled, "{{ 'docker.service' if _engine == 'docker' else 'podman-restart.service' }}"]
       register: _system_unit
       changed_when: false
       failed_when: false
       check_mode: false
       when:
-        - _engine == 'podman'
-        - podman_rootful | default(false) | bool
+        - _engine == 'docker' or (_engine == 'podman' and (podman_rootful | default(false) | bool))
         - not (groups['all'] | local_dev_inventory)
 
     # ensure-service-persistence.yml gives a rootful service whose containers are not on
@@ -153,19 +155,6 @@
       check_mode: false
       when: (_service_unit_enabled.stdout | default('') | trim) == 'enabled'
 
-    # Docker restarts `always` containers itself at boot, once docker.service is enabled. Read on the
-    # target's own unit; `systemctl is-enabled` prints "enabled" only for an enabled unit.
-    - name: "Docker: is the engine enabled at boot?"
-      ansible.builtin.command:
-        argv: [systemctl, is-enabled, docker.service]
-      register: _docker_unit
-      changed_when: false
-      failed_when: false
-      check_mode: false
-      when:
-        - _engine == 'docker'
-        - not (groups['all'] | local_dev_inventory)
-
     - name: "Decide the result"
       ansible.builtin.set_fact:
         _restart_policies: >-
@@ -183,11 +172,9 @@
           {{ 'not-applicable' if (_linger is skipped)
              else ('yes' if 'Linger=yes' in (_linger.stdout | default('')) else 'no') }}
         _boot_unit_state: >-
-          {{ ('enabled' if (_docker_unit.stdout | default('') | trim) == 'enabled' else 'disabled')
-             if ((_docker_unit | default({'skipped': true})) is not skipped)
-             else (('enabled' if (_boot_unit.stat.exists | default(false)) else 'disabled') if (_boot_unit is not skipped)
+          {{ ('enabled' if (_boot_unit.stat.exists | default(false)) else 'disabled') if (_boot_unit is not skipped)
              else ((('enabled' if (_system_unit.stdout | default('') | trim) == 'enabled' else 'disabled'))
-                   if ((_system_unit | default({'skipped': true})) is not skipped) else 'not-applicable')) }}
+                   if ((_system_unit | default({'skipped': true})) is not skipped) else 'not-applicable') }}
 
     - name: "Decide the failures"
       ansible.builtin.set_fact:
@@ -202,14 +189,11 @@
                 | reject('in', _one_shot_done) | reject('in', _unit_started)
                 | map('regex_replace', '^', 'restart policy "no" but not a declared one-shot container (label agent-cloud.one-shot=true) that exited 0: ') | list)
              + (['linger is off for the deploying user'] if _linger_state == 'no' else [])
-             + (['docker.service is not enabled: containers will not start at boot']
-                if ((_docker_unit | default({'skipped': true})) is not skipped and _boot_unit_state == 'disabled')
-                else [])
-             + (['podman-restart.service is not enabled '
-                 ~ ('for the deploying user' if (_boot_unit is not skipped) else '(system unit)')
+             + ([('docker.service is not enabled' if (_engine | default('podman')) == 'docker'
+                  else 'podman-restart.service is not enabled '
+                       ~ ('for the deploying user' if (_boot_unit is not skipped) else '(system unit)'))
                  ~ ': containers will not start at boot']
-                if (_boot_unit_state == 'disabled' and (_docker_unit | default({'skipped': true})) is skipped)
-                else []) }}
+                if _boot_unit_state == 'disabled' else []) }}
 
     - name: "Report"
       ansible.builtin.debug:
