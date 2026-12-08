@@ -23,8 +23,7 @@
 # criterion; a long-running container on `no` gets the unit like any other.
 #
 # A target_service that names no populated inventory group (unset, unknown or empty) is refused
-# by the guard play below, before any host is changed. The guard does not read the group's
-# hosts itself: it proves the group is populated, as verify-service-persistence.yml's guard does.
+# by the guard play below, before any host is changed, as verify-service-persistence.yml's is.
 #
 # Idempotent and check-mode safe (--check reports what would change, writes nothing).
 #
@@ -44,7 +43,7 @@
     - name: "Require target_service to name a populated inventory group"
       ansible.builtin.assert:
         that: (groups.get(target_service | default(''), []) | length) > 0
-        fail_msg: "target_service '{{ target_service | default('') }}' matches no hosts in this inventory: nothing would be checked."
+        fail_msg: "target_service '{{ target_service | default('') }}' matches no hosts in this inventory: nothing would be set up."
 
 - name: "Ensure the service starts at boot: {{ target_service | default('(unset)') }}"
   hosts: "{{ target_service | default('ungrouped') }}"
