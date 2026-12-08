@@ -1,0 +1,622 @@
+---
+# reboot-proxmox-node.yml — reboot one named Proxmox node with Ceph noout set around the reboot, and prove that the node
+# rebooted and that its declared onboot VMs run again (AC-1562).
+#
+# Why: the 2026-12-07 outage took the Proxmox nodes down, and the recovery of each node's VMs after a boot was never
+# proven by a run. This play reboots one node on purpose and reads back the evidence: the node's uptime is below the time
+# since the reboot request (a boot after the request), and every declared onboot VM on that node is running again. A VM
+# that does not come back makes the run red and names its vmid (MISTAKES 10.15).
+#
+# Inputs (Semaphore survey, or extra vars for a stub run):
+#   - target_node:          the node to reboot: a name of letters, digits, '.' or '-', starting with a letter or digit.
+#   - confirm_reboot:       must equal target_node exactly. No default: a run that does not name the node twice is refused.
+#   - expected_repository_sha: the reviewed commit this run executes (require-reviewed-checkout.yml).
+#   - reboot_action:        reboot (default) reboots the node around a noout window; clear-noout only clears Ceph noout
+#                           and never reboots. Any other value is refused before any request.
+#   - proxmox_vm_boot:      an inventory variable (site-config, all: vars:), never an extra var. A list of mappings, each
+#                           with an integer vmid and a boolean onboot; order and up are optional and not read here.
+#                           The play reads only vmid and onboot. A malformed entry refuses the run before any request.
+#   - reboot_node_poll_delay (default 10), reboot_node_up_timeout (default 1200), reboot_node_vm_timeout (default 900):
+#                           public knobs, whole seconds, at least 1. The wait retries are the timeout divided by the
+#                           poll delay, at least 1. A stub run sets them short.
+# A placeholder declaration, with every value a placeholder:
+#   proxmox_vm_boot:
+#     - {vmid: <vmid>, name: <vm name>, onboot: true}
+#
+# Refusals before any write, each naming its reason (every refusal runs in check mode too):
+#   - the declaration is malformed, or proxmox_vm_boot or any knob was sent as an extra var;
+#   - the target node is not listed by GET /nodes, is not online, or any other node is not online (named);
+#   - the API answers from the target node itself (GET /cluster/status shows the target with local true): the reboot
+#     would cut the API and the noout clear with it;
+#   - an HA resource (sid vm:<vmid> or ct:<vmid>) names a guest whose node is the target (vmids named);
+#   - Ceph health is not HEALTH_OK (status and check codes named, never their messages);
+#   - Ceph noout is already set: someone else holds it, and this run would not know who set it;
+#   - the token lacks Sys.PowerMgmt on /nodes/<target> (reboot) or Sys.Modify on / (both actions).
+# A privilege is held when its key is present, whatever its value (L-007).
+#
+# Write order (reboot): set Ceph noout (PUT value=1, the reading showed it unset, so the write only sets it), record
+# the epoch, POST the reboot (command=reboot), wait until the node answers online with uptime at or below the seconds
+# since the request, then wait until every expected VM (declared onboot, and on the target node) is running. The write
+# block's always: section clears noout (PUT value=0, retried to 200) and reads the flag back whether or not the reboot
+# succeeded. Expected VMs are reported before any write.
+#
+# Known failure case: if Semaphore cancels or times out this task, Ansible is killed, always: does not run, and noout
+# stays set. The next run then refuses on noout already set. Recovery is this same template launched with
+# reboot_action=clear-noout: a lane C run that needs the same approval as the reboot, never a hand change to Ceph.
+#
+# Clear-noout: the same input checks, the credentials, the permission read of / (Sys.Modify), and GET /cluster/ceph/flags.
+# When noout is set it sends one PUT value=0 and reads the flag back; when unset it reports nothing to clear and passes.
+# It never sends a reboot and does not read the node, HA, or VM state (Ceph reports HEALTH_WARN while noout is set).
+#
+# Check mode (a dry run): every GET runs, every refusal runs, and nothing is written. The final report says "would
+# reboot <node>". Dry run and real run are separate launches; this play never escalates from one to the other
+# (MISTAKES 3.17). Every real run is approved per run by Joseph.
+#
+# Credentials: the Proxmox token comes from OpenBao with the same flow as converge-proxmox-metric-server.yml. Every
+# request that carries the token header is no_log, and no visible task loops over or prints a registered uri result
+# (MISTAKES 4.6, enforced by platform/tests/test_no_request_in_loop_items.py).
+#
+# Stub runs (platform/tests/suite/reboot_proxmox_node_playbook.rs) prove the requests and the Jinja this play makes,
+# not privilege: a fake API grants whatever a test sets, and the play has no `become` (L-021).
+
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+
+# The run reboots a cluster node with the Proxmox token, so it runs only at the exact commit a review approved
+# (expected_repository_sha).
+- name: Require the exact reviewed checkout
+  ansible.builtin.import_playbook: require-reviewed-checkout.yml
+  vars:
+    _reviewed_checkout_payload_paths:
+      - platform/playbooks/reboot-proxmox-node.yml
+      - platform/semaphore/templates.yml
+
+- name: Reboot one Proxmox node and prove its declared VMs run again
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  module_defaults:
+    ansible.builtin.uri:
+      validate_certs: "{{ proxmox_validate_certs | default(false) | bool }}"
+      follow_redirects: none
+  vars:
+    _bao_url: "{{ openbao_addr | default('') }}"
+    _bao_role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
+    _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
+    _target: "{{ target_node | default('') | string }}"
+    _confirm_node: "{{ confirm_reboot | default('') | string }}"
+    _mode: "{{ reboot_action | default('reboot') | string }}"
+    _poll_delay: "{{ reboot_node_poll_delay | default(10) | int }}"
+    # The wait for the node and the wait for the VMs: each retries its timeout divided by the poll delay.
+    _node_retries: "{{ [((reboot_node_up_timeout | default(1200) | int) // (reboot_node_poll_delay | default(10) | int)), 1] | max }}"
+    _vm_retries: "{{ [((reboot_node_vm_timeout | default(900) | int) // (reboot_node_poll_delay | default(10) | int)), 1] | max }}"
+    _knob_pattern: '^[1-9][0-9]*\Z'
+    _vm_running_now: >-
+      {{ ((_vm_poll.json | default({}, true)).data | default([], true)) | selectattr('status', 'equalto', 'running')
+         | map(attribute='vmid') | list }}
+    _vm_ok_expr: "{{ ((_expected_vmids | default([])) | difference(_vm_running_now)) | length == 0 }}"
+  tasks:
+    - name: Require target_node to be a Proxmox node name
+      ansible.builtin.assert:
+        that: _target is match('^[A-Za-z0-9][A-Za-z0-9.-]*\Z')
+        fail_msg: "target_node must be a Proxmox node name: letters, digits, '.' or '-', starting with a letter or digit."
+
+    - name: Require confirm_reboot to name the same node
+      ansible.builtin.assert:
+        that: _confirm_node == _target
+        fail_msg: "confirm_reboot must equal target_node exactly. Refused before any request."
+
+    - name: Require reboot_action to be reboot or clear-noout
+      ansible.builtin.assert:
+        that: _mode in ['reboot', 'clear-noout']
+        fail_msg: "reboot_action must be reboot or clear-noout. Refused before any request."
+
+    - name: Require the public wait knobs to be whole seconds of at least 1
+      ansible.builtin.assert:
+        that:
+          - (reboot_node_poll_delay | default(10) | string) is match(_knob_pattern)
+          - (reboot_node_up_timeout | default(1200) | string) is match(_knob_pattern)
+          - (reboot_node_vm_timeout | default(900) | string) is match(_knob_pattern)
+        fail_msg: "reboot_node_poll_delay, reboot_node_up_timeout and reboot_node_vm_timeout must be whole seconds, at least 1."
+
+    - name: Refuse the boot declaration as an extra var
+      ansible.builtin.assert:
+        that: "'proxmox_vm_boot' not in ('' | extra_var_names)"
+        fail_msg: "proxmox_vm_boot is declared in inventory only (site-config), never as an extra var."
+
+    # Every malformed entry is named before any request is sent. A bool is not an integer for the vmid test.
+    - name: Collect every malformed entry of the boot declaration before any request
+      ansible.builtin.set_fact:
+        _boot_problems: >-
+          {%- set ns = namespace(out=[]) -%}
+          {%- if (proxmox_vm_boot is not defined) or (proxmox_vm_boot is string) or (proxmox_vm_boot is not sequence) -%}
+          {%- set ns.out = ['proxmox_vm_boot must be a list of mappings with an integer vmid and a boolean onboot'] -%}
+          {%- else -%}
+          {%- for e in proxmox_vm_boot -%}
+          {%- if not ((e is mapping) and (e.vmid is defined) and (e.vmid is integer)
+                      and (e.onboot is defined) and (e.onboot is boolean)) -%}
+          {%- set ns.out = ns.out + ['proxmox_vm_boot entry ' ~ loop.index ~ ' must have an integer vmid and a boolean onboot'] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- endif -%}
+          {{ ns.out | join('; ') }}
+
+    - name: Require the boot declaration to be well formed
+      ansible.builtin.assert:
+        that: _boot_problems | length == 0
+        fail_msg: "Refused before any request: {{ _boot_problems }}."
+
+    - name: Keep the declared boot entries
+      ansible.builtin.set_fact:
+        _declared_boot: "{{ proxmox_vm_boot }}"
+
+    - name: Keep the run mode flags
+      ansible.builtin.set_fact:
+        _noout_set: false
+        _reboot_now: "{{ (_mode == 'reboot') and (not ansible_check_mode) }}"
+        _clear_now: "{{ (_mode == 'clear-noout') and (not ansible_check_mode) }}"
+
+    - name: Refuse public cleartext OpenBao transport
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ _bao_url }}"
+
+    - name: Read Proxmox API credentials from OpenBao
+      ansible.builtin.set_fact:
+        _pve_data: "{{ lookup('community.hashi_vault.hashi_vault',
+          'secret/data/services/proxmox', url=_bao_url, auth_method='approle',
+          role_id=_bao_role_id, secret_id=_bao_secret_id) }}"
+      no_log: true
+
+    - name: Derive Proxmox API connection values
+      ansible.builtin.set_fact:
+        _pve_host: "{{ _pve_data.url | default('') }}"
+        _pve_token_id: "{{ _pve_data.token_id | default('') }}"
+        _pve_secret: "{{ _pve_data.api_token }}"
+      no_log: true
+
+    - name: Require Proxmox API over HTTPS
+      ansible.builtin.assert:
+        that: _pve_host is match('^https://')
+        fail_msg: "The Proxmox API URL from OpenBao must use HTTPS."
+
+    - name: Require the stored Proxmox token id
+      ansible.builtin.assert:
+        that: _pve_token_id | length > 0
+        fail_msg: >-
+          secret/services/proxmox has no token_id. Store the Proxmox API token id
+          (<user>@<realm>!<token-name>) beside api_token; there is no built-in default.
+
+    # ---- Reads of the node, the cluster and the Ceph state (reboot only, except the flags read) ----
+
+    - name: Read the Proxmox nodes
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/nodes"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _nodes_read
+      no_log: true
+      check_mode: false
+      when: _mode == 'reboot'
+
+    # The target must be listed and online, and every other node must be online too: a reboot of a node in a cluster
+    # that already has an offline member is refused. Names only.
+    - name: Collect the node refusals before the reboot
+      ansible.builtin.set_fact:
+        _node_problems: >-
+          {%- set ns = namespace(out=[]) -%}
+          {%- set rows = _nodes_read.json.data | default([], true) -%}
+          {%- set mine = rows | selectattr('node', 'equalto', _target) | list -%}
+          {%- if (mine | length) == 0 -%}
+          {%- set ns.out = ns.out + ['node ' ~ _target ~ ' is not listed by GET /nodes'] -%}
+          {%- elif (mine | first).status | default('') != 'online' -%}
+          {%- set ns.out = ns.out + ['node ' ~ _target ~ ' is not online (status ' ~ ((mine | first).status | default('unknown') | string) ~ ')'] -%}
+          {%- endif -%}
+          {%- for r in rows | rejectattr('node', 'equalto', _target) | selectattr('status', 'ne', 'online') -%}
+          {%- set ns.out = ns.out + ['node ' ~ (r.node | default('?') | string) ~ ' is not online (status ' ~ (r.status | default('unknown') | string) ~ '); a reboot needs every node online'] -%}
+          {%- endfor -%}
+          {{ ns.out | join('; ') }}
+      when: _mode == 'reboot'
+
+    - name: Require every node online before the reboot
+      ansible.builtin.assert:
+        that: _node_problems | length == 0
+        fail_msg: "Refused before any write: {{ _node_problems }}."
+      when: _mode == 'reboot'
+
+    - name: Read the cluster status
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/cluster/status"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _cluster_read
+      no_log: true
+      check_mode: false
+      when: _mode == 'reboot'
+
+    # The API answers from the node that serves the request. A node that answers its own API (local: true) would lose
+    # the API and the noout clear with the reboot, so it is refused.
+    - name: Require the target not to be the node that answers the API
+      ansible.builtin.assert:
+        that: >-
+          (_cluster_read.json.data | default([], true)
+            | selectattr('type', 'equalto', 'node') | selectattr('name', 'equalto', _target)
+            | selectattr('local', 'equalto', true) | list | length) == 0
+        fail_msg: "Refused before any write: node {{ _target }} answers the API (local: true in GET /cluster/status). Reboot a node that does not serve this API request."
+      when: _mode == 'reboot'
+
+    - name: Read the HA resources
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/cluster/ha/resources"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _ha_read
+      no_log: true
+      check_mode: false
+      when: _mode == 'reboot'
+
+    - name: Read the VMs and containers in the cluster
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/cluster/resources?type=vm"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _vm_read
+      no_log: true
+      check_mode: false
+      when: _mode == 'reboot'
+
+    # The guests whose node is the target: the HA resources that name one of them would be moved by the reboot.
+    - name: Keep the guests on the target node
+      ansible.builtin.set_fact:
+        _target_vmids: "{{ _vm_read.json.data | default([], true) | selectattr('node', 'equalto', _target) | map(attribute='vmid') | list }}"
+      no_log: true
+      when: _mode == 'reboot'
+
+    - name: Refuse an HA resource that runs on the target node
+      ansible.builtin.assert:
+        that: >-
+          (_ha_read.json.data | default([], true)
+            | selectattr('sid', 'match', '^(vm|ct):[0-9]+\Z')
+            | map(attribute='sid') | map('regex_replace', '^(vm|ct):', '') | map('int')
+            | select('in', _target_vmids) | list | length) == 0
+        fail_msg: >-
+          Refused before any write: an HA resource runs on node {{ _target }}. Its guests (vmid):
+          {{ _ha_read.json.data | default([], true) | selectattr('sid', 'match', '^(vm|ct):[0-9]+\Z')
+             | map(attribute='sid') | map('regex_replace', '^(vm|ct):', '') | map('int')
+             | select('in', _target_vmids) | join(', ') }}.
+      when: _mode == 'reboot'
+
+    - name: Read the Ceph status
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/cluster/ceph/status"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _ceph_read
+      no_log: true
+      check_mode: false
+      when: _mode == 'reboot'
+
+    # Only the status and the check codes are printed; the messages are not.
+    - name: Require Ceph health OK before the reboot
+      ansible.builtin.assert:
+        that: >-
+          (_ceph_read.status | default(-1) | int) == 200
+          and (((_ceph_read.json | default({}, true)).data | default({}, true)).health | default({}, true)).status | default('') == 'HEALTH_OK'
+        fail_msg: >-
+          Refused before any write: Ceph health is
+          {{ ((((_ceph_read.json | default({}, true)).data | default({}, true)).health | default({}, true)).status | default('unknown')) }}
+          (check codes: {{ (((_ceph_read.json | default({}, true)).data | default({}, true)).health | default({}, true)).checks | default({}, true) | list | join(', ') or 'none' }}).
+          A reboot needs HEALTH_OK.
+      when: _mode == 'reboot'
+
+    - name: Read the Ceph flags
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/cluster/ceph/flags"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _flags_read
+      no_log: true
+      check_mode: false
+
+    # A flag is set when its entry's value is true; an absent noout entry means it is unset.
+    - name: Keep whether Ceph noout is set
+      ansible.builtin.set_fact:
+        _noout_on: "{{ (_flags_read.json.data | default([], true) | selectattr('name', 'equalto', 'noout')
+                       | map(attribute='value') | list | first | default(false)) | bool }}"
+      no_log: true
+
+    - name: Refuse a reboot while Ceph noout is already set
+      ansible.builtin.assert:
+        that: not (_noout_on | bool)
+        fail_msg: >-
+          Refused before any write: Ceph noout is already set. Someone else holds it, and this run
+          would not know who set it. Clear it with reboot_action=clear-noout only after confirming why it is set.
+      when: _mode == 'reboot'
+
+    # ---- Privileges: a privilege is held when its key is present (L-007) ----
+
+    - name: Read the privileges the token holds on the root
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/access/permissions?path=/"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _permission_root
+      no_log: true
+      check_mode: false
+
+    - name: Read the privileges the token holds on the target node
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/access/permissions?path={{ ('/nodes/' ~ _target) | urlencode }}"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _permission_node
+      no_log: true
+      check_mode: false
+      when: _mode == 'reboot'
+
+    - name: Require Sys.Modify on the root and, for a reboot, Sys.PowerMgmt on the target node
+      ansible.builtin.assert:
+        that:
+          - "'Sys.Modify' in ((_permission_root.json.data | default({}, true)).get('/') | default({}, true)).keys()"
+          - "(_mode != 'reboot') or ('Sys.PowerMgmt' in ((_permission_node.json.data | default({}, true)).get('/nodes/' ~ _target) | default({}, true)).keys())"
+        fail_msg: >-
+          Refused before any write: the Proxmox token lacks Sys.Modify on / (needed to set and clear Ceph noout)
+          or, for a reboot, Sys.PowerMgmt on /nodes/{{ _target }} (needed to reboot it).
+          A privilege is held when its key is present.
+
+    # ---- The VMs the proof will wait for ----
+
+    # Expected VMs are the declared onboot VMs whose vmid runs on the target node now. Vmids are reported by name.
+    - name: Keep the declared onboot VMs that run on the target node
+      ansible.builtin.set_fact:
+        _expected_vmids: "{{ _declared_boot | selectattr('onboot', 'equalto', true) | map(attribute='vmid') | list | select('in', _target_vmids) | list }}"
+      no_log: true
+      when: _mode == 'reboot'
+
+    - name: Report the VMs expected to run again after the reboot
+      ansible.builtin.debug:
+        msg: >-
+          Expected to run again after the reboot of {{ _target }} (declared onboot, on this node):
+          {{ (_declared_boot | selectattr('vmid', 'in', _expected_vmids) | map(attribute='name') | list) | join(', ') or 'none' }}
+          (vmid {{ _expected_vmids | join(', ') or 'none' }}).
+      when: _mode == 'reboot'
+
+    # ---- The plan: what this run does, before any write ----
+
+    - name: Report the plan
+      ansible.builtin.debug:
+        msg: >-
+          {% if _mode == 'reboot' %}
+          {{ 'Would reboot ' ~ _target ~ ' (dry run: nothing written)' if ansible_check_mode else 'Rebooting ' ~ _target ~ ' with Ceph noout set around it' }}
+          {% elif (_noout_on | bool) %}
+          {{ 'Would clear Ceph noout (dry run: nothing written)' if ansible_check_mode else 'Clearing Ceph noout' }}
+          {% else %}
+          Ceph noout not set, nothing to clear
+          {% endif %}
+
+    # ---- Writes: reboot ----
+
+    # The block's when carries not ansible_check_mode itself (the check-mode contract reads the guard from the task).
+    # always: runs whatever happens in the block, so a failed reboot still clears noout.
+    - name: Set Ceph noout, reboot the node and prove it came back
+      when:
+        - _reboot_now | bool
+        - not ansible_check_mode
+      block:
+        - name: Mark noout as set before the write that sets it
+          ansible.builtin.set_fact:
+            _noout_set: true
+
+        - name: Set Ceph noout around the reboot
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/cluster/ceph/flags/noout"
+            method: PUT
+            body_format: form-urlencoded
+            body:
+              value: "1"
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _noout_on_write
+          failed_when: false
+          no_log: true
+
+        - name: Require Proxmox to accept noout
+          ansible.builtin.assert:
+            that: (_noout_on_write.status | default(-1) | int) == 200
+            fail_msg: "Proxmox refused to set Ceph noout (HTTP {{ _noout_on_write.status | default(-1) }}). The reboot was not requested."
+
+        - name: Record the epoch just before the reboot request
+          ansible.builtin.set_fact:
+            _reboot_at: "{{ now(utc=true).timestamp() | int }}"
+
+        - name: Request the reboot of the target node
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/nodes/{{ _target | urlencode }}/status"
+            method: POST
+            body_format: form-urlencoded
+            body:
+              command: reboot
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _reboot_post
+          failed_when: false
+          no_log: true
+
+        - name: Require Proxmox to accept the reboot request
+          ansible.builtin.assert:
+            that: (_reboot_post.status | default(-1) | int) == 200
+            fail_msg: "Proxmox refused the reboot of {{ _target }} (HTTP {{ _reboot_post.status | default(-1) }})."
+
+        # Polls GET /nodes until the node is back. failed_when is false, so a poll that fails (connection refused while
+        # the node is down) is tolerated; the assert after the loop decides.
+        - name: Wait for the node to come back up after the request
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/nodes"
+            method: GET
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _node_poll
+          # The node answers online with an uptime no greater than the seconds since the request: a boot after the request.
+          # Inline, not in vars, so now() is evaluated at each retry.
+          until: >-
+            {{ (_node_poll.status | default(-1) | int) == 200
+            and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
+            | selectattr('status', 'equalto', 'online') | selectattr('uptime', 'defined') | list | length) > 0)
+            and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
+            | selectattr('uptime', 'defined') | map(attribute='uptime') | first)
+            <= ((now(utc=true).timestamp() | int) - (_reboot_at | int))) }}
+          retries: "{{ _node_retries }}"
+          delay: "{{ _poll_delay }}"
+          failed_when: false
+          no_log: true
+
+        - name: Require the node to come back up after the request
+          ansible.builtin.assert:
+            that: >-
+              {{ (_node_poll.status | default(-1) | int) == 200
+              and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
+              | selectattr('status', 'equalto', 'online') | selectattr('uptime', 'defined') | list | length) > 0)
+              and ((((_node_poll.json | default({}, true)).data | default([], true)) | selectattr('node', 'equalto', _target)
+              | selectattr('uptime', 'defined') | map(attribute='uptime') | first)
+              <= ((now(utc=true).timestamp() | int) - (_reboot_at | int))) }}
+            fail_msg: "{{ _target }} did not come back online with an uptime below the time since the reboot request within reboot_node_up_timeout."
+
+        - name: Wait for the expected VMs to run again
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/cluster/resources?type=vm"
+            method: GET
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _vm_poll
+          until: _vm_ok_expr | bool
+          retries: "{{ _vm_retries }}"
+          delay: "{{ _poll_delay }}"
+          failed_when: false
+          no_log: true
+
+        - name: Require every expected VM to run again
+          ansible.builtin.assert:
+            that: _vm_ok_expr | bool
+            fail_msg: >-
+              {{ _target }} rebooted, but these declared onboot VMs are not running within reboot_node_vm_timeout
+              (vmid): {{ _expected_vmids | difference(_vm_running_now) | join(', ') }}.
+
+      always:
+        - name: Clear Ceph noout after the reboot, retried to 200
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/cluster/ceph/flags/noout"
+            method: PUT
+            body_format: form-urlencoded
+            body:
+              value: "0"
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _noout_clear
+          until: (_noout_clear.status | default(-1) | int) == 200
+          retries: "{{ _node_retries }}"
+          delay: "{{ _poll_delay }}"
+          failed_when: false
+          no_log: true
+          when: _noout_set | bool
+
+        - name: Require Proxmox to clear noout
+          ansible.builtin.assert:
+            that: (_noout_clear.status | default(-1) | int) == 200
+            fail_msg: "Proxmox did not clear Ceph noout (HTTP {{ _noout_clear.status | default(-1) }}). Launch this template with reboot_action=clear-noout."
+          when: _noout_set | bool
+
+        - name: Read the Ceph flags back after clearing noout
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/cluster/ceph/flags"
+            method: GET
+            status_code: 200
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _flags_after
+          no_log: true
+          check_mode: false
+          when: _noout_set | bool
+
+        - name: Require noout to read back unset
+          ansible.builtin.assert:
+            that: >-
+              (_flags_after.json.data | default([], true) | selectattr('name', 'equalto', 'noout')
+               | map(attribute='value') | list | first | default(false) | bool) == false
+            fail_msg: "Ceph noout still reads set after the clear."
+          no_log: true
+          when: _noout_set | bool
+
+    # ---- Writes: clear-noout only ----
+
+    - name: Clear Ceph noout only, without a reboot
+      when:
+        - _clear_now | bool
+        - not ansible_check_mode
+        - _noout_on | bool
+      block:
+        - name: Clear Ceph noout
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/cluster/ceph/flags/noout"
+            method: PUT
+            body_format: form-urlencoded
+            body:
+              value: "0"
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _clear_write
+          failed_when: false
+          no_log: true
+
+        - name: Require Proxmox to clear noout
+          ansible.builtin.assert:
+            that: (_clear_write.status | default(-1) | int) == 200
+            fail_msg: "Proxmox did not clear Ceph noout (HTTP {{ _clear_write.status | default(-1) }})."
+
+        - name: Read the Ceph flags back
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/cluster/ceph/flags"
+            method: GET
+            status_code: 200
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _clear_readback
+          no_log: true
+          check_mode: false
+
+        - name: Require noout to read back unset
+          ansible.builtin.assert:
+            that: >-
+              (_clear_readback.json.data | default([], true) | selectattr('name', 'equalto', 'noout')
+               | map(attribute='value') | list | first | default(false) | bool) == false
+            fail_msg: "Ceph noout still reads set after the clear."
+          no_log: true
+
+    - name: Report the outcome
+      ansible.builtin.debug:
+        msg: >-
+          {% if _mode == 'reboot' %}
+          {{ ('Would reboot ' ~ _target ~ ' (dry run)') if ansible_check_mode
+             else ('Rebooted ' ~ _target ~ ' and its expected VMs run again; Ceph noout cleared') }}
+          {% elif ansible_check_mode %}
+          {{ 'Would clear Ceph noout (dry run)' if (_noout_on | bool) else 'Ceph noout not set, nothing to clear' }}
+          {% elif (_noout_on | bool) %}
+          Ceph noout cleared; nothing rebooted
+          {% else %}
+          Ceph noout not set, nothing to clear; nothing written
+          {% endif %}

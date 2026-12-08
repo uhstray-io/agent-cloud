@@ -2635,6 +2635,41 @@ templates:
         type: string
         required: false
 
+  # Reboots one named Proxmox node with Ceph noout set around the reboot, then proves the node came back with an uptime
+  # since the request and that its declared onboot VMs run again. Dry run first: every GET runs and nothing is written.
+  # A real run needs confirm_reboot equal to target_node and Joseph's approval for the run (lane C). reboot_action
+  # clear-noout only clears a noout left set by an interrupted run and never reboots. Whether the node reboot completes
+  # within the timeouts is unverified until a live run.
+  - name: Reboot Proxmox Node (Dev)
+    playbook: platform/playbooks/reboot-proxmox-node.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the node reboot"
+        type: string
+        required: true
+      - name: target_node
+        title: "Proxmox node"
+        description: "One node name, as GET /nodes lists it"
+        type: string
+        required: true
+      - name: confirm_reboot
+        title: "Confirm node"
+        description: "The same node name again. Refused unless it equals target_node."
+        type: string
+        required: true
+      - name: reboot_action
+        title: "Action"
+        description: "Reboot the node with noout set around it, or only clear a noout left set"
+        type: enum
+        required: true
+        default_value: reboot
+        values:
+          - { name: "Reboot node", value: "reboot" }
+          - { name: "Clear Ceph noout only", value: "clear-noout" }
+
   # Holds the Proxmox notification webhook endpoint and matcher named in site-config's proxmox_notification_webhook (an
   # inventory var, refused as an extra var) to its declaration, so every vzdump notification is POSTed as OTLP-JSON logs
   # to the o11y receiver. Dry run first: it prints the plan and its sha256 and writes nothing; the real run writes only
