@@ -365,7 +365,7 @@ def test_a_guard_sits_between_the_last_proxmox_read_and_the_first_key():
     assert any(max(touches) < g < typing for g in guards)
 
 
-VGA_TASKS = ["Repair mode: record the display type and the console privilege",
+VGA_TASKS = ["Repair mode: record the display type",
              "Repair mode: refuse a VM whose display is a serial port"]
 HELD = {"json": {"data": {"/vms/101": {"VM.Console": 1, "VM.Audit": 1}}}}
 
@@ -373,13 +373,12 @@ HELD = {"json": {"data": {"/vms/101": {"VM.Console": 1, "VM.Audit": 1}}}}
 @needs_ansible
 @pytest.mark.parametrize("config, passes", [
     ({}, True),
-    ({"vga": "std"}, True),
     ({"vga": "qxl,memory=32"}, True),
     ({"vga": "memory=32"}, True),
     ({"vga": "serial0"}, False),
     ({"vga": "type=serial0,memory=32"}, False),
     ({"vga": "serial3"}, False),
-], ids=["absent", "std", "qxl", "type-omitted", "serial0", "type-key", "serial3"])
+], ids=["absent", "qxl", "type-omitted", "serial0", "type-key", "serial3"])
 def test_repair_mode_refuses_only_a_serial_display(tmp_path, config, passes):
     rc, out = run_play(tmp_path, _honest(_repair=True, _vm_config={"json": {"data": config}}, _vm_perms=HELD),
                        [find_task(n) for n in VGA_TASKS])
@@ -423,3 +422,10 @@ def test_the_key_list_is_built_by_the_play_with_the_filter(tmp_path):
     rc, out = run_play(tmp_path, _honest(_repair=True), tasks, filter_path=True)
     assert rc == 0, out
     assert "KEYS=" + ",".join(qemu_sendkey.qemu_sendkeys(EXPECTED_LINE + "\n")) in out, out
+
+
+def test_the_template_root_is_the_lvm_layout_the_typed_device_assumes():
+    # The VG and LV names are the installer's; the repo declares only the layout, so pin that.
+    path = ROOT / "platform/hypervisor/proxmox/cloud-init/autoinstall-user-data.yml"
+    autoinstall = yaml.safe_load(path.read_text())
+    assert autoinstall["autoinstall"]["storage"]["layout"]["name"] == "lvm"

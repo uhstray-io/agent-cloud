@@ -269,18 +269,17 @@
           no_log: true
 
         # Selected fields only, from the no_log results above (docs/MISTAKES.md 4.6).
-        - name: "Repair mode: record the display type and the console privilege"
+        - name: "Repair mode: record the display type"
           ansible.builtin.set_fact:
             # vga is a property string whose default key is `type` (default std): `serial0` and
             # `type=serial0,memory=32` both select a serial display; an absent vga is std (apidoc.js).
             _vga_type: >-
               {{ (_vm_config.json.data.vga | default('std') | string).split(',')
                  | map('regex_replace', '^type=', '') | reject('search', '=') | first | default('std') }}
-            _console_held: "{{ 'VM.Console' in ((_vm_perms.json.data | default({})).get('/vms/' ~ _vmid, {}) | list) }}"
 
         - name: "Repair mode: refuse without VM.Console on the VM"
           ansible.builtin.assert:
-            that: _console_held | bool
+            that: "'VM.Console' in ((_vm_perms.json.data | default({})).get('/vms/' ~ _vmid, {}))"
             fail_msg: >-
               The Proxmox token does not hold VM.Console on /vms/{{ _vmid }}, which sendkey needs.
               Nothing was typed. Repair '{{ _name }}' by hand at the Proxmox console.
@@ -289,7 +288,7 @@
         # display (the VM template's vga: serial0) never receives them.
         - name: "Repair mode: refuse a VM whose display is a serial port"
           ansible.builtin.assert:
-            that: not (_vga_type is match('serial'))
+            that: _vga_type is not match('serial')
             fail_msg: >-
               '{{ _name }}' (vmid {{ _vmid }}) has the serial display '{{ _vga_type }}', and sendkey cannot
               reach a serial-only display. Nothing was typed. Repair it by hand at the Proxmox console.
@@ -320,7 +319,7 @@
 
         - name: "Repair mode: refuse a guest whose agent answers"
           ansible.builtin.assert:
-            that: (_stuck_pings.results | map(attribute='status') | select('equalto', 200) | list | length) == 0
+            that: (_stuck_pings.results | selectattr('status', 'equalto', 200) | list | length) == 0
             fail_msg: >-
               '{{ _name }}' (vmid {{ _vmid }}) answered the guest agent, so it is not stuck at the (initramfs)
               prompt. Nothing was typed. Run without repair_root_at_initramfs to reset it.
