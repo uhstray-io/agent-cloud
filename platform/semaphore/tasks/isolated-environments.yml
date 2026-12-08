@@ -21,17 +21,19 @@
 - name: "Validate declared persistent inputs"
   ansible.builtin.assert:
     that:
-      - item.persistent_inputs is not defined or (item.persistent_inputs is not string and item.persistent_inputs is sequence)
-      - item.persistent_inputs is not defined or (item.persistent_inputs | length > 0)
-      - item.persistent_inputs is not defined or (item.persistent_inputs | unique | list | length == item.persistent_inputs | length)
-      - item.persistent_inputs is not defined or (item.persistent_inputs | select('string') | list | length == item.persistent_inputs | length)
-      - item.persistent_inputs is not defined or (item.persistent_inputs | select('match', '^[A-Z][A-Z0-9_]*$') | list | length == item.persistent_inputs | length)
-      - item.persistent_inputs is not defined or (item.persistent_inputs | intersect(['BAO_ROLE_ID', 'BAO_SECRET_ID']) | length == 0)
-      - item.persistent_inputs is not defined or item.seed_inputs is not defined
+      # The type check comes first: the assert stops at the first false condition, and
+      # select('match') errors on a value that is not a string.
+      - item.persistent_inputs is not string and item.persistent_inputs is sequence
+      - item.persistent_inputs | length > 0
+      - item.persistent_inputs | unique | list | length == item.persistent_inputs | length
+      - item.persistent_inputs | select('string') | list | length == item.persistent_inputs | length
+      - item.persistent_inputs | select('match', '^[A-Z][A-Z0-9_]*$') | list | length == item.persistent_inputs | length
+      - item.persistent_inputs | intersect(['BAO_ROLE_ID', 'BAO_SECRET_ID']) | length == 0
+      - item.seed_inputs is not defined
     fail_msg: >-
       persistent_inputs must be a nonempty list of unique names matching ^[A-Z][A-Z0-9_]*$,
       none of them BAO_ROLE_ID or BAO_SECRET_ID, and it cannot sit beside seed_inputs.
-  loop: "{{ _selected_templates | selectattr('isolated_environment', 'defined') | list }}"
+  loop: "{{ _selected_templates | selectattr('isolated_environment', 'defined') | selectattr('persistent_inputs', 'defined') | list }}"
   loop_control:
     label: "{{ item._publish_name }}"
 

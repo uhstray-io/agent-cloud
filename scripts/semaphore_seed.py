@@ -219,10 +219,25 @@ def seed_target(api, decl, variant, inventory):
     if decl.get("persistent_inputs"):
         raise Refusal(f"Template {decl.get('name')} keeps persistent inputs; fill them with "
                       "scripts/semaphore-persistent-input.py, not a seed CLI")
+    return _resolve_target(api, decl, variant, inventory)
+
+
+def _resolve_target(api, decl, variant, inventory):
+    """The one binding sequence seed_target() and persistent_target() share: names, then the
+    live ids, then the approved repository."""
     template_name, environment_name = resolve_names(decl, variant)
     template_id, environment_id = locate(api, template_name, environment_name)
     return Target(template_id, environment_id, template_name, environment_name, decl["playbook"],
                   resolve_repository(api, repository_name(decl, variant)), inventory)
+
+
+def one_line(text, label):
+    """A value read from a file or stdin: one trailing newline stripped, and no empty value,
+    CR, LF or NUL inside. The refusal names the label, never the value."""
+    value = text[:-1] if text.endswith("\n") else text
+    if not value or "\n" in value or "\r" in value or "\x00" in value:
+        raise Refusal(f"{label} must be one non-empty line")
+    return value
 
 
 def environment_body(env, operations):
@@ -353,13 +368,8 @@ def stage_and_seed(api, project, target, values, *, extra=None,
 def persistent_target(api, decl, inventory):
     """The target for a declaration that keeps persistent inputs. Always variant main, because
     a persistent input is placed in the production isolated environment, never the dev one.
-    seed_target() refuses such a declaration, so this resolves the names directly."""
-    if not decl.get("persistent_inputs"):
-        raise Refusal(f"Template {decl.get('name')} declares no persistent_inputs")
-    template_name, environment_name = resolve_names(decl, "main")
-    template_id, environment_id = locate(api, template_name, environment_name)
-    return Target(template_id, environment_id, template_name, environment_name, decl["playbook"],
-                  resolve_repository(api, repository_name(decl, "main")), inventory)
+    seed_target() refuses such a declaration; the caller has checked that it declares them."""
+    return _resolve_target(api, decl, "main", inventory)
 
 
 def persistent_preflight(api, project, target, persistent_inputs):
@@ -381,24 +391,24 @@ def persistent_preflight(api, project, target, persistent_inputs):
     return template, before
 
 
-def place_persistent_input(api, project, target, persistent_inputs, name, value):
+def place_persistent_input(api, project, target, before, name, value):
     """Create or replace ONE declared persistent input in its isolated environment. Never deletes.
 
-    One PUT of the whole environment with one operation: `update` (keeping the existing input's
-    id) when an input of that name exists, else `create`. The read-back must show the same
-    non-secret environment fields, exactly one input of that name with env type, and, for an
-    update, the same id. Prints names, ids and "created" or "replaced" only, never the value.
+    `before` is the environment persistent_preflight() read and checked. The template checks run
+    again here (a backup commit may sit between the two), and the environment must still equal
+    `before`, which covers the clean rule and its identity. One PUT of the whole environment with
+    one operation: `update` (keeping the existing input's id) when an input of that name exists,
+    else `create`. The read-back must show the same non-secret environment fields, exactly one
+    input of that name with env type, and, for an update, the same id. Prints names, ids and
+    "created" or "replaced" only, never the value.
     """
-    if name not in persistent_inputs:
-        raise Refusal(f"Input {name!r} is not one of the declared persistent inputs")
-    _template, before = persistent_preflight(api, project, target, persistent_inputs)
+    bound_template(api, target)
     env_path = f"/environment/{target.environment_id}"
     # The same equality check stage_and_seed makes: refuse a change made since preflight read it.
     if api(env_path) != before:
         raise Refusal("Environment changed during preflight")
+    # At most one: the clean rule refuses a duplicate of a declared name.
     existing = [item for item in before.get("secrets", []) if item.get("name") == name]
-    if len(existing) > 1:
-        raise Refusal(f"More than one input named {name} exists; reconcile before placing it")
     if existing:
         operation = {"id": existing[0]["id"], "name": name, "type": "env", "secret": value,
                      "operation": "update"}
@@ -416,4 +426,3 @@ def place_persistent_input(api, project, target, persistent_inputs, name, value)
         raise Refusal(f"Read-back of input {name} differs; reconcile before retrying")
     verb = "replaced" if existing else "created"
     print(f"Input {name} {verb} (encrypted id {int(placed[0]['id'])})", flush=True)
-    return verb

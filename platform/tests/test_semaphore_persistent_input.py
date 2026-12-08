@@ -28,7 +28,6 @@ TOKEN = "synthetic-operator-token"
 NAME = "OPENBAO_UNSEAL_KEY"
 TEMPLATE = "Unseal OpenBao (Dev)"
 DECL = cli.declaration(TEMPLATE)
-DECLARED = list(DECL["persistent_inputs"])
 BACKUP_BRANCH = "backup/openbao-unseal-key-" + cli.utc_today()
 
 
@@ -89,14 +88,13 @@ class FakeAPI:
         self.env["secrets"] = secrets
 
 
-def run_cli(monkeypatch, tmp_path, api, *mode, value=SECRET + "\n", template=TEMPLATE, input_name=NAME,
-            inventory="2"):
+def run_cli(monkeypatch, tmp_path, api, *mode, value=SECRET + "\n", template=TEMPLATE, input_name=NAME):
     token = tmp_path / "token"
     token.write_text(TOKEN + "\n")
     monkeypatch.setattr(cli, "API", lambda url, project, token_: api)
     monkeypatch.setattr("sys.stdin", io.StringIO(value))
     monkeypatch.setattr("sys.argv", ["semaphore-persistent-input.py", "--template", template,
-                                     "--input", input_name, "--inventory", inventory,
+                                     "--input", input_name, "--inventory", "2",
                                      "--url", "https://semaphore.example", "--token-file", str(token), *mode])
     code = cli.main()
     assert_no_delete(api)
@@ -162,7 +160,9 @@ def test_apply_creates_with_one_create_operation_and_reads_it_back(monkeypatch, 
     assert ops[0]["operation"] == "create" and ops[0]["name"] == NAME and ops[0]["type"] == "env"
     assert "id" not in ops[0]
     assert [n for _, n, _ in names(api)] == [NAME]
-    assert "created" in captured(capsys).out
+    out = captured(capsys)
+    assert "created" in out.out
+    assert "WARNING" in out.err
 
 
 def test_apply_replaces_with_one_update_operation_and_keeps_the_id(monkeypatch, tmp_path, capsys):
@@ -175,12 +175,6 @@ def test_apply_replaces_with_one_update_operation_and_keeps_the_id(monkeypatch, 
     assert ops[0]["operation"] == "update" and ops[0]["id"] == 77 and ops[0]["name"] == NAME
     assert names(api) == [(77, NAME, "env")]
     assert "replaced" in captured(capsys).out
-
-
-def test_apply_without_site_config_warns_on_stderr(monkeypatch, tmp_path, capsys):
-    api = FakeAPI()
-    assert run_cli(monkeypatch, tmp_path, api, "--apply") == 0
-    assert "WARNING" in capsys.readouterr().err
 
 
 # ── refusals before any write ─────────────────────────────────────────────────────────
@@ -229,14 +223,6 @@ def test_a_failed_readback_is_refused_and_prints_no_value(monkeypatch, tmp_path,
     assert "Read-back" in captured(capsys).err
 
 
-def test_a_dry_run_and_a_success_print_no_value(monkeypatch, tmp_path, capsys):
-    api = FakeAPI()
-    assert run_cli(monkeypatch, tmp_path, api) == 0
-    captured(capsys)
-    assert run_cli(monkeypatch, tmp_path, api, "--apply") == 0
-    captured(capsys)
-
-
 # ── the site-config backup ────────────────────────────────────────────────────────────
 
 def clean_env():
@@ -246,6 +232,10 @@ def clean_env():
 def run_git(cwd, *args):
     return subprocess.run(["git", "-C", str(cwd), *args], env=clean_env(), capture_output=True,
                           text=True, check=True).stdout
+
+
+def branches(clone):
+    return run_git(clone, "branch", "--format=%(refname:short)")
 
 
 def refs(remote):
@@ -306,7 +296,7 @@ def test_an_identical_existing_backup_makes_no_branch_and_no_commit(monkeypatch,
     api = FakeAPI()
     assert run_cli(monkeypatch, tmp_path, api, "--apply", "--site-config-dir", str(clone)) == 0
     assert run_git(clone, "rev-parse", "HEAD") == head
-    assert run_git(clone, "branch", "--format=%(refname:short)").split() == ["main"]
+    assert branches(clone).split() == ["main"]
     assert len(writes_of(api)) == 1
     assert "already present" in captured(capsys).out
 
@@ -318,7 +308,7 @@ def test_a_differing_existing_backup_is_refused_with_no_semaphore_write(monkeypa
     assert run_cli(monkeypatch, tmp_path, api, "--apply", "--site-config-dir", str(clone)) == 1
     assert writes_of(api) == []
     assert (clone / "secrets/openbao/unseal_key.txt").read_text() == "a different value\n"
-    assert run_git(clone, "branch", "--format=%(refname:short)").split() == ["main"]
+    assert branches(clone).split() == ["main"]
     captured(capsys)
 
 
@@ -328,7 +318,7 @@ def test_a_dirty_clone_is_refused_with_no_semaphore_write(monkeypatch, tmp_path,
     api = FakeAPI()
     assert run_cli(monkeypatch, tmp_path, api, "--apply", "--site-config-dir", str(clone)) == 1
     assert writes_of(api) == []
-    assert run_git(clone, "branch", "--format=%(refname:short)").split() == ["main"]
+    assert branches(clone).split() == ["main"]
     assert not (clone / "secrets").exists()
     assert "uncommitted changes" in captured(capsys).err
 
@@ -380,11 +370,11 @@ def test_a_directory_that_is_not_a_work_tree_is_refused_with_no_semaphore_write(
 def test_a_dry_run_with_site_config_writes_nothing_in_the_clone(monkeypatch, tmp_path, capsys):
     clone, _remote, _hooks = make_clone(tmp_path)
     before = (run_git(clone, "rev-parse", "HEAD"), run_git(clone, "status", "--porcelain"),
-              run_git(clone, "branch", "--format=%(refname:short)"))
+              branches(clone))
     api = FakeAPI()
     assert run_cli(monkeypatch, tmp_path, api, "--site-config-dir", str(clone)) == 0
     after = (run_git(clone, "rev-parse", "HEAD"), run_git(clone, "status", "--porcelain"),
-             run_git(clone, "branch", "--format=%(refname:short)"))
+             branches(clone))
     assert after == before
     assert not (clone / "secrets").exists()
     assert writes_of(api) == []

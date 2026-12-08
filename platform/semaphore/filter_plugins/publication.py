@@ -183,18 +183,13 @@ def seed_environment_problems(environment, legacy_pin_ok=False, persistent_input
     if not isinstance(secrets, list):
         return problems + ["no secrets list; contents cannot be established"]
     names = [item.get("name") for item in secrets]
+    allowed = set(persistent_inputs) or set(SEED_AUTH_INPUTS)
+    extra_inputs = sorted({str(n) for n in names} - allowed)
+    if extra_inputs:
+        problems.append("leftover inputs: " + ", ".join(extra_inputs))
     if persistent_inputs:
-        allowed = set(persistent_inputs)
-        extra_inputs = sorted({str(n) for n in names} - allowed)
-        if extra_inputs:
-            problems.append("leftover inputs: " + ", ".join(extra_inputs))
-        for name in sorted(allowed):
-            if names.count(name) > 1:
-                problems.append(f"duplicate input: {name}")
+        problems += [f"duplicate input: {name}" for name in sorted(allowed) if names.count(name) > 1]
     else:
-        extra_inputs = sorted({str(n) for n in names} - set(SEED_AUTH_INPUTS))
-        if extra_inputs:
-            problems.append("leftover inputs: " + ", ".join(extra_inputs))
         auth = [n for n in names if n in SEED_AUTH_INPUTS]
         if len(auth) != len(set(auth)):
             problems.append("duplicate AppRole inputs")

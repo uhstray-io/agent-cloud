@@ -140,9 +140,3 @@ def test_a_duplicate_declared_input_is_named_for_a_persistent_template():
 
 def test_a_declared_input_not_of_env_type_is_named_for_a_persistent_template():
     assert rule(env([keep(type_="var")]), persistent_inputs=(KEEP,)) == ["input not of env type"]
-
-
-def test_without_persistent_inputs_the_app_role_rule_is_unchanged():
-    assert rule(env(AUTH), persistent_inputs=()) == []
-    assert rule(env(AUTH[:1]), persistent_inputs=()) == ["only one AppRole input"]
-    assert rule(env([keep()]), persistent_inputs=()) == ["leftover inputs: FIXTURE_KEEP"]

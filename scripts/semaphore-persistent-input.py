@@ -38,6 +38,7 @@ from semaphore_seed import (  # noqa: E402
     API,
     Refusal,
     declaration,
+    one_line,
     persistent_preflight,
     persistent_target,
     place_persistent_input,
@@ -47,14 +48,6 @@ from semaphore_seed import (  # noqa: E402
 BACKUP_PATHS = {"OPENBAO_UNSEAL_KEY": "secrets/openbao/unseal_key.txt"}
 BACKUP_BRANCH_PREFIX = "backup/openbao-unseal-key-"
 BACKUP_MESSAGE = "chore(secrets): back up the OpenBao unseal key"
-
-
-def read_value(text):
-    """One line: one trailing newline stripped, and no empty value, CR, LF or NUL inside."""
-    value = text[:-1] if text.endswith("\n") else text
-    if not value or "\n" in value or "\r" in value or "\x00" in value:
-        raise Refusal("The input value must be one non-empty line on stdin")
-    return value
 
 
 def utc_today():
@@ -78,8 +71,8 @@ def git_step(site, step, *args):
 
 
 def backup_plan(site, name, value):
-    """Every backup check, read-only. Returns "present" when the backup file already holds the
-    value, or "create" with the branch name when a backup must be written. Refuses otherwise."""
+    """Every backup check, read-only. Returns None when the backup file already holds the
+    value, or the new branch's name when a backup must be written. Refuses otherwise."""
     site = Path(site)
     branch = BACKUP_BRANCH_PREFIX + utc_today()
     relative = BACKUP_PATHS[name]
@@ -96,13 +89,13 @@ def backup_plan(site, name, value):
             raise Refusal("Existing backup path is not a regular file; refused")
         if path.read_text() == value + "\n":
             print("Site-config backup is already present with the same value; no branch and no commit.")
-            return "present"
+            return None
         raise Refusal("Existing backup file differs from the value; refused, nothing overwritten")
     # Checked after the file, so a retry from the branch an earlier run made (the Semaphore
     # write failed after the backup commit) finds the same value and goes on.
     if git(site, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0:
         raise Refusal(f"Backup branch {branch} already exists; resolve it before backing up again")
-    return ("create", branch)
+    return branch
 
 
 def write_backup(site, name, value, branch):
@@ -148,25 +141,24 @@ def main():
             raise Refusal(f"--input must be one of {sorted(declared)}")
         if args.site_config_dir and args.input not in BACKUP_PATHS:
             raise Refusal(f"No site-config backup path is declared for {args.input}")
-        value = read_value(sys.stdin.read())
+        value = one_line(sys.stdin.read(), "The input value on stdin")
         api = API(args.url, args.project, Path(args.token_file).read_text().strip())
         target = persistent_target(api, decl, args.inventory)
         _template, before = persistent_preflight(api, args.project, target, declared)
-        exists = any(item.get("name") == args.input for item in before.get("secrets", []))
-        verb = "replace" if exists else "create"
         if not args.apply:
+            verb = "replace" if any(item.get("name") == args.input for item in before.get("secrets", [])) else "create"
             print(f"Template {target.template_name!r} in {target.environment_name!r}: every preflight check passed.")
             if args.site_config_dir:
-                plan = backup_plan(args.site_config_dir, args.input, value)
-                if plan != "present":
-                    print(f"Dry run: would commit the backup on new branch {plan[1]}; nothing changed.")
+                branch = backup_plan(args.site_config_dir, args.input, value)
+                if branch:
+                    print(f"Dry run: would commit the backup on new branch {branch}; nothing changed.")
             print(f"Dry run: would {verb} input {args.input}; nothing changed.")
             return 0
         if args.site_config_dir:
-            plan = backup_plan(args.site_config_dir, args.input, value)
-            if plan != "present":
-                write_backup(args.site_config_dir, args.input, value, plan[1])
-        place_persistent_input(api, args.project, target, declared, args.input, value)
+            branch = backup_plan(args.site_config_dir, args.input, value)
+            if branch:
+                write_backup(args.site_config_dir, args.input, value, branch)
+        place_persistent_input(api, args.project, target, before, args.input, value)
         if not args.site_config_dir:
             print(WARNING, file=sys.stderr)
     except Refusal as error:

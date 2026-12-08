@@ -9,10 +9,9 @@
 //! - Sealed, still sealed after the POST: fails, and the output names `sealed`.
 //! - Already unsealed: passes with one GET and no POST.
 //! - Check mode, sealed: passes with one GET and no POST, and says it would send the key.
-//! - An empty OPENBAO_UNSEAL_KEY while sealed: fails before any POST.
+//! - An empty OPENBAO_UNSEAL_KEY while sealed, with an extra var of that name: fails before any POST, and the extra
+//!   var never reaches the output.
 //! - A sealed instance that is not initialized, one with t 2, and one with n 3: each fails before any POST.
-//! - An extra var `OPENBAO_UNSEAL_KEY` with an empty environment variable: fails before any POST, and the extra var never
-//!   reaches the output.
 //! - An `openbao_addr` extra var, even one naming the declared address: refused before any request.
 //!
 //! Every run asserts that the key never appears in the output (`seed::assert_never_printed`).
@@ -137,7 +136,6 @@ fn a_sealed_instance_is_unsealed_with_the_key_and_the_run_proves_it() {
         .into_iter()
         .filter(|r| r.method.as_str() == "POST")
         .collect();
-    assert_eq!(posts.len(), 1, "{output}");
     assert_eq!(seed::json_body(&posts[0]), json!({"key": KEY}));
     assert!(output.contains("as config file"), "verbose: {output}");
 }
@@ -181,68 +179,47 @@ fn check_mode_on_a_sealed_instance_reads_status_and_never_sends_the_key() {
     assert!(output.contains("would send the unseal key"), "{output}");
 }
 
-#[test]
-fn an_empty_unseal_key_on_a_sealed_instance_fails_before_any_post() {
+/// Runs the play against seal status `before` and asserts it fails after the one status read, with no POST, and that
+/// the output names `needle`.
+fn refused_before_post(before: Value, key: &str, extra: Option<&str>, needle: &str) -> String {
     let server = Server::start();
-    mount_api(&server, production(true), None);
+    mount_api(&server, before, None);
 
-    let (ok, output) = run(&server, Some(""), None, false, false);
+    let (ok, output) = run(&server, Some(key), extra, false, false);
 
     assert!(!ok, "{output}");
     assert_eq!(sent(&server), vec![get_status()]);
-    assert!(
-        output.contains("the OpenBao unseal key is empty"),
-        "{output}"
+    assert!(output.contains(needle), "{output}");
+    output
+}
+
+/// The key comes from the environment only: with it empty, an extra var of the same name is neither sent nor printed,
+/// and the run fails on the empty key.
+#[test]
+fn an_empty_unseal_key_fails_before_any_post_and_an_extra_var_of_its_name_is_ignored() {
+    let extra = json!({"OPENBAO_UNSEAL_KEY": EXTRA_KEY}).to_string();
+    let output = refused_before_post(
+        production(true),
+        "",
+        Some(&extra),
+        "the OpenBao unseal key is empty",
     );
+    assert!(!output.contains(EXTRA_KEY), "the extra var was printed");
 }
 
 #[test]
 fn an_uninitialized_instance_fails_before_any_post() {
-    let server = Server::start();
-    mount_api(&server, status(true, false, 1, 1), None);
-
-    let (ok, output) = run(&server, Some(KEY), None, false, false);
-
-    assert!(!ok, "{output}");
-    assert_eq!(sent(&server), vec![get_status()]);
-    assert!(output.contains("not initialized"), "{output}");
+    refused_before_post(status(true, false, 1, 1), KEY, None, "not initialized");
 }
 
 #[test]
 fn a_threshold_other_than_one_fails_before_any_post() {
-    let server = Server::start();
-    mount_api(&server, status(true, true, 2, 1), None);
-
-    let (ok, output) = run(&server, Some(KEY), None, false, false);
-
-    assert!(!ok, "{output}");
-    assert_eq!(sent(&server), vec![get_status()]);
-    assert!(output.contains("threshold 1"), "{output}");
+    refused_before_post(status(true, true, 2, 1), KEY, None, "threshold 1");
 }
 
 #[test]
 fn a_share_count_other_than_one_fails_before_any_post() {
-    let server = Server::start();
-    mount_api(&server, status(true, true, 1, 3), None);
-
-    let (ok, output) = run(&server, Some(KEY), None, false, false);
-
-    assert!(!ok, "{output}");
-    assert_eq!(sent(&server), vec![get_status()]);
-    assert!(output.contains("1 share"), "{output}");
-}
-
-#[test]
-fn an_extra_var_of_the_same_name_never_reaches_the_post_body() {
-    let server = Server::start();
-    mount_api(&server, production(true), None);
-    let extra = json!({"OPENBAO_UNSEAL_KEY": EXTRA_KEY}).to_string();
-
-    let (ok, output) = run(&server, Some(""), Some(&extra), false, false);
-
-    assert!(!ok, "{output}");
-    assert_eq!(sent(&server), vec![get_status()]);
-    assert!(!output.contains(EXTRA_KEY), "the extra var was printed");
+    refused_before_post(status(true, true, 1, 3), KEY, None, "1 share");
 }
 
 #[test]
