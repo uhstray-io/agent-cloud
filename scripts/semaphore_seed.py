@@ -230,16 +230,11 @@ def environment_body(env, operations):
     return {**env, "secrets": operations}
 
 
-def preflight(api, project, target):
-    """Every read-only check a seed makes before its first write. Returns (template, env).
-
-    Dry run, the read-only access check and the real seed all call this, so none of them
-    can launch or stage against a template the others would refuse. The target's
-    repository_id and inventory_id are the APPROVED bindings: a template rebound after
-    provisioning is refused before anything is staged or launched. The
-    approved inventory is also where the seed run's OpenBao address comes from (its
-    all.vars); the run refuses an address that differs from it.
-    """
+def bound_template(api, target):
+    """The template checks every read-only preflight shares: the live template is the approved
+    one (name, playbook, app, arguments, environment), bound to the approved repository and
+    inventory, and no other template uses the environment or a task is running in it.
+    Returns the live template. Shared by preflight() and persistent_preflight(): one copy."""
     template_id, expected_env = target.template_id, target.environment_id
     template = api(f"/templates/{template_id}")
     if (template.get("playbook") != target.playbook
@@ -253,6 +248,21 @@ def preflight(api, project, target):
         if template.get(field) != getattr(target, field):
             raise Refusal(f"Template {field} differs from its approved binding")
     assert_exclusive_environment(api, template_id, expected_env)
+    return template
+
+
+def preflight(api, project, target):
+    """Every read-only check a seed makes before its first write. Returns (template, env).
+
+    Dry run, the read-only access check and the real seed all call this, so none of them
+    can launch or stage against a template the others would refuse. The target's
+    repository_id and inventory_id are the APPROVED bindings: a template rebound after
+    provisioning is refused before anything is staged or launched. The
+    approved inventory is also where the seed run's OpenBao address comes from (its
+    all.vars); the run refuses an address that differs from it.
+    """
+    template = bound_template(api, target)
+    expected_env = target.environment_id
     # Read LAST, so the environment the caller stages into is the one every check above saw.
     before = api(f"/environment/{expected_env}")
     if before.get("project_id") != project or before.get("id") != expected_env:
@@ -336,3 +346,74 @@ def stage_and_seed(api, project, target, values, *, extra=None,
     print(f"Seed task {task_id}: {task['status']}; temporary encrypted inputs removed", flush=True)
     if task["status"] != "success":
         raise Refusal("Seed failed; inspect credential-redacted task output before retrying")
+
+
+# ── persistent inputs: a long-lived value a scheduled template reads (e.g. the OpenBao unseal key)
+
+def persistent_target(api, decl, inventory):
+    """The target for a declaration that keeps persistent inputs. Always variant main, because
+    a persistent input is placed in the production isolated environment, never the dev one.
+    seed_target() refuses such a declaration, so this resolves the names directly."""
+    if not decl.get("persistent_inputs"):
+        raise Refusal(f"Template {decl.get('name')} declares no persistent_inputs")
+    template_name, environment_name = resolve_names(decl, "main")
+    template_id, environment_id = locate(api, template_name, environment_name)
+    return Target(template_id, environment_id, template_name, environment_name, decl["playbook"],
+                  resolve_repository(api, repository_name(decl, "main")), inventory)
+
+
+def persistent_preflight(api, project, target, persistent_inputs):
+    """Every read-only check before a persistent input is placed. Returns (template, env).
+
+    The template checks are the shared ones (bound_template). The environment is read LAST and
+    must be clean by the shared rule for a template with persistent inputs: only the declared
+    names, each at most once, as env type. There is no AppRole requirement: this template never
+    holds the AppRole pair. Any problem is a refusal that names the problems, never a value.
+    """
+    template = bound_template(api, target)
+    before = api(f"/environment/{target.environment_id}")
+    if before.get("project_id") != project or before.get("id") != target.environment_id:
+        raise Refusal("Environment identity differs")
+    problems = seed_environment_problems(before, persistent_inputs=persistent_inputs)
+    if problems:
+        raise Refusal("Persistent-input environment requires reconciliation before placing the input: "
+                      + "; ".join(problems))
+    return template, before
+
+
+def place_persistent_input(api, project, target, persistent_inputs, name, value):
+    """Create or replace ONE declared persistent input in its isolated environment. Never deletes.
+
+    One PUT of the whole environment with one operation: `update` (keeping the existing input's
+    id) when an input of that name exists, else `create`. The read-back must show the same
+    non-secret environment fields, exactly one input of that name with env type, and, for an
+    update, the same id. Prints names, ids and "created" or "replaced" only, never the value.
+    """
+    if name not in persistent_inputs:
+        raise Refusal(f"Input {name!r} is not one of the declared persistent inputs")
+    _template, before = persistent_preflight(api, project, target, persistent_inputs)
+    env_path = f"/environment/{target.environment_id}"
+    # The same equality check stage_and_seed makes: refuse a change made since preflight read it.
+    if api(env_path) != before:
+        raise Refusal("Environment changed during preflight")
+    existing = [item for item in before.get("secrets", []) if item.get("name") == name]
+    if len(existing) > 1:
+        raise Refusal(f"More than one input named {name} exists; reconcile before placing it")
+    if existing:
+        operation = {"id": existing[0]["id"], "name": name, "type": "env", "secret": value,
+                     "operation": "update"}
+    else:
+        operation = {"name": name, "type": "env", "secret": value, "operation": "create"}
+    print(f"Placing input {name} in environment {target.environment_id}, project {project}", flush=True)
+    api(env_path, environment_body(before, [operation]))
+    staged = api(env_path)
+    if {k: v for k, v in staged.items() if k != "secrets"} != {
+            k: v for k, v in before.items() if k != "secrets"}:
+        raise Refusal("Environment configuration changed; reconcile the persistent input before retrying")
+    placed = [item for item in staged.get("secrets", []) if item.get("name") == name]
+    if (len(placed) != 1 or placed[0].get("type") != "env" or not isinstance(placed[0].get("id"), int)
+            or (existing and placed[0].get("id") != existing[0]["id"])):
+        raise Refusal(f"Read-back of input {name} differs; reconcile before retrying")
+    verb = "replaced" if existing else "created"
+    print(f"Input {name} {verb} (encrypted id {int(placed[0]['id'])})", flush=True)
+    return verb
