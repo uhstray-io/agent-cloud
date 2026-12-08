@@ -424,8 +424,8 @@ def test_the_key_list_is_built_by_the_play_with_the_filter(tmp_path):
     assert "KEYS=" + ",".join(qemu_sendkey.qemu_sendkeys(EXPECTED_LINE + "\n")) in out, out
 
 
-def test_the_template_root_is_the_lvm_layout_the_typed_device_assumes():
-    # The VG and LV names are the installer's; the repo declares only the layout, so pin that.
-    path = ROOT / "platform/hypervisor/proxmox/cloud-init/autoinstall-user-data.yml"
-    autoinstall = yaml.safe_load(path.read_text())
+def test_the_template_root_uses_the_lvm_layout():
+    # The typed device is the root LV of this layout. Its VG and LV names are the installer's, which the
+    # repo does not declare, so only the layout is pinned here; the names are checked at the console.
+    autoinstall = playbook_yaml.load(ROOT / "platform/hypervisor/proxmox/cloud-init/autoinstall-user-data.yml")
     assert autoinstall["autoinstall"]["storage"]["layout"]["name"] == "lvm"

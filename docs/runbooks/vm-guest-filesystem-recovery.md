@@ -70,10 +70,9 @@ Run the steps in this order. Each later step assumes the earlier one.
 set to `true`, and the other fields as in section 3. It sends no reset. It refuses a VM
 with a serial display, which its key presses cannot reach, and it refuses unless the guest
 agent fails three pings. It then types a fixed line (`fsck.ext4 -fy` on the LVM root twice,
-then `exit`) and Enter into the console through Proxmox `sendkey`. The repo's VM template sets a
-serial display (`platform/playbooks/provision-template.yml`), so a VM that still has it is
-refused; a check-mode run reports the display before anything is typed. If the run fails, use
-the steps below.
+then `exit`) and Enter into the console through Proxmox `sendkey`. The repo's VM template sets
+that serial display (`platform/playbooks/provision-template.yml`); a check-mode run reports the
+display first. If the run fails, use the steps below.
 
 Use this when the boot stops at the `(initramfs)` prompt:
 
