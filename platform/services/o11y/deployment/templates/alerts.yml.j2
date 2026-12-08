@@ -1015,8 +1015,8 @@ groups:
 {{ inference_rule('inference_target_down', 'DGX Spark scrape target down',
      '(up{cluster="dgx-spark",job!="dgx-spark-vllm"} < bool 0.5) or 2 * (up{cluster="dgx-spark",job="dgx-spark-vllm"} < bool 0.5)',
      'lt', 0.5, '5m', 'critical', 'dgx-spark',
-     'A DGX Spark node, GPU or vLLM scrape target has been unreachable for five minutes. The vLLM scrape target is not reported while the vLLM lifecycle logs a planned maintenance hold.',
-     'The job and node labels name the target. Without it the inference alerts above cannot fire; check the host and its exporter before trusting a quiet board.',
+     'A DGX Spark node, GPU or vLLM scrape target has been unreachable for five minutes.',
+     'The job and node labels name the target. Without it the inference alerts above cannot fire; check the host and its exporter before trusting a quiet board. The vLLM scrape target is not reported while the vLLM lifecycle logs a planned maintenance hold.',
      '/d/inference-fleet-health', hold_math='($A > 0.5) && !(($A > 1.5) && ($H > 0))') }}
 {{ inference_rule('inference_vllm_metrics_absent', 'vLLM metric families absent',
      'absent(vllm:num_requests_running{job="dgx-spark-vllm",cluster="dgx-spark"})',
