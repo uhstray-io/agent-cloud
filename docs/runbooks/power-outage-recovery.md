@@ -24,8 +24,9 @@ Do these checks before the next power loss, and again after any change to a node
 1. Set each node's BIOS to power the node on when mains power returns. This runbook calls the
    setting "restore power after AC loss". Its name varies by vendor, so find the vendor's
    equivalent in that node's manual.
-2. Record each node's setting in this table, one row per node. Take the node names from the
-   site-config inventory: the keys of `proxmox_node_boot_delay`, or the inventory group
+2. Record each node's setting in site-config, never in this file: the record holds the site's
+   node names and hardware. Use this table's shape, one row per node. Take the node names from
+   the site-config inventory: the keys of `proxmox_node_boot_delay`, or the inventory group
    `proxmox_nodes`.
 
    | Node | Vendor | Setting name | Value | Checked on |
@@ -48,11 +49,11 @@ own start-at-boot guests, in their declared order, after its boot delay.
 1. Check that every node is up. For a node that stays off, check its BIOS setting from section 1,
    then its power source and the outlet it is plugged into, including whether that outlet is on a
    UPS (an uninterruptible power supply). Remote power-on is not built yet (section 6).
-2. Once the nodes are up, check Ceph health once, in the Proxmox UI. If the Ceph flag `noout` is
-   set, a planned reboot was interrupted before it: clear it as section 5, step 4 says.
-3. A guest that does not come back, whose console shows `Input/output error` or stops at the
-   `(initramfs)` prompt, is the case of `docs/runbooks/vm-guest-filesystem-recovery.md`.
-4. Continue with section 3 for OpenBao, then section 4 for the services.
+2. Once the nodes are up, check Ceph health once, in the Proxmox UI, and note whether the Ceph
+   flag `noout` is set. Do not clear it yet: see section 3, step 4.
+3. Note any guest that does not come back, for section 3, step 3.
+4. Continue with section 3. Every Semaphore template that reads a secret, those in sections 3 to
+   5 included, fails until OpenBao is unsealed.
 
 ## 3. Unseal OpenBao
 
@@ -67,6 +68,15 @@ reboot".
    permitted direct SSH cases in `plan/architecture/04-credentials-access.md`, section 2, "Direct
    SSH Access (PERMITTED scenarios)". The same row says what you must not do in that session:
    modify policies, create tokens, or write secrets.
+3. A guest that did not come back, whose console shows `Input/output error` or stops at the
+   `(initramfs)` prompt, is the case of `docs/runbooks/vm-guest-filesystem-recovery.md`. Its
+   `Recover VM Guest (Dev)` template reads the Proxmox token from OpenBao, so it needs this
+   section done first. The console steps of its section 4, typed by hand in the Proxmox UI, do
+   not. If that guest is the OpenBao guest itself, use those console steps.
+4. If the Ceph flag `noout` was set (section 2, step 2), find out who set it before clearing it.
+   A planned reboot that was interrupted leaves it set (section 5, step 4), but someone may also
+   hold it on purpose for maintenance, and the reboot playbook cannot tell which. Clear it as
+   section 5, step 4 says only when it was left by an interrupted reboot run.
 
 ## 4. Verify
 

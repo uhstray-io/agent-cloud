@@ -1283,9 +1283,10 @@ the guest's startup setting. `proxmox_node_boot_delay` maps each node name to it
 `startall-onboot-delay`. The converge reports HA-managed and undeclared guests and never changes
 them, and ignores templates. Its header gives the limits, privileges and confirm flow.
 
-The converge is not the only writer of `onboot`. Provision VM checks a guest's live `onboot`
-against its own per-host `vm_onboot` (`platform/playbooks/provision-vm.yml`, the VM config
-comparison), so the two declarations can disagree. AC-1607 tracks giving the setting one owner.
+The converge is not the only writer of `onboot`. Provision VM writes `onboot` from its own
+per-host `vm_onboot` when it configures a VM, and checks the live value against it afterwards
+(`platform/playbooks/provision-vm.yml`), so the two declarations can disagree and a Provision VM
+run can overwrite the converge's value. AC-1607 tracks giving the setting one owner.
 
 `Reboot Proxmox Node (Dev)` (`platform/playbooks/reboot-proxmox-node.yml`) reboots one node with
 Ceph `noout` set around it and proves that the node rebooted and that its declared start-at-boot
