@@ -3,10 +3,9 @@
 Author: Joseph A. Wisneski IV <stray@uhstray.io>. Status: local-dev proven (2026-09-17). Prod VM (node, vmid and address declared in site-config) provisioned, keyed and
 SSH-hardened through Semaphore (2026-09-18). Production `/v1` traffic has been routed through
 the gateway since 2026-10-14 (the route switch in OpenSpec change
-`inference-gateway-agentgateway`). Since 2026-12-09 (`Deploy agentgateway (Dev)`, Semaphore task
-28379) production also serves the direct Anthropic models and the per-model reasoning effort
-maps described below. No request to Anthropic has been verified yet. Still open: retiring
-the shared vLLM key (2026-12-11, "Shared-key retirement" below) and TLS from the gateway to vLLM.
+`inference-gateway-agentgateway`). Since 2026-12-09 production also serves the direct Anthropic models
+and the per-model reasoning effort maps described below ("Verification log"). Still open: a
+verified request to Anthropic, retiring the shared vLLM key (2026-12-11, "Shared-key retirement" below) and TLS from the gateway to vLLM.
 
 ## Role
 
@@ -413,12 +412,6 @@ agw_client_policies:
   reaches Anthropic. `-e agw_verify_openrouter=true` stays OpenRouter-only. The Dispatch Console's gateway file
   lists Claude names only for identities that may call them (`_console_gw_anthropic_identities`,
   `_console_gw_anthropic_admins` in `platform/playbooks/deploy-console.yml`).
-- **In production.** Deployed on 2026-12-09 by `Deploy agentgateway (Dev)` (Semaphore task 28379). The
-  key was seeded with `Seed OpenBao Key` (task 26998) and copied to site-config by
-  `Back Up Credentials to site-config (Dev)` (task 28389, kept by site-config #210). Production sets `agw_anthropic_admins: true`
-  and declares no `agw_anthropic_identities` list, so only the admin-derived identities may call these
-  models. No request to Anthropic has been verified yet: the deploy's checks never reach Anthropic (see
-  **Verify.** above).
 
 ## Reasoning effort map (Plane AC-1364)
 
@@ -443,8 +436,6 @@ forwards the value as sent, and its inner `pool/<name>` entry maps it once.
 - **Legacy route not rewritten.** agentgateway v1.5.0 does not transform `/v1/completions`, and the
   recording test shows the upstream sees `/v1/v1/completions` with the field unchanged. This is tracked as
   AC-1366.
-- **In production.** Deployed on 2026-12-09 by `Deploy agentgateway (Dev)` (Semaphore task 28379). The
-  maps themselves are inventory values, declared per model in site-config.
 
 ## skynet orchestration route (workflow task 3.3, render half)
 
@@ -793,6 +784,12 @@ can exhaust ends the run "NOT proven", loudly, never as a false pass.
   recreated the gateway with the stream-usage transformation; `Run agentgateway Conformance (Dev)`
   task 2882 PASS, 14/14 cases match, `stream_usage.gateway` true on `stream-xhigh` and
   `stream-options-without-usage`. Both tasks launched by the operator's coordinating session.
+- 2026-12-09 — production: `Deploy agentgateway (Dev)` Semaphore task 28379 deployed the direct
+  Anthropic models and the per-model reasoning effort maps declared in site-config. The Anthropic key
+  was seeded with `Seed OpenBao Key` (task 26998) and copied to site-config by `Back Up Credentials to
+  site-config (Dev)` (task 28389). No request to Anthropic has been verified: the deploy's checks never
+  reach Anthropic ("Anthropic models", **Verify.**), and the operator closed the rollout without that
+  proof.
 
 ## Streamed completions and the token budget (task 2.3a)
 

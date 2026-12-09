@@ -428,6 +428,6 @@ Superseded by L-033
 
 ### L-071 · 2026-12-09 · docs
 
-- **ACCEPTED:** the pull request titled with AC-1641 (unit U6 of batch agentgateway-updates), which adds the direct Anthropic and reasoning effort map variables to the agentgateway variable table and records the 2026-12-09 production deploy.
+- **ACCEPTED:** the pull request titled with AC-1641 (unit U6 of batch agentgateway-updates), which adds the direct Anthropic and reasoning effort map variables to the agentgateway variable table.
 - **DERIVED:** The operator-facing list of agentgateway inventory variables is the table under "MCP and the declared admin list: variables" in `platform/services/agentgateway/deployment/README.md`, not `platform/services/agentgateway/context/architecture.md`. Two pull requests of the batch added inventory variables (#1282 `agw_models[].effort_map`, #1290 `agw_anthropic_identities` and `agw_anthropic_admins`) and described them in `architecture.md` only, so the table went without them until the closing documentation row. A pull request that adds, renames or removes an `agw_*` inventory variable or an `agw_models[]` key changes that table in the same pull request. No check enforces this.
 - **APPLIES TO:** Pull requests that change the inventory variables read by `platform/playbooks/deploy-agentgateway.yml` or `platform/playbooks/vars/secret-declarations/agentgateway.yml`.

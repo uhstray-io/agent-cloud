@@ -60,7 +60,9 @@ rotation or revocation leaves no rollback path to the old key.
 
 All are inventory values (site-config in production, `platform/inventory/local-dev.yml.example` locally);
 none is a survey variable. The reference for what each does is `../context/architecture.md` ("Identity and
-limits", "MCP (change `agentgateway-mcp`, gateway side)", "Operator operations", "Anthropic models", "Reasoning effort map").
+limits", "MCP (change `agentgateway-mcp`, gateway side)", "Operator operations", "OpenRouter models", "Anthropic models", "Reasoning effort map"). A pull request
+that adds, renames or removes one of these variables changes this table in the same pull request
+(`docs/LESSONS.md` L-071).
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -76,8 +78,8 @@ limits", "MCP (change `agentgateway-mcp`, gateway side)", "Operator operations",
 | `agw_models[].pool_identity` | none | A shared hourly token cap on that model for every caller together, set by the named identity's `agw_client_policies.<name>.tokens_per_hour`. The identity must be in `agw_clients`, must not be a personal, OpenRouter-list or Anthropic-list identity, must not be the verify identity, and must not set `allowed_models` or `tier`. Each call is charged to the caller and to the pool; the gateway relays the call over its own loopback listener to a hidden `pool/<name>` entry only the pool identity may call. `pool/` is a reserved name prefix |
 | `agw_tier_tokens_per_hour` | none | Hourly token budget per tier, e.g. `{admin: N, developer: N, business: N}`. Identities derived from `platform_admins` are tier `admin`; any other identity joins one with `agw_client_policies.<name>.tier`. Precedence: the identity's own `tokens_per_hour`, then its tier, then `agw_rate_tokens_per_hour`. A tier with no figure is refused |
 | `agw_openrouter_identities`, `agw_openrouter_admins` | empty, `false` | Who may call `provider: openrouter` models (`agentgateway-openrouter`); the union must not be empty while one is declared |
-| `agw_anthropic_identities`, `agw_anthropic_admins` | empty, `false` | Who may call `provider: anthropic` models (`agentgateway-anthropic`); the union must not be empty while one is declared and must not hold a model's `pool_identity`. Every Anthropic model needs a `pool_identity`. The key is `secret/services/agentgateway:anthropic_api_key`, seeded, never generated |
-| `agw_models[].effort_map` | none | Maps the reasoning effort a client sends to the effort forwarded to vLLM, for example `{medium: high, max: xhigh}`. Keys and values come from `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `off` (write `'off'` quoted). Refused on `provider: openrouter` and `provider: anthropic` models |
+| `agw_anthropic_identities`, `agw_anthropic_admins` | empty, `false` | Who may call `provider: anthropic` models (`agentgateway-anthropic`); the union must not be empty while one is declared. Every Anthropic model needs a `pool_identity`. The key is `secret/services/agentgateway:anthropic_api_key`, seeded, never generated |
+| `agw_models[].effort_map` | none | Maps the reasoning effort a client sends to the effort forwarded to vLLM, for example `{medium: high, max: xhigh}`. Keys and values are the effort names `../context/architecture.md` "Reasoning effort map" lists (write `'off'` quoted). Refused on `provider: openrouter` and `provider: anthropic` models |
 
 Declared admin list, as of this change: the list itself lives in site-config (private); this repository
 holds only the local-dev placeholders. Declared retired list: `platform_retired_accounts`, also in
