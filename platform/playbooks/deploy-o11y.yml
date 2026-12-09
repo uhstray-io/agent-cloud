@@ -2190,6 +2190,8 @@
                 http://127.0.0.1:3000/api/alertmanager/grafana/config/api/v1/receivers/test -d "$1"
               - sh
               - "{{ _o11y_mail_body | to_json }}"
+            # As the production send below: the body reaches the container unchanged.
+            expand_argument_vars: false
           register: _o11y_mail_test
           changed_when: false
           no_log: true

@@ -83,11 +83,7 @@ fn run(tasks: Vec<Value>, host_vars: Value, extra: Option<String>, check: bool) 
     let output = process::run(&mut cmd);
     Run {
         ok: output.status.success(),
-        out: format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ),
+        out: process::output_text(&output),
     }
 }
 

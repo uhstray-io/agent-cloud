@@ -1149,7 +1149,7 @@ groups:
 {% endif %}
 {% endmacro %}
 {% set _backup_storage_on = o11y_otlp_http_tls_enabled | default(false) | bool %}
-{% set _backup_storage_uids = ['o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent'] %}
+{% set _backup_storage_uids = ['o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent', 'o11y_proxmox_backup_job_failed'] %}
 {% if _backup_storage_on %}
 {% set _warn = o11y_backup_storage_warn_percent | default(80) %}
 {% set _critical = o11y_backup_storage_critical_percent | default(90) %}
@@ -1223,7 +1223,6 @@ groups:
      + ([] if _availability_on else _availability_uids)
      + ([] if _scheduled_jobs | length > 0 else ['o11y_scheduled_job_silent'])
      + ([] if _backup_storage_on else _backup_storage_uids)
-     + ([] if _backup_storage_on else ['o11y_proxmox_backup_job_failed'])
      + ([] if _backup_storage_on and _proxmox_backup_jobs | length > 0 else ['o11y_proxmox_backup_results_absent']) %}
 {% if _deleted_uids %}
 deleteRules:
