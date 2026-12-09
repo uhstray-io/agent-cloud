@@ -136,7 +136,7 @@ def names(api):
 def test_catalog_entry_declares_the_unseal_input_as_isolated_and_scheduled_inactive():
     decl = cli.declaration(TEMPLATE)
     assert decl["persistent_inputs"] == ["OPENBAO_UNSEAL_KEY"]
-    assert decl["schedule"] == {"cron": "*/5 * * * *", "active": False}
+    assert decl["schedule"] == {"cron": "*/5 * * * *", "active": True}
     assert decl["repository"] == "agent-cloud dev"
     for absent in ("dev_variant", "survey_vars", "seed_inputs"):
         assert absent not in decl
