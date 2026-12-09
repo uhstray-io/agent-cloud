@@ -22,19 +22,32 @@
 #   - proxmox_vm_boot:      an inventory variable (site-config, all: vars:), never an extra var. A list of mappings, each
 #                           with an integer vmid and a boolean onboot; order and up are optional and not read here.
 #                           The play reads only vmid and onboot. A malformed entry refuses the run before any request.
+#   - proxmox_nodes_kept_off: an inventory variable (site-config, all: vars:), never an extra var. A list of node names
+#                           kept off on purpose; default empty. A listed node that GET /nodes shows offline does not
+#                           refuse the reboot. A value that is not a list of node names refuses the run before any
+#                           request, and the target itself in the list refuses a reboot before any request.
 #   - reboot_node_poll_delay (default 10), reboot_node_up_timeout (default 1200), reboot_node_vm_timeout (default 900):
 #                           public knobs, whole seconds, at least 1. The wait retries are the timeout divided by the
 #                           poll delay, at least 1. A stub run sets them short.
 # A placeholder declaration, with every value a placeholder:
 #   proxmox_vm_boot:
 #     - {vmid: <vmid>, name: <vm name>, onboot: true}
+#   proxmox_nodes_kept_off:
+#     - <node name>
 #
 # Refusals before any write, each naming its reason (every refusal runs in check mode too):
 #   - the declaration is malformed, or proxmox_vm_boot was sent as an extra var (the wait knobs are public and may be);
-#   - the target node is not listed by GET /nodes, is not online, reports no uptime, or any other node is not online
-#     (named);
+#   - proxmox_nodes_kept_off is not a list of node names, or was sent as an extra var (both actions); the target is in
+#     proxmox_nodes_kept_off (reboot only); these refuse before any request;
+#   - the target node is not listed by GET /nodes, is not online, reports no uptime, or any other node is neither online
+#     nor listed in proxmox_nodes_kept_off (named);
 #   - the API answers from the target node itself (GET /cluster/status shows the target with local true): the reboot
 #     would cut the API and the noout clear with it;
+#   - the quorum margin is too thin: the cluster must keep a majority with the target down, so
+#     (nodes online in GET /nodes - 1) * 2 must exceed the count of all GET /nodes rows (both numbers named), and
+#     GET /cluster/status must hold its type cluster entry with quorate true. The margin counts one vote per node;
+#     corosync votes are not read. API description of GET /cluster/status:
+#     https://pve.proxmox.com/pve-docs/api-viewer/index.html#/cluster/status
 #   - a declared onboot guest or an HA guest is missing from GET /cluster/resources (vmids named): a token without
 #     VM.Audit on a guest does not see it, and the HA refusal and the VM proof would pass without checking it;
 #   - an HA resource (sid vm:<vmid> or ct:<vmid>) names a guest whose node is the target (vmids named);
@@ -123,6 +136,8 @@
     _hidden_vmids: "{{ (_onboot_vmids + _ha_vmids) | difference(_visible_vmids) }}"
     # The vmids the boot declaration marks onboot.
     _onboot_vmids: "{{ proxmox_vm_boot | selectattr('onboot', 'equalto', true) | map(attribute='vmid') | list }}"
+    # The nodes kept off on purpose (inventory only); an offline node listed here does not refuse the reboot.
+    _kept_off: "{{ proxmox_nodes_kept_off | default([]) }}"
   tasks:
     - name: Require target_node to be a Proxmox node name
       ansible.builtin.assert:
@@ -175,6 +190,36 @@
         that: _boot_problems | length == 0
         fail_msg: "Refused before any request: {{ _boot_problems }}."
 
+    - name: Refuse the kept-off node list as an extra var
+      ansible.builtin.assert:
+        that: "'proxmox_nodes_kept_off' not in ('' | extra_var_names)"
+        fail_msg: "proxmox_nodes_kept_off is declared in inventory only (site-config), never as an extra var."
+
+    # Every malformed entry is named before any request. The target in the list is refused for a reboot only:
+    # clear-noout, the recovery path, never reads the nodes.
+    - name: Collect the kept-off node list refusals before any request
+      ansible.builtin.set_fact:
+        _kept_off_problems: >-
+          {%- set ns = namespace(out=[]) -%}
+          {%- if (_kept_off is string) or (_kept_off is mapping) or (_kept_off is not sequence) -%}
+          {%- set ns.out = ['proxmox_nodes_kept_off must be a list of node names'] -%}
+          {%- else -%}
+          {%- for n in _kept_off -%}
+          {%- if not ((n is string) and (n is match('^[A-Za-z0-9][A-Za-z0-9.-]*\Z'))) -%}
+          {%- set ns.out = ns.out + ["proxmox_nodes_kept_off entry " ~ loop.index ~ " must be a node name: letters, digits, '.' or '-', starting with a letter or digit"] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- if (_mode == 'reboot') and (_target in _kept_off) -%}
+          {%- set ns.out = ns.out + ['the target node ' ~ _target ~ ' is listed in proxmox_nodes_kept_off; a node kept off cannot be rebooted'] -%}
+          {%- endif -%}
+          {%- endif -%}
+          {{ ns.out | join('; ') }}
+
+    - name: Require the kept-off node list to be well formed
+      ansible.builtin.assert:
+        that: _kept_off_problems | length == 0
+        fail_msg: "Refused before any request: {{ _kept_off_problems }}."
+
     - name: Refuse public cleartext OpenBao transport
       ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
       vars:
@@ -220,8 +265,8 @@
       check_mode: false
       when: _mode == 'reboot'
 
-    # The target must be listed and online, and every other node must be online too: a reboot of a node in a cluster
-    # that already has an offline member is refused. Names only.
+    # The target must be listed and online, and every other node must be online or listed in proxmox_nodes_kept_off: a
+    # reboot of a node in a cluster that already has an unexpected offline member is refused. Names only.
     - name: Collect the node refusals before the reboot
       ansible.builtin.set_fact:
         _node_problems: >-
@@ -236,12 +281,15 @@
           {%- set ns.out = ns.out + ['node ' ~ _target ~ ' reports no uptime in GET /nodes; the reboot proof needs it'] -%}
           {%- endif -%}
           {%- for r in rows | rejectattr('node', 'equalto', _target) | selectattr('status', 'ne', 'online') -%}
-          {%- set ns.out = ns.out + ['node ' ~ (r.node | default('?') | string) ~ ' is not online (status ' ~ (r.status | default('unknown') | string) ~ '); a reboot needs every node online'] -%}
+          {%- if (r.node | default('') | string) not in _kept_off -%}
+          {%- set ns.out = ns.out + ['node ' ~ (r.node | default('?') | string) ~ ' is not online (status '
+              ~ (r.status | default('unknown') | string) ~ '); a reboot needs every node online or listed in proxmox_nodes_kept_off'] -%}
+          {%- endif -%}
           {%- endfor -%}
           {{ ns.out | join('; ') }}
       when: _mode == 'reboot'
 
-    - name: Require every node online before the reboot
+    - name: Require every node online or kept off before the reboot
       ansible.builtin.assert:
         that: _node_problems | length == 0
         fail_msg: "Refused before any write: {{ _node_problems }}."
@@ -274,6 +322,26 @@
             | selectattr('type', 'equalto', 'node') | selectattr('name', 'equalto', _target)
             | selectattr('local', 'equalto', true) | list | length) == 0
         fail_msg: "Refused before any write: node {{ _target }} answers the API (local: true in GET /cluster/status). Reboot a node that does not serve this API request."
+      when: _mode == 'reboot'
+
+    # With the target down, the online nodes left must still be a majority of every node GET /nodes lists, offline
+    # ones included. One vote per node: corosync votes are not read. The cluster must also report itself quorate now.
+    - name: Require a quorum margin that survives the reboot
+      vars:
+        _rows: "{{ _nodes_read.json.data | default([], true) }}"
+        _listed: "{{ _rows | length }}"
+        _online: "{{ _rows | selectattr('status', 'equalto', 'online') | list | length }}"
+        _quorate: >-
+          {{ _cluster_read.json.data | default([], true) | selectattr('type', 'equalto', 'cluster')
+             | selectattr('quorate', 'defined') | selectattr('quorate', 'equalto', true) | list | length > 0 }}
+      ansible.builtin.assert:
+        that:
+          - ((_online | int) - 1) * 2 > (_listed | int)
+          - _quorate | bool
+        fail_msg: >-
+          Refused before any write: GET /nodes lists {{ _listed }} nodes with {{ _online }} online, and the reboot needs
+          (online - 1) * 2 above the listed count (one vote per node); GET /cluster/status quorate reads
+          {{ _quorate | bool | ternary('true', 'false or missing') }}.
       when: _mode == 'reboot'
 
     - name: Read the HA resources

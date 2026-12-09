@@ -3,9 +3,13 @@
 //! - A declaration refused before any request: a target that is not a node name, a confirm_reboot that is not the
 //!   target, a reboot_action outside reboot and clear-noout, and a boot declaration sent as an extra var. An
 //!   underscore-prefixed extra var is refused by the guard import the play starts with, which the stub run skips, so
-//!   it is run against the real file.
-//! - A reboot refused before any write: Ceph noout already set, an HA guest on the target, another node offline, the
-//!   target answering the API (local: true), Ceph not HEALTH_OK, and a token without Sys.PowerMgmt on the node.
+//!   it is run against the real file. The kept-off node list (`proxmox_nodes_kept_off`) is refused the same way when
+//!   sent as an extra var, when it is not a list of node names, and when it lists the target.
+//! - A reboot refused before any write: Ceph noout already set, an HA guest on the target, another node offline and
+//!   not listed in `proxmox_nodes_kept_off` (named), the target answering the API (local: true), a quorum margin too
+//!   thin for the reboot (too few nodes online, or the cluster entry of GET /cluster/status not quorate or missing),
+//!   Ceph not HEALTH_OK, and a token without Sys.PowerMgmt on the node.
+//! - An offline node listed in `proxmox_nodes_kept_off` does not refuse a dry run that keeps the quorum margin.
 //! - A noout that still reads set after the clear fails the run.
 //! - A dry run (check mode) sends only GET requests and names the declared onboot VMs on the target. Check mode sends
 //!   no POST or PUT, for the reboot and for the clear.
@@ -33,6 +37,8 @@ const TOKEN_ID: &str = "t@pve!x";
 const SECRET: &str = "SENTINEL-PVE-SECRET";
 const TARGET: &str = "pve-node1";
 const OTHER: &str = "pve-node2";
+/// A third node, so that the healthy cluster keeps a quorum margin with the target down.
+const THIRD: &str = "pve-node3";
 const NODES: &str = "/api2/json/nodes";
 const STATUS: &str = "/api2/json/nodes/pve-node1/status";
 const CLUSTER: &str = "/api2/json/cluster/status";
@@ -109,15 +115,21 @@ struct Api {
     reboot_status: u16,
 }
 
-/// A healthy cluster: both nodes online and answering, the target not local, no HA resource, VM 101 running, Ceph
+/// A healthy cluster: three nodes online and quorate, the target not local, no HA resource, VM 101 running, Ceph
 /// HEALTH_OK, noout unset, and the token holding Sys.Modify on / and Sys.PowerMgmt on the target.
 fn healthy() -> Api {
     Api {
-        nodes: json!({"data": [row(TARGET, "online", UP_LONG), row(OTHER, "online", UP_LONG)]}),
+        nodes: json!({"data": [
+            row(TARGET, "online", UP_LONG),
+            row(OTHER, "online", UP_LONG),
+            row(THIRD, "online", UP_LONG)
+        ]}),
         nodes_later: None,
         cluster: json!({"data": [
+            {"type": "cluster", "name": "pve-cluster", "nodes": 3, "quorate": 1},
             {"type": "node", "name": TARGET, "local": false},
-            {"type": "node", "name": OTHER, "local": true}
+            {"type": "node", "name": OTHER, "local": true},
+            {"type": "node", "name": THIRD, "local": false}
         ]}),
         ha: json!({"data": []}),
         guests: guests("running"),
@@ -134,9 +146,11 @@ fn healthy() -> Api {
 /// shows an uptime of zero.
 fn rebooted() -> Api {
     Api {
-        nodes_later: Some(
-            json!({"data": [row(TARGET, "online", 0), row(OTHER, "online", UP_LONG)]}),
-        ),
+        nodes_later: Some(json!({"data": [
+            row(TARGET, "online", 0),
+            row(OTHER, "online", UP_LONG),
+            row(THIRD, "online", UP_LONG)
+        ]})),
         ..healthy()
     }
 }
@@ -450,13 +464,21 @@ fn a_reboot_with_an_ha_guest_on_the_target_is_refused_before_any_write() {
 fn a_reboot_with_another_node_offline_is_refused_before_any_write() {
     // Arrange
     let mut api = healthy();
-    api.nodes = json!({"data": [row(TARGET, "online", UP_LONG), row(OTHER, "offline", 0)]});
+    api.nodes = json!({"data": [
+        row(TARGET, "online", UP_LONG),
+        row(OTHER, "offline", 0),
+        row(THIRD, "online", UP_LONG)
+    ]});
 
     // Act
     let (server, out) = converge(&api, host_vars(TARGET, TARGET, "reboot"), None, false);
 
     // Assert
-    refused_before_any_write(&server, &out, "is not online");
+    refused_before_any_write(
+        &server,
+        &out,
+        "node pve-node2 is not online (status offline); a reboot needs every node online or listed in proxmox_nodes_kept_off",
+    );
 }
 
 #[test]
@@ -621,7 +643,11 @@ fn a_stale_small_uptime_from_the_old_boot_does_not_prove_a_reboot() {
     // uptime, so it soon falls below the seconds since the request; only a reading below the preflight uptime proves
     // a newer boot.
     let mut api = healthy();
-    api.nodes = json!({"data": [row(TARGET, "online", 2), row(OTHER, "online", UP_LONG)]});
+    api.nodes = json!({"data": [
+        row(TARGET, "online", 2),
+        row(OTHER, "online", UP_LONG),
+        row(THIRD, "online", UP_LONG)
+    ]});
 
     // Act
     let (server, out) = converge(&api, host_vars(TARGET, TARGET, "reboot"), None, false);
@@ -733,4 +759,158 @@ fn an_ha_guest_the_listing_does_not_show_is_refused_before_any_write() {
         &out,
         "does not list these declared onboot or HA guests (vmid): 103",
     );
+}
+
+/// Five nodes: the target and three more online, and `pve-node5` offline. Four online of five keeps the margin.
+fn five_nodes_one_off() -> Value {
+    json!({"data": [
+        row(TARGET, "online", UP_LONG),
+        row(OTHER, "online", UP_LONG),
+        row(THIRD, "online", UP_LONG),
+        row("pve-node4", "online", UP_LONG),
+        row("pve-node5", "offline", 0)
+    ]})
+}
+
+#[test]
+fn an_offline_node_listed_as_kept_off_does_not_refuse_a_dry_run() {
+    // Arrange
+    let mut api = healthy();
+    api.nodes = five_nodes_one_off();
+    let mut vars = host_vars(TARGET, TARGET, "reboot");
+    vars["proxmox_nodes_kept_off"] = json!(["pve-node5"]);
+
+    // Act
+    let (server, out) = converge(&api, vars, None, true);
+
+    // Assert
+    assert!(out.ok, "{}", out.out);
+    assert!(out.out.contains("Would reboot pve-node1"), "{}", out.out);
+    assert!(writes(&server).is_empty(), "{:?}", writes(&server));
+}
+
+#[test]
+fn an_offline_node_not_listed_as_kept_off_is_refused_by_name_before_any_write() {
+    // Arrange: pve-node5 is offline, and the list names another node.
+    let mut api = healthy();
+    api.nodes = five_nodes_one_off();
+    let mut vars = host_vars(TARGET, TARGET, "reboot");
+    vars["proxmox_nodes_kept_off"] = json!(["pve-node4"]);
+
+    // Act
+    let (server, out) = converge(&api, vars, None, false);
+
+    // Assert
+    refused_before_any_write(
+        &server,
+        &out,
+        "node pve-node5 is not online (status offline); a reboot needs every node online or listed in proxmox_nodes_kept_off",
+    );
+}
+
+#[test]
+fn a_target_listed_as_kept_off_is_refused_before_any_request() {
+    // Arrange
+    let mut vars = host_vars(TARGET, TARGET, "reboot");
+    vars["proxmox_nodes_kept_off"] = json!([TARGET]);
+
+    // Act
+    let (server, out) = converge(&healthy(), vars, None, false);
+
+    // Assert
+    refused_before_any_request(
+        &server,
+        &out,
+        "the target node pve-node1 is listed in proxmox_nodes_kept_off",
+    );
+}
+
+#[test]
+fn a_kept_off_list_sent_as_an_extra_var_is_refused_before_any_request_in_every_spelling() {
+    for forgery in
+        forgeries::templated_forgeries("proxmox_nodes_kept_off", json!([THIRD]), json!([]))
+    {
+        // Act
+        let dir = TempDir::new().unwrap();
+        let (server, out) = converge(
+            &healthy(),
+            host_vars(TARGET, TARGET, "reboot"),
+            Some(forgery.extra_vars(dir.path())),
+            false,
+        );
+
+        // Assert
+        refused_before_any_request(
+            &server,
+            &out,
+            "proxmox_nodes_kept_off is declared in inventory only",
+        );
+    }
+}
+
+#[test]
+fn a_malformed_kept_off_list_is_refused_before_any_request() {
+    for (value, part) in [
+        (
+            json!("pve-node3"),
+            "proxmox_nodes_kept_off must be a list of node names",
+        ),
+        (
+            json!(["pve-node3", "bad name"]),
+            "proxmox_nodes_kept_off entry 2 must be a node name",
+        ),
+    ] {
+        // Arrange
+        let mut vars = host_vars(TARGET, TARGET, "reboot");
+        vars["proxmox_nodes_kept_off"] = value;
+
+        // Act
+        let (server, out) = converge(&healthy(), vars, None, false);
+
+        // Assert
+        refused_before_any_request(&server, &out, part);
+    }
+}
+
+#[test]
+fn a_cluster_not_quorate_or_without_its_cluster_entry_is_refused_before_any_write() {
+    let not_quorate = json!({"data": [
+        {"type": "cluster", "name": "pve-cluster", "nodes": 3, "quorate": 0},
+        {"type": "node", "name": TARGET, "local": false}
+    ]});
+    let no_entry = json!({"data": [{"type": "node", "name": TARGET, "local": false}]});
+    for cluster in [not_quorate, no_entry] {
+        // Arrange: three nodes online, so only the quorate reading refuses.
+        let mut api = healthy();
+        api.cluster = cluster;
+
+        // Act
+        let (server, out) = converge(&api, host_vars(TARGET, TARGET, "reboot"), None, false);
+
+        // Assert
+        refused_before_any_write(
+            &server,
+            &out,
+            "GET /cluster/status quorate reads false or missing",
+        );
+    }
+}
+
+#[test]
+fn too_few_online_nodes_for_the_quorum_margin_are_refused_before_any_write() {
+    // Arrange: two online of three, the third kept off, so the node check passes and the margin refuses.
+    let mut api = healthy();
+    api.nodes = json!({"data": [
+        row(TARGET, "online", UP_LONG),
+        row(OTHER, "online", UP_LONG),
+        row(THIRD, "offline", 0)
+    ]});
+    let mut vars = host_vars(TARGET, TARGET, "reboot");
+    vars["proxmox_nodes_kept_off"] = json!([THIRD]);
+
+    // Act
+    let (server, out) = converge(&api, vars, None, false);
+
+    // Assert
+    refused_before_any_write(&server, &out, "GET /nodes lists 3 nodes with 2 online");
 }
