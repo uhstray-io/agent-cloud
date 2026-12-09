@@ -3,8 +3,10 @@
 Author: Joseph A. Wisneski IV <stray@uhstray.io>. Status: local-dev proven (2026-09-17). Prod VM (node, vmid and address declared in site-config) provisioned, keyed and
 SSH-hardened through Semaphore (2026-09-18). Production `/v1` traffic has been routed through
 the gateway since 2026-10-14 (the route switch in OpenSpec change
-`inference-gateway-agentgateway`). Still open: retiring the shared vLLM key (2026-12-11,
-"Shared-key retirement" below) and TLS from the gateway to vLLM.
+`inference-gateway-agentgateway`). Since 2026-12-09 (`Deploy agentgateway (Dev)`, Semaphore task
+28379) production also serves the direct Anthropic models and the per-model reasoning effort
+maps described below. No request to Anthropic has been verified yet. Still open: retiring
+the shared vLLM key (2026-12-11, "Shared-key retirement" below) and TLS from the gateway to vLLM.
 
 ## Role
 
@@ -411,6 +413,12 @@ agw_client_policies:
   reaches Anthropic. `-e agw_verify_openrouter=true` stays OpenRouter-only. The Dispatch Console's gateway file
   lists Claude names only for identities that may call them (`_console_gw_anthropic_identities`,
   `_console_gw_anthropic_admins` in `platform/playbooks/deploy-console.yml`).
+- **In production.** Deployed on 2026-12-09 by `Deploy agentgateway (Dev)` (Semaphore task 28379). The
+  key was seeded with `Seed OpenBao Key` (task 26998) and copied to site-config by
+  `Back Up Credentials to site-config (Dev)` (task 28389, kept by site-config #210). Production sets `agw_anthropic_admins: true`
+  and declares no `agw_anthropic_identities` list, so only the admin-derived identities may call these
+  models. No request to Anthropic has been verified yet: the deploy's checks never reach Anthropic (see
+  **Verify.** above).
 
 ## Reasoning effort map (Plane AC-1364)
 
@@ -426,7 +434,8 @@ in `platform/tests/test_agw_effort_map.py`. An entry without `effort_map` render
 byte-for-byte as before. The pooled relay entry and OpenRouter entries get nothing: a pooled entry's relay
 forwards the value as sent, and its inner `pool/<name>` entry maps it once.
 
-- **Refused.** The deploy refuses `effort_map` on `provider: openrouter`, a value that is not a mapping,
+- **Refused.** The deploy refuses `effort_map` on `provider: openrouter` and `provider: anthropic` models
+  (both billed per token), a value that is not a mapping,
   an empty mapping, and any key or value outside `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
   `max`, `off`. The refusal names the entry (task "Refuse a malformed reasoning effort map", list
   `_agw_effort_map_problems`), before anything is rendered.
@@ -434,6 +443,8 @@ forwards the value as sent, and its inner `pool/<name>` entry maps it once.
 - **Legacy route not rewritten.** agentgateway v1.5.0 does not transform `/v1/completions`, and the
   recording test shows the upstream sees `/v1/v1/completions` with the field unchanged. This is tracked as
   AC-1366.
+- **In production.** Deployed on 2026-12-09 by `Deploy agentgateway (Dev)` (Semaphore task 28379). The
+  maps themselves are inventory values, declared per model in site-config.
 
 ## skynet orchestration route (workflow task 3.3, render half)
 
