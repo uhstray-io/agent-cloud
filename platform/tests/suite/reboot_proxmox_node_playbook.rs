@@ -893,19 +893,37 @@ fn a_cluster_not_quorate_or_without_its_cluster_entry_is_refused_before_any_writ
 
 #[test]
 fn too_few_online_nodes_for_the_quorum_margin_are_refused_before_any_write() {
-    // Arrange: two online of three, the third kept off, so the node check passes and the margin refuses.
-    let mut api = healthy();
-    api.nodes = json!({"data": [
+    // Arrange: the last node offline and kept off, so the node check passes and the margin refuses. Two online of
+    // three is well short; three online of four sits on the boundary: (3 - 1) * 2 = 4 is not above 4, which pins
+    // the strict comparison (a `>=` would let it through).
+    let short = json!({"data": [
         row(TARGET, "online", UP_LONG),
         row(OTHER, "online", UP_LONG),
         row(THIRD, "offline", 0)
     ]});
-    let mut vars = host_vars(TARGET, TARGET, "reboot");
-    vars["proxmox_nodes_kept_off"] = json!([THIRD]);
+    let boundary = json!({"data": [
+        row(TARGET, "online", UP_LONG),
+        row(OTHER, "online", UP_LONG),
+        row(THIRD, "online", UP_LONG),
+        row("pve-node4", "offline", 0)
+    ]});
+    for (nodes, kept_off, part) in [
+        (short, THIRD, "GET /nodes lists 3 nodes with 2 online"),
+        (
+            boundary,
+            "pve-node4",
+            "GET /nodes lists 4 nodes with 3 online",
+        ),
+    ] {
+        let mut api = healthy();
+        api.nodes = nodes;
+        let mut vars = host_vars(TARGET, TARGET, "reboot");
+        vars["proxmox_nodes_kept_off"] = json!([kept_off]);
 
-    // Act
-    let (server, out) = converge(&api, vars, None, false);
+        // Act
+        let (server, out) = converge(&api, vars, None, false);
 
-    // Assert
-    refused_before_any_write(&server, &out, "GET /nodes lists 3 nodes with 2 online");
+        // Assert
+        refused_before_any_write(&server, &out, part);
+    }
 }
