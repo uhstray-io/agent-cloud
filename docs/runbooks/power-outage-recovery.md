@@ -80,13 +80,13 @@ The Semaphore template `Unseal OpenBao (Dev)` (`platform/playbooks/unseal-openba
 unseals it. It reads OpenBao's seal status and, only when OpenBao is sealed and initialized with
 one key share and a threshold of one, sends the unseal key held in the template's own isolated
 Semaphore environment. It needs no OpenBao login, so it runs while OpenBao is sealed. Its schedule
-(every 5 minutes) is declared `active: false` in `platform/semaphore/templates.yml` until the key
-is placed and the first runs pass; until it is turned on, launch the template by hand.
+in `platform/semaphore/templates.yml` runs it every 5 minutes. A run that finds OpenBao unsealed
+sends no key.
 
 1. Confirm that the OpenBao guest answers and that the OpenBao container is running. If the
    OpenBao guest itself has a failed root filesystem, go to step 5 first.
-2. Unseal it with `Unseal OpenBao (Dev)`. Once its schedule is on, wait for the next run, or
-   launch it by hand: with Dry run on first, then with Dry run off. A run that finds OpenBao
+2. Unseal it with `Unseal OpenBao (Dev)`. Wait for its next scheduled run, or launch it by
+   hand: with Dry run on first, then with Dry run off. A run that finds OpenBao
    already unsealed passes and sends no key. A run that refuses or fails names why in its output.
    - The way back, when the template cannot run (Semaphore is down, or its key is missing):
      unseal by hand with `bao operator unseal` and the unseal key. Manual unseal is one of the
@@ -165,8 +165,6 @@ For one service host instead of a node, use `Reboot Host (Dev)`, as its row in `
 
 These planned changes are tracked in Plane and are not built:
 
-- AC-1554: OpenBao unseals itself after a reboot. The template is built (section 3); its schedule
-  stays off until the unseal key is placed in its environment and its first runs pass.
 - AC-1555: the cluster shuts down cleanly on UPS battery.
 - AC-1556: a node that stays off is powered on through its management port (for example IPMI or
   iDRAC).

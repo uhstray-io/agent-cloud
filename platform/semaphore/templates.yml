@@ -2010,7 +2010,7 @@ templates:
   # placed as the OPENBAO_UNSEAL_KEY environment secret of this template's own isolated
   # environment with scripts/semaphore-persistent-input.py: a copy held off the OpenBao VM, so
   # the unseal needs no access to the VM.
-  # The schedule stays inactive until the key is placed and the first runs pass.
+  # The schedule was turned on once the key was placed and the first runs passed.
   - name: Unseal OpenBao (Dev)
     playbook: platform/playbooks/unseal-openbao.yml
     repository: agent-cloud dev
@@ -2018,7 +2018,7 @@ templates:
     persistent_inputs: [OPENBAO_UNSEAL_KEY]
     schedule:
       cron: "*/5 * * * *"
-      active: false
+      active: true
 
   - name: Rotate Semaphore Operator Token
     playbook: platform/playbooks/rotate-semaphore-api-token.yml
