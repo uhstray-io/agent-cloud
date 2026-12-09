@@ -133,13 +133,38 @@ def names(api):
 
 # ── the catalog and the dry run ────────────────────────────────────────────────────────
 
-def test_catalog_entry_declares_the_unseal_input_as_isolated_and_scheduled_inactive():
+def test_catalog_entry_declares_the_unseal_input_as_isolated_and_scheduled():
     decl = cli.declaration(TEMPLATE)
     assert decl["persistent_inputs"] == ["OPENBAO_UNSEAL_KEY"]
-    assert decl["schedule"] == {"cron": "*/5 * * * *", "active": True}
+    assert decl["schedule"] == {"cron": "4-59/5 * * * *", "active": True}
     assert decl["repository"] == "agent-cloud dev"
     for absent in ("dev_variant", "survey_vars", "seed_inputs"):
         assert absent not in decl
+
+
+def cron_minutes(field):
+    """The minutes a cron minute field fires at: `*`, `n`, `a-b`, each with an optional `/step`, in a list."""
+    minutes = set()
+    for part in field.split(","):
+        span, _, step = part.partition("/")
+        low, _, high = span.partition("-")
+        start, end = (0, 59) if span == "*" else (int(low), int(high or low))
+        if step and not high and span != "*":
+            end = 59
+        minutes.update(range(start, end + 1, int(step or 1)))
+    return minutes
+
+
+def test_unseal_schedule_starts_at_no_minute_another_declared_schedule_uses():
+    # Concurrent tasks share one inventory file, and the first to finish removes it before
+    # another has parsed it (docs/MISTAKES.md 3.20), so the unseal runs start apart.
+    templates = yaml.safe_load(core.CATALOG.read_text())["templates"]
+    others = {t["name"]: cron_minutes(t["schedule"]["cron"].split()[0])
+              for t in templates if t.get("schedule") and t["name"] != TEMPLATE}
+    unseal = cron_minutes(DECL["schedule"]["cron"].split()[0])
+    assert unseal == set(range(4, 60, 5))
+    assert others, "no other declared schedule found"
+    assert {name: sorted(unseal & m) for name, m in others.items() if unseal & m} == {}
 
 
 def test_dry_run_writes_nothing_and_says_would_create(monkeypatch, tmp_path, capsys):

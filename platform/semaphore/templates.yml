@@ -2011,13 +2011,16 @@ templates:
   # environment with scripts/semaphore-persistent-input.py: a copy held off the OpenBao VM, so
   # the unseal needs no access to the VM.
   # The schedule was turned on once the key was placed and the first runs passed.
+  # It starts at minutes 4, 9, ..., 59, which no other declared schedule uses: at "*/5" it
+  # started beside the other schedules, and concurrent tasks lose the shared inventory file
+  # (docs/MISTAKES.md 3.20; platform/semaphore/README.md, the inventory parse row).
   - name: Unseal OpenBao (Dev)
     playbook: platform/playbooks/unseal-openbao.yml
     repository: agent-cloud dev
     isolated_environment: OpenBao unseal input (Dev)
     persistent_inputs: [OPENBAO_UNSEAL_KEY]
     schedule:
-      cron: "*/5 * * * *"
+      cron: "4-59/5 * * * *"
       active: true
 
   - name: Rotate Semaphore Operator Token
