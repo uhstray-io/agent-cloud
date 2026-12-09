@@ -80,7 +80,8 @@ The Semaphore template `Unseal OpenBao (Dev)` (`platform/playbooks/unseal-openba
 unseals it. It reads OpenBao's seal status and, only when OpenBao is sealed and initialized with
 one key share and a threshold of one, sends the unseal key held in the template's own isolated
 Semaphore environment. It needs no OpenBao login, so it runs while OpenBao is sealed. Its schedule
-in `platform/semaphore/templates.yml` runs it every 5 minutes. A run that finds OpenBao unsealed
+in `platform/semaphore/templates.yml` runs it every 5 minutes, at minutes 4, 9, …, 59 of each hour,
+which no other declared schedule uses. A run that finds OpenBao unsealed
 sends no key.
 
 1. Confirm that the OpenBao guest answers and that the OpenBao container is running. If the
