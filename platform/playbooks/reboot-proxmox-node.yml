@@ -113,6 +113,8 @@
     _node_retries: "{{ [((reboot_node_up_timeout | default(1200) | int) // (_poll_delay | int)), 1] | max }}"
     _vm_retries: "{{ [((reboot_node_vm_timeout | default(900) | int) // (_poll_delay | int)), 1] | max }}"
     _knob_pattern: '^[1-9][0-9]*\Z'
+    # A Proxmox node name: letters, digits, '.' or '-', starting with a letter or digit (target_node and the kept-off list).
+    _node_name_pattern: '^[A-Za-z0-9][A-Za-z0-9.-]*\Z'
     _vm_running_now: >-
       {{ ((_vm_poll.json | default({}, true)).data | default([], true)) | selectattr('status', 'equalto', 'running')
          | map(attribute='vmid') | list }}
@@ -141,7 +143,7 @@
   tasks:
     - name: Require target_node to be a Proxmox node name
       ansible.builtin.assert:
-        that: _target is match('^[A-Za-z0-9][A-Za-z0-9.-]*\Z')
+        that: _target is match(_node_name_pattern)
         fail_msg: "target_node must be a Proxmox node name: letters, digits, '.' or '-', starting with a letter or digit."
 
     - name: Require confirm_reboot to name the same node
@@ -205,7 +207,7 @@
           {%- set ns.out = ['proxmox_nodes_kept_off must be a list of node names'] -%}
           {%- else -%}
           {%- for n in _kept_off -%}
-          {%- if not ((n is string) and (n is match('^[A-Za-z0-9][A-Za-z0-9.-]*\Z'))) -%}
+          {%- if not ((n is string) and (n is match(_node_name_pattern))) -%}
           {%- set ns.out = ns.out + ["proxmox_nodes_kept_off entry " ~ loop.index ~ " must be a node name: letters, digits, '.' or '-', starting with a letter or digit"] -%}
           {%- endif -%}
           {%- endfor -%}

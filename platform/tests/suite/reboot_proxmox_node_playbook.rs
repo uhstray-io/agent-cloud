@@ -79,6 +79,11 @@ fn row(node: &str, status: &str, uptime: u64) -> Value {
     json!({"node": node, "status": status, "uptime": uptime})
 }
 
+/// GET /nodes with the rows of the target and of OTHER, and THIRD online: three nodes keep the quorum margin.
+fn nodes(target: Value, other: Value) -> Value {
+    json!({"data": [target, other, row(THIRD, "online", UP_LONG)]})
+}
+
 /// The guests of the cluster: VM 101 on the target with `status`, VM 102 on the other node and running.
 fn guests(status: &str) -> Value {
     json!({"data": [
@@ -119,11 +124,10 @@ struct Api {
 /// HEALTH_OK, noout unset, and the token holding Sys.Modify on / and Sys.PowerMgmt on the target.
 fn healthy() -> Api {
     Api {
-        nodes: json!({"data": [
+        nodes: nodes(
             row(TARGET, "online", UP_LONG),
             row(OTHER, "online", UP_LONG),
-            row(THIRD, "online", UP_LONG)
-        ]}),
+        ),
         nodes_later: None,
         cluster: json!({"data": [
             {"type": "cluster", "name": "pve-cluster", "nodes": 3, "quorate": 1},
@@ -146,11 +150,10 @@ fn healthy() -> Api {
 /// shows an uptime of zero.
 fn rebooted() -> Api {
     Api {
-        nodes_later: Some(json!({"data": [
+        nodes_later: Some(nodes(
             row(TARGET, "online", 0),
             row(OTHER, "online", UP_LONG),
-            row(THIRD, "online", UP_LONG)
-        ]})),
+        )),
         ..healthy()
     }
 }
@@ -464,11 +467,7 @@ fn a_reboot_with_an_ha_guest_on_the_target_is_refused_before_any_write() {
 fn a_reboot_with_another_node_offline_is_refused_before_any_write() {
     // Arrange
     let mut api = healthy();
-    api.nodes = json!({"data": [
-        row(TARGET, "online", UP_LONG),
-        row(OTHER, "offline", 0),
-        row(THIRD, "online", UP_LONG)
-    ]});
+    api.nodes = nodes(row(TARGET, "online", UP_LONG), row(OTHER, "offline", 0));
 
     // Act
     let (server, out) = converge(&api, host_vars(TARGET, TARGET, "reboot"), None, false);
@@ -643,11 +642,7 @@ fn a_stale_small_uptime_from_the_old_boot_does_not_prove_a_reboot() {
     // uptime, so it soon falls below the seconds since the request; only a reading below the preflight uptime proves
     // a newer boot.
     let mut api = healthy();
-    api.nodes = json!({"data": [
-        row(TARGET, "online", 2),
-        row(OTHER, "online", UP_LONG),
-        row(THIRD, "online", UP_LONG)
-    ]});
+    api.nodes = nodes(row(TARGET, "online", 2), row(OTHER, "online", UP_LONG));
 
     // Act
     let (server, out) = converge(&api, host_vars(TARGET, TARGET, "reboot"), None, false);
