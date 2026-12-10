@@ -387,7 +387,8 @@ to look empty, for at most `macos_runner_max_job_minutes` plus 10 minutes. Witho
 build is refused before Packer starts, and the hold is released. The hold is released in
 the playbook's `always` block, success or failure, together with the acknowledgement, and
 the slot then clones a fresh VM. The other slot serves throughout. With one slot declared,
-the build needs no hold, because one guest is already free.
+the build needs no hold, because one guest is already free. The leave path in task 5.4
+drains a host with the same hold and acknowledgement on every slot.
 
 **Rollout.** A new image is built beside the current one, smoke-tested in one slot
 (task 6.4), then promoted by changing the declared image name. The previous image is kept

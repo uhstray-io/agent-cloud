@@ -23,11 +23,12 @@
       exact screens in `platform/services/macos-runner/CLAUDE.md` as the one step that
       cannot be encoded without MDM.
 - [ ] 1.2 Headless operation: install Tart and a vanilla VM through the first draft of the
-      task 2.3 playbook (on this branch, launched from Semaphore's Dev variant, so the spike
-      is re-runnable), run the VM from a launchd service with no logged-in session, reboot the host (with FileVault per 0.1,
-      using an authenticated restart if FileVault is on), and record whether the VM comes
-      back without a human. Record the exact keychain handling that worked. This answer
-      may reopen Open Question 4.
+      task 2.3 playbook, merged to `dev` and launched through its `(Dev)` template
+      (`platform/semaphore/repositories.yml:45-47`), so the spike is re-runnable. Run the
+      VM from a launchd service with no logged-in session, reboot the host (with FileVault
+      per 0.1, using an authenticated restart if FileVault is on), and record whether the
+      VM comes back without a human. Record the exact keychain handling that worked. This
+      answer may reopen Open Question 4.
 - [ ] 1.3 Softnet: from a VM on `--net-softnet`, attempt the secret store, the
       orchestrator, a hypervisor, another VM and the host (each must fail), then GitHub,
       the Rust distribution server, Homebrew and Apple's notarisation endpoint (each must
@@ -180,21 +181,43 @@
 - [ ] 5.3 Converge the runner group with `manage-github-runner-group.yml` (unchanged
       access list) and record the group id the stock template mints with.
 - [ ] 5.4 Give `deploy-macos-runner.yml` a leave path for a host no longer declared
-      `ephemeral`, in the Linux leave path's order (`tasks/github-runner-lifecycle.yml:107-182`):
-      drain first, by setting the D5 hold on every slot and waiting, bounded as the build
-      is, for each acknowledgement, so a running job finishes and every slot's VM is
-      deleted; stop and disable the supervisor; include the stock task with
-      `grs_prune_only: true` to delete the host's runner records, now all offline
-      (`github-runner-lifecycle.yml:166-169`); then remove the stock and the supervisor.
-      Without every acknowledgement in time, it stops before the stop. The playbook
-      defines the OpenBao and App variables the stock task reads, as
-      `deploy-github-runner.yml:56-71` does. The stock template cannot do this: it ends
-      every host that is not `ephemeral` before its prune (`stock-github-runner-jit.yml:50-52`).
+      `ephemeral`. It runs only when the host is not declared `ephemeral` and the
+      supervisor's launchd service is still installed, as the Linux guard does
+      (`platform/playbooks/tasks/github-runner-lifecycle.yml:48`, and `:111` for its
+      stop), so a second run on a Mac that has already left sets no hold and waits for
+      nothing. The order differs from the Linux path, which stops its supervisor first,
+      then drains the runner (`:107-111`, then `:125-138`). On macOS only a running
+      supervisor writes a hold's acknowledgement, so this path sets the holds and waits
+      for every acknowledgement before it stops the supervisor. First it removes any
+      acknowledgement left by an earlier run, as D5 does, then it sets the hold on every
+      slot. If the supervisor's service is installed but not running, because an earlier
+      leave run stopped and disabled it and then failed at the prune or the removal, the
+      path starts it once the holds are set. The supervisor then deletes any VM it owns
+      that is not in a live slot, clones nothing under the hold and writes the
+      acknowledgements (task 4.1), so the wait ends without waiting out the bound. The
+      path then waits for each slot's acknowledgement, bounded as the build is
+      (`macos_runner_max_job_minutes` plus 10 minutes), so a running job finishes and
+      every slot's VM is deleted. Without every acknowledgement in time, it stops before
+      the stop. Then it stops and disables the supervisor; includes the stock task with
+      `grs_prune_only: true` to delete the host's runner records, now all offline, as the
+      Linux path does (`:166-169`); and removes the stock, the supervisor and its state
+      directory (`:171-180`). Removing the state directory also removes every hold and
+      acknowledgement in it, as the Linux path removes its `_grl_state` directory
+      (`:179`). An `always` block releases every hold and acknowledgement this path sets
+      whenever the path stops before it removes the state directory, whether because an
+      acknowledgement is missing in time or because a later step fails, and whether or not
+      the supervisor is still running. After the stop the release is harmless, since a
+      later run sets the holds again. So the redeploy in 5.5 never finds a slot held. The
+      playbook defines the OpenBao and App variables the stock task reads, as
+      `platform/playbooks/deploy-github-runner.yml:56-73` does. The stock template cannot
+      do this: it ends every host that is not `ephemeral` before its prune
+      (`platform/playbooks/stock-github-runner-jit.yml:50-52`).
 - [ ] 5.5 Validation gate, and the one proof of the 5.4 leave path, before the host
       serves any repository's work: spec scenario **"Withdrawing the macOS host stops only
       macOS"** (remove the host's ephemeral declaration and run the leave path, confirm no
       macOS runner starts while a Linux job still runs, then restore the declaration and
-      redeploy) verified.
+      redeploy, and confirm that no hold or acknowledgement is left and the declared slots
+      register) verified.
 
 ## 6. Prove it with real work
 
