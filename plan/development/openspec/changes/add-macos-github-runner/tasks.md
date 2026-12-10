@@ -188,27 +188,38 @@
       nothing. The order differs from the Linux path, which stops its supervisor first,
       then drains the runner (`:107-111`, then `:125-138`). On macOS only a running
       supervisor writes a hold's acknowledgement, so this path sets the holds and waits
-      for every acknowledgement before it stops the supervisor. First it removes any
-      acknowledgement left by an earlier run, as D5 does, then it sets the hold on every
-      slot. If the supervisor's service is installed but not running, because an earlier
-      leave run stopped and disabled it and then failed at the prune or the removal, the
-      path starts it once the holds are set. The supervisor then deletes any VM it owns
-      that is not in a live slot, clones nothing under the hold and writes the
-      acknowledgements (task 4.1), so the wait ends without waiting out the bound. The
-      path then waits for each slot's acknowledgement, bounded as the build is
-      (`macos_runner_max_job_minutes` plus 10 minutes), so a running job finishes and
-      every slot's VM is deleted. Without every acknowledgement in time, it stops before
-      the stop. Then it stops and disables the supervisor; includes the stock task with
-      `grs_prune_only: true` to delete the host's runner records, now all offline, as the
-      Linux path does (`:166-169`); and removes the stock, the supervisor and its state
-      directory (`:171-180`). Removing the state directory also removes every hold and
-      acknowledgement in it, as the Linux path removes its `_grl_state` directory
-      (`:179`). An `always` block releases every hold and acknowledgement this path sets
-      whenever the path stops before it removes the state directory, whether because an
-      acknowledgement is missing in time or because a later step fails, and whether or not
-      the supervisor is still running. After the stop the release is harmless, since a
-      later run sets the holds again. So the redeploy in 5.5 never finds a slot held. The
-      playbook defines the OpenBao and App variables the stock task reads, as
+      for every acknowledgement before it stops the supervisor. First it creates the
+      state directory if it is absent, removes any acknowledgement left by an earlier
+      run, as D5 does, then sets the hold on every slot. If the supervisor's service is
+      installed but not running, because an earlier leave run stopped and disabled it and
+      then failed at the prune or the removal, the path re-enables and starts it once the
+      holds are set. The supervisor then deletes any VM it owns that is not in a live
+      slot, clones nothing under the hold and writes the acknowledgements (task 4.1), so
+      the wait ends without waiting out the bound. The path then waits for each slot's
+      acknowledgement, bounded as the build is (`macos_runner_max_job_minutes` plus 10
+      minutes), so a running job finishes and every slot's VM is deleted. Without every
+      acknowledgement in time, it stops before the stop. Then it stops and disables the
+      supervisor; includes the stock task with `grs_prune_only: true` to delete the
+      host's runner records, now all offline, as the Linux path does (`:166-169`); and
+      removes, in this order, the stock and the supervisor's state directory, then the
+      launchd service, then the supervisor's script and configuration. Removing the state
+      directory also removes every hold and acknowledgement in it, as the Linux path
+      removes its `_grl_state` directory (`:171-180`, `:179`). The order differs from the
+      Linux loop, which removes its unit first (`:176`): here the service is the guard,
+      so it goes only after the state, and a run that fails before it re-enters with a
+      supervisor it can start, while one that fails after it leaves only an inert script
+      and configuration, which the next deploy overwrites. An `always` block releases
+      every hold and acknowledgement this path sets whenever the path stops before it
+      removes the state directory, whether because an acknowledgement is missing in time
+      or because a later step fails, and whether or not the supervisor is still running,
+      and it stops and disables again a supervisor this path started, so a failed run
+      leaves the host as it found it. After the stop the release is harmless, since a
+      later run sets the holds again. So a failed leave path leaves no slot held for the
+      redeploy in 5.5; a cancelled or killed task runs no `always` block, as for the
+      build in 3.3. Under `--check` the path sets no hold, starts nothing and waits for
+      nothing, as the Linux path skips in check mode (`:55`, `:158`); it reports whether
+      the guard holds and the steps it would take. The playbook defines the OpenBao and
+      App variables the stock task reads, as
       `platform/playbooks/deploy-github-runner.yml:56-73` does. The stock template cannot
       do this: it ends every host that is not `ephemeral` before its prune
       (`platform/playbooks/stock-github-runner-jit.yml:50-52`).
@@ -217,7 +228,12 @@
       macOS"** (remove the host's ephemeral declaration and run the leave path, confirm no
       macOS runner starts while a Linux job still runs, then restore the declaration and
       redeploy, and confirm that no hold or acknowledgement is left and the declared slots
-      register) verified.
+      register) verified. The same withdrawal also proves the leave path's other exits,
+      in this order: a first run made to fail after the holds are set leaves no hold, no
+      acknowledgement and the supervisor running as it found it; a second run made to
+      fail at the prune, after it has stopped and disabled the supervisor, leaves a
+      half-left host, and a rerun completes; and one more run on the host that has left
+      sets no hold and changes nothing.
 
 ## 6. Prove it with real work
 
