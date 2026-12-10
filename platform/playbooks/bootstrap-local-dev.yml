@@ -1739,7 +1739,7 @@
           local_mode=true
           skynet_image=ghcr.io/uhstray-io/skynet-tier2@sha256:7eb9fa7b114dc51784745a19ec2a7d03f5254ad7e3cf774694d99f925f62dbe6
           skynet_gateway_url=https://inference.agent-cloud.test
-          skynet_model=qwen3.8-flash-next
+          skynet_model=qwen4-35b-a3b
           skynet_opa_url=https://opa.agent-cloud.test
           skynet_semaphore_url=https://semaphore.agent-cloud.test
           # The live project id (_pid, resolved above by name), not a literal.
@@ -1778,7 +1778,7 @@
           openbao_addr={{ _bao_url_net }}
           local_mode=true
           agw_upstream_base_url=https://inference.uhstray.io/v1
-          agw_models=[{"name": "qwen3.8-flash-next"}]
+          agw_models=[{"name": "qwen4-35b-a3b"}]
           agw_clients=["dev-local", "infra-agent", "security-agent", "o11y-agent", "service-agent", "network-agent", "skynet-eval"]
           agw_plaintext_keys=true
           agw_upstream_requires_key=true

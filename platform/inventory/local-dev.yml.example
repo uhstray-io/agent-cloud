@@ -374,7 +374,7 @@ all:
           agw_models:
             # The name clients send. No upstream_model: the upstream receives the same name, which
             # is the name prod's gateway lists (plan/development/openspec/changes/inference-gateway-agentgateway).
-            - { name: qwen3.8-flash-next }
+            - { name: qwen4-35b-a3b }
           # One API-key identity each; manage-secrets mints client_<name> once
           # into secret/services/agentgateway and reuses it on every deploy.
           agw_clients:
@@ -442,7 +442,7 @@ all:
           # secret/services/agentgateway:openrouter_api_key (Seed OpenBao Key). The local gateway
           # trusts public roots too (compose.local.yml's combined bundle), so openrouter.ai verifies here.
           #   agw_models:
-          #     - { name: qwen3.8-flash-next }
+          #     - { name: qwen4-35b-a3b }
           #     - { name: or-mini, provider: openrouter, upstream_model: openai/gpt-4o-mini }
           #   agw_openrouter_identities: [dev-local]
           #   agw_openrouter_admins: false   # true: every admin-derived identity may call them too
@@ -488,7 +488,7 @@ all:
           # refuses a tag or any non-digest value.
           skynet_image: ghcr.io/uhstray-io/skynet-tier2@sha256:7eb9fa7b114dc51784745a19ec2a7d03f5254ad7e3cf774694d99f925f62dbe6
           skynet_gateway_url: https://inference.agent-cloud.test
-          skynet_model: qwen3.8-flash-next
+          skynet_model: qwen4-35b-a3b
           skynet_opa_url: https://opa.agent-cloud.test
           skynet_semaphore_url: https://semaphore.agent-cloud.test
           # id of the agent-cloud project in local Semaphore

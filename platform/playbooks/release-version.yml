@@ -106,7 +106,7 @@
         _rv_sha_re: '^[0-9a-f]{40}$'
         # The model the release notes use (plan 20). Literal, not overridable: an extra var cannot point the
         # notes at another model.
-        _rv_notes_model: qwen3.8-flash-next
+        _rv_notes_model: qwen4-35b-a3b
 
     # Both AppRole halves are credentials (role_id is half of one), so they are taken by a hidden set_fact:
     # a visible set_fact prints its facts at -v (AGENTS.md, "A task that receives a secret is itself no_log").

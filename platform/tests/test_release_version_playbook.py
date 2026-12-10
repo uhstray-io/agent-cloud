@@ -703,7 +703,7 @@ def test_the_notes_are_taken_only_for_a_missing_release_and_before_the_post_that
 
 
 def test_the_notes_model_is_a_literal_value_that_no_survey_or_extra_var_can_change():
-    assert _values()["_rv_notes_model"] == "qwen3.8-flash-next"
+    assert _values()["_rv_notes_model"] == "qwen4-35b-a3b"
     assert "release_notes_model" not in yaml.safe_dump(_play())
     assert all(
         "release_notes_model" not in str(t.get("survey_vars", "")) for t in _templates()
