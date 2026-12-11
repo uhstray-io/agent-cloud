@@ -41,7 +41,7 @@
 //! | inventory example: caddy_routes auth entry exposes internal_https_port 8443 | `auth_route_exposes_internal_https_port_8443` |
 //! | inventory example: caddy_routes inference entry opts into the inference_api edge, same list as the bootstrap INI | dropped: guarded by `inference_route_fronts_agentgateway_not_the_mac_stand_in`, which checks `inference_api` on both copies |
 //! | inventory example and bootstrap INI: inference route fronts the agentgateway /v1 listener, not the Mac-host stand-in | `inference_route_fronts_agentgateway_not_the_mac_stand_in` |
-//! | inventory example and bootstrap INI: agentgateway upstream is the public edge, key required, qwen3.8-flash-next served | `agentgateway_upstream_is_the_public_edge_with_a_key_and_the_served_model` |
+//! | inventory example and bootstrap INI: agentgateway upstream is the public edge, key required, qwen4-35b-a3b served | `agentgateway_upstream_is_the_public_edge_with_a_key_and_the_served_model` |
 //! | inventory example: caddy_routes MCP entry opts into mcp_api on the default listener, same list as the bootstrap INI | `mcp_route_opts_into_mcp_api_in_both_copies` |
 //! | inventory example and bootstrap INI: OPA is served over HTTPS by a plain Caddy proxy, no edge gate | `opa_route_is_a_plain_https_proxy_with_no_edge_gate` |
 //! | bootstrap: the INI route table is emitted as a Python literal, not JSON | `bootstrap_emits_the_route_table_as_a_python_literal` |
@@ -536,7 +536,7 @@ fn inference_route_fronts_agentgateway_not_the_mac_stand_in() {
 fn agentgateway_upstream_is_the_public_edge_with_a_key_and_the_served_model() {
     // Arrange
     const EDGE: &str = "https://inference.uhstray.io/v1";
-    let models = Node::Seq(vec![Node::Map(vec![(s("name"), s("qwen3.8-flash-next"))])]);
+    let models = Node::Seq(vec![Node::Map(vec![(s("name"), s("qwen4-35b-a3b"))])]);
     let example = document(INVENTORY);
     let gateway = host(&example, "agentgateway_svc", "agentgateway-local");
     let bootstrap = document(BOOTSTRAP);
