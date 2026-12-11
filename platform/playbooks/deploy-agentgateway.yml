@@ -226,8 +226,7 @@
           # which default('', true) would read as "unset", so a non-string is refused before that filter runs.
           - >-
             agw_own_provider_name is not defined or agw_own_provider_name is none
-            or (agw_own_provider_name is string
-                and (agw_own_provider_name == '' or agw_own_provider_name is match('^[a-z0-9][a-z0-9-]{0,62}$')))
+            or (agw_own_provider_name is string and agw_own_provider_name is match('^([a-z0-9][a-z0-9-]{0,62})?$'))
         fail_msg: >-
           agw_own_provider_name must be unset, empty or null, or a string matching ^[a-z0-9][a-z0-9-]{0,62}$
           (offending value: {{ agw_own_provider_name | default('') }}).

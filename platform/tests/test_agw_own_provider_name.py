@@ -16,9 +16,9 @@ is present, the set render passes that image's --validate-only.
 import subprocess
 
 import pytest
-from test_agw_admin_identities import PHASE1, _guard
+from test_agw_admin_identities import _guard
 from test_agw_anthropic import models_by_name
-from test_agw_model_pool import BASE
+from test_agw_model_pool import BASE, NAMES
 from test_agw_model_pool import _render as pool_render
 from test_agw_stream_usage import IMAGE, live
 
@@ -43,7 +43,7 @@ def render(tmp_path_factory):
     cache = {}
 
     def get(own=UNSET, vllm=True):
-        key = ("unset" if own is UNSET else repr(own), vllm)
+        key = (own, vllm)
         if key not in cache:
             tmp = tmp_path_factory.mktemp("render")
             secrets = {**BASE["secrets"], **({"vllm_api_key": "upstream-key-7777"} if vllm else {})}
@@ -116,8 +116,7 @@ def _run_guard(tmp, value):
 
 
 def test_the_guard_runs_before_any_render():
-    names = [t.get("name") for t in PHASE1["tasks"]]
-    assert names.index(GUARD_TASK) < names.index("Place the monorepo + ensure podman/compose")
+    assert NAMES.index(GUARD_TASK) < NAMES.index("Place the monorepo + ensure podman/compose")
 
 
 @pytest.mark.parametrize("value", [UNSET, None, "", "example-own", "a" + "b" * 62, "0-own"])
