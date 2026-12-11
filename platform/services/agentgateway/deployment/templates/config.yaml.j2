@@ -526,8 +526,9 @@ llm:
   # only: with a path such as /v1 the passthrough route keeps the client path and prepends the base path, so the
   # request went to /v1/v1/images/generations. The format is `completions` alone, because `custom` needs at least
   # one format. No `transformation`: streamed usage is a chat concern and images are not charged to it (batch
-  # decision 7). Named mode references the shared provider above and sets no params (L-073).
-  - name: {{ m.name }}
+  # decision 7). Named mode references the shared provider above and sets no params (L-073). The name is
+  # rendered with to_json: the name pattern accepts `:`, and a plain `z-image:` would not parse as YAML.
+  - name: {{ m.name | to_json }}
 {% if _img_named %}
     provider:
       reference: {{ _img_provider | to_json }}

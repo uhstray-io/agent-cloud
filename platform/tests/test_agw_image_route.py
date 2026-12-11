@@ -114,6 +114,16 @@ def test_inline_mode_renders_the_image_entry_with_its_own_key_and_no_transformat
     assert "img-secret-9" not in text
 
 
+def test_an_image_name_ending_in_a_colon_renders_as_that_name(tmp_path):
+    # The image name pattern accepts ':', and a plain `- name: z-image:` does not parse as YAML.
+    colon = {"name": "z-image:", "provider": "image"}
+    assert _image_problems(tmp_path, **_good(agw_models=[VLLM, colon])) == []
+    cfg, _ = _render(
+        tmp_path, agw_models=[VLLM, colon], agw_image_base_url=URL, agw_image_identities=["opencode"], secrets=SECRETS
+    )
+    assert [m["name"] for m in cfg["llm"]["models"]] == ["gpt-oss-120b", "z-image:"]
+
+
 def test_named_mode_renders_one_providers_list_with_the_vllm_entry_first(tmp_path):
     for own in (None, "own-vllm"):
         d = tmp_path / str(own)

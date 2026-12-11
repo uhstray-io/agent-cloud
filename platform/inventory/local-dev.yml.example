@@ -375,10 +375,10 @@ all:
             # The name clients send. No upstream_model: the upstream receives the same name, which
             # is the name prod's gateway lists (plan/development/openspec/changes/inference-gateway-agentgateway).
             - { name: qwen4-35b-a3b }
-          # Image model (optional): uncomment to serve a model from an image server. agw_image_base_url
-          # is the origin only (scheme, host, optional port, no path). Seed image_api_key in
-          # secret/services/agentgateway with Seed OpenBao Key; it is never generated.
-          # - { name: z-image-turbo, provider: image }
+            # Image model (optional): uncomment this entry and the two settings below to serve a model from
+            # an image server. agw_image_base_url is the origin only (scheme, host, optional port, no path).
+            # Seed image_api_key in secret/services/agentgateway with Seed OpenBao Key; it is never generated.
+            # - { name: z-image-turbo, provider: image }
           # agw_image_base_url: http://<image-server-address>:<port>
           # agw_image_identities:
           #   - dev-local
