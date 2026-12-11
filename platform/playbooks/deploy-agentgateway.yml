@@ -217,6 +217,21 @@
           must match ^[a-z0-9][a-z0-9-]*$
           (offending identities: {{ agw_identities | reject('match', '^[a-z0-9][a-z0-9-]*$') | list }}).
 
+    # agw_own_provider_name, when set, is the name of the one shared llm.providers entry the vLLM models
+    # reference (config.yaml.j2). Restrict it to a charset that is inert in YAML, and to at most 63 characters.
+    - name: "Refuse a malformed own provider name"
+      ansible.builtin.assert:
+        that:
+          # Only an undefined or null value, or a string, is accepted: an unquoted YAML 1.1 off/no loads as false,
+          # which default('', true) would read as "unset", so a non-string is refused before that filter runs.
+          - >-
+            agw_own_provider_name is not defined or agw_own_provider_name is none
+            or (agw_own_provider_name is string and agw_own_provider_name is match('^([a-z0-9][a-z0-9-]{0,62})?$'))
+        fail_msg: >-
+          agw_own_provider_name must be unset, empty or null, or a string matching ^[a-z0-9][a-z0-9-]{0,62}$
+          (offending value: {{ agw_own_provider_name | default('') }}).
+        quiet: true
+
     # OpenRouter is billed per token on the operator's account: a model must be listed by name with
     # its OpenRouter id, and the identities allowed to call it must be declared before any render.
     # A missing openrouter_api_key is refused by manage-secrets (it is a required `existing`
