@@ -11,8 +11,8 @@ from urllib.parse import urlsplit
 import pytest
 import yaml
 from fake_http import DrainingHandler, serve
-from test_agw_admin_identities import PHASE1, _ansible
-from test_agw_anthropic import PICK_TASK, run_pick
+from test_agw_admin_identities import PHASE1, _ansible, _task
+from test_agw_anthropic import PICK_TASK, PLACE_TASK, checks, run_pick
 from test_agw_model_pool import BASE, _keys, _play, _render
 from test_agw_openrouter import CONFORMANCE, ISOLATION, _mcp_model, _templar
 from test_agw_stream_usage import IMAGE, _free_port, _post, live
@@ -35,19 +35,6 @@ SECRETS = {
 IMAGE_PATH = "/v1/images/generations"
 GUARD = "Refuse a malformed image model declaration"
 TRANSPORT = "Refuse a cleartext image server outside the private network"
-SHOWN = "Place the monorepo + ensure podman/compose"
-
-
-def _flat(tasks):
-    """Every task in play order, descending into block/rescue/always."""
-    for t in tasks:
-        yield t
-        for key in ("block", "rescue", "always"):
-            yield from _flat(t.get(key, []))
-
-
-def _find(play: dict, name: str) -> dict:
-    return next(t for t in _flat(play["tasks"]) if t.get("name") == name)
 
 
 def _vars_value(tmp: Path, expr: str, **hv):
@@ -103,10 +90,18 @@ def test_image_settings_without_an_image_model_render_byte_for_byte_the_same(tmp
         assert (plain / name).read_text() == (with_settings / name).read_text(), name
 
 
-def test_inline_mode_renders_the_image_entry_with_its_own_key_and_no_transformation(tmp_path):
+@pytest.fixture(scope="module")
+def inline(tmp_path_factory):
+    """One inline-mode render shared by the tests that read it: (config, env text, config.yaml text)."""
+    tmp = tmp_path_factory.mktemp("inline")
     cfg, env = _render(
-        tmp_path, agw_models=[VLLM, IMG], agw_image_base_url=URL, agw_image_identities=["opencode"], secrets=SECRETS
+        tmp, agw_models=[VLLM, IMG], agw_image_base_url=URL, agw_image_identities=["opencode"], secrets=SECRETS
     )
+    return cfg, env, (tmp / "config.yaml").read_text()
+
+
+def test_inline_mode_renders_the_image_entry_with_its_own_key_and_no_transformation(inline):
+    cfg, env, text = inline
     assert _image_entries(cfg) == [
         {
             "name": "z-image-turbo",
@@ -116,7 +111,7 @@ def test_inline_mode_renders_the_image_entry_with_its_own_key_and_no_transformat
     ]
     assert "providers" not in cfg["llm"]
     assert "IMAGE_API_KEY=img-secret-9\n" in env
-    assert "img-secret-9" not in (tmp_path / "config.yaml").read_text()
+    assert "img-secret-9" not in text
 
 
 def test_named_mode_renders_one_providers_list_with_the_vllm_entry_first(tmp_path):
@@ -172,10 +167,8 @@ def test_an_identity_outside_both_unions_loses_the_image_and_the_anthropic_names
     assert _allowed(cfg, "ws") == ["gpt-oss-120b"]
 
 
-def test_legacy_shared_loses_the_image_name_when_it_is_outside_the_union(tmp_path):
-    cfg, _ = _render(
-        tmp_path, agw_models=[VLLM, IMG], agw_image_base_url=URL, agw_image_identities=["opencode"], secrets=SECRETS
-    )
+def test_legacy_shared_loses_the_image_name_when_it_is_outside_the_union(inline):
+    cfg = inline[0]
     legacy = next(k for k in cfg["llm"]["policies"]["apiKey"]["keys"] if k["metadata"]["name"] == "legacy-shared")
     assert legacy.get("allowedModels") == ["gpt-oss-120b"]
 
@@ -194,10 +187,14 @@ def test_image_admins_adds_the_admin_identities_to_the_union(tmp_path):
 
 
 def test_the_image_key_is_declared_only_while_an_image_model_exists(tmp_path):
-    with_image = json.dumps(_vars_value(tmp_path, "_required_existing_secrets", **_good()))
-    without = json.dumps(_vars_value(tmp_path, "_required_existing_secrets", agw_models=[VLLM]))
-    assert "image_api_key" in with_image
-    assert "image_api_key" not in without
+    with_image = checks(tmp_path, {**BASE, **_good()})
+    without = tmp_path / "without"
+    without.mkdir()
+    plain = checks(without, {**BASE, "agw_models": [VLLM]})
+    assert {"name": "image_api_key", "type": "existing"} in with_image["defs"]
+    assert "image_api_key" in with_image["required"]
+    assert not any(d["name"] == "image_api_key" for d in plain["defs"])
+    assert "image_api_key" not in plain["required"]
 
 
 # ── Refusals ──────────────────────────────────────────────────────────────────
@@ -236,14 +233,14 @@ def test_each_image_refusal_is_said_in_one_sentence(tmp_path, case, delta, needl
 
 
 def test_the_guard_runs_before_anything_is_placed(tmp_path):
-    names = [t.get("name") for t in _flat(PHASE1["tasks"])]
-    assert names.index(GUARD) < names.index(SHOWN)
-    r = _ansible(tmp_path, {**BASE, **_good(agw_image_base_url="http://img.invalid:9000/v1")}, [_find(PHASE1, GUARD)])
+    names = [t.get("name") for t in PHASE1["tasks"]]
+    assert names.index(GUARD) < names.index(PLACE_TASK)
+    r = _ansible(tmp_path, {**BASE, **_good(agw_image_base_url="http://img.invalid:9000/v1")}, [_task(PHASE1, GUARD)])
     assert r.returncode != 0 and "must be the image server origin only" in r.stdout
 
 
 def test_the_transport_check_names_the_image_server_and_runs_only_with_an_image_model():
-    task = _find(PHASE1, TRANSPORT)
+    task = _task(PHASE1, TRANSPORT)
     assert task["vars"]["_assert_url_label"] == "image server"
     assert "_agw_image_models | length > 0" in task["when"]
 
@@ -298,7 +295,6 @@ def _recorder(seen: list):
             pass
 
         def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length") or 0))
             seen.append({"path": self.path, "auth": self.headers.get("Authorization")})
             data = b'{"created": 1, "data": []}'
             self.send_response(200)
@@ -311,15 +307,16 @@ def _recorder(seen: list):
 
 
 def _wait_up(port: int) -> None:
-    """Return once the gateway answers at all; a 401 from a bad key is an answer, sent without any upstream."""
+    """Return once the gateway answers at all (a 401 from a bad key is an answer, sent without any upstream); fail
+    after 30 s, so a gateway that never starts is named here rather than by a later assertion."""
     deadline = time.time() + 30
     while True:
         try:
-            status = _post(port, IMAGE_PATH, {"model": "x"}, key="not-a-key")
-        except OSError:
-            status = None
-        if status is not None or time.time() > deadline:
+            _post(port, IMAGE_PATH, {"model": "x"}, key="not-a-key")
             return
+        except OSError:
+            if time.time() > deadline:
+                raise
         time.sleep(0.5)
 
 
@@ -347,6 +344,29 @@ def test_the_pinned_image_sends_image_models_only_to_the_image_server(tmp_path, 
         cfg["config"]["database"] = {"url": "sqlite:///tmp/budget.db"}
         path = tmp_path / "live.yaml"
         path.write_text(yaml.safe_dump(cfg))
+        validate = subprocess.run(
+            [
+                "podman",
+                "run",
+                "--pull=never",
+                "--rm",
+                "-e",
+                f"IMAGE_API_KEY={SECRETS['image_api_key']}",
+                "-e",
+                f"VLLM_API_KEY={SECRETS['vllm_api_key']}",
+                "-v",
+                f"{path}:/config.yaml:ro",
+                IMAGE,
+                "-f",
+                "/config.yaml",
+                "--validate-only",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        out = validate.stdout + validate.stderr
+        assert validate.returncode == 0 and "Configuration is valid" in out, out
         port, name = _free_port(), f"agw-image-route-{_free_port()}"
         subprocess.run(
             [
@@ -383,23 +403,3 @@ def test_the_pinned_image_sends_image_models_only_to_the_image_server(tmp_path, 
             assert len(image_seen) == 1 and chat_seen == []
         finally:
             subprocess.run(["podman", "rm", "-f", name], capture_output=True)
-        validate = subprocess.run(
-            [
-                "podman",
-                "run",
-                "--rm",
-                "-e",
-                f"IMAGE_API_KEY={SECRETS['image_api_key']}",
-                "-e",
-                f"VLLM_API_KEY={SECRETS['vllm_api_key']}",
-                "-v",
-                f"{path}:/config.yaml:ro",
-                IMAGE,
-                "-f",
-                "/config.yaml",
-                "--validate-only",
-            ],
-            capture_output=True,
-            text=True,
-        )
-        assert validate.returncode == 0, validate.stdout + validate.stderr
