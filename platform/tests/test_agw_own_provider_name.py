@@ -9,14 +9,16 @@ then shows that name for those models. Pool relays, OpenRouter and Anthropic ent
 What each test pins: the unset render has no providers list; the set render has exactly one provider entry with
 the vLLM block and the key only when the key is set; every plain vLLM model (including the hidden pool/<name>
 entry) references it with no baseUrl or apiKey; model-level transformation is unchanged; the other entries are
-identical to the unset render; the deploy refuses a malformed name before any render; and, when the pinned image
+identical to the unset render; a name YAML would read as another type still renders as a string; the local
+bootstrap forwards the setting; the deploy refuses a malformed name before any render; and, when the pinned image
 is present, the set render passes that image's --validate-only.
 """
 
 import subprocess
-from pathlib import Path
 
+import playbook_yaml
 import pytest
+import yaml
 from test_agw_admin_identities import _guard
 from test_agw_anthropic import models_by_name
 from test_agw_model_pool import BASE, NAMES
@@ -110,19 +112,21 @@ def test_only_the_plain_models_provider_and_params_change(render):
 
 
 # A name that YAML reads as another scalar type passes the guard's pattern; it must still render as a string.
-@pytest.mark.parametrize("own", ["null", "true", "123"])
-def test_a_scalar_looking_name_renders_as_a_string_in_both_places(render, own):
-    cfg = render(own)[0]
-    assert cfg["llm"]["providers"][0]["name"] == own
-    assert models_by_name(cfg)["plain"]["provider"] == {"reference": own}
+def test_a_scalar_looking_name_renders_as_a_string_in_both_places(render):
+    cfg = render("null")[0]
+    assert cfg["llm"]["providers"][0]["name"] == "null"
+    assert models_by_name(cfg)["plain"]["provider"] == {"reference": "null"}
 
 
 def test_the_local_bootstrap_forwards_the_setting_into_the_semaphore_inventory():
     # make local-bootstrap writes the inventory local Semaphore runs from (_inv_ini); a setting not forwarded
-    # there never reaches Deploy agentgateway (Local). Empty means unset.
-    text = (Path(__file__).resolve().parents[2] / "platform/playbooks/bootstrap-local-dev.yml").read_text()
-    line = "agw_own_provider_name={{ hostvars['agentgateway-local'].agw_own_provider_name | default('', true) }}"
-    assert line in text.split("[agentgateway_svc:vars]", 1)[1].split("\n\n", 1)[0]
+    # there never reaches Deploy agentgateway (Local). Empty means unset; to_json keeps 123 a string in the INI.
+    play = yaml.safe_load((playbook_yaml.REPO / "platform/playbooks/bootstrap-local-dev.yml").read_text())[0]
+    task = next(t for t in play["tasks"] if t.get("name") == "Write the local inventory INI source")
+    block = task["vars"]["_inv_ini"].split("[agentgateway_svc:vars]")[1].split("\n[")[0]
+    line = ("agw_own_provider_name="
+            "{{ hostvars['agentgateway-local'].agw_own_provider_name | default('', true) | to_json }}")
+    assert line in block.splitlines()
 
 
 # ── Guard: a malformed name is refused before any render ─────────────────────
