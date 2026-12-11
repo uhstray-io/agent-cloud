@@ -340,8 +340,8 @@ REFUSALS = [
     pytest.param(
         {"agw_models": [VLLM, {**HAIKU, "provider": "Anthropic"}]},
         [
-            'agw_models entry "claude-haiku-5-5": provider "Anthropic" is not supported; the values are openrouter and'
-            " anthropic, omit it for the vLLM upstream"
+            'agw_models entry "claude-haiku-5-5": provider "Anthropic" is not supported; the values are openrouter,'
+            " anthropic and image, omit it for the vLLM upstream"
         ],
         id="capitalised-provider",
     ),
