@@ -435,6 +435,7 @@ all:
           # call. Seed secret/services/agentgateway:vllm_api_key with the local-gateway identity's
           # key (operator step) before deploying.
           agw_upstream_requires_key: true
+          #   agw_own_provider_name: <provider-name>   # optional: provider name the gateway UI shows for the vLLM models
           # OpenRouter models (change agentgateway-openrouter), OFF here: nothing below is declared
           # until you uncomment it. It is billed per token, so a model is listed by name with its
           # OpenRouter id and only the identities named in agw_openrouter_identities may call it

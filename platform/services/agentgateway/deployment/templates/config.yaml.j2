@@ -35,6 +35,13 @@
    the external listener or at /mcp (a target pointing back at /mcp recurses without a bound, spike 1.5). #}
 {% set _mcp = agw_mcp_enabled | default(false) | bool %}
 {% set _lb_port = agw_loopback_port | default(4002) %}
+{# agw_own_provider_name (optional; unset, empty or null = off): renders ONE shared llm.providers entry of that name
+   holding the vLLM `custom` block, and every plain vLLM model references it by name (`provider: {reference: <name>}`),
+   so the gateway's admin UI shows that name for those models. Agentgateway v1.5.0 accepts a referencing model only
+   with params.model set (crates/agentgateway/src/types/local.rs:951-990; UI badge ui/src/pages/Models.tsx:1772-1789,
+   as cited by the owner's proof), so baseUrl and apiKey move into the provider entry. Model-level transformation
+   still applies. Pool relays, OpenRouter and Anthropic entries are not affected. Unset renders as before. #}
+{% set _own_provider = agw_own_provider_name | default('', true) %}
 {# agw_listener_tls (default false; production-internal-ca task 5.2, gateway task 6.1): both
    listeners serve HTTPS from the step-ca-issued server leaf in the mounted /certs directory
    (`current/` is swapped by renewal; the image has no shell) and require a client certificate
@@ -392,6 +399,22 @@ llm:
         maxTokens: {{ agw_rate_requests_per_minute_total | default(120) }}
         tokensPerFill: {{ agw_rate_requests_per_minute_total | default(120) }}
         fillInterval: 60s
+{% if _own_provider %}
+  # The shared provider the plain vLLM models reference (agw_own_provider_name). baseUrl and the key
+  # live here, because a model that references a provider may set only params.model.
+  providers:
+  - name: {{ _own_provider }}
+    provider:
+      custom:
+        formats:
+        - type: completions
+        - type: responses
+    params:
+      baseUrl: {{ agw_upstream_base_url }}
+{% if secrets.vllm_api_key | default('') %}
+      apiKey: $VLLM_API_KEY
+{% endif %}
+{% endif %}
   models:
 {% for m in agw_models %}
 {% if m.pool_identity is defined %}
@@ -458,6 +481,15 @@ llm:
   # The gateway's model name equals the upstream's served name unless
   # `upstream_model` remaps it (e.g. a short client name for a longer served name).
   - name: {{ _mname }}
+{% if _own_provider %}
+    # The vLLM upstream is the shared provider declared above (agw_own_provider_name); only params.model may be set here.
+    provider:
+      reference: {{ _own_provider }}
+{% if m.upstream_model | default('') or m.pool_identity is defined %}
+    params:
+      model: {{ m.upstream_model | default(m.name, true) }}
+{% endif %}
+{% else %}
     provider:
       custom:
         # `responses` lets /v1/responses pass through to vLLM's own endpoint
@@ -476,6 +508,7 @@ llm:
 {% endif %}
 {% if secrets.vllm_api_key | default('') %}
       apiKey: $VLLM_API_KEY
+{% endif %}
 {% endif %}
     # Every streamed CHAT request is sent to vLLM with include_usage AND continuous_usage_stats
     # true, so the per-key token budget charges it (operator decision 2026-10-04, task 2.3a).
