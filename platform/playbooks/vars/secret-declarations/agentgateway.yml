@@ -328,11 +328,13 @@ _agw_effort_map_problems: >-
   {%- for m in agw_models | default([]) if m['effort_map'] is defined -%}
     {%- set em = m['effort_map'] -%}
     {%- set who = 'agw_models entry "' ~ (m['name'] | default('', true)) ~ '"' -%}
-    {%- if (m['provider'] | default('', true)) in ['openrouter', 'anthropic'] -%}
+    {%- if (m['provider'] | default('', true)) in ['openrouter', 'anthropic', 'image'] -%}
       {%- if (m['provider'] | string) == 'openrouter'
              and out.append(who ~ ': effort_map is refused on an OpenRouter model (OpenRouter is billed per token, and no one asked to change those requests); remove effort_map') -%}{%- endif -%}
       {%- if (m['provider'] | string) == 'anthropic'
              and out.append(who ~ ': effort_map is refused on an Anthropic model (it is billed per token, and no one asked to change those requests); remove effort_map') -%}{%- endif -%}
+      {%- if (m['provider'] | string) == 'image'
+             and out.append(who ~ ': effort_map is refused on an image model (the image server takes no reasoning effort); remove effort_map') -%}{%- endif -%}
     {%- elif em is not mapping -%}
       {%- if out.append(who ~ ': effort_map must be a mapping from the client value to the value sent') -%}{%- endif -%}
     {%- elif em | length == 0 -%}
@@ -362,8 +364,8 @@ _agw_openrouter_problems: >-
         be read as one by whatever matches names against allow-lists (OpenRouter and Anthropic names have their own). -#}
     {%- if p not in ['openrouter', 'anthropic'] and (n is search('[*?\\[\\]]'))
            and out.append(who ~ ': a model name must not contain a glob character (* ? [ ])') -%}{%- endif -%}
-    {%- if p not in ['', 'openrouter', 'anthropic']
-           and out.append(who ~ ': provider "' ~ p ~ '" is not supported; the values are openrouter and anthropic, omit it for the vLLM upstream') -%}{%- endif -%}
+    {%- if p not in ['', 'openrouter', 'anthropic', 'image']
+           and out.append(who ~ ': provider "' ~ p ~ '" is not supported; the values are openrouter, anthropic and image, omit it for the vLLM upstream') -%}{%- endif -%}
     {%- if p == 'openrouter' -%}
       {%- if ('*' in n or '*' in u)
              and out.append(who ~ ': an OpenRouter model must be named explicitly, never a wildcard (it is billed per token)') -%}{%- endif -%}
@@ -428,6 +430,80 @@ _agw_anthropic_problems: >-
     {%- endif -%}
   {%- endif -%}
   {{ out }}
+# Image models (U4a, AC-787): an `agw_models` entry with `provider: image` is served by a second upstream, the image
+# server (agw_image_base_url, origin only), with its own key (image_api_key). Entries without it are untouched, so with
+# none declared everything below is empty and the render, the secret declaration and the required list are what they
+# were before. The entry's name is sent to the image server as declared.
+_agw_image_models: >-
+  {%- set out = [] -%}
+  {%- for m in agw_models | default([]) -%}
+    {%- if (m['provider'] | default('', true)) == 'image' and out.append(m) -%}{%- endif -%}
+  {%- endfor -%}
+  {{ out }}
+# Who may call image models: the explicit `agw_image_identities` list, plus, when `agw_image_admins` is true (default
+# false), every admin-derived identity. The same union shape as the Anthropic one, each name once.
+_agw_image_identities: >-
+  {%- set out = [] -%}
+  {%- if agw_image_identities is defined and agw_image_identities is sequence
+         and agw_image_identities is not string and agw_image_identities is not mapping -%}
+    {%- for i in agw_image_identities -%}
+      {%- if i not in out and out.append(i) -%}{%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {%- if agw_image_admins | default(false) | bool -%}
+    {%- for a in _agw_admin_identities -%}
+      {%- if a['name'] not in out and out.append(a['name']) -%}{%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {{ out }}
+# What is wrong with the image declaration (U4a), one sentence per problem, empty when nothing is. deploy-agentgateway.yml
+# refuses a non-empty list before anything is rendered. Names only. An image model takes no upstream_model and no
+# pool_identity (its name is sent as declared, and it is not charged to a shared pool), is named once, and needs the base
+# URL of the image server as an origin only (proof: platform/services/agentgateway/deployment/templates/config.yaml.j2
+# comment on the image branch), a non-empty caller union, and an optional shared provider name that is well formed and
+# differs from agw_own_provider_name. effort_map is refused in _agw_effort_map_problems.
+_agw_image_problems: >-
+  {%- set out = [] -%}
+  {%- for m in _agw_image_models -%}
+    {%- set n = (m['name'] | default('', true)) | string -%}
+    {%- set who = 'agw_models entry "' ~ n ~ '"' -%}
+    {%- if not (n is match('^[A-Za-z0-9][A-Za-z0-9._:-]*$'))
+           and out.append(who ~ ': the name must match ^[A-Za-z0-9][A-Za-z0-9._:-]*$ (an image model id)') -%}{%- endif -%}
+    {%- if (m['upstream_model'] | default('', true)) | string != ''
+           and out.append(who ~ ': an image model takes no upstream_model; its name is sent to the image server as declared') -%}{%- endif -%}
+    {%- if m['pool_identity'] is defined
+           and out.append(who ~ ': an image model takes no pool_identity; it is not charged to a shared pool') -%}{%- endif -%}
+    {%- if (agw_models | selectattr('name', 'equalto', n) | list | length) > 1
+           and out.append(who ~ ': the name is declared more than once') -%}{%- endif -%}
+  {%- endfor -%}
+  {%- if _agw_image_models | length > 0 -%}
+    {%- set base = (agw_image_base_url | default('', true)) | string -%}
+    {%- if not (base is match('^https?://[^/?#@\\s]+/?$'))
+           and out.append('agw_image_base_url must be the image server origin only (http or https, a host and an optional port, '
+                          ~ 'no path, query or userinfo; for example http://host:port)') -%}{%- endif -%}
+    {%- if _agw_image_identities | length == 0
+           and out.append('no identity may call the image models: declare agw_image_identities and/or set '
+                          ~ 'agw_image_admins with admin identities enabled (agw_admin_identities_enabled)') -%}{%- endif -%}
+    {%- if agw_image_identities is defined and (agw_image_identities is string or agw_image_identities is mapping or agw_image_identities is not sequence)
+           and out.append('agw_image_identities must be a list of identity names') -%}{%- endif -%}
+    {%- if agw_image_identities is defined and agw_image_identities is sequence and agw_image_identities is not string and agw_image_identities is not mapping -%}
+      {%- for i in agw_image_identities -%}
+        {%- if i in _agw_internal_identities
+               and out.append('agw_image_identities names "' ~ i ~ '", an internal identity that is never granted image models') -%}{%- endif -%}
+        {%- if i not in agw_identities and i not in _agw_internal_identities
+               and out.append('agw_image_identities names "' ~ i ~ '", which is not a declared gateway identity') -%}{%- endif -%}
+      {%- endfor -%}
+    {%- endif -%}
+  {%- endif -%}
+  {#- The shared provider name is optional: unset, empty or null means unset. A non-string is refused before default(). -#}
+  {%- set pn = agw_image_provider_name | default(none) -%}
+  {%- if pn is not none
+         and ((pn is not string) or not (pn is match('^([a-z0-9][a-z0-9-]{0,62})?$')))
+         and out.append('agw_image_provider_name must be unset, empty or null, or a string matching ^[a-z0-9][a-z0-9-]{0,62}$') -%}{%- endif -%}
+  {%- if pn is string and pn != ''
+         and (agw_own_provider_name | default('', true) | string) == pn
+         and out.append('agw_image_provider_name must differ from agw_own_provider_name (both would name one llm.providers entry)') -%}{%- endif -%}
+  {{ out }}
 # What is wrong with an identity's allowed_models (agw_client_policies.<name>.allowed_models): each is a list of literal
 # model names, so a value that is not a list is refused, and so is a glob character (* ? [ ]) in one, as it is in a served
 # name. One sentence per problem, empty when nothing is. The deploy refuses a non-empty list before anything is rendered.
@@ -457,6 +533,7 @@ _secret_definitions: >-
       {'name': 'agw_oidc_cookie_seed', 'type': 'random', 'length': 48}]
      + ([{'name': 'openrouter_api_key', 'type': 'existing'}] if _agw_openrouter_models | length > 0 else [])
      + ([{'name': 'anthropic_api_key', 'type': 'existing'}] if _agw_anthropic_models | length > 0 else [])
+     + ([{'name': 'image_api_key', 'type': 'existing'}] if _agw_image_models | length > 0 else [])
      + _client_defs }}
 # The upstream key must be present unless the inventory declares an upstream that takes none
 # (agw_upstream_requires_key: false, LM Studio without authentication). The OpenRouter key
@@ -467,4 +544,5 @@ _secret_definitions: >-
 _required_existing_secrets: >-
   {{ (['vllm_api_key'] if agw_upstream_requires_key | default(true) | bool else [])
      + (['openrouter_api_key'] if _agw_openrouter_models | length > 0 else [])
-     + (['anthropic_api_key'] if _agw_anthropic_models | length > 0 else []) }}
+     + (['anthropic_api_key'] if _agw_anthropic_models | length > 0 else [])
+     + (['image_api_key'] if _agw_image_models | length > 0 else []) }}

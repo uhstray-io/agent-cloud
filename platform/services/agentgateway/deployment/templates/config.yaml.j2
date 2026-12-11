@@ -133,6 +133,18 @@
    internal MCP self-call identity are never admitted there (design G2). Emits the whole `apiKey:` block at policy
    indent, ending with a newline: call it with `| trim('\n')` so the template's own newline closes the last line. #}
 {% set _internal_ids = ['mcp-self'] + _pool_ids %}
+{# Image models (U4a, AC-787): an agw_models entry with provider `image` is served by the image server
+   (agw_image_base_url), with its own key. Its allow-list follows the Anthropic pattern: `_img_ids` is the
+   union of agw_image_identities and, when agw_image_admins is true, the admin-derived identities, with the
+   internal identities never in it. Every identity outside `_img_ids` loses the image names, chained after
+   the Anthropic drop in the key loop and in the legacy-shared entry. With no image model `_img_names` is
+   empty and this changes nothing. #}
+{% set _img_names = agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'image')
+     | map(attribute='name') | list %}
+{% set _img_ids = ((agw_image_identities | default([]))
+     + ((_agw_admin_identities | default([]) | map(attribute='name') | list)
+        if (agw_image_admins | default(false) | bool) else []))
+     | reject('in', _internal_ids + ['legacy-shared']) | list %}
 {% macro apikey_policy(identities, legacy, limits) %}
     apiKey:
       # strict: a request with no key or an unknown key is 401 here and never
@@ -165,6 +177,11 @@
 {# agentgateway-anthropic: chains on the OpenRouter drop above (not an elif), so an identity outside both unions loses both kinds. #}
 {% if _an_names and c not in _an_ids %}
 {% set _am = (_am if _has_am else _all_names) | reject('in', _an_names) | list %}
+{% set _has_am = true %}
+{% endif %}
+{# agentgateway-image: chains after the Anthropic drop (not an elif), so an identity outside every union loses every kind. #}
+{% if _img_names and c not in _img_ids %}
+{% set _am = (_am if _has_am else _all_names) | reject('in', _img_names) | list %}
 {% set _has_am = true %}
 {% endif %}
 {% if c in _pool_ids %}
@@ -219,6 +236,10 @@
 {% endif %}
 {% if _an_names and 'legacy-shared' not in _an_ids %}
 {% set _am = (_am if _has_am else _all_names) | reject('in', _an_names) | list %}
+{% set _has_am = true %}
+{% endif %}
+{% if _img_names and 'legacy-shared' not in _img_ids %}
+{% set _am = (_am if _has_am else _all_names) | reject('in', _img_names) | list %}
 {% set _has_am = true %}
 {% endif %}
 {% if _pool_names %}
@@ -401,10 +422,16 @@ llm:
         maxTokens: {{ agw_rate_requests_per_minute_total | default(120) }}
         tokensPerFill: {{ agw_rate_requests_per_minute_total | default(120) }}
         fillInterval: 60s
-{% if _own_provider %}
+{# Image models, named mode (U4a, AC-787): when agw_image_provider_name is set, the image server is ONE shared
+   llm.providers entry of that name, and each image model references it. There is ONE `providers:` key: a
+   second one would silently drop the first (L-073). Unset, `_img_named` is false and nothing changes. #}
+{% set _img_provider = agw_image_provider_name | default('', true) | string %}
+{% set _img_named = (_img_names | length > 0) and (_img_provider != '') %}
+{% if _own_provider or _img_named %}
   # The shared provider the plain vLLM models reference (agw_own_provider_name). baseUrl and the key
   # live here, because a model that references a provider may set only params.model.
   providers:
+{% if _own_provider %}
   - name: {{ _own_provider | to_json }}
     provider:
       custom:
@@ -415,6 +442,18 @@ llm:
       baseUrl: {{ agw_upstream_base_url }}
 {% if secrets.vllm_api_key | default('') %}
       apiKey: $VLLM_API_KEY
+{% endif %}
+{% endif %}
+{% if _img_named %}
+  # The image server (agw_image_base_url, origin only), shared by the image models that reference it.
+  - name: {{ _img_provider | to_json }}
+    provider:
+      custom:
+        formats:
+        - type: completions
+    params:
+      baseUrl: {{ agw_image_base_url }}
+      apiKey: $IMAGE_API_KEY
 {% endif %}
 {% endif %}
   models:
@@ -479,6 +518,28 @@ llm:
       baseUrl: https://api.anthropic.com/v1
       model: {{ m.name }}
       apiKey: $ANTHROPIC_API_KEY
+{% elif (m.provider | default('')) == 'image' %}
+  # Image model (U4a, AC-787): served by the image server at agw_image_base_url with its own key (IMAGE_API_KEY).
+  # Proof on the pinned image (evidence u4a-q1-proof.txt): POST /v1/images/generations with body `model` set to this
+  # name reaches the image server with the image key and the body unchanged; a key whose allowedModels omits the
+  # name gets 403 model_not_allowed; a request with no model gets 400 missing_model. The base URL must be the origin
+  # only: with a path such as /v1 the passthrough route keeps the client path and prepends the base path, so the
+  # request went to /v1/v1/images/generations. The format is `completions` alone, because `custom` needs at least
+  # one format. No `transformation`: streamed usage is a chat concern and images are not charged to it (batch
+  # decision 7). Named mode references the shared provider above and sets no params (L-073).
+  - name: {{ m.name }}
+{% if _img_named %}
+    provider:
+      reference: {{ _img_provider | to_json }}
+{% else %}
+    provider:
+      custom:
+        formats:
+        - type: completions
+    params:
+      baseUrl: {{ agw_image_base_url }}
+      apiKey: $IMAGE_API_KEY
+{% endif %}
 {% else %}
 {% set _served = m.upstream_model | default('') or m.pool_identity is defined %}
   # The gateway's model name equals the upstream's served name unless
