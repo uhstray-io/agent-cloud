@@ -14,6 +14,7 @@ is present, the set render passes that image's --validate-only.
 """
 
 import subprocess
+from pathlib import Path
 
 import pytest
 from test_agw_admin_identities import _guard
@@ -106,6 +107,22 @@ def test_only_the_plain_models_provider_and_params_change(render):
         else:  # the pool relay and the OpenRouter entry
             assert new[name] == base[name], name
     assert "reasoning_effort" in new["mapped"]["transformation"]
+
+
+# A name that YAML reads as another scalar type passes the guard's pattern; it must still render as a string.
+@pytest.mark.parametrize("own", ["null", "true", "123"])
+def test_a_scalar_looking_name_renders_as_a_string_in_both_places(render, own):
+    cfg = render(own)[0]
+    assert cfg["llm"]["providers"][0]["name"] == own
+    assert models_by_name(cfg)["plain"]["provider"] == {"reference": own}
+
+
+def test_the_local_bootstrap_forwards_the_setting_into_the_semaphore_inventory():
+    # make local-bootstrap writes the inventory local Semaphore runs from (_inv_ini); a setting not forwarded
+    # there never reaches Deploy agentgateway (Local). Empty means unset.
+    text = (Path(__file__).resolve().parents[2] / "platform/playbooks/bootstrap-local-dev.yml").read_text()
+    line = "agw_own_provider_name={{ hostvars['agentgateway-local'].agw_own_provider_name | default('', true) }}"
+    assert line in text.split("[agentgateway_svc:vars]", 1)[1].split("\n\n", 1)[0]
 
 
 # ── Guard: a malformed name is refused before any render ─────────────────────

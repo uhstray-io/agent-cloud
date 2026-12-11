@@ -405,7 +405,7 @@ llm:
   # The shared provider the plain vLLM models reference (agw_own_provider_name). baseUrl and the key
   # live here, because a model that references a provider may set only params.model.
   providers:
-  - name: {{ _own_provider }}
+  - name: {{ _own_provider | to_json }}
     provider:
       custom:
         formats:
@@ -487,7 +487,7 @@ llm:
 {% if _own_provider %}
     # The vLLM upstream is the shared provider declared above (agw_own_provider_name); only params.model may be set here.
     provider:
-      reference: {{ _own_provider }}
+      reference: {{ _own_provider | to_json }}
 {% if _served %}
     params:
       model: {{ m.upstream_model | default(m.name, true) }}
