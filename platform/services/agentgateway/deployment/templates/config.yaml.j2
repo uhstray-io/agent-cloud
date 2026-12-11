@@ -37,10 +37,12 @@
 {% set _lb_port = agw_loopback_port | default(4002) %}
 {# agw_own_provider_name (optional; unset, empty or null = off): renders ONE shared llm.providers entry of that name
    holding the vLLM `custom` block, and every plain vLLM model references it by name (`provider: {reference: <name>}`),
-   so the gateway's admin UI shows that name for those models. Agentgateway v1.5.0 accepts a referencing model only
-   with params.model set (crates/agentgateway/src/types/local.rs:951-990; UI badge ui/src/pages/Models.tsx:1772-1789,
-   as cited by the owner's proof), so baseUrl and apiKey move into the provider entry. Model-level transformation
-   still applies. Pool relays, OpenRouter and Anthropic entries are not affected. Unset renders as before. #}
+   so the gateway's admin UI shows that name for those models (agentgateway v1.5.0 ui/src/pages/Models.tsx:1772-1789,
+   ModelProviderBadge). v1.5.0 lets a referencing model set only params.model
+   (crates/agentgateway/src/types/local.rs:951-990), so baseUrl and apiKey move into the provider entry; model-level
+   transformation still applies. A bare custom provider's providerOverride changes only telemetry: the UI shows
+   "Custom" (seen on the pinned image, 2026-12-11). Pool relays, OpenRouter and Anthropic entries are not affected.
+   Unset renders as before. #}
 {% set _own_provider = agw_own_provider_name | default('', true) %}
 {# agw_listener_tls (default false; production-internal-ca task 5.2, gateway task 6.1): both
    listeners serve HTTPS from the step-ca-issued server leaf in the mounted /certs directory
