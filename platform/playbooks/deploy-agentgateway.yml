@@ -1286,9 +1286,9 @@
       ansible.builtin.assert:
         that: _verify_models[0] not in (_verify_paid + _verify_image)
         fail_msg: >-
-          {{ _verify_client }} is allowed only OpenRouter models or Anthropic models, both paid per token, or image models
-          (not chat models), and the verify does not spend tokens on its default completion; set agw_verify_client to
-          an identity that may use a vLLM model.
+          {{ _verify_client }} is allowed only OpenRouter models or Anthropic models, both paid per token, or image
+          models, which take no chat request. The verify's default completion spends no paid tokens and goes only to a
+          chat model; set agw_verify_client to an identity that may use a vLLM model.
         quiet: true
       when:
         - not ansible_check_mode
