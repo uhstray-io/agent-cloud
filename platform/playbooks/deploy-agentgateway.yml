@@ -222,10 +222,15 @@
     - name: "Refuse a malformed own provider name"
       ansible.builtin.assert:
         that:
-          - agw_own_provider_name | default('', true) == '' or (agw_own_provider_name is string and agw_own_provider_name is match('^[a-z0-9][a-z0-9-]{0,62}$'))
+          # Only an undefined or null value, or a string, is accepted: an unquoted YAML 1.1 off/no loads as false,
+          # which default('', true) would read as "unset", so a non-string is refused before that filter runs.
+          - >-
+            agw_own_provider_name is not defined or agw_own_provider_name is none
+            or (agw_own_provider_name is string
+                and (agw_own_provider_name == '' or agw_own_provider_name is match('^[a-z0-9][a-z0-9-]{0,62}$')))
         fail_msg: >-
           agw_own_provider_name must be unset, empty or null, or a string matching ^[a-z0-9][a-z0-9-]{0,62}$
-          (offending value: {{ agw_own_provider_name | default('', true) }}).
+          (offending value: {{ agw_own_provider_name | default('') }}).
         quiet: true
 
     # OpenRouter is billed per token on the operator's account: a model must be listed by name with

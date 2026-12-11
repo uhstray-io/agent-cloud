@@ -41,7 +41,7 @@
    ModelProviderBadge). v1.5.0 lets a referencing model set only params.model
    (crates/agentgateway/src/types/local.rs:951-990), so baseUrl and apiKey move into the provider entry; model-level
    transformation still applies. A bare custom provider's providerOverride changes only telemetry: the UI shows
-   "Custom" (seen on the pinned image, 2026-12-11). Pool relays, OpenRouter and Anthropic entries are not affected.
+   "Custom" (seen on the pinned image, 2026-12-11 UTC). Pool relays, OpenRouter and Anthropic entries are not affected.
    Unset renders as before. #}
 {% set _own_provider = agw_own_provider_name | default('', true) %}
 {# agw_listener_tls (default false; production-internal-ca task 5.2, gateway task 6.1): both
@@ -480,6 +480,7 @@ llm:
       model: {{ m.name }}
       apiKey: $ANTHROPIC_API_KEY
 {% else %}
+{% set _served = m.upstream_model | default('') or m.pool_identity is defined %}
   # The gateway's model name equals the upstream's served name unless
   # `upstream_model` remaps it (e.g. a short client name for a longer served name).
   - name: {{ _mname }}
@@ -487,7 +488,7 @@ llm:
     # The vLLM upstream is the shared provider declared above (agw_own_provider_name); only params.model may be set here.
     provider:
       reference: {{ _own_provider }}
-{% if m.upstream_model | default('') or m.pool_identity is defined %}
+{% if _served %}
     params:
       model: {{ m.upstream_model | default(m.name, true) }}
 {% endif %}
@@ -504,7 +505,7 @@ llm:
         - type: responses
     params:
       baseUrl: {{ agw_upstream_base_url }}
-{% if m.upstream_model | default('') or m.pool_identity is defined %}
+{% if _served %}
       # A pooled entry is listed as pool/<name>; the upstream still receives the declared name.
       model: {{ m.upstream_model | default(m.name, true) }}
 {% endif %}
