@@ -1792,7 +1792,8 @@
           agw_skynet_route_identities={{ hostvars['agentgateway-local'].agw_skynet_route_identities | default([]) | to_json }}
           # The optional shared provider name for the vLLM models (agw_own_provider_name), read from the same host vars;
           # empty means unset, so a local-dev.yml that does not declare it renders the gateway config as before.
-          # to_json quotes it: the INI parser would read an unquoted 123 or True as a number or a boolean.
+          # to_json quotes a string, so a name such as '123' stays a string in the INI; a non-string declared
+          # there (an int, or an unquoted YAML off) reaches the deploy's guard as one and is refused or read as unset.
           agw_own_provider_name={{ hostvars['agentgateway-local'].agw_own_provider_name | default('', true) | to_json }}
           local_monorepo_dir=/var/lib/agent-cloud-deploy/agent-cloud
           local_home_dir=/var/lib/agent-cloud-deploy
