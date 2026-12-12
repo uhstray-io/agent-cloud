@@ -98,8 +98,6 @@
    what it was before. The deploy refuses a tier name absent from the map (_agw_tier_problems). #}
 {% set _tier_budgets = agw_tier_tokens_per_hour | default({}) %}
 {% set _admin_ids = _agw_admin_identities | default([]) | map(attribute='name') | list %}
-{# Group members (AC-1666): each agw_group_members identity's tier is its group's tier, from the declaration's _agw_member_identities (vars/secret-declarations/agentgateway.yml). One name->tier map, built once here. #}
-{% set _member_tiers = _agw_member_identities | default([]) | items2dict(key_name='name', value_name='tier') %}
 {# Shared model pools: an agw_models entry with `pool_identity: <name>` gets an hourly token cap shared by
    every caller, because v1.5.0 budgets attach to API keys only, never to a model (crates/agentgateway/src/
    http/budget/mod.rs, `Budget`: name, limit, window, action). The entry renders twice:
@@ -210,7 +208,7 @@
         # Default figure from inventory (design §4), then the identity's tier
         # figure, then its own agw_client_policies.<name>.tokens_per_hour. The only
         # per-identity control v1.5.0 offers, and the reason the db exists.
-{% set _tier = 'admin' if c in _admin_ids else (_member_tiers.get(c) or (_pol.tier | default(''))) %}
+{% set _tier = 'admin' if c in _admin_ids else (_agw_member_identities | default([]) | selectattr('name', 'equalto', c) | map(attribute='tier') | first | default(_pol.tier | default(''), true)) %}
         budgets:
         - name: hourly-tokens
           limit:
