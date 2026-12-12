@@ -6,23 +6,16 @@ entry. Members merge into `agw_identities` after the admin names. The group sets
 malformed entry is refused by the same deploy and manage assertions that refuse a bad admin list. An empty or
 absent list changes nothing. The real vars file, the real guard tasks and the real manage play run through
 the helpers of the admin-identity and model-pool test modules, so nothing is written outside the test directory.
-
-What is pinned: members follow the admins in agw_identities and get client_<name> declared; an empty and an
-absent list give identical values; each refusal in vars/secret-declarations/agentgateway.yml names the entry
-(its key, else its position in the raw list) and the offending name or group, and the real deploy and manage
-tasks refuse it; the budget tier of a member and a tier placed on a member's policy are checked; the image
-union takes members only when agw_image_members is true; and a member's allowed_models is checked by the
-existing undeclared-model guard.
 """
 
-import json
 from pathlib import Path
 
 import pytest
-from test_agw_admin_identities import MANAGE_PLAY, PHASE1, PROBLEMS_TASK, _ansible, _task, admin
+from test_agw_admin_identities import MANAGE_PLAY, PHASE1, _guard, admin
 from test_agw_image_route import IMG, SECRETS, URL, VLLM, _allowed
+from test_agw_image_route import _vars_value as _value
 from test_agw_mcp_render import SCHEMA_FILE, SCHEMA_TEXT, TARGETS
-from test_agw_model_pool import BASE, _keys, _play, _render
+from test_agw_model_pool import BASE, _keys, _render
 
 WRONG_TYPE = (
     "agw_group_members must be a list of entries (a YAML sequence), not a string, a mapping or a number"
@@ -30,14 +23,6 @@ WRONG_TYPE = (
 GROUPS = "platform-business, platform-developers, platform-user"
 MEMBER_PREFIX = "platform_admins or agw_group_members cannot be turned into gateway identities: "
 CHARSET = "is outside ^[a-z0-9][a-z0-9-]*$; set agw_identity to a name that matches"
-
-
-def _value(tmp: Path, expr: str, **hv):
-    out = tmp / "value.json"
-    task = {"ansible.builtin.copy": {"content": "{{ " + expr + " | to_json }}", "dest": str(out)}}
-    r = _play(tmp, {**BASE, **hv}, [task])
-    assert r.returncode == 0, r.stdout + r.stderr
-    return json.loads(out.read_text())
 
 
 ALL = (
@@ -67,9 +52,8 @@ def test_member_agw_identity_overrides_the_username(tmp_path):
     assert got["problems"] == []
 
 
-@pytest.mark.parametrize("empty", [[], "absent"])
-def test_empty_or_absent_members_leave_every_value_unchanged(tmp_path, empty):
-    hv = {} if empty == "absent" else {"agw_group_members": []}
+@pytest.mark.parametrize("hv", [pytest.param({}, id="absent"), pytest.param({"agw_group_members": []}, id="empty")])
+def test_empty_or_absent_members_leave_every_value_unchanged(tmp_path, hv):
     got = _value(tmp_path, ALL, agw_image_members=False, **hv)
     assert got["ids"] == ["opencode", "kimi-pool", "alice"]
     assert got["defs"][-1] == "client_alice"
@@ -89,10 +73,10 @@ def test_malformed_member_lists_evaluate_without_error(tmp_path, members):
     assert got["image"] == []
 
 
-def test_a_non_list_members_value_is_refused_by_the_one_sentence(tmp_path):
-    for members in ("bob", {"username": "bob"}, 5):
-        got = _value(tmp_path, ALL, agw_group_members=members)
-        assert got["problems"] == [WRONG_TYPE], members
+@pytest.mark.parametrize("members", ["bob", {"username": "bob"}, 5])
+def test_a_non_list_members_value_is_refused_by_the_one_sentence(tmp_path, members):
+    got = _value(tmp_path, ALL, agw_group_members=members)
+    assert got["problems"] == [WRONG_TYPE]
 
 
 # ── Refusals: one parametrized case each, exact sentence (entry label and offending name) ──
@@ -187,20 +171,11 @@ def test_member_refusal_names_the_entry_and_the_offending_value(tmp_path, member
     assert got["problems"] == expected
 
 
-def test_member_refusal_stops_the_real_deploy_task(tmp_path):
+@pytest.mark.parametrize("play", [pytest.param(PHASE1, id="deploy"), pytest.param(MANAGE_PLAY, id="manage")])
+def test_member_refusal_stops_the_real_deploy_and_manage_tasks(tmp_path, play):
     hv = {"agw_clients": ["opencode"], "platform_admins": [admin("alice", "alice")],
           "agw_group_members": [{"username": "alice", "group": "platform-user"}]}
-    r = _ansible(tmp_path, hv, [_task(PHASE1, PROBLEMS_TASK)])
-    out = r.stdout + r.stderr
-    assert r.returncode != 0
-    assert MEMBER_PREFIX in out
-    assert "agw_group_members entry #1" in out and "already derived from a platform_admins entry" in out
-
-
-def test_member_refusal_stops_the_real_manage_task(tmp_path):
-    hv = {"agw_clients": ["opencode"], "platform_admins": [admin("alice", "alice")],
-          "agw_group_members": [{"username": "alice", "group": "platform-user"}]}
-    r = _ansible(tmp_path, hv, [_task(MANAGE_PLAY, PROBLEMS_TASK)])
+    r = _guard(tmp_path, hv, play=play)
     out = r.stdout + r.stderr
     assert r.returncode != 0
     assert MEMBER_PREFIX in out
@@ -244,11 +219,17 @@ def test_tokens_per_hour_on_a_member_policy_is_allowed(tmp_path):
 # ── Image union ───────────────────────────────────────────────────────────────
 
 
-def test_image_members_join_the_image_union_only_when_switched_on(tmp_path):
-    members = [BOB, CAROL]
-    assert _value(tmp_path, ALL, agw_group_members=members, agw_image_members=True)["image"] == ["bob", "carol"]
-    assert _value(tmp_path, ALL, agw_group_members=members, agw_image_members=False)["image"] == []
-    assert _value(tmp_path, ALL, agw_group_members=members)["image"] == []
+SWITCH = [
+    pytest.param({"agw_image_members": True}, True, id="on"),
+    pytest.param({"agw_image_members": False}, False, id="off"),
+    pytest.param({}, False, id="absent"),
+]
+
+
+@pytest.mark.parametrize("switch,joined", SWITCH)
+def test_image_members_join_the_image_union_only_when_switched_on(tmp_path, switch, joined):
+    got = _value(tmp_path, ALL, agw_group_members=[BOB, CAROL], **switch)["image"]
+    assert got == (["bob", "carol"] if joined else [])
 
 
 def test_the_image_refusal_names_the_members_switch(tmp_path):
@@ -305,18 +286,12 @@ def test_a_members_own_tokens_per_hour_overrides_its_tier_figure(tmp_path):
     assert _budget(cfg, "carol") == 222
 
 
-def test_a_member_keeps_an_image_model_only_when_agw_image_members_is_true(tmp_path):
+@pytest.mark.parametrize("switch,joined", SWITCH)
+def test_a_member_keeps_an_image_model_only_when_agw_image_members_is_true(tmp_path, switch, joined):
     policies = {**MEMBER_POLICIES, "bob": {"allowed_models": [VLLM["name"], IMG["name"]]}}
-    common = dict(agw_group_members=[BOB], agw_models=[VLLM, IMG], agw_image_base_url=URL,
-                  agw_client_policies=policies, secrets=MEMBER_SECRETS)
-    for name in ("on", "off", "absent"):
-        (tmp_path / name).mkdir()
-    on, _ = _render(tmp_path / "on", agw_image_members=True, **common)
-    off, _ = _render(tmp_path / "off", agw_image_members=False, **common)
-    absent, _ = _render(tmp_path / "absent", **common)
-    assert sorted(_allowed(on, "bob")) == sorted([VLLM["name"], IMG["name"]])
-    assert _allowed(off, "bob") == [VLLM["name"]]
-    assert _allowed(absent, "bob") == [VLLM["name"]]
+    cfg, _ = _render(tmp_path, agw_group_members=[BOB], agw_models=[VLLM, IMG], agw_image_base_url=URL,
+                     agw_client_policies=policies, secrets=MEMBER_SECRETS, **switch)
+    assert sorted(_allowed(cfg, "bob")) == sorted([VLLM["name"], IMG["name"]] if joined else [VLLM["name"]])
 
 
 def test_mcp_admits_the_admin_and_never_a_group_member(tmp_path):

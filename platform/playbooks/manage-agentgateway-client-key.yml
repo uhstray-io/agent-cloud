@@ -6,18 +6,18 @@
 #   - vLLM accepts ONE static --api-key. It cannot know clients apart, so the
 #     gateway owns the per-client layer: "virtual keys" checked by its apiKey
 #     policy, one identity per name in `agw_identities` (inventory `agw_clients` plus one
-#     personal identity per declared `platform_admins` entry), each with its own
+#     personal identity per declared `platform_admins` and `agw_group_members` entry), each with its own
 #     token budget and its own metrics/log identity. The vLLM key is the gateway's
 #     internal upstream credential (`vllm_api_key`), rotated separately.
 #   - The deploy MINTS: manage-secrets generates `client_<name>` once per declared
 #     identity and reuses it. So "add a client" = add the name to `agw_clients`,
-#     deploy; declaring an admin in `platform_admins` mints theirs the same way. This playbook
+#     deploy; declaring an admin in `platform_admins` or a member in `agw_group_members` mints theirs the same way. This playbook
 #     covers the two operations a deploy must never do
 #     implicitly: ROTATE (new value for an existing identity) and REVOKE (remove
 #     the stored value after the name left the inventory).
 #   - Inventory is the source of WHO exists. rotate refuses a name that is not
 #     declared; revoke refuses a name that still is — remove it from `agw_clients`
-#     (and, for a personal identity, from `platform_admins`) first, so the config and the store
+#     (and, for a personal identity, from `platform_admins` or `agw_group_members`) first, so the config and the store
 #     cannot disagree about an identity.
 #   - Enrolment is by sha256 hash in the rendered config; the value lives only in
 #     OpenBao. Handing a key to its owner is the existing channel:
@@ -29,7 +29,7 @@
 #
 # Usage (Semaphore template "Manage agentgateway Client Key"):
 #   -e client=opencode -e action=rotate
-#   -e client=old-laptop -e action=revoke     # after removing it from agw_clients / platform_admins
+#   -e client=old-laptop -e action=revoke     # after removing it from agw_clients / platform_admins / agw_group_members
 #
 # Every run ends by importing deploy-agentgateway.yml: it re-renders config.yaml
 # from the store (new hash in, revoked hash out) and force-recreates the gateway,

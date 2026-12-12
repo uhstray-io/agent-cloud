@@ -21,7 +21,7 @@
 #
 # GATED by `agw_admin_identities_enabled` (default false): the list is non-empty by default, so a
 # gateway deploy would otherwise mint a key for every admin before the operator rollout. Off,
-# `agw_identities` equals `agw_clients` exactly and the render is what it was before. On, every
+# no admin identity is derived (group members, below, have no gate) and the render is what it was before. On, every
 # list entry gets an identity (service accounts included) and a bad name is refused. With the
 # shared file absent, an inventory `platform_admins` is what the file would have resolved to.
 # With the gate on, `platform_admins` MUST be declared for the gateway host: the shared file's own
@@ -44,8 +44,8 @@ _agw_admin_identities: >-
 # key (optional, used only in messages)}. Its name is agw_identity else username, as for an admin. The group sets the
 # budget tier. Unlike admins it has no enable switch (an empty or absent list changes nothing) and is not gated by
 # agw_admin_identities_enabled. Built from mapping entries only: a non-mapping entry is refused in _agw_identity_problems,
-# never read as a name. Every field is coerced to a string before use. `pos` is the entry's position in the raw list,
-# the label of an entry that has no key. Read by agw_identities, _agw_identity_problems, _agw_tier_problems and
+# never read as a name. Every field is coerced to a string before use. `label` names the entry in messages: its key, else
+# its position in the raw list. Read by agw_identities, _agw_identity_problems, _agw_tier_problems and
 # _agw_image_identities (agw_image_members).
 # The budget tier of each Authentik group (platform/services/authentik/deployment/blueprints/platform-groups.yaml).
 _agw_member_tiers:
@@ -57,12 +57,13 @@ _agw_member_identities: >-
   {%- set gm = agw_group_members if agw_group_members is defined else [] -%}
   {%- if gm is sequence and gm is not string and gm is not mapping -%}
     {%- for m in gm -%}
-      {%- if m is mapping and out.append({'pos': loop.index,
-                       'key': (m['key'] | default('', true)) | string,
-                       'username': (m['username'] | default('', true)) | string,
-                       'name': (m['agw_identity'] | default(m['username'] | default('', true), true)) | string,
-                       'group': (m['group'] | default('', true)) | string,
-                       'tier': _agw_member_tiers.get((m['group'] | default('', true)) | string, '')}) -%}{%- endif -%}
+      {%- set k = (m['key'] | default('', true)) | string if m is mapping else '' -%}
+      {%- set g = (m['group'] | default('', true)) | string if m is mapping else '' -%}
+      {%- if m is mapping and out.append({'label': 'agw_group_members entry ' ~ (k if k else '#' ~ loop.index),
+                         'username': (m['username'] | default('', true)) | string,
+                         'name': (m['agw_identity'] | default(m['username'] | default('', true), true)) | string,
+                         'group': g,
+                         'tier': _agw_member_tiers.get(g, '')}) -%}{%- endif -%}
     {%- endfor -%}
   {%- endif -%}
   {{ out }}
@@ -103,37 +104,39 @@ _agw_identity_problems: >-
                           ~ '" is outside ^[a-z0-9][a-z0-9-]*$; set agw_identity to a name that matches') -%}{%- endif -%}
   {%- endfor -%}
   {%- set gm = agw_group_members if agw_group_members is defined else [] -%}
-  {%- if not (gm is sequence and gm is not string and gm is not mapping) -%}
+  {%- if gm is not sequence or gm is string or gm is mapping -%}
     {%- if out.append('agw_group_members must be a list of entries (a YAML sequence), not a string, a mapping or a number') -%}{%- endif -%}
   {%- else -%}
     {%- for m in gm -%}
-      {%- set who = ('agw_group_members entry ' ~ (m['key'] | default('', true)) | string)
-                    if (m is mapping and (m['key'] | default('', true)) | string != '')
-                    else ('agw_group_members entry #' ~ loop.index) -%}
-      {%- if m is not mapping -%}
-        {%- if out.append(who ~ ': the entry is not a mapping; it needs username and group') -%}{%- endif -%}
-      {%- else -%}
-        {%- set u = (m['username'] | default('', true)) | string -%}
-        {%- set nm = (m['agw_identity'] | default(u, true)) | string -%}
-        {%- set g = m['group'] | default('', true) -%}
-        {%- if u == '' and out.append(who ~ ': username is missing or empty') -%}{%- endif -%}
-        {%- if not (g is string and g in _agw_member_tiers) and out.append(who ~ ': group "' ~ (g | string) ~ '" is not one of ' ~ (_agw_member_tiers.keys() | sort | join(', '))) -%}{%- endif -%}
-        {%- if nm != '' and not (nm is match('^[a-z0-9][a-z0-9-]*$'))
-               and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is outside ^[a-z0-9][a-z0-9-]*$; set agw_identity to a name that matches') -%}{%- endif -%}
-        {%- if nm in ['legacy-shared', 'mcp-self']
-               and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is reserved for an internal identity; set agw_identity') -%}{%- endif -%}
-        {%- if nm != '' and (_agw_member_identities | selectattr('name', 'equalto', nm) | list | length) > 1
-               and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is used by more than one agw_group_members entry') -%}{%- endif -%}
-        {%- if nm != '' and nm in _agw_pool_identities
-               and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is already a shared pool identity (agw_models pool_identity)') -%}{%- endif -%}
-        {%- if nm != '' and nm in (agw_clients | default([])) and not (nm in _agw_pool_identities)
-               and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is already an agw_clients entry') -%}{%- endif -%}
-        {%- if nm != '' and (nm in (_agw_admin_identities | map(attribute='name') | list))
-               and not (nm in _agw_pool_identities) and not (nm in (agw_clients | default([])))
-               and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is already derived from a platform_admins entry') -%}{%- endif -%}
-      {%- endif -%}
+      {%- if m is not mapping and out.append('agw_group_members entry #' ~ loop.index ~ ': the entry is not a mapping; it needs username and group') -%}{%- endif -%}
     {%- endfor -%}
   {%- endif -%}
+  {#- Names read once here, so the member loop below stays linear. -#}
+  {%- set member_names = _agw_member_identities | map(attribute='name') | list -%}
+  {%- set admin_names = _agw_admin_identities | map(attribute='name') | list -%}
+  {%- for m in _agw_member_identities -%}
+    {%- set who = m['label'] -%}
+    {%- set nm = m['name'] -%}
+    {%- if m['username'] == '' and out.append(who ~ ': username is missing or empty') -%}{%- endif -%}
+    {%- if m['group'] not in _agw_member_tiers
+           and out.append(who ~ ': group "' ~ m['group'] ~ '" is not one of ' ~ (_agw_member_tiers.keys() | sort | join(', '))) -%}{%- endif -%}
+    {%- if nm != '' -%}
+      {%- if not (nm is match('^[a-z0-9][a-z0-9-]*$'))
+             and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is outside ^[a-z0-9][a-z0-9-]*$; set agw_identity to a name that matches') -%}{%- endif -%}
+      {%- if nm in ['legacy-shared', 'mcp-self']
+             and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is reserved for an internal identity; set agw_identity') -%}{%- endif -%}
+      {%- if (member_names | select('equalto', nm) | list | length) > 1
+             and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is used by more than one agw_group_members entry') -%}{%- endif -%}
+      {#- A name another key already holds: one sentence, the first that applies. -#}
+      {%- if nm in _agw_pool_identities -%}
+        {%- if out.append(who ~ ': the gateway identity "' ~ nm ~ '" is already a shared pool identity (agw_models pool_identity)') -%}{%- endif -%}
+      {%- elif nm in (agw_clients | default([])) -%}
+        {%- if out.append(who ~ ': the gateway identity "' ~ nm ~ '" is already an agw_clients entry') -%}{%- endif -%}
+      {%- elif nm in admin_names -%}
+        {%- if out.append(who ~ ': the gateway identity "' ~ nm ~ '" is already derived from a platform_admins entry') -%}{%- endif -%}
+      {%- endif -%}
+    {%- endif -%}
+  {%- endfor -%}
   {{ out }}
 # The MCP surface (agentgateway-mcp tasks 3.2, 3.7, 3.8, 4.2). What is wrong with an MCP declaration, one
 # sentence per offending entry (the target's name, else its position), empty when nothing is and always
@@ -229,7 +232,7 @@ _agw_tier_problems: >-
                             ~ ', which has no figure in agw_tier_tokens_per_hour') -%}{%- endif -%}
     {%- endfor -%}
     {%- for m in _agw_member_identities -%}
-      {%- set lab = ('agw_group_members entry ' ~ m['key']) if m['key'] != '' else ('agw_group_members entry #' ~ m['pos']) -%}
+      {%- set lab = m['label'] -%}
       {%- set pol = (agw_client_policies | default({})).get(m['name']) -%}
       {%- if pol is mapping and pol.get('tier') is not none
              and out.append(lab ~ ': agw_client_policies.' ~ m['name'] ~ '.tier is set on a group member, whose tier comes from its group ("'
