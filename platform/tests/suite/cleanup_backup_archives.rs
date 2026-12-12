@@ -405,7 +405,8 @@ fn a_malformed_kept_off_list_is_refused() {
     }
 }
 
-/// `n2_kept_off` with guest 100 gone from the listing and one enabled `all` job on `backups`.
+/// `n2_kept_off` with guest 100 gone from the listing and one enabled `all` job on `backups` (the pool
+/// test swaps its selector for a pool).
 fn unseen_pair(job_node: Option<&str>) -> Value {
     let mut p = n2_kept_off();
     p["vms"] = json!([{"vmid": 101, "name": "db", "node": "n1"}]);
@@ -417,6 +418,11 @@ fn unseen_pair(job_node: Option<&str>) -> Value {
     p
 }
 
+/// The pair guard's refusal for `unseen_pair`'s job, whether it selects `all` or a pool.
+const UNSEEN_PAIR_REFUSED: &str = "Enabled backup job backup-9 may still back up guest 100 to storage backups: \
+     a node is not online, so the guest listing does not show every guest, and the job takes its guests from \
+     that listing without being pinned to an online node; disable it or drop the declared pair.";
+
 #[test]
 fn a_declared_pair_an_unpinned_all_job_may_back_up_unseen_is_refused_while_a_node_is_off() {
     // Arrange: the job is unpinned, or pinned to the offline n2, or to a node the list does not name.
@@ -425,13 +431,7 @@ fn a_declared_pair_an_unpinned_all_job_may_back_up_unseen_is_refused_while_a_nod
         // Act
         let text = refusal("list", &p);
         // Assert
-        assert_eq!(
-            text,
-            "Enabled backup job backup-9 may still back up guest 100 to storage backups: a node is not \
-             online, so the guest listing does not show every guest, and the job takes its guests from \
-             that listing without being pinned to an online node; disable it or drop the declared pair.",
-            "job node {job_node:?}"
-        );
+        assert_eq!(text, UNSEEN_PAIR_REFUSED, "job node {job_node:?}");
     }
 }
 
@@ -447,13 +447,7 @@ fn a_declared_pair_an_unpinned_pool_job_may_back_up_unseen_is_refused_while_a_no
         // Act
         let text = refusal("list", &p);
         // Assert
-        assert_eq!(
-            text,
-            "Enabled backup job backup-9 may still back up guest 100 to storage backups: a node is not \
-             online, so the guest listing does not show every guest, and the job takes its guests from \
-             that listing without being pinned to an online node; disable it or drop the declared pair.",
-            "job node {job_node:?}"
-        );
+        assert_eq!(text, UNSEEN_PAIR_REFUSED, "job node {job_node:?}");
     }
 }
 
