@@ -42,6 +42,13 @@
 #                          union with the same rules as the OpenRouter one. Every other identity is denied them in
 #                          config.yaml (allowedModels). The key is secret/services/agentgateway:anthropic_api_key
 #                          (Seed OpenBao Key; never generated)
+#   agw_models[].provider: image  an image model (AC-787), named as the image server knows it, with no upstream_model
+#                          and no pool_identity; served by the image server at agw_image_base_url (origin only, for
+#                          example http://host:port) with the key secret/services/agentgateway:image_api_key (Seed
+#                          OpenBao Key; never generated, required only while an image model is declared).
+#   agw_image_identities / agw_image_admins  who may call the image models: the explicit list, plus every admin-derived
+#                          identity when agw_image_admins is true (default false). Every other identity is denied them
+#                          in config.yaml. agw_image_provider_name (optional) shares one named llm.providers entry.
 #   agw_verify_openrouter  (default false) send ONE completion (max_tokens 8) to the first OpenRouter model
 #                          the verifying identity may use; off, the verify only checks the keyed listing
 #   agw_verify_json_schema (default true) send ONE schema-constrained completion (`response_format`
@@ -252,6 +259,15 @@
           The Anthropic models cannot be rendered: {{ _agw_anthropic_problems | join('; ') }}.
         quiet: true
 
+    # Image models (AC-787): the name, the base URL (an origin only), the caller union and the optional shared provider
+    # name, refused before anything is rendered (vars/secret-declarations/agentgateway.yml, _agw_image_problems).
+    - name: "Refuse a malformed image model declaration"
+      ansible.builtin.assert:
+        that: _agw_image_problems | length == 0
+        fail_msg: >-
+          The image models cannot be rendered: {{ _agw_image_problems | join('; ') }}.
+        quiet: true
+
     # An identity's allowed_models are literal model names: a glob would be read as a pattern by the allow-list.
     - name: "Refuse a glob in an identity's allowed models"
       ansible.builtin.assert:
@@ -309,6 +325,15 @@
         _assert_bao_url: "http://{{ agw_skynet_backend }}"
         _assert_url_label: "skynet route backend"
       when: agw_skynet_route_enabled | default(false) | bool
+
+    # The image server receives its own key in a header, so its base URL must be loopback or private, the same rule
+    # as the skynet backend. Only when an image model is declared (AC-787).
+    - name: "Refuse a cleartext image server outside the private network"
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ agw_image_base_url | default('', true) }}"
+        _assert_url_label: "image server"
+      when: _agw_image_models | length > 0
 
     # `legacy-shared` is rendered from the vLLM key's fingerprint, never minted as a client key,
     # and its expiry must be a real calendar date in ISO form, or the string comparison above
@@ -1223,8 +1248,9 @@
     - name: "Keyed probes: pick the verifying identity, its models and the gateway URL"
       ansible.builtin.set_fact:
         _verify_client: "{{ _vc }}"
-        _verify_models: "{{ _vm | reject('in', _paid) | list + _vm | select('in', _paid) | list }}"
+        _verify_models: "{{ _vm | reject('in', _paid + _img) | list + _vm | select('in', _paid) | list + _vm | select('in', _img) | list }}"
         _verify_paid: "{{ _paid }}"
+        _verify_image: "{{ _img }}"
         _verify_url: "{{ _agwp_base }}"
       vars:
         _vc: "{{ agw_verify_client | default(_verify_default) }}"
@@ -1235,12 +1261,16 @@
           {{ agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'anthropic')
              | map(attribute='name') | list }}
         _paid: "{{ _orn + _an }}"
+        _img: >-
+          {{ agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'image')
+             | map(attribute='name') | list }}
         _vm: >-
           {{ ((agw_client_policies | default({}))[_vc] | default({})).allowed_models
              | default(agw_models | map(attribute='name') | list)
              | select('in', agw_models | map(attribute='name') | list)
              | reject('in', [] if _vc in (_agw_openrouter_identities | default([])) else _orn)
-             | reject('in', [] if _vc in (_agw_anthropic_identities | default([])) else _an) | list }}
+             | reject('in', [] if _vc in (_agw_anthropic_identities | default([])) else _an)
+             | reject('in', [] if _vc in (_agw_image_identities | default([])) else _img) | list }}
 
     - name: "Keyed probes: the identity may use at least one declared model"
       ansible.builtin.assert:
@@ -1254,11 +1284,11 @@
     # whose first model is a paid one, OpenRouter or Anthropic, so the default completion never spends tokens.
     - name: "Keyed probes: the identity may use a model that is not an OpenRouter one"
       ansible.builtin.assert:
-        that: _verify_models[0] not in _verify_paid
+        that: _verify_models[0] not in (_verify_paid + _verify_image)
         fail_msg: >-
-          {{ _verify_client }} is allowed only OpenRouter models or Anthropic models, both paid per token, and the
-          verify does not spend tokens on its default completion; set agw_verify_client to an identity that may
-          use a vLLM model.
+          {{ _verify_client }} is allowed only OpenRouter models or Anthropic models, both paid per token, or image
+          models, which take no chat request. The verify's default completion spends no paid tokens and goes only to a
+          chat model; set agw_verify_client to an identity that may use a vLLM model.
         quiet: true
       when:
         - not ansible_check_mode
@@ -1892,7 +1922,7 @@
           {% set _mcp_allowed = ((agw_client_policies | default({})).get('mcp-self') or {}).get('allowed_models') or [] -%}
           {% set _mcp_names = agw_models | map(attribute='name') | list -%}
           {{ ((_mcp_names | select('in', _mcp_allowed) | list) if _mcp_allowed | length > 0 else _mcp_names)
-             | reject('in', agw_models | selectattr('provider', 'defined') | selectattr('provider', 'in', ['openrouter', 'anthropic'])
+             | reject('in', agw_models | selectattr('provider', 'defined') | selectattr('provider', 'in', ['openrouter', 'anthropic', 'image'])
                       | map(attribute='name') | list) | first | default('') }}
       when:
         - not ansible_check_mode
