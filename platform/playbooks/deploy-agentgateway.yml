@@ -205,7 +205,7 @@
       ansible.builtin.assert:
         that: _agw_identity_problems | length == 0
         fail_msg: >-
-          platform_admins cannot be turned into gateway identities: {{ _agw_identity_problems | join('; ') }}.
+          platform_admins or agw_group_members cannot be turned into gateway identities: {{ _agw_identity_problems | join('; ') }}.
         quiet: true
 
     # A name in both platform_admins and agw_clients is the same identity (the same client_<name>

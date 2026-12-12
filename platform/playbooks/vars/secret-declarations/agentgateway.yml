@@ -39,6 +39,33 @@ _agw_admin_identities: >-
                        'name': (a['agw_identity'] | default(a['username'] | default('', true), true)) | string}) -%}{%- endif -%}
   {%- endfor -%}
   {{ out }}
+# Group members (AC-1666): `agw_group_members` gives each member of an Authentik group one personal gateway identity.
+# An entry is {username (required), group (required, a key of _agw_member_tiers), agw_identity (optional name override),
+# key (optional, used only in messages)}. Its name is agw_identity else username, as for an admin. The group sets the
+# budget tier. Unlike admins it has no enable switch (an empty or absent list changes nothing) and is not gated by
+# agw_admin_identities_enabled. Built from mapping entries only: a non-mapping entry is refused in _agw_identity_problems,
+# never read as a name. Every field is coerced to a string before use. `pos` is the entry's position in the raw list,
+# the label of an entry that has no key. Read by agw_identities, _agw_identity_problems, _agw_tier_problems and
+# _agw_image_identities (agw_image_members).
+# The budget tier of each Authentik group (platform/services/authentik/deployment/blueprints/platform-groups.yaml).
+_agw_member_tiers:
+  platform-developers: developer
+  platform-user: business
+  platform-business: business
+_agw_member_identities: >-
+  {%- set out = [] -%}
+  {%- set gm = agw_group_members if agw_group_members is defined else [] -%}
+  {%- if gm is sequence and gm is not string and gm is not mapping -%}
+    {%- for m in gm -%}
+      {%- if m is mapping and out.append({'pos': loop.index,
+                       'key': (m['key'] | default('', true)) | string,
+                       'username': (m['username'] | default('', true)) | string,
+                       'name': (m['agw_identity'] | default(m['username'] | default('', true), true)) | string,
+                       'group': (m['group'] | default('', true)) | string,
+                       'tier': _agw_member_tiers.get((m['group'] | default('', true)) | string, '')}) -%}{%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {{ out }}
 agw_identities: >-
   {%- set out = [] -%}
   {%- for c in agw_clients | default([]) -%}
@@ -46,6 +73,9 @@ agw_identities: >-
   {%- endfor -%}
   {%- for a in _agw_admin_identities -%}
     {%- if a['name'] not in out and out.append(a['name']) -%}{%- endif -%}
+  {%- endfor -%}
+  {%- for m in _agw_member_identities -%}
+    {%- if m['name'] != '' and m['name'] not in out and out.append(m['name']) -%}{%- endif -%}
   {%- endfor -%}
   {{ out }}
 # Derived names that are also service identities: merged once, reported by name (never refused).
@@ -72,6 +102,38 @@ _agw_identity_problems: >-
            and out.append(who ~ ': the gateway identity "' ~ a['name']
                           ~ '" is outside ^[a-z0-9][a-z0-9-]*$; set agw_identity to a name that matches') -%}{%- endif -%}
   {%- endfor -%}
+  {%- set gm = agw_group_members if agw_group_members is defined else [] -%}
+  {%- if not (gm is sequence and gm is not string and gm is not mapping) -%}
+    {%- if out.append('agw_group_members must be a list of entries (a YAML sequence), not a string, a mapping or a number') -%}{%- endif -%}
+  {%- else -%}
+    {%- for m in gm -%}
+      {%- set who = ('agw_group_members entry ' ~ (m['key'] | default('', true)) | string)
+                    if (m is mapping and (m['key'] | default('', true)) | string != '')
+                    else ('agw_group_members entry #' ~ loop.index) -%}
+      {%- if m is not mapping -%}
+        {%- if out.append(who ~ ': the entry is not a mapping; it needs username and group') -%}{%- endif -%}
+      {%- else -%}
+        {%- set u = (m['username'] | default('', true)) | string -%}
+        {%- set nm = (m['agw_identity'] | default(u, true)) | string -%}
+        {%- set g = m['group'] | default('', true) -%}
+        {%- if u == '' and out.append(who ~ ': username is missing or empty') -%}{%- endif -%}
+        {%- if not (g is string and g in _agw_member_tiers) and out.append(who ~ ': group "' ~ (g | string) ~ '" is not one of ' ~ (_agw_member_tiers.keys() | sort | join(', '))) -%}{%- endif -%}
+        {%- if nm != '' and not (nm is match('^[a-z0-9][a-z0-9-]*$'))
+               and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is outside ^[a-z0-9][a-z0-9-]*$; set agw_identity to a name that matches') -%}{%- endif -%}
+        {%- if nm in ['legacy-shared', 'mcp-self']
+               and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is reserved for an internal identity; set agw_identity') -%}{%- endif -%}
+        {%- if nm != '' and (_agw_member_identities | selectattr('name', 'equalto', nm) | list | length) > 1
+               and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is used by more than one agw_group_members entry') -%}{%- endif -%}
+        {%- if nm != '' and nm in _agw_pool_identities
+               and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is already a shared pool identity (agw_models pool_identity)') -%}{%- endif -%}
+        {%- if nm != '' and nm in (agw_clients | default([])) and not (nm in _agw_pool_identities)
+               and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is already an agw_clients entry') -%}{%- endif -%}
+        {%- if nm != '' and (nm in (_agw_admin_identities | map(attribute='name') | list))
+               and not (nm in _agw_pool_identities) and not (nm in (agw_clients | default([])))
+               and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is already derived from a platform_admins entry') -%}{%- endif -%}
+      {%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
   {{ out }}
 # The MCP surface (agentgateway-mcp tasks 3.2, 3.7, 3.8, 4.2). What is wrong with an MCP declaration, one
 # sentence per offending entry (the target's name, else its position), empty when nothing is and always
@@ -165,6 +227,15 @@ _agw_tier_problems: >-
       {%- if pol is mapping and pol.get('tier') is not none and pol.get('tier') not in tiers
              and out.append('agw_client_policies.' ~ name ~ '.tier names ' ~ pol.get('tier')
                             ~ ', which has no figure in agw_tier_tokens_per_hour') -%}{%- endif -%}
+    {%- endfor -%}
+    {%- for m in _agw_member_identities -%}
+      {%- set lab = ('agw_group_members entry ' ~ m['key']) if m['key'] != '' else ('agw_group_members entry #' ~ m['pos']) -%}
+      {%- set pol = (agw_client_policies | default({})).get(m['name']) -%}
+      {%- if pol is mapping and pol.get('tier') is not none
+             and out.append(lab ~ ': agw_client_policies.' ~ m['name'] ~ '.tier is set on a group member, whose tier comes from its group ("'
+                            ~ m['group'] ~ '"); use tokens_per_hour to override it') -%}{%- endif -%}
+      {%- if tiers | length > 0 and m['tier'] != '' and m['tier'] not in tiers
+             and out.append(lab ~ ': its tier "' ~ m['tier'] ~ '" (group "' ~ m['group'] ~ '") has no figure in agw_tier_tokens_per_hour') -%}{%- endif -%}
     {%- endfor -%}
   {%- endif -%}
   {{ out }}
@@ -455,6 +526,11 @@ _agw_image_identities: >-
       {%- if a['name'] not in out and out.append(a['name']) -%}{%- endif -%}
     {%- endfor -%}
   {%- endif -%}
+  {%- if agw_image_members | default(false) | bool -%}
+    {%- for m in _agw_member_identities -%}
+      {%- if m['name'] != '' and m['name'] not in out and out.append(m['name']) -%}{%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
   {{ out }}
 # What is wrong with the image declaration (U4a), one sentence per problem, empty when nothing is. deploy-agentgateway.yml
 # refuses a non-empty list before anything is rendered. Names only. An image model takes no upstream_model and no
@@ -483,7 +559,8 @@ _agw_image_problems: >-
                           ~ 'no path, query or userinfo; for example http://host:port)') -%}{%- endif -%}
     {%- if _agw_image_identities | length == 0
            and out.append('no identity may call the image models: declare agw_image_identities and/or set '
-                          ~ 'agw_image_admins with admin identities enabled (agw_admin_identities_enabled)') -%}{%- endif -%}
+                          ~ 'agw_image_admins with admin identities enabled (agw_admin_identities_enabled) '
+                          ~ 'and/or set agw_image_members to true (group members)') -%}{%- endif -%}
     {%- if agw_image_identities is defined and (agw_image_identities is string or agw_image_identities is mapping or agw_image_identities is not sequence)
            and out.append('agw_image_identities must be a list of identity names') -%}{%- endif -%}
     {%- if agw_image_identities is defined and agw_image_identities is sequence and agw_image_identities is not string and agw_image_identities is not mapping -%}
