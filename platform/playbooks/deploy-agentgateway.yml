@@ -276,6 +276,15 @@
           An allowed_models list cannot be rendered: {{ _agw_allowed_models_problems | join('; ') }}.
         quiet: true
 
+    # A name in an identity's allowed_models that agw_models does not declare was dropped by the verify and still rendered
+    # into config.yaml, so it is refused here (vars/secret-declarations/agentgateway.yml, _agw_allowed_models_undeclared).
+    - name: "Refuse an allowed model that agw_models does not declare"
+      ansible.builtin.assert:
+        that: _agw_allowed_models_undeclared | length == 0
+        fail_msg: >-
+          An allowed_models list names a model that agw_models does not declare: {{ _agw_allowed_models_undeclared | join('; ') }}.
+        quiet: true
+
     # The MCP declaration (agentgateway-mcp tasks 3.2, 3.7, 3.8): an allowlist, refused before anything is
     # rendered or restarted, naming the entry. A target is only {name, schema}; its kind, host and the
     # listener it reaches are not inputs (vars/secret-declarations/agentgateway.yml, _agw_mcp_problems).

@@ -523,6 +523,22 @@ _agw_allowed_models_problems: >-
     {%- endif -%}
   {%- endfor -%}
   {{ out }}
+# A name in an identity's allowed_models that agw_models does not declare: the verify drops it silently and the render
+# still writes it into config.yaml, so the deploy refuses it. One sentence per name, empty when none is. A value that is
+# not a list is left to _agw_allowed_models_problems, which already refuses it.
+_agw_allowed_models_undeclared: >-
+  {%- set out = [] -%}
+  {%- set declared = agw_models | default([]) | map(attribute='name') | map('string') | list -%}
+  {%- for name, pol in (agw_client_policies | default({})).items() -%}
+    {%- set am = pol.get('allowed_models') if pol is mapping else none -%}
+    {%- if am is not none and am is sequence and am is not string and am is not mapping -%}
+      {%- for n in am -%}
+        {%- if (n | string) not in declared
+               and out.append('agw_client_policies.' ~ name ~ '.allowed_models names "' ~ (n | string) ~ '", which agw_models does not declare') -%}{%- endif -%}
+      {%- endfor -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {{ out }}
 # agw_db_password: the gateway's own Postgres (budget usage only) — generated
 # once, reused; a new value would orphan the existing data directory.
 # agw_oidc_cookie_seed: random seed the env template hashes into the 64-hex
