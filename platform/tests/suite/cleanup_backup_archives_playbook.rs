@@ -400,7 +400,7 @@ fn backup(vmid: i64) -> Value {
 /// exclusive, holding `content`, the declared `pairs`. Returns the input with confirm_delete set to its
 /// sha256, and the first list.
 fn confirmed(content: Vec<Value>, pairs: Value) -> (Value, Value) {
-    let mut input = json!({
+    let input = json!({
         "nodes": [{"node": "n1", "status": "online"}],
         "vms": [{"vmid": 100, "name": "web", "node": "n1"}],
         "jobs": [],
