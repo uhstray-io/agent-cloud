@@ -196,6 +196,20 @@ def test_member_tier_with_no_figure_is_refused_by_position_and_group(tmp_path):
     ]
 
 
+MANAGE_TIER_TASK = "Refuse a budget tier with no figure before the store changes"
+
+
+def test_manage_refuses_a_member_tier_with_no_figure_before_the_store_changes(tmp_path):
+    # Rotate and revoke write OpenBao before the deploy they import refuses this, so the manage play refuses it first.
+    hv = {"agw_clients": ["opencode"], "platform_admins": [admin("alice", "alice")],
+          "agw_tier_tokens_per_hour": TIERS, "agw_group_members": [BOB, CAROL]}
+    r = _guard(tmp_path, hv, names=(MANAGE_TIER_TASK,), play=MANAGE_PLAY)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0
+    assert "The budget tiers cannot be rendered: " in out
+    assert 'agw_group_members entry #2: its tier "developer" (group "platform-developers")' in out
+
+
 def test_member_tier_with_figures_for_every_group_is_accepted(tmp_path):
     hv = {"agw_tier_tokens_per_hour": {**TIERS, "developer": 2000}, "agw_group_members": [BOB, CAROL]}
     assert _value(tmp_path, ALL, **hv)["tier"] == []

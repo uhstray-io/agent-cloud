@@ -79,6 +79,14 @@
           platform_admins or agw_group_members cannot be turned into gateway identities: {{ _agw_identity_problems | join('; ') }}.
         quiet: true
 
+    # The deploy this run ends with refuses a budget tier with no figure (a group member's included), after the
+    # store had already been written. Refuse it first, with the deploy's own condition.
+    - name: "Refuse a budget tier with no figure before the store changes"
+      ansible.builtin.assert:
+        that: _agw_tier_problems | length == 0
+        fail_msg: "The budget tiers cannot be rendered: {{ _agw_tier_problems | join('; ') }}."
+        quiet: true
+
     - name: "Require an explicit client and action"
       ansible.builtin.assert:
         that:
