@@ -13,8 +13,8 @@ use tempfile::TempDir;
 const HELPER: &str = "platform/playbooks/files/cleanup_backup_archives.py";
 const GIB: i64 = 1_073_741_824;
 
-/// Runs the helper in `mode` on `payload`; returns (exit 0, parsed stdout).
-fn run(mode: &str, payload: &Value) -> (bool, Value) {
+/// Runs the helper in `mode` on `payload`; returns (exit 0, raw stdout).
+fn spawn(mode: &str, payload: &Value) -> (bool, Vec<u8>) {
     let home = TempDir::new().expect("a temporary home");
     let script = repo::path(HELPER);
     let out = scrubbed("python3", home.path())
@@ -23,8 +23,16 @@ fn run(mode: &str, payload: &Value) -> (bool, Value) {
         .assert()
         .get_output()
         .clone();
-    let stdout: Value = serde_json::from_slice(&out.stdout).expect("JSON stdout");
-    (out.status.success(), stdout)
+    (out.status.success(), out.stdout)
+}
+
+/// Runs the helper in `mode` on `payload`; returns (exit 0, parsed stdout).
+fn run(mode: &str, payload: &Value) -> (bool, Value) {
+    let (success, stdout) = spawn(mode, payload);
+    (
+        success,
+        serde_json::from_slice(&stdout).expect("JSON stdout"),
+    )
 }
 
 /// Writes a cached bytecode file for the survey helper in the directory given as its argument, whose
@@ -246,16 +254,10 @@ fn malformed_declared_pairs_are_refused() {
 
 /// The helper's raw stdout in `mode` on `payload`: the bytes the play reads, key order included.
 fn raw_stdout(mode: &str, payload: &Value) -> String {
-    let home = TempDir::new().expect("a temporary home");
-    let script = repo::path(HELPER);
-    let out = scrubbed("python3", home.path())
-        .args(["-I", script.to_str().expect("utf-8 path"), mode])
-        .write_stdin(payload.to_string())
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    String::from_utf8(out.stdout).expect("utf-8 stdout")
+    let (success, stdout) = spawn(mode, payload);
+    let text = String::from_utf8(stdout).expect("utf-8 stdout");
+    assert!(success, "{text}");
+    text
 }
 
 /// One declared pair (live guest 100 on `backups`), one gone archive on `backups` (900), one kept live

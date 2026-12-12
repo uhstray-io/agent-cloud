@@ -182,8 +182,8 @@ fn a_malformed_kept_off_node_list_is_refused_before_any_request() {
     let names = with(json!(["n2", "node-3.lan"]));
     let string = with(json!("n2"));
     let mapping = with(json!({"n2": true}));
-    let bad_entry = with(json!(["n2", "../x"]));
-    let number = with(json!([7]));
+    // One run names every bad entry: the play joins them into one message.
+    let bad_entries = with(json!(["n2", "../x", 7]));
 
     // Assert: absent or a list of node names passes; anything else is refused with its own text.
     assert!(absent.ok, "{}", absent.out);
@@ -192,12 +192,11 @@ fn a_malformed_kept_off_node_list_is_refused_before_any_request() {
         red_with(r, &["proxmox_nodes_kept_off must be a list of node names"]);
     }
     red_with(
-        &bad_entry,
-        &["proxmox_nodes_kept_off entry 2 must be a node name"],
-    );
-    red_with(
-        &number,
-        &["proxmox_nodes_kept_off entry 1 must be a node name"],
+        &bad_entries,
+        &[
+            "proxmox_nodes_kept_off entry 2 must be a node name",
+            "proxmox_nodes_kept_off entry 3 must be a node name",
+        ],
     );
 }
 
@@ -396,11 +395,10 @@ fn backup(vmid: i64) -> Value {
            "vmid": vmid, "size": 1_073_741_824_i64, "ctime": 1_790_000_001})
 }
 
-/// The list input of a confirmed real run: one online node, live guest 100, CephFS `backups` declared
-/// exclusive, holding `content`, the declared `pairs`. Returns the input with confirm_delete set to its
-/// sha256, and the first list.
-fn confirmed(content: Vec<Value>, pairs: Value) -> (Value, Value) {
-    let input = json!({
+/// The list input of a dry run: one online node, live guest 100, CephFS `backups` declared exclusive,
+/// holding `content`, the declared `pairs`.
+fn dry_run_input(content: Vec<Value>, pairs: Value) -> Value {
+    json!({
         "nodes": [{"node": "n1", "status": "online"}],
         "vms": [{"vmid": 100, "name": "web", "node": "n1"}],
         "jobs": [],
@@ -412,8 +410,13 @@ fn confirmed(content: Vec<Value>, pairs: Value) -> (Value, Value) {
         "exclusive_storages": ["backups"],
         "confirm_delete": "",
         "check_mode": true
-    });
-    confirm(input)
+    })
+}
+
+/// `dry_run_input` confirmed for a real run: the input with confirm_delete set to its sha256, and the
+/// first list.
+fn confirmed(content: Vec<Value>, pairs: Value) -> (Value, Value) {
+    confirm(dry_run_input(content, pairs))
 }
 
 /// Sets `input`'s confirm_delete to its sha256 for a real run; returns it and the first list.
@@ -627,26 +630,24 @@ fn the_list_is_rebuilt_from_fresh_job_guest_and_node_reads_before_any_delete() {
     // same kept_off from the list input, so the same second reads rebuild it unchanged.
     let kept_nodes =
         json!([{"node": "n1", "status": "online"}, {"node": "n2", "status": "offline"}]);
-    let (mut kept, _) = confirmed(
+    let mut kept = dry_run_input(
         vec![backup(100)],
         json!([{"vmid": 100, "storage": "backups"}]),
     );
     kept["nodes"] = kept_nodes.clone();
     kept["kept_off"] = json!(["n2"]);
-    kept["check_mode"] = json!(true);
-    kept["confirm_delete"] = json!("");
     let (kept, kept_list) = confirm(kept);
     let kept_off_rebuilt = run(
-        tasks(rereads_with_nodes(json!([]), web_n1(), kept_nodes)),
+        tasks(rereads_with_nodes(
+            json!([]),
+            json!([{"vmid": 100, "name": "web", "node": "n1"}]),
+            kept_nodes,
+        )),
         vars(&kept, &kept_list),
         None,
         false,
     );
     assert!(kept_off_rebuilt.ok, "{}", kept_off_rebuilt.out);
-}
-
-fn web_n1() -> Value {
-    json!([{"vmid": 100, "name": "web", "node": "n1"}])
 }
 
 #[test]

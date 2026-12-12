@@ -185,27 +185,29 @@ def list_archives(data):
     pairs = _pairs(data.get("pairs"), storages)
     exclusive = _exclusive(data.get("exclusive_storages"), storages)
     kept_off = _kept_off(data.get("kept_off"))
-    status = {n.get("node"): n.get("status") for n in data["nodes"]}
+    node_status = {n.get("node"): n.get("status") for n in data["nodes"]}
+    not_online = [n for n in data["nodes"] if n.get("status") != "online"]
     # While a node is not online the guest listing may miss its guests, so a guest it does not show may live.
-    node_off = any(n.get("status") != "online" for n in data["nodes"])
+    node_off = bool(not_online)
     for job in data["jobs"]:
         if job.get("type", "vzdump") != "vzdump" or not survey._enabled(job):
             continue
         selects, guests = survey._job_guests(job, existing)
         # A pool or `all` job takes its guests from the listing; pinned to an online node it backs up only
         # guests the listing shows on that node, otherwise it may back up a guest the listing does not show.
-        unseen = node_off and selects in ("pool", "all") and status.get(job.get("node") or None) != "online"
+        unseen = node_off and selects in ("pool", "all") and node_status.get(job.get("node") or None) != "online"
         for vmid, storage in sorted(pairs):
-            if _covers(job, storage) and vmid in guests:
+            if not _covers(job, storage):
+                continue
+            if vmid in guests:
                 raise Refusal(f"Enabled backup job {job.get('id')} still backs up guest {vmid} "
                               f"to storage {storage}; disable it or drop the declared pair.")
-            if _covers(job, storage) and unseen and vmid not in existing:
+            if unseen and vmid not in existing:
                 raise Refusal(f"Enabled backup job {job.get('id')} may still back up guest {vmid} to storage "
                               f"{storage}: a node is not online, so the guest listing does not show every guest, "
                               "and the job takes its guests from that listing without being pinned to an online "
                               "node; disable it or drop the declared pair.")
-    offline = [f"{n.get('node')} is {n.get('status')}" for n in data["nodes"]
-               if n.get("status") != "online" and n.get("node") not in kept_off]
+    offline = [f"{n.get('node')} is {n.get('status')}" for n in not_online if n.get("node") not in kept_off]
     if offline:
         raise Refusal(f"Node {', '.join(offline)}: not listed in proxmox_nodes_kept_off, so no archive is listed "
                       "(guest existence is not trusted and its local storages are not read).")
@@ -219,23 +221,20 @@ def list_archives(data):
         tally = kept.setdefault(storage, buckets)
         vmid = _vmid(v)
         size = int(v.get("size") or 0)
-        source = gone_off = None
+        source = None
         if vmid is not None:
             if (vmid, storage) in pairs:
                 source = "declared"
             # A gone guest's archive only on a declared exclusive storage (the operator's word that no
-            # other cluster writes there); on any other the vmid may be another cluster's guest. While a node
-            # is not online the guest may live there unseen, so the archive is counted, never listed.
+            # other cluster writes there); on any other the vmid may be another cluster's guest.
             elif vmid not in existing and storage in exclusive:
-                if node_off:
-                    gone_off = True
-                else:
-                    source = "gone"
+                source = "gone"
         if vmid is None:
             bucket = "no_vmid"
-        elif (source or gone_off) and survey._flag(v.get("protected")):
+        elif source and survey._flag(v.get("protected")):
             bucket = "protected"
-        elif gone_off:
+        # While a node is not online the guest may live there unseen, so the archive is counted, never listed.
+        elif source == "gone" and node_off:
             bucket = "gone_while_node_off"
         elif source:
             listed.append({"volid": v["volid"], "storage": storage, "node": node, "vmid": vmid,
@@ -251,7 +250,7 @@ def list_archives(data):
         tally[bucket][1] += size
     listed.sort(key=lambda e: (e["storage"], e["vmid"], e["ctime"], e["volid"]))
     # The play reads storages through online nodes only; a listed archive read through any other is refused.
-    off_reads = sorted({f"{e['volid']} on {e['node']}" for e in listed if status.get(e["node"]) != "online"})
+    off_reads = sorted({f"{e['volid']} on {e['node']}" for e in listed if node_status.get(e["node"]) != "online"})
     if off_reads:
         raise Refusal(f"Archives read through a node that is not online: {', '.join(off_reads)}; "
                       "no archive is listed from a node that is not online.")
