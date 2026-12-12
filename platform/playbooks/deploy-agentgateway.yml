@@ -53,12 +53,12 @@
 #                          the verifying identity may use; off, the verify only checks the keyed listing
 #   agw_verify_json_schema (default true) send ONE schema-constrained completion (`response_format`
 #                          type json_schema) to the verifying model and require a reply that parses
+#                          against that schema: skynet's structured output depends on the gateway
+#                          passing it through unchanged (service-deployment-workflow 0.5/3.3)
 #   agw_verify_image       (default false) make ONE real image request (`/v1/images/generations`, n 1, size
 #                          1024x1024) as agw_verify_image_client; off, the image verify proves the listing and the refusals only
 #   agw_verify_image_client (optional) the image identity the image verify runs as; default the verifying identity when
 #                          it is an image identity, else the first image identity
-#                          against that schema: skynet's structured output depends on the gateway
-#                          passing it through unchanged (service-deployment-workflow 0.5/3.3)
 #   agw_clients            [names] one API-key identity each -> secret field client_<name>
 #   agw_admin_identities_enabled (default false) gate for the personal identities below: off,
 #                          agw_identities == agw_clients and the admin list is not read
