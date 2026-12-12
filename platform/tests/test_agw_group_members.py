@@ -20,7 +20,9 @@ from pathlib import Path
 
 import pytest
 from test_agw_admin_identities import MANAGE_PLAY, PHASE1, PROBLEMS_TASK, _ansible, _task, admin
-from test_agw_model_pool import BASE, _play
+from test_agw_image_route import IMG, SECRETS, URL, VLLM, _allowed
+from test_agw_mcp_render import SCHEMA_FILE, SCHEMA_TEXT, TARGETS
+from test_agw_model_pool import BASE, _keys, _play, _render
 
 WRONG_TYPE = (
     "agw_group_members must be a list of entries (a YAML sequence), not a string, a mapping or a number"
@@ -271,3 +273,69 @@ def test_a_member_policy_naming_an_undeclared_model_is_in_the_undeclared_guard(t
 
 
 # ── Render ──
+
+RENDER_TIERS = {"admin": 111, "developer": 222, "business": 333}
+MEMBER_SECRETS = {**SECRETS, "client_bob": "bob-key-4444", "client_carol": "carol-key-5555"}
+MEMBER_POLICIES = {"kimi-pool": {"tokens_per_hour": 3000000}}
+
+
+def _budget(cfg: dict, name: str) -> int:
+    return _keys(cfg)[name]["budgets"][0]["limit"]["amount"]
+
+
+def _text(tmp: Path, **hv) -> tuple[str, str]:
+    tmp.mkdir(parents=True, exist_ok=True)
+    _render(tmp, **hv)
+    return (tmp / "config.yaml").read_text(), (tmp / "env").read_text()
+
+
+def test_each_member_budget_is_the_figure_of_its_group_tier(tmp_path):
+    cfg, _ = _render(tmp_path, agw_group_members=[BOB, CAROL], agw_tier_tokens_per_hour=RENDER_TIERS,
+                     agw_client_policies=MEMBER_POLICIES, secrets=MEMBER_SECRETS)
+    assert _budget(cfg, "bob") == 333
+    assert _budget(cfg, "carol") == 222
+    assert _budget(cfg, "alice") == 111
+
+
+def test_a_members_own_tokens_per_hour_overrides_its_tier_figure(tmp_path):
+    policies = {**MEMBER_POLICIES, "bob": {"tokens_per_hour": 444}}
+    cfg, _ = _render(tmp_path, agw_group_members=[BOB, CAROL], agw_tier_tokens_per_hour=RENDER_TIERS,
+                     agw_client_policies=policies, secrets=MEMBER_SECRETS)
+    assert _budget(cfg, "bob") == 444
+    assert _budget(cfg, "carol") == 222
+
+
+def test_a_member_keeps_an_image_model_only_when_agw_image_members_is_true(tmp_path):
+    policies = {**MEMBER_POLICIES, "bob": {"allowed_models": [VLLM["name"], IMG["name"]]}}
+    common = dict(agw_group_members=[BOB], agw_models=[VLLM, IMG], agw_image_base_url=URL,
+                  agw_client_policies=policies, secrets=MEMBER_SECRETS)
+    for name in ("on", "off", "absent"):
+        (tmp_path / name).mkdir()
+    on, _ = _render(tmp_path / "on", agw_image_members=True, **common)
+    off, _ = _render(tmp_path / "off", agw_image_members=False, **common)
+    absent, _ = _render(tmp_path / "absent", **common)
+    assert sorted(_allowed(on, "bob")) == sorted([VLLM["name"], IMG["name"]])
+    assert _allowed(off, "bob") == [VLLM["name"]]
+    assert _allowed(absent, "bob") == [VLLM["name"]]
+
+
+def test_mcp_admits_the_admin_and_never_a_group_member(tmp_path):
+    secrets = {**MEMBER_SECRETS, "client_mcp-self": "mcp-self-key-6666"}
+    cfg, _ = _render(tmp_path, agw_group_members=[BOB, CAROL], secrets=secrets,
+                     agw_client_policies=MEMBER_POLICIES, agw_mcp_enabled=True,
+                     agw_mcp_openapi_targets=TARGETS, _agw_mcp_schemas={SCHEMA_FILE: SCHEMA_TEXT})
+    mcp = [k["metadata"]["name"] for k in cfg["mcp"]["policies"]["apiKey"]["keys"]]
+    assert mcp == ["alice"]
+    assert "bob" not in mcp and "carol" not in mcp
+
+
+def test_an_empty_member_list_renders_the_same_bytes_as_an_absent_one(tmp_path):
+    assert _text(tmp_path / "absent") == _text(tmp_path / "empty", agw_group_members=[])
+
+
+def test_an_empty_member_list_renders_the_same_bytes_with_an_image_model(tmp_path):
+    image = dict(agw_models=[VLLM, IMG], agw_image_base_url=URL, agw_image_admins=True, secrets=SECRETS)
+    absent = _text(tmp_path / "absent", **image)
+    empty = _text(tmp_path / "empty", agw_group_members=[], **image)
+    assert absent == empty
+    assert "z-image-turbo" in absent[0]

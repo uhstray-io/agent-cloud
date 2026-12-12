@@ -87,7 +87,7 @@
         fail_msg: >-
           Pass -e client=<name> (lowercase letters, digits, dashes) and
           -e action=rotate|revoke. Adding a client is not an action here: add the
-          name to agw_clients (or an entry to platform_admins) in inventory and deploy — the deploy
+          name to agw_clients (or an entry to platform_admins or agw_group_members) in inventory and deploy — the deploy
           mints it.
 
     - name: "Rotate: the identity must be declared in inventory"

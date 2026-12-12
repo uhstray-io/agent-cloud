@@ -97,6 +97,8 @@
    what it was before. The deploy refuses a tier name absent from the map (_agw_tier_problems). #}
 {% set _tier_budgets = agw_tier_tokens_per_hour | default({}) %}
 {% set _admin_ids = _agw_admin_identities | default([]) | map(attribute='name') | list %}
+{# Group members (AC-1666): each agw_group_members identity's tier is its group's tier, from the declaration's _agw_member_identities (vars/secret-declarations/agentgateway.yml). One name->tier map, built once here. #}
+{% set _member_tiers = dict(_agw_member_identities | default([]) | items2dict(key_name='name', value_name='tier')) %}
 {# Shared model pools: an agw_models entry with `pool_identity: <name>` gets an hourly token cap shared by
    every caller, because v1.5.0 budgets attach to API keys only, never to a model (crates/agentgateway/src/
    http/budget/mod.rs, `Budget`: name, limit, window, action). The entry renders twice:
@@ -135,16 +137,15 @@
 {% set _internal_ids = ['mcp-self'] + _pool_ids %}
 {# Image models (U4a, AC-787): an agw_models entry with provider `image` is served by the image server
    (agw_image_base_url), with its own key. Its allow-list follows the Anthropic pattern: `_img_ids` is the
-   union of agw_image_identities and, when agw_image_admins is true, the admin-derived identities, with the
-   internal identities never in it. Every identity outside `_img_ids` loses the image names, chained after
-   the Anthropic drop in the key loop and in the legacy-shared entry. With no image model `_img_names` is
-   empty and this changes nothing. #}
+   union is the declaration's `_agw_image_identities` (vars/secret-declarations/agentgateway.yml): agw_image_identities,
+   the admin-derived identities when agw_image_admins is true, and the group members when agw_image_members is true.
+   It is computed once there, so this template, the deploy checks and the verify messages cannot drift. The internal
+   identities are removed here, because the declaration does not strip them. Every identity outside `_img_ids` loses
+   the image names, chained after the Anthropic drop in the key loop and in the legacy-shared entry. With no image
+   model `_img_names` is empty and this changes nothing. #}
 {% set _img_names = agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'image')
      | map(attribute='name') | list %}
-{% set _img_ids = ((agw_image_identities | default([]))
-     + ((_agw_admin_identities | default([]) | map(attribute='name') | list)
-        if (agw_image_admins | default(false) | bool) else []))
-     | reject('in', _internal_ids + ['legacy-shared']) | list %}
+{% set _img_ids = (_agw_image_identities | default([])) | reject('in', _internal_ids + ['legacy-shared']) | list %}
 {% macro apikey_policy(identities, legacy, limits) %}
     apiKey:
       # strict: a request with no key or an unknown key is 401 here and never
@@ -208,7 +209,7 @@
         # Default figure from inventory (design §4), then the identity's tier
         # figure, then its own agw_client_policies.<name>.tokens_per_hour. The only
         # per-identity control v1.5.0 offers, and the reason the db exists.
-{% set _tier = 'admin' if c in _admin_ids else (_pol.tier | default('')) %}
+{% set _tier = 'admin' if c in _admin_ids else (_member_tiers[c] if (c in _member_tiers and _member_tiers[c] != '') else (_pol.tier | default(''))) %}
         budgets:
         - name: hourly-tokens
           limit:
