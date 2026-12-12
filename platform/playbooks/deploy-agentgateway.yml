@@ -46,8 +46,9 @@
 #                          and no pool_identity; served by the image server at agw_image_base_url (origin only, for
 #                          example http://host:port) with the key secret/services/agentgateway:image_api_key (Seed
 #                          OpenBao Key; never generated, required only while an image model is declared).
-#   agw_image_identities / agw_image_admins  who may call the image models: the explicit list, plus every admin-derived
-#                          identity when agw_image_admins is true (default false). Every other identity is denied them
+#   agw_image_identities / agw_image_admins / agw_image_members  who may call the image models: the explicit list, plus
+#                          every admin-derived identity when agw_image_admins is true (default false), plus every group member
+#                          (agw_group_members) when agw_image_members is true (default false). Every other identity is denied them
 #                          in config.yaml. agw_image_provider_name (optional) shares one named llm.providers entry.
 #   agw_verify_openrouter  (default false) send ONE completion (max_tokens 8) to the first OpenRouter model
 #                          the verifying identity may use; off, the verify only checks the keyed listing
@@ -60,8 +61,8 @@
 #   agw_verify_image_client (optional) the identity the image verify runs as, in the image union; default the verifying
 #                          identity when it is in the image union, else the union's first identity
 #   agw_clients            [names] one API-key identity each -> secret field client_<name>
-#   agw_admin_identities_enabled (default false) gate for the personal identities below: off,
-#                          agw_identities == agw_clients and the admin list is not read
+#   agw_admin_identities_enabled (default false) gate for the admin identities below: off,
+#                          the admin list is not read (agw_group_members is not gated)
 #   platform_admins        (REQUIRED when the gate is on, else the deploy refuses: declare it for this
 #                          host, the shared file's default is built from per-user vars that exist only on
 #                          the Authentik host)
@@ -71,11 +72,18 @@
 #                          `agw_identity` if set, else its `username`. Merged with agw_clients into
 #                          agw_identities (vars/secret-declarations/agentgateway.yml); a name in both
 #                          is one identity (the same client_<name>), reported as an overlap
+#   agw_group_members      (optional, default []) one entry per member of an Authentik group: `username`, `group`,
+#                          optional `agw_identity` (else the username) and optional `key`. The group sets the budget tier:
+#                          platform-developers -> tier developer; platform-user and platform-business -> tier business.
+#                          Members merge into agw_identities after the admin names; a malformed entry, or a name that is
+#                          already another identity's key, is refused. Members are not on /mcp and reach Anthropic or
+#                          OpenRouter only through those explicit lists. To retire a member, remove its entry, deploy, then
+#                          run Manage agentgateway Client Key with action=revoke
 #   agw_client_policies    (optional) {name: {allowed_models: [...], tokens_per_hour: N, tier: T}}
 #   agw_models[].pool_identity  (optional) a shared hourly cap on that model for every caller together: the
 #                          named agw_clients identity's tokens_per_hour (config.yaml.j2, "Shared model pools")
 #   agw_tier_tokens_per_hour  (optional) {tier: N}: hourly budget per tier; platform_admins identities
-#                          are tier `admin`, others join with agw_client_policies.<name>.tier
+#                          are tier `admin`, group members (agw_group_members) take their group's tier, others join with agw_client_policies.<name>.tier
 #                          rotate/revoke: manage-agentgateway-client-key.yml
 #   legacy_shared_expires  (optional) ISO date ending the shared-key grace period: before it the
 #                          shared vLLM key is enrolled as identity `legacy-shared` (budget from
@@ -197,7 +205,7 @@
     - name: "Load the shared platform admin list"
       ansible.builtin.include_tasks: tasks/load-platform-admins.yml
 
-    # One personal identity per declared platform admin joins agw_clients in agw_identities
+    # One personal identity per declared platform admin, and per agw_group_members entry, joins agw_clients in agw_identities
     # (vars/secret-declarations/agentgateway.yml). A derived name that repeats, is reserved
     # (legacy-shared, mcp-self) or falls outside the charset below is refused here, naming the
     # entry, before anything is rendered or restarted.
@@ -205,7 +213,7 @@
       ansible.builtin.assert:
         that: _agw_identity_problems | length == 0
         fail_msg: >-
-          platform_admins cannot be turned into gateway identities: {{ _agw_identity_problems | join('; ') }}.
+          platform_admins or agw_group_members cannot be turned into gateway identities: {{ _agw_identity_problems | join('; ') }}.
         quiet: true
 
     # A name in both platform_admins and agw_clients is the same identity (the same client_<name>
@@ -224,7 +232,7 @@
           - (agw_identities | reject('match', '^[a-z0-9][a-z0-9-]*$') | list) | length == 0
           - agw_ui_admin_group | default('platform-admins') is match('^[a-z0-9][a-z0-9-]*$')
         fail_msg: >-
-          agw_identities (agw_clients plus the names derived from platform_admins) and agw_ui_admin_group
+          agw_identities (agw_clients plus the names derived from platform_admins and agw_group_members) and agw_ui_admin_group
           must match ^[a-z0-9][a-z0-9-]*$
           (offending identities: {{ agw_identities | reject('match', '^[a-z0-9][a-z0-9-]*$') | list }}).
 
@@ -1800,7 +1808,7 @@
           - _verify_image_client in agw_identities
         fail_msg: >-
           Image probes run as {{ _verify_image_client | default('(none)', true) }}, which must be in
-          the image union (agw_image_identities, plus the admin-derived identities when agw_image_admins is true)
+          the image union (agw_image_identities, plus the admin-derived identities when agw_image_admins is true, plus the group members when agw_image_members is true)
           and in agw_identities; set agw_verify_image_client to one that is.
         quiet: true
       when:
