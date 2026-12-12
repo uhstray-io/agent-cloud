@@ -120,6 +120,7 @@ fn the_cleanup_declarations_are_read_from_inventory_and_refused_as_extra_vars() 
             json!([{"vmid": 900, "storage": "backups"}]),
         ),
         ("proxmox_backup_exclusive_storages", json!(["backups"])),
+        ("proxmox_nodes_kept_off", json!(["n2"])),
     ];
     let mut both = json!({});
     for (name, value) in &values {
@@ -154,6 +155,76 @@ fn the_cleanup_declarations_are_read_from_inventory_and_refused_as_extra_vars() 
             );
         }
     }
+}
+
+#[test]
+fn a_malformed_kept_off_node_list_is_refused_before_any_request() {
+    // Arrange: the play's two kept-off validation tasks.
+    let play = cleanup_play();
+    let tasks = vec![
+        task(
+            &play,
+            "Collect the kept-off node list refusals before any request",
+        ),
+        task(&play, "Require the kept-off node list to be well formed"),
+    ];
+    let with = |v: Value| {
+        run(
+            tasks.clone(),
+            json!({"proxmox_nodes_kept_off": v}),
+            None,
+            false,
+        )
+    };
+
+    // Act
+    let absent = run(tasks.clone(), json!({}), None, false);
+    let names = with(json!(["n2", "node-3.lan"]));
+    let string = with(json!("n2"));
+    let mapping = with(json!({"n2": true}));
+    let bad_entry = with(json!(["n2", "../x"]));
+    let number = with(json!([7]));
+
+    // Assert: absent or a list of node names passes; anything else is refused with its own text.
+    assert!(absent.ok, "{}", absent.out);
+    assert!(names.ok, "{}", names.out);
+    for r in [&string, &mapping] {
+        red_with(r, &["proxmox_nodes_kept_off must be a list of node names"]);
+    }
+    red_with(
+        &bad_entry,
+        &["proxmox_nodes_kept_off entry 2 must be a node name"],
+    );
+    red_with(
+        &number,
+        &["proxmox_nodes_kept_off entry 1 must be a node name"],
+    );
+}
+
+#[test]
+fn the_list_input_carries_the_kept_off_node_list_from_inventory() {
+    // Arrange: the play's task that collects the list's input, stub reads, and a check of the collected
+    // kept_off, which the rebuild inherits from the same input.
+    let play = cleanup_play();
+    let read = json!({"json": {"data": []}});
+    let reads = json!({"_cluster_reads": {"results": [read, read, read]}, "_jobs_read": read,
+                       "_plan": {}, "_content_reads": {"results": []}});
+    let tasks = |want: Value| {
+        vec![
+            task(&play, "Collect the list's input"),
+            json!({"name": "Check", "ansible.builtin.assert": {"that": [format!("_list_input.kept_off == {want}")]}}),
+        ]
+    };
+    let mut kept = reads.clone();
+    kept["proxmox_nodes_kept_off"] = json!(["n2"]);
+
+    // Act
+    let from_inventory = run(tasks(json!(["n2"])), kept, None, false);
+    let absent = run(tasks(json!([])), reads, None, false);
+
+    // Assert: the inventory list reaches the helper; absent, it is empty.
+    assert!(from_inventory.ok, "{}", from_inventory.out);
+    assert!(absent.ok, "{}", absent.out);
 }
 
 #[test]
@@ -342,6 +413,11 @@ fn confirmed(content: Vec<Value>, pairs: Value) -> (Value, Value) {
         "confirm_delete": "",
         "check_mode": true
     });
+    confirm(input)
+}
+
+/// Sets `input`'s confirm_delete to its sha256 for a real run; returns it and the first list.
+fn confirm(mut input: Value) -> (Value, Value) {
     let sha = first_list(&input)["sha256"].clone();
     input["confirm_delete"] = sha;
     input["check_mode"] = json!(false);
@@ -546,6 +622,31 @@ fn the_list_is_rebuilt_from_fresh_job_guest_and_node_reads_before_any_delete() {
         false,
     );
     red_with(&audit_lost, &["VM.Audit on /vms/900"]);
+
+    // A confirmed list taken while node n2, listed in proxmox_nodes_kept_off, is off: the rebuild gets the
+    // same kept_off from the list input, so the same second reads rebuild it unchanged.
+    let kept_nodes =
+        json!([{"node": "n1", "status": "online"}, {"node": "n2", "status": "offline"}]);
+    let (mut kept, _) = confirmed(
+        vec![backup(100)],
+        json!([{"vmid": 100, "storage": "backups"}]),
+    );
+    kept["nodes"] = kept_nodes.clone();
+    kept["kept_off"] = json!(["n2"]);
+    kept["check_mode"] = json!(true);
+    kept["confirm_delete"] = json!("");
+    let (kept, kept_list) = confirm(kept);
+    let kept_off_rebuilt = run(
+        tasks(rereads_with_nodes(json!([]), web_n1(), kept_nodes)),
+        vars(&kept, &kept_list),
+        None,
+        false,
+    );
+    assert!(kept_off_rebuilt.ok, "{}", kept_off_rebuilt.out);
+}
+
+fn web_n1() -> Value {
+    json!([{"vmid": 100, "name": "web", "node": "n1"}])
 }
 
 #[test]

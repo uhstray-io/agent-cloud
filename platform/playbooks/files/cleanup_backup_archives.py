@@ -3,16 +3,22 @@
 
 Three modes, JSON on stdin, JSON on stdout:
 
-  list       {nodes, vms, jobs, storage_config, plan, content_reads, pairs, exclusive_storages,
+  list       {nodes, vms, jobs, storage_config, plan, content_reads, pairs, exclusive_storages, kept_off,
               confirm_delete, check_mode}
              -> the archives the cleanup deletes, their sha256, what it keeps, and `delete`.
-             Refused whole while any node is not online. Two sources only, backup volumes only:
+             Refused whole while a node is not online unless `kept_off` (inventory proxmox_nodes_kept_off,
+             site-config) names it. While any node is not online, kept off or not, the guest listing may
+             miss that node's guests, so `gone` is off: each archive it would list is counted
+             (gone_while_node_off) and only `declared` archives are listed. Two sources, backup volumes only:
                gone      an archive whose vmid is not a guest of this cluster, on a storage named in
                          `exclusive_storages` (site-config): the operator's statement that no other
                          cluster writes to it. On any other storage it is counted (gone_not_exclusive)
                          and kept unless declared as a pair;
                declared  an archive matching a declared (vmid, storage) pair, refused when an enabled
-                         vzdump job on that storage still backs up that guest.
+                         vzdump job on that storage still backs up that guest. While a node is not online,
+                         a pair whose guest the listing does not show is also refused when an enabled pool
+                         or `all` job covers its storage and is not pinned to an online node.
+             A listed archive read through a node that is not online is refused.
              A protected archive, an archive with no vmid, and every other archive are never listed,
              only counted. Refused when the backup jobs could not be read (403: needs Sys.Audit on /).
              `pools` names each enabled pool job's pool that could cover a listed declared archive.
@@ -46,6 +52,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 import types
 from pathlib import Path
@@ -68,6 +75,9 @@ SHARED_TYPES = frozenset({"iscsi", "nfs", "cifs", "rbd", "cephfs", "iscsidirect"
 # `nodes` is join(',', keys(%$value)), `content` comes from content_hash_to_string over keys %$hash), so two
 # reads of one configuration can list them in another order.
 SET_VALUED = frozenset({"content", "nodes"})
+
+# A Proxmox node name as reboot-proxmox-node.yml's _node_name_pattern checks proxmox_nodes_kept_off.
+NODE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*")
 
 
 def _config_rows(entry):
@@ -126,6 +136,19 @@ def _exclusive(raw, storages):
     return {_storage_id(s, storages, "proxmox_backup_exclusive_storages", "exclusive storage") for s in raw}
 
 
+def _kept_off(raw):
+    """The nodes kept off on purpose (proxmox_nodes_kept_off), validated; a set of str."""
+    if raw is None:
+        return set()
+    if not isinstance(raw, list):
+        raise Refusal("proxmox_nodes_kept_off must be a list of node names.")
+    for index, node in enumerate(raw, 1):
+        if not isinstance(node, str) or not NODE_NAME.fullmatch(node):
+            raise Refusal(f"proxmox_nodes_kept_off entry {index} must be a node name: letters, digits, '.' or '-', "
+                          "starting with a letter or digit.")
+    return set(raw)
+
+
 def _sha(volumes, shared):
     # `shared`: the storage IDs Proxmox reports as shared; any other storage's archives carry their node.
     rows = sorted([v["volid"], "" if v["storage"] in shared else v["node"], int(v["size"]), int(v["ctime"])]
@@ -161,38 +184,59 @@ def list_archives(data):
     storages = {r["storage"] for r in data["plan"]["reads"]}
     pairs = _pairs(data.get("pairs"), storages)
     exclusive = _exclusive(data.get("exclusive_storages"), storages)
+    kept_off = _kept_off(data.get("kept_off"))
+    status = {n.get("node"): n.get("status") for n in data["nodes"]}
+    # While a node is not online the guest listing may miss its guests, so a guest it does not show may live.
+    node_off = any(n.get("status") != "online" for n in data["nodes"])
     for job in data["jobs"]:
         if job.get("type", "vzdump") != "vzdump" or not survey._enabled(job):
             continue
-        _, guests = survey._job_guests(job, existing)
+        selects, guests = survey._job_guests(job, existing)
+        # A pool or `all` job takes its guests from the listing; pinned to an online node it backs up only
+        # guests the listing shows on that node, otherwise it may back up a guest the listing does not show.
+        unseen = node_off and selects in ("pool", "all") and status.get(job.get("node") or None) != "online"
         for vmid, storage in sorted(pairs):
             if _covers(job, storage) and vmid in guests:
                 raise Refusal(f"Enabled backup job {job.get('id')} still backs up guest {vmid} "
                               f"to storage {storage}; disable it or drop the declared pair.")
-    offline = [f"{n.get('node')} is {n.get('status')}" for n in data["nodes"] if n.get("status") != "online"]
+            if _covers(job, storage) and unseen and vmid not in existing:
+                raise Refusal(f"Enabled backup job {job.get('id')} may still back up guest {vmid} to storage "
+                              f"{storage}: a node is not online, so the guest listing does not show every guest, "
+                              "and the job takes its guests from that listing without being pinned to an online "
+                              "node; disable it or drop the declared pair.")
+    offline = [f"{n.get('node')} is {n.get('status')}" for n in data["nodes"]
+               if n.get("status") != "online" and n.get("node") not in kept_off]
     if offline:
-        raise Refusal(f"Node {', '.join(offline)}: no archive is listed while a node is not online "
+        raise Refusal(f"Node {', '.join(offline)}: not listed in proxmox_nodes_kept_off, so no archive is listed "
                       "(guest existence is not trusted and its local storages are not read).")
 
     config = {c.get("storage"): c for c in data.get("storage_config") or []}
     listed, kept = [], {}
     for node, storage, v in _backups(data["content_reads"]):
-        tally = kept.setdefault(storage, {"protected": [0, 0], "no_vmid": [0, 0], "gone_not_exclusive": [0, 0],
-                                          "kept": [0, 0]})
+        buckets = {"protected": [0, 0], "no_vmid": [0, 0], "gone_not_exclusive": [0, 0], "kept": [0, 0]}
+        if node_off:
+            buckets["gone_while_node_off"] = [0, 0]
+        tally = kept.setdefault(storage, buckets)
         vmid = _vmid(v)
         size = int(v.get("size") or 0)
-        source = None
+        source = gone_off = None
         if vmid is not None:
             if (vmid, storage) in pairs:
                 source = "declared"
             # A gone guest's archive only on a declared exclusive storage (the operator's word that no
-            # other cluster writes there); on any other the vmid may be another cluster's guest.
+            # other cluster writes there); on any other the vmid may be another cluster's guest. While a node
+            # is not online the guest may live there unseen, so the archive is counted, never listed.
             elif vmid not in existing and storage in exclusive:
-                source = "gone"
+                if node_off:
+                    gone_off = True
+                else:
+                    source = "gone"
         if vmid is None:
             bucket = "no_vmid"
-        elif source and survey._flag(v.get("protected")):
+        elif (source or gone_off) and survey._flag(v.get("protected")):
             bucket = "protected"
+        elif gone_off:
+            bucket = "gone_while_node_off"
         elif source:
             listed.append({"volid": v["volid"], "storage": storage, "node": node, "vmid": vmid,
                            "guest": existing.get(vmid, {}).get("name"), "source": source,
@@ -206,6 +250,11 @@ def list_archives(data):
         tally[bucket][0] += 1
         tally[bucket][1] += size
     listed.sort(key=lambda e: (e["storage"], e["vmid"], e["ctime"], e["volid"]))
+    # The play reads storages through online nodes only; a listed archive read through any other is refused.
+    off_reads = sorted({f"{e['volid']} on {e['node']}" for e in listed if status.get(e["node"]) != "online"})
+    if off_reads:
+        raise Refusal(f"Archives read through a node that is not online: {', '.join(off_reads)}; "
+                      "no archive is listed from a node that is not online.")
     # Only a storage Proxmox reports as shared and whose type Proxmox shares by itself leaves its node out of
     # the sha. One whose sharing is unknown keeps it, the stricter binding, and so does one reported shared
     # whose type is not in SHARED_TYPES (a `dir` one): its `shared` flag is only the operator's word.
