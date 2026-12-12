@@ -484,7 +484,7 @@ def test_the_image_client_is_the_verifier_when_it_is_an_image_identity_else_the_
 def test_an_explicit_image_client_outside_the_union_fails_its_assert(tmp_path):
     hv = {**HOST_IMG, "agw_image_identities": ["ws"], "agw_verify_client": "ws", "agw_verify_image_client": "plain"}
     r, _ = image_picked(tmp_path, hv)
-    assert r.returncode != 0 and "must be in agw_image_identities" in r.stdout
+    assert r.returncode != 0 and "must be in the image union" in r.stdout
 
 
 def test_the_denied_identity_is_the_verifier_outside_the_union_else_the_first_other_enrolled_identity(tmp_path):

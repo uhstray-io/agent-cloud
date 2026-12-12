@@ -1800,7 +1800,8 @@
           - _verify_image_client in agw_identities
         fail_msg: >-
           Image probes run as {{ _verify_image_client | default('(none)', true) }}, which must be in
-          agw_image_identities and in agw_identities; set agw_verify_image_client to one that is.
+          the image union (agw_image_identities, plus the admin-derived identities when agw_image_admins is true)
+          and in agw_identities; set agw_verify_image_client to one that is.
         quiet: true
       when:
         - not ansible_check_mode
