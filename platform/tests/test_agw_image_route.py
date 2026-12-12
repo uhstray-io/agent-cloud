@@ -537,3 +537,26 @@ def test_no_image_probe_keeps_the_whole_response():
             text = str(value)
             assert not re.search(r"_agwp_out(?![.\w])", text), name
             assert not re.search(r"_agwp_out\.(json|content)\s*(\}\}|\|\s*to_json)", text), name
+
+
+GATHER_TASK = "Gather this host's service-deploy result"
+
+
+@pytest.mark.parametrize("flag", ["_keyed_img_bucket", "_keyed_img_gen_bucket", "_keyed_img_refused_bucket"])
+def test_an_image_probe_accepted_unproven_is_not_recorded_as_verified(tmp_path, flag):
+    """An image probe refused by the gateway's request bucket and accepted with agw_verify_allow_unproven proved
+    nothing, so the step result must not record it as verified."""
+    out = tmp_path / "verified.json"
+    run = [
+        {"ansible.builtin.set_fact": {flag: True}},
+        _task(PHASE3, GATHER_TASK),
+        {
+            "ansible.builtin.copy": {
+                "content": "{{ _service_deploy_result.verified | bool | to_json }}",
+                "dest": str(out),
+            }
+        },
+    ]
+    r = _ansible(tmp_path, HOST_IMG, run)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.loads(out.read_text()) is False

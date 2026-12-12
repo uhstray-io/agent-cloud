@@ -2446,12 +2446,22 @@
           {{ _verify_client }} was not proven (HTTP 429, request bucket).{% elif _keyed_an_refused is defined %}The
           Anthropic model {{ _verify_an_denied_model }} is refused for {{ _verify_client }} (HTTP
           403, model_not_allowed).{% endif %}
+          {% if _img_unproven | bool %}WARNING: an image probe was not proven (HTTP 429,
+          request bucket; accepted by agw_verify_allow_unproven=true).{% elif _keyed_img_ids is defined %}As
+          {{ _verify_image_client }}: /v1/models lists the image models {{ _verify_image_models | join(', ') }}; a keyless image
+          request is 401{% if _keyed_img_refused is defined %} and {{ _verify_image_denied }} is refused them (HTTP 403,
+          model_not_allowed){% endif %}{% if _keyed_img_gen_count is defined %}; one real image request returned
+          {{ _keyed_img_gen_count }} image(s){% endif %}.{% endif %}
           {% else %}No enrolled identity (agw_identities is empty): the keyed round-trip was not
           run.{% endif %}
+      vars:
+        _img_unproven: >-
+          {{ (_keyed_img_bucket | default(false) | bool) or (_keyed_img_gen_bucket | default(false) | bool)
+             or (_keyed_img_refused_bucket | default(false) | bool) }}
 
     # Last: every verify task above passed (a failure stops the play before this records).
-    # `verified` is false when the keyed round-trip, the MCP check, or the OpenRouter or Anthropic
-    # refusal probe was refused by the gateway's own request bucket and the run accepted that as
+    # `verified` is false when the keyed round-trip, the MCP check, the OpenRouter or Anthropic
+    # refusal probe, or an image probe was refused by the gateway's own request bucket and the run accepted that as
     # unproven (agw_verify_allow_unproven): the evidence key stays a boolean and does not claim a
     # proof the run did not make.
     - name: "Gather this host's service-deploy result"
@@ -2459,7 +2469,7 @@
         _service_deploy_result:
           skipped: "{{ _deploy is not defined or _deploy is skipped }}"
           changed: "{{ (_deploy | default({})).changed | default(false) }}"
-          verified: "{{ not (_verify_refused | default(false) | bool) and not (_mcp_unproven | default(false) | bool) and not (_keyed_or_refused_bucket | default(false) | bool) and not (_keyed_an_refused_bucket | default(false) | bool) }}"
+          verified: "{{ not (_verify_refused | default(false) | bool) and not (_mcp_unproven | default(false) | bool) and not (_keyed_or_refused_bucket | default(false) | bool) and not (_keyed_an_refused_bucket | default(false) | bool) and not (_keyed_img_bucket | default(false) | bool) and not (_keyed_img_gen_bucket | default(false) | bool) and not (_keyed_img_refused_bucket | default(false) | bool) }}"
 
     - name: "Record the service-deploy step result"
       ansible.builtin.include_tasks: tasks/emit-service-deploy-result.yml
