@@ -310,8 +310,9 @@ PY
 
 @test "agentgateway: playbook verifies through the one probe path, asserts the 401, puts no key on an argv" {
   # Every gateway probe outside Caddy is tasks/agw-probe.yml (task 6.1a). The client key reaches
-  # exactly ten tasks (the keyed /v1 listing, completion and schema-constrained completion, the
-  # opt-in OpenRouter completion, the OpenRouter and Anthropic refusal probes, and the four keyed MCP probes), all includes of that file, and inside it
+  # exactly thirteen tasks (the keyed /v1 listing, completion and schema-constrained completion, the
+  # opt-in OpenRouter completion, the OpenRouter and Anthropic refusal probes, the image listing, the opt-in image
+  # request and the image refusal probe, and the four keyed MCP probes), all includes of that file, and inside it
   # only a no_log `uri` header: no command or shell task ever sees it (a shell probe put it on wget's
   # argv, PR 221 Codex review).
   PROBE="$REPO_ROOT/platform/playbooks/tasks/agw-probe.yml"
@@ -336,6 +337,9 @@ assert [t.get("name") for t in keyed] == [
     "An enrolled identity completes one OpenRouter request (opt-in)",
     "A service identity is refused an OpenRouter model",
     "A service identity is refused an Anthropic model",
+    "An image identity lists the image models it may use",
+    "Image probes: one real image request (agw_verify_image)",
+    "An identity outside the image union is refused an image model (403 model_not_allowed)",
     "MCP: an enrolled identity initialises a session",
     "MCP: an enrolled identity lists the tools",
     "MCP: an enrolled identity makes one model call through the chat tool",
@@ -345,8 +349,8 @@ for t in keyed:
     assert t.get("ansible.builtin.include_tasks") == "tasks/agw-probe.yml", t.get("name")
     assert "_resolved['client_" in t["vars"]["_agwp_key"], t.get("name")
 # Only the gateway's own refusal body counts; a 429 relayed from the upstream fails. One check in
-# each task that reads a keyed /v1 answer (listing, completion, OpenRouter and Anthropic refusal
-# probes) and in each that reads an MCP answer (initialize, tool listing, model call), and nowhere else.
+# each task that reads a keyed /v1 answer (listing, completion, OpenRouter, Anthropic and image refusal
+# probes, the image listing and the opt-in image request) and in each that reads an MCP answer (initialize, tool listing, model call), and nowhere else.
 found = {}
 for play in plays:
     for t in walk(play.get("tasks")):
@@ -359,6 +363,9 @@ assert found == {
     "Keyed probes: note a policy refusal of the completion": 1,
     "Keyed probes: keep the refusal's status, error code and bucket flag": 1,
     "Keyed probes: keep the Anthropic refusal's status, error code and bucket flag": 1,
+    "Image probes: keep the image listing's status, listed ids and bucket flag": 1,
+    "Image probes: keep the real request's status, image count and bucket flag": 1,
+    "Image probes: keep the refusal's status, error code and bucket flag": 1,
     "MCP: keep the initialize response": 1,
     "MCP: keep the tool listing": 1,
     "MCP: keep the model call's response": 1,

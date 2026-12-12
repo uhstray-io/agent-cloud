@@ -3,6 +3,7 @@ key. Identities outside the image union are denied it, a chat picker never picks
 rendered config and env stay what they were before."""
 
 import json
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -11,7 +12,7 @@ from urllib.parse import urlsplit
 import pytest
 import yaml
 from fake_http import DrainingHandler, serve
-from test_agw_admin_identities import PHASE1, _ansible, _task
+from test_agw_admin_identities import DEPLOY, PHASE1, PHASE3, _ansible, _task
 from test_agw_anthropic import PICK_TASK, PLACE_TASK, checks, run_pick
 from test_agw_model_pool import BASE, _keys, _play, _render
 from test_agw_openrouter import CONFORMANCE, ISOLATION, _mcp_model, _templar
@@ -413,3 +414,149 @@ def test_the_pinned_image_sends_image_models_only_to_the_image_server(tmp_path, 
             assert len(image_seen) == 1 and chat_seen == []
         finally:
             subprocess.run(["podman", "rm", "-f", name], capture_output=True)
+
+
+# ── The image verify (AC-1662): the image identity, the denied identity and the opt-in request ──
+
+IMG_PICK = "Image probes: pick the image identity and the image models it may use"
+IMG_ENROLLED = "Image probes: the image identity is an image identity and an enrolled one"
+IMG_MODELS = "Image probes: the image identity may use at least one declared image model"
+IMG_BODY = "Image probes: set the request body"
+IMG_OPT_IN = "Image probes: one real image request (agw_verify_image)"
+IMG_DENY_PICK = "Image probes: pick an identity outside the image union"
+IMG_TASKS = [
+    IMG_PICK,
+    IMG_ENROLLED,
+    IMG_MODELS,
+    IMG_BODY,
+    "An unenrolled image request is refused at the gateway (401, never reaches the image server)",
+    "Require the keyless image refusal",
+    "An image identity lists the image models it may use",
+    "Image probes: keep the image listing's status, listed ids and bucket flag",
+    "Require the image identity to list every image model it may use",
+    IMG_OPT_IN,
+    "Image probes: keep the real request's status, image count and bucket flag",
+    "Require one real image request to answer 200 with an image",
+    IMG_DENY_PICK,
+    "An identity outside the image union is refused an image model (403 model_not_allowed)",
+    "Image probes: keep the refusal's status, error code and bucket flag",
+    "Require the gateway to refuse an image model an outside identity may not use",
+]
+HOST_IMG = {"agw_models": [VLLM, IMG], "agw_clients": ["ws", "opencode", "plain"], "agw_image_base_url": URL}
+
+
+def image_picked(tmp: Path, host_vars: dict, names=(PICK_TASK, *IMG_TASKS[:4], IMG_DENY_PICK)):
+    """Run the verify's pick tasks and keep only the client, its models, the body and the denied identity."""
+    out = tmp / "image.json"
+    keep = (
+        "{{ {'client': _verify_image_client | default(''), 'models': _verify_image_models | default([]), "
+        "'body': _verify_image_body | default({}), 'denied': _verify_image_denied | default('')} | to_json }}"
+    )
+    run = [
+        *[_task(PHASE3, n) for n in names],
+        {"ansible.builtin.copy": {"content": keep, "dest": str(out)}},
+    ]
+    r = _ansible(
+        tmp,
+        host_vars,
+        run,
+        {
+            "_verify_default": PHASE3["vars"]["_verify_default"],
+            "_agwp_base": "http://gw.invalid",
+            "_img_all": PHASE3["vars"]["_img_all"],
+        },
+    )
+    return r, (json.loads(out.read_text()) if out.exists() else None)
+
+
+def test_the_image_client_is_the_verifier_when_it_is_an_image_identity_else_the_first_image_identity(tmp_path):
+    hv = {**HOST_IMG, "agw_image_identities": ["ws", "opencode"], "agw_verify_client": "opencode"}
+    r, got = image_picked(tmp_path, hv)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert got["client"] == "opencode"
+    d = tmp_path / "other"
+    d.mkdir()
+    r, got = image_picked(d, {**hv, "agw_verify_client": "plain"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert got["client"] == "ws"
+
+
+def test_an_explicit_image_client_outside_the_union_fails_its_assert(tmp_path):
+    hv = {**HOST_IMG, "agw_image_identities": ["ws"], "agw_verify_client": "ws", "agw_verify_image_client": "plain"}
+    r, _ = image_picked(tmp_path, hv)
+    assert r.returncode != 0 and "must be in the image union" in r.stdout
+
+
+def test_the_denied_identity_is_the_verifier_outside_the_union_else_the_first_other_enrolled_identity(tmp_path):
+    hv = {**HOST_IMG, "agw_image_identities": ["ws"], "agw_verify_client": "plain"}
+    r, got = image_picked(tmp_path, hv)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert got["denied"] == "plain"
+    d = tmp_path / "other"
+    d.mkdir()
+    r, got = image_picked(d, {**hv, "agw_verify_client": "ws"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert got["denied"] == "opencode"
+
+
+def test_the_denied_identity_is_empty_when_every_enrolled_identity_is_an_image_one(tmp_path):
+    hv = {**HOST_IMG, "agw_clients": ["ws"], "agw_image_identities": ["ws"], "agw_verify_client": "ws"}
+    r, got = image_picked(tmp_path, hv)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert got["denied"] == ""
+
+
+def test_no_image_model_leaves_every_image_task_skipped(tmp_path):
+    hv = {"agw_models": [VLLM], "agw_clients": ["ws"], "agw_verify_client": "ws"}
+    r, got = image_picked(tmp_path, hv)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert got == {"client": "", "models": [], "body": {}, "denied": ""}
+
+
+def test_every_image_task_runs_only_when_not_in_check_mode_and_an_image_model_is_declared():
+    for name in IMG_TASKS:
+        assert _task(PHASE3, name)["when"][:2] == ["not ansible_check_mode", "_img_all | length > 0"], name
+
+
+def test_the_image_request_is_opt_in_timed_for_a_slow_render_and_sends_one_small_image(tmp_path):
+    task = _task(PHASE3, IMG_OPT_IN)
+    assert "agw_verify_image | default(false) | bool" in task["when"]
+    assert task["vars"]["_agwp_timeout"] >= 60
+    assert re.search(r"agw_verify_image\s+\(default false\)", DEPLOY.read_text())
+    r, got = image_picked(tmp_path, {**HOST_IMG, "agw_image_identities": ["ws"], "agw_verify_client": "ws"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert got["body"] == {"model": "z-image-turbo", "prompt": "a small red square", "n": 1, "size": "1024x1024"}
+
+
+def test_no_image_probe_keeps_the_whole_response():
+    for name in IMG_TASKS:
+        task = _task(PHASE3, name)
+        if "ansible.builtin.set_fact" not in task:
+            continue
+        for value in task["ansible.builtin.set_fact"].values():
+            text = str(value)
+            assert not re.search(r"_agwp_out(?![.\w])", text), name
+            assert not re.search(r"_agwp_out\.(json|content)\s*(\}\}|\|\s*to_json)", text), name
+
+
+GATHER_TASK = "Gather this host's service-deploy result"
+
+
+@pytest.mark.parametrize("flag", ["_keyed_img_bucket", "_keyed_img_gen_bucket", "_keyed_img_refused_bucket"])
+def test_an_image_probe_accepted_unproven_is_not_recorded_as_verified(tmp_path, flag):
+    """An image probe refused by the gateway's request bucket and accepted with agw_verify_allow_unproven proved
+    nothing, so the step result must not record it as verified."""
+    out = tmp_path / "verified.json"
+    run = [
+        {"ansible.builtin.set_fact": {flag: True}},
+        _task(PHASE3, GATHER_TASK),
+        {
+            "ansible.builtin.copy": {
+                "content": "{{ _service_deploy_result.verified | bool | to_json }}",
+                "dest": str(out),
+            }
+        },
+    ]
+    r = _ansible(tmp_path, HOST_IMG, run)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.loads(out.read_text()) is False
