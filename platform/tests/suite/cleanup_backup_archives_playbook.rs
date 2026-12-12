@@ -189,8 +189,8 @@ fn a_malformed_kept_off_node_list_is_refused_before_any_request() {
     assert!(absent.ok, "{}", absent.out);
     assert!(names.ok, "{}", names.out);
     for r in [&string, &mapping] {
-        // The rendered fail_msg: the bare phrase is also in the set_fact's source, which a templating
-        // error prints as context (docs/MISTAKES.md 2.45).
+        // The rendered fail_msg: the bare phrase is also in the set_fact's source, which ansible-core
+        // 2.19 prints as context when a task near it fails (docs/MISTAKES.md 2.45).
         red_with(
             r,
             &["Refused before any request: proxmox_nodes_kept_off must be a list of node names"],

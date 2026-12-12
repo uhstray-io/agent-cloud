@@ -405,12 +405,13 @@ fn a_malformed_kept_off_list_is_refused() {
     }
 }
 
-/// `n2_kept_off` with guest 100 gone from the listing and one enabled `all` job on `backups` (the pool
-/// test swaps its selector for a pool).
-fn unseen_pair(job_node: Option<&str>) -> Value {
+/// `n2_kept_off` with guest 100 gone from the listing and one enabled job on `backups` that selects its
+/// guests by `selector` (`all` or a pool).
+fn unseen_pair(selector: (&str, Value), job_node: Option<&str>) -> Value {
     let mut p = n2_kept_off();
     p["vms"] = json!([{"vmid": 101, "name": "db", "node": "n1"}]);
-    let mut job = json!({"id": "backup-9", "type": "vzdump", "storage": "backups", "all": 1});
+    let mut job = json!({"id": "backup-9", "type": "vzdump", "storage": "backups"});
+    job[selector.0] = selector.1;
     if let Some(node) = job_node {
         job["node"] = json!(node);
     }
@@ -427,7 +428,7 @@ const UNSEEN_PAIR_REFUSED: &str = "Enabled backup job backup-9 may still back up
 fn a_declared_pair_an_unpinned_all_job_may_back_up_unseen_is_refused_while_a_node_is_off() {
     // Arrange: the job is unpinned, or pinned to the offline n2, or to a node the list does not name.
     for job_node in [None, Some("n2"), Some("n9")] {
-        let p = unseen_pair(job_node);
+        let p = unseen_pair(("all", json!(1)), job_node);
         // Act
         let text = refusal("list", &p);
         // Assert
@@ -437,13 +438,10 @@ fn a_declared_pair_an_unpinned_all_job_may_back_up_unseen_is_refused_while_a_nod
 
 #[test]
 fn a_declared_pair_an_unpinned_pool_job_may_back_up_unseen_is_refused_while_a_node_is_off() {
-    // Arrange: the job selects pool `prod` instead of `all`, and is unpinned, or pinned to the offline n2,
-    // or to a node the list does not name. A pool job takes its guests from the listing too.
+    // Arrange: as the `all` test, with a job that selects pool `prod`: a pool job takes its guests from the
+    // listing too.
     for job_node in [None, Some("n2"), Some("n9")] {
-        let mut p = unseen_pair(job_node);
-        let job = p["jobs"][0].as_object_mut().unwrap();
-        job.remove("all");
-        job.insert("pool".into(), json!("prod"));
+        let p = unseen_pair(("pool", json!("prod")), job_node);
         // Act
         let text = refusal("list", &p);
         // Assert
@@ -453,8 +451,8 @@ fn a_declared_pair_an_unpinned_pool_job_may_back_up_unseen_is_refused_while_a_no
 
 #[test]
 fn an_offline_node_not_kept_off_is_named_before_an_unseen_pair_is_blamed_on_its_job() {
-    // Arrange: the unseen pair of the test above, but n2 is offline and not kept off.
-    let mut p = unseen_pair(None);
+    // Arrange: the unseen pair of the unpinned `all` job, but n2 is offline and not kept off.
+    let mut p = unseen_pair(("all", json!(1)), None);
     p["kept_off"] = json!([]);
     // Act
     let text = refusal("list", &p);
@@ -465,7 +463,7 @@ fn an_offline_node_not_kept_off_is_named_before_an_unseen_pair_is_blamed_on_its_
 #[test]
 fn a_declared_pair_an_all_job_pinned_to_an_online_node_cannot_see_is_listed_while_a_node_is_off() {
     // Arrange
-    let p = unseen_pair(Some("n1"));
+    let p = unseen_pair(("all", json!(1)), Some("n1"));
     // Act
     let out = ok("list", &p);
     // Assert
@@ -475,7 +473,7 @@ fn a_declared_pair_an_all_job_pinned_to_an_online_node_cannot_see_is_listed_whil
 #[test]
 fn a_declared_pair_of_a_guest_the_listing_shows_is_checked_as_before_while_a_node_is_off() {
     // Arrange: guest 100 is listed on n1, and the unpinned `all` job excludes it.
-    let mut p = unseen_pair(None);
+    let mut p = unseen_pair(("all", json!(1)), None);
     p["vms"] = json!([{"vmid": 100, "name": "web", "node": "n1"}, {"vmid": 101, "name": "db", "node": "n1"}]);
     p["jobs"][0]["exclude"] = json!("100");
     // Act
@@ -487,7 +485,7 @@ fn a_declared_pair_of_a_guest_the_listing_shows_is_checked_as_before_while_a_nod
 #[test]
 fn a_declared_pair_of_an_unseen_guest_is_listed_with_every_node_online() {
     // Arrange: the unseen pair and unpinned job, but every node online.
-    let mut p = unseen_pair(None);
+    let mut p = unseen_pair(("all", json!(1)), None);
     p["nodes"] = json!([{"node": "n1", "status": "online"}]);
     // Act
     let out = ok("list", &p);
