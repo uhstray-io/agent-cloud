@@ -13,8 +13,8 @@ use tempfile::TempDir;
 const HELPER: &str = "platform/playbooks/files/cleanup_backup_archives.py";
 const GIB: i64 = 1_073_741_824;
 
-/// Runs the helper in `mode` on `payload`; returns (exit 0, parsed stdout).
-fn run(mode: &str, payload: &Value) -> (bool, Value) {
+/// Runs the helper in `mode` on `payload`; returns (exit 0, raw stdout).
+fn spawn(mode: &str, payload: &Value) -> (bool, Vec<u8>) {
     let home = TempDir::new().expect("a temporary home");
     let script = repo::path(HELPER);
     let out = scrubbed("python3", home.path())
@@ -23,8 +23,16 @@ fn run(mode: &str, payload: &Value) -> (bool, Value) {
         .assert()
         .get_output()
         .clone();
-    let stdout: Value = serde_json::from_slice(&out.stdout).expect("JSON stdout");
-    (out.status.success(), stdout)
+    (out.status.success(), out.stdout)
+}
+
+/// Runs the helper in `mode` on `payload`; returns (exit 0, parsed stdout).
+fn run(mode: &str, payload: &Value) -> (bool, Value) {
+    let (success, stdout) = spawn(mode, payload);
+    (
+        success,
+        serde_json::from_slice(&stdout).expect("JSON stdout"),
+    )
 }
 
 /// Writes a cached bytecode file for the survey helper in the directory given as its argument, whose
@@ -244,6 +252,250 @@ fn malformed_declared_pairs_are_refused() {
     }
 }
 
+/// The helper's raw stdout in `mode` on `payload`: the bytes the play reads, key order included.
+fn raw_stdout(mode: &str, payload: &Value) -> String {
+    let (success, stdout) = spawn(mode, payload);
+    let text = String::from_utf8(stdout).expect("utf-8 stdout");
+    assert!(success, "{text}");
+    text
+}
+
+/// One declared pair (live guest 100 on `backups`), one gone archive on `backups` (900), one kept live
+/// archive (101 on `backups`) and one gone archive on `nfs` (901), which is not exclusive.
+fn all_sources() -> Value {
+    let mut p = base(vec![
+        read(
+            "n1",
+            "backups",
+            vec![
+                archive("backups", 100, 1),
+                archive("backups", 900, 2),
+                archive("backups", 101, 3),
+            ],
+        ),
+        read("n1", "nfs", vec![archive("nfs", 901, 4)]),
+    ]);
+    p["vms"] = json!([{"vmid": 100, "name": "web", "node": "n1"}, {"vmid": 101, "name": "db", "node": "n1"}]);
+    p["pairs"] = json!([{"vmid": 100, "storage": "backups"}]);
+    p
+}
+
+/// The list's stdout for `all_sources` with every node online, pinned from the helper before the
+/// proxmox_nodes_kept_off change.
+const ALL_ONLINE_STDOUT: &str = r#"{"pools": [], "volumes": [{"volid": "backups:backup/vzdump-qemu-100-1.vma.zst", "storage": "backups", "node": "n1", "vmid": 100, "guest": "web", "source": "declared", "size_gib": 1.0, "date": "2026-09-21"}, {"volid": "backups:backup/vzdump-qemu-900-2.vma.zst", "storage": "backups", "node": "n1", "vmid": 900, "guest": null, "source": "gone", "size_gib": 2.0, "date": "2026-09-21"}], "count": 2, "total_gib": 3.0, "sha256": "0b5d3f03e63b50404249118ac5dc55c5807b57344dfa1fb866670abf2ffb2e52", "storage_sha256": "33c1efdf3e32f3e1e16685b456195876c805dc195ededdabf07af797a1d00e7d", "not_listed": {"backups": {"protected": {"count": 0, "gib": 0.0}, "no_vmid": {"count": 0, "gib": 0.0}, "gone_not_exclusive": {"count": 0, "gib": 0.0}, "kept": {"count": 1, "gib": 3.0}}, "nfs": {"protected": {"count": 0, "gib": 0.0}, "no_vmid": {"count": 0, "gib": 0.0}, "gone_not_exclusive": {"count": 1, "gib": 4.0}, "kept": {"count": 0, "gib": 0.0}}}, "acl_paths": ["/storage/backups", "/vms/100", "/vms/900"], "delete": false}"#;
+
+#[test]
+fn with_every_node_online_the_list_is_byte_for_byte_unchanged() {
+    // Arrange: every node online, once with no kept_off key and once with an empty one.
+    let absent = all_sources();
+    let mut empty = all_sources();
+    empty["kept_off"] = json!([]);
+    for p in [absent, empty] {
+        // Act
+        let out = raw_stdout("list", &p);
+        // Assert
+        assert_eq!(out, ALL_ONLINE_STDOUT);
+    }
+}
+
+/// The node rule's refusal for node n2 offline and not kept off.
+const OFFLINE_N2: &str = "Node n2 is offline: not listed in proxmox_nodes_kept_off, so no archive is listed \
+     (guest existence is not trusted and its local storages are not read).";
+
+/// `all_sources` with node n2 offline and named in kept_off.
+fn n2_kept_off() -> Value {
+    let mut p = all_sources();
+    p["nodes"] = json!([{"node": "n1", "status": "online"}, {"node": "n2", "status": "offline"}]);
+    p["kept_off"] = json!(["n2"]);
+    p
+}
+
+#[test]
+fn a_kept_off_offline_node_lists_only_the_declared_pairs() {
+    // Arrange: n2 offline and kept off; a declared pair, a would-be gone archive on `backups`, a kept one.
+    let p = n2_kept_off();
+    // Act
+    let out = ok("list", &p);
+    // Assert: only the declared archive is listed; the would-be gone one is counted in its own bucket.
+    assert_eq!(volids(&out), ["backups:backup/vzdump-qemu-100-1.vma.zst"]);
+    assert_eq!(out["volumes"][0]["source"], "declared");
+    assert_eq!(
+        out["not_listed"]["backups"]["gone_while_node_off"],
+        json!({"count": 1, "gib": 2.0})
+    );
+    assert_eq!(out["not_listed"]["backups"]["kept"]["count"], 1);
+    assert_eq!(
+        out["not_listed"]["nfs"]["gone_while_node_off"],
+        json!({"count": 0, "gib": 0.0})
+    );
+    assert_eq!(out["not_listed"]["nfs"]["gone_not_exclusive"]["count"], 1);
+}
+
+#[test]
+fn a_node_kept_off_does_not_excuse_another_offline_node() {
+    // Arrange: n2 kept off, n3 offline and not kept off.
+    let mut p = n2_kept_off();
+    p["nodes"] = json!([{"node": "n1", "status": "online"}, {"node": "n2", "status": "offline"},
+                        {"node": "n3", "status": "unknown"}]);
+    // Act
+    let text = refusal("list", &p);
+    // Assert
+    assert_eq!(
+        text,
+        "Node n3 is unknown: not listed in proxmox_nodes_kept_off, so no archive is listed \
+         (guest existence is not trusted and its local storages are not read)."
+    );
+}
+
+#[test]
+fn a_listed_archive_read_through_a_node_that_is_not_online_is_refused() {
+    // Arrange: the declared archive is read through n2, which is kept off and offline.
+    let mut p = n2_kept_off();
+    p["content_reads"] = json!([read("n2", "backups", vec![archive("backups", 100, 1)])]);
+    // Act
+    let text = refusal("list", &p);
+    // Assert
+    assert_eq!(
+        text,
+        "Archives read through a node that is not online: backups:backup/vzdump-qemu-100-1.vma.zst on n2; \
+         no archive is listed from a node that is not online."
+    );
+}
+
+#[test]
+fn a_listed_archive_read_through_a_node_absent_from_the_node_list_is_refused() {
+    // Arrange: every listed node online, the archive read through n9, which the node list does not name.
+    let mut p = all_sources();
+    p["content_reads"] = json!([read("n9", "backups", vec![archive("backups", 100, 1)])]);
+    // Act
+    let text = refusal("list", &p);
+    // Assert
+    assert!(text.contains("vzdump-qemu-100-1.vma.zst on n9"), "{text}");
+}
+
+#[test]
+fn a_malformed_kept_off_list_is_refused() {
+    for (kept_off, expected) in [
+        (
+            json!("n2"),
+            "proxmox_nodes_kept_off must be a list of node names.",
+        ),
+        (
+            json!({"n2": true}),
+            "proxmox_nodes_kept_off must be a list of node names.",
+        ),
+        (
+            json!(["n2", "../x"]),
+            "proxmox_nodes_kept_off entry 2 must be a node name: letters, digits, '.' or '-', \
+             starting with a letter or digit.",
+        ),
+        (
+            json!([7]),
+            "proxmox_nodes_kept_off entry 1 must be a node name: letters, digits, '.' or '-', \
+             starting with a letter or digit.",
+        ),
+    ] {
+        // Arrange: every node online, so only the list's shape refuses.
+        let mut p = all_sources();
+        p["kept_off"] = kept_off;
+        // Act
+        let text = refusal("list", &p);
+        // Assert
+        assert_eq!(text, expected);
+    }
+}
+
+/// `n2_kept_off` with guest 100 gone from the listing and one enabled job on `backups` that selects its
+/// guests by `selector` (`all` or a pool).
+fn unseen_pair(selector: (&str, Value), job_node: Option<&str>) -> Value {
+    let mut p = n2_kept_off();
+    p["vms"] = json!([{"vmid": 101, "name": "db", "node": "n1"}]);
+    let mut job = json!({"id": "backup-9", "type": "vzdump", "storage": "backups"});
+    job[selector.0] = selector.1;
+    if let Some(node) = job_node {
+        job["node"] = json!(node);
+    }
+    p["jobs"] = json!([job]);
+    p
+}
+
+/// The pair guard's refusal for `unseen_pair`'s job, whether it selects `all` or a pool.
+const UNSEEN_PAIR_REFUSED: &str = "Enabled backup job backup-9 may still back up guest 100 to storage backups: \
+     a node is not online, so the guest listing does not show every guest, and the job takes its guests from \
+     that listing without being pinned to an online node; disable it or drop the declared pair.";
+
+#[test]
+fn a_declared_pair_an_unpinned_all_job_may_back_up_unseen_is_refused_while_a_node_is_off() {
+    // Arrange: the job is unpinned, or pinned to the offline n2, or to a node the list does not name.
+    for job_node in [None, Some("n2"), Some("n9")] {
+        let p = unseen_pair(("all", json!(1)), job_node);
+        // Act
+        let text = refusal("list", &p);
+        // Assert
+        assert_eq!(text, UNSEEN_PAIR_REFUSED, "job node {job_node:?}");
+    }
+}
+
+#[test]
+fn a_declared_pair_an_unpinned_pool_job_may_back_up_unseen_is_refused_while_a_node_is_off() {
+    // Arrange: as the `all` test, with a job that selects pool `prod`: a pool job takes its guests from the
+    // listing too.
+    for job_node in [None, Some("n2"), Some("n9")] {
+        let p = unseen_pair(("pool", json!("prod")), job_node);
+        // Act
+        let text = refusal("list", &p);
+        // Assert
+        assert_eq!(text, UNSEEN_PAIR_REFUSED, "job node {job_node:?}");
+    }
+}
+
+#[test]
+fn an_offline_node_not_kept_off_is_named_before_an_unseen_pair_is_blamed_on_its_job() {
+    // Arrange: the unseen pair of the unpinned `all` job, but n2 is offline and not kept off.
+    let mut p = unseen_pair(("all", json!(1)), None);
+    p["kept_off"] = json!([]);
+    // Act
+    let text = refusal("list", &p);
+    // Assert: the remedy named is the node or the kept-off list, not the job or the pair.
+    assert_eq!(text, OFFLINE_N2);
+}
+
+#[test]
+fn a_declared_pair_an_all_job_pinned_to_an_online_node_cannot_see_is_listed_while_a_node_is_off() {
+    // Arrange
+    let p = unseen_pair(("all", json!(1)), Some("n1"));
+    // Act
+    let out = ok("list", &p);
+    // Assert
+    assert_eq!(volids(&out), ["backups:backup/vzdump-qemu-100-1.vma.zst"]);
+}
+
+#[test]
+fn a_declared_pair_of_a_guest_the_listing_shows_is_checked_as_before_while_a_node_is_off() {
+    // Arrange: guest 100 is listed on n1, and the unpinned `all` job excludes it.
+    let mut p = unseen_pair(("all", json!(1)), None);
+    p["vms"] = json!([{"vmid": 100, "name": "web", "node": "n1"}, {"vmid": 101, "name": "db", "node": "n1"}]);
+    p["jobs"][0]["exclude"] = json!("100");
+    // Act
+    let out = ok("list", &p);
+    // Assert
+    assert_eq!(volids(&out), ["backups:backup/vzdump-qemu-100-1.vma.zst"]);
+}
+
+#[test]
+fn a_declared_pair_of_an_unseen_guest_is_listed_with_every_node_online() {
+    // Arrange: the unseen pair and unpinned job, but every node online.
+    let mut p = unseen_pair(("all", json!(1)), None);
+    p["nodes"] = json!([{"node": "n1", "status": "online"}]);
+    // Act
+    let out = ok("list", &p);
+    // Assert: listed (with the gone archive 900, since every node is online).
+    assert!(
+        volids(&out).contains(&"backups:backup/vzdump-qemu-100-1.vma.zst".to_string()),
+        "{out}"
+    );
+}
+
 #[test]
 fn an_offline_node_refuses_the_gone_source() {
     // Arrange: a gone-guest archive and node n2 offline.
@@ -256,10 +508,7 @@ fn an_offline_node_refuses_the_gone_source() {
     // Act
     let text = refusal("list", &p);
     // Assert
-    assert!(
-        text.contains("n2 is offline") && text.contains("no archive is listed"),
-        "{text}"
-    );
+    assert_eq!(text, OFFLINE_N2);
 }
 
 #[test]
@@ -275,7 +524,7 @@ fn an_offline_node_refuses_a_declared_pair_too() {
     // Act
     let text = refusal("list", &p);
     // Assert
-    assert!(text.contains("n2 is offline"), "{text}");
+    assert_eq!(text, OFFLINE_N2);
 }
 
 #[test]
@@ -343,6 +592,7 @@ fn the_sha_ignores_content_order_and_the_node_read_through() {
     )]);
     b["plan"] = json!({"reads": [{"node": "n2", "storage": "backups", "status": {"type": "cephfs", "shared": 1}}]});
     b["exclusive_storages"] = json!(["backups"]);
+    b["nodes"] = json!([{"node": "n2", "status": "online"}]);
     // Act / Assert
     assert_eq!(ok("list", &a)["sha256"], ok("list", &b)["sha256"]);
 }
@@ -1003,6 +1253,7 @@ fn the_sha_changes_when_a_node_local_archive_is_on_another_node() {
     let mut b = base(vec![read("n2", "local", vec![archive("local", 900, 1)])]);
     b["plan"] = json!({"reads": [{"node": "n2", "storage": "local", "status": {"type": "dir", "shared": 0}}]});
     b["exclusive_storages"] = json!(["local"]);
+    b["nodes"] = json!([{"node": "n2", "status": "online"}]);
 
     // Act
     let (out_a, out_b) = (ok("list", &a), ok("list", &b));
