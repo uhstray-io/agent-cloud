@@ -53,6 +53,10 @@
 #                          the verifying identity may use; off, the verify only checks the keyed listing
 #   agw_verify_json_schema (default true) send ONE schema-constrained completion (`response_format`
 #                          type json_schema) to the verifying model and require a reply that parses
+#   agw_verify_image       (default false) make ONE real image request (`/v1/images/generations`, n 1, size
+#                          1024x1024) as agw_verify_image_client; off, the image verify proves the listing and the refusals only
+#   agw_verify_image_client (optional) the image identity the image verify runs as; default the verifying identity when
+#                          it is an image identity, else the first image identity
 #                          against that schema: skynet's structured output depends on the gateway
 #                          passing it through unchanged (service-deployment-workflow 0.5/3.3)
 #   agw_clients            [names] one API-key identity each -> secret field client_<name>
@@ -1082,6 +1086,8 @@
     _or_all: "{{ agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'openrouter') | map(attribute='name') | list }}"
     # The Anthropic model names the refusal probe below may ask for (agentgateway-anthropic).
     _an_all: "{{ agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'anthropic') | map(attribute='name') | list }}"
+    # The image model names the image verify below may ask for (agentgateway-image).
+    _img_all: "{{ agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'image') | map(attribute='name') | list }}"
 
   tasks:
     # Reuses Phase 1's host fact so both plays agree on one date; computed here only when this
@@ -1768,6 +1774,225 @@
         - not (_verify_refused | bool)
         - _verify_client not in (_agw_anthropic_identities | default([]))
         - _an_all | length > 0
+
+    # The image verify (AC-1662): an image model is proven on every deploy the way the chat and paid
+    # models are. (a) the image identity lists the image models it may use; (b) a keyless image request is
+    # refused 401; (d) an identity outside the image union is refused 403 model_not_allowed. Probes (a), (b)
+    # and (d) never reach the image server: the gateway answers them from its own key and policy checks.
+    # (c) is the one real image request, opt-in with agw_verify_image. Every task skips when no agw_models
+    # entry has provider: image, so an inventory without one verifies exactly as before.
+    - name: "Image probes: pick the image identity and the image models it may use"
+      ansible.builtin.set_fact:
+        _verify_image_client: "{{ _ivc }}"
+        _verify_image_models: "{{ (((agw_client_policies | default({}))[_ivc] | default({})).allowed_models | default(_img_all)) | select('in', _img_all) | list }}"
+      vars:
+        _ivc: >-
+          {{ agw_verify_image_client | default(_verify_client if _verify_client in (_agw_image_identities | default([]))
+             else (_agw_image_identities | default([]) | first | default('', true))) }}
+      when:
+        - not ansible_check_mode
+        - _img_all | length > 0
+
+    - name: "Image probes: the image identity is an image identity and an enrolled one"
+      ansible.builtin.assert:
+        that:
+          - _verify_image_client in (_agw_image_identities | default([]))
+          - _verify_image_client in agw_identities
+        fail_msg: >-
+          Image probes run as {{ _verify_image_client | default('(none)', true) }}, which must be in
+          agw_image_identities and in agw_identities; set agw_verify_image_client to one that is.
+        quiet: true
+      when:
+        - not ansible_check_mode
+        - _img_all | length > 0
+
+    - name: "Image probes: the image identity may use at least one declared image model"
+      ansible.builtin.assert:
+        that: _verify_image_models | length > 0
+        fail_msg: "{{ _verify_image_client }} is allowed none of the declared image models; set agw_verify_image_client to one that is."
+        quiet: true
+      when:
+        - not ansible_check_mode
+        - _img_all | length > 0
+
+    # The one body every image probe sends: 1024x1024 is the only size measured as accepted by the image server.
+    - name: "Image probes: set the request body"
+      ansible.builtin.set_fact:
+        _verify_image_body:
+          model: "{{ _verify_image_models[0] }}"
+          prompt: "a small red square"
+          n: 1
+          size: "1024x1024"
+      when:
+        - not ansible_check_mode
+        - _img_all | length > 0
+
+    # (b) The gateway refuses a keyless image request before any image server is contacted.
+    - name: "An unenrolled image request is refused at the gateway (401, never reaches the image server)"
+      ansible.builtin.include_tasks: tasks/agw-probe.yml
+      vars:
+        _agwp_path: /v1/images/generations
+        _agwp_method: POST
+        _agwp_body: "{{ _verify_image_body }}"
+        _agwp_status: [401]
+      when:
+        - not ansible_check_mode
+        - _img_all | length > 0
+        - not (_verify_refused | default(false) | bool)
+
+    - name: "Require the keyless image refusal"
+      ansible.builtin.assert:
+        that: (_agwp_out.status | int) == 401
+        fail_msg: >-
+          Keyless /v1/images/generations at {{ _agwp_base }} answered {{ _agwp_out.status }} {{ _agwp_out.msg }};
+          the gateway must refuse a request with no key with 401.
+        quiet: true
+      when:
+        - not ansible_check_mode
+        - _img_all | length > 0
+        - not (_verify_refused | default(false) | bool)
+
+    # (a) The image identity lists the image models it may use. One GET /v1/models, answered by the gateway alone.
+    - name: "An image identity lists the image models it may use"
+      ansible.builtin.include_tasks: tasks/agw-probe.yml
+      vars:
+        _agwp_path: /v1/models
+        _agwp_status: [200, 429]
+        _agwp_key: "{{ _resolved['client_' ~ _verify_image_client] }}"
+      when:
+        - not ansible_check_mode
+        - _img_all | length > 0
+        - not (_verify_refused | default(false) | bool)
+
+    # Keep the status, the listed ids and the bucket flag only: never the whole response.
+    - name: "Image probes: keep the image listing's status, listed ids and bucket flag"
+      ansible.builtin.set_fact:
+        _keyed_img_status: "{{ _agwp_out.status | int }}"
+        _keyed_img_ids: "{{ (_agwp_out.json | default({}, true)).data | default([]) | map(attribute='id') | list if (_agwp_out.status | int) == 200 else [] }}"
+        _keyed_img_bucket: "{{ (_agwp_out.status | int) == 429 and (_agwp_out.content | default('') | trim) == 'rate limit exceeded' }}"
+      when:
+        - not ansible_check_mode
+        - _img_all | length > 0
+        - not (_verify_refused | default(false) | bool)
+
+    - name: "Require the image identity to list every image model it may use"
+      ansible.builtin.assert:
+        that: >-
+          (_verify_image_models is subset(_keyed_img_ids))
+          or ((_keyed_img_bucket | bool) and (agw_verify_allow_unproven | default(false) | bool))
+        fail_msg: >-
+          {% if _keyed_img_bucket | bool %}{{ _verify_image_client }}'s image listing was refused by the gateway's own
+          request bucket (HTTP 429), so the image models were not proven; rerun after the window, or accept with
+          agw_verify_allow_unproven=true.{% else %}{{ _verify_image_client }} at {{ _verify_url }}: expected
+          {{ _verify_image_models | join(', ') }}; listed {{ _keyed_img_ids | join(', ') }} (HTTP {{ _keyed_img_status }}).{% endif %}
+        quiet: true
+      when:
+        - not ansible_check_mode
+        - _img_all | length > 0
+        - not (_verify_refused | default(false) | bool)
+
+    # (c) Opt-in with agw_verify_image: the one real image request, the only probe that reaches the image server.
+    - name: "Image probes: one real image request (agw_verify_image)"
+      ansible.builtin.include_tasks: tasks/agw-probe.yml
+      vars:
+        _agwp_path: /v1/images/generations
+        _agwp_method: POST
+        _agwp_status: [200, 429]
+        _agwp_timeout: 120
+        _agwp_key: "{{ _resolved['client_' ~ _verify_image_client] }}"
+        _agwp_body: "{{ _verify_image_body }}"
+      when:
+        - not ansible_check_mode
+        - _img_all | length > 0
+        - agw_verify_image | default(false) | bool
+        - not (_verify_refused | default(false) | bool)
+
+    # Keep the status, the image count and the bucket flag only: the b64 image never enters a kept fact.
+    - name: "Image probes: keep the real request's status, image count and bucket flag"
+      ansible.builtin.set_fact:
+        _keyed_img_gen_status: "{{ _agwp_out.status | int }}"
+        _keyed_img_gen_count: "{{ (_agwp_out.json | default({}, true)).data | default([]) | length if (_agwp_out.status | int) == 200 else 0 }}"
+        _keyed_img_gen_bucket: "{{ (_agwp_out.status | int) == 429 and (_agwp_out.content | default('') | trim) == 'rate limit exceeded' }}"
+      when:
+        - not ansible_check_mode
+        - _img_all | length > 0
+        - agw_verify_image | default(false) | bool
+        - not (_verify_refused | default(false) | bool)
+
+    - name: "Require one real image request to answer 200 with an image"
+      ansible.builtin.assert:
+        that: >-
+          ((_keyed_img_gen_status | int) == 200 and (_keyed_img_gen_count | int) > 0)
+          or ((_keyed_img_gen_bucket | bool) and (agw_verify_allow_unproven | default(false) | bool))
+        fail_msg: >-
+          {% if _keyed_img_gen_bucket | bool %}{{ _verify_image_client }}'s real image request was refused by the
+          gateway's own request bucket (HTTP 429), so no image was proven; rerun after the window, or accept with
+          agw_verify_allow_unproven=true.{% else %}{{ _verify_image_client }} asked for {{ _verify_image_models[0] }} and
+          the gateway answered HTTP {{ _keyed_img_gen_status }} with no image.{% endif %}
+        quiet: true
+      when:
+        - not ansible_check_mode
+        - _img_all | length > 0
+        - agw_verify_image | default(false) | bool
+        - not (_verify_refused | default(false) | bool)
+
+    # (d) An identity outside the image union must be refused an image model. It is the verifying identity when that
+    # one is outside the union; otherwise the first enrolled identity that is neither an image one nor internal.
+    - name: "Image probes: pick an identity outside the image union"
+      ansible.builtin.set_fact:
+        _verify_image_denied: "{{ _dn }}"
+      vars:
+        _dn: >-
+          {{ _verify_client if (_verify_client | length > 0 and _verify_client not in (_agw_image_identities | default([])))
+             else (agw_identities | reject('in', _agw_image_identities | default([])) | reject('in', _agw_internal_identities | default([]))
+                   | first | default('', true)) }}
+      when:
+        - not ansible_check_mode
+        - _img_all | length > 0
+
+    - name: "An identity outside the image union is refused an image model (403 model_not_allowed)"
+      ansible.builtin.include_tasks: tasks/agw-probe.yml
+      vars:
+        _agwp_path: /v1/images/generations
+        _agwp_method: POST
+        _agwp_status: [403, 429]
+        _agwp_timeout: 30
+        _agwp_key: "{{ _resolved['client_' ~ _verify_image_denied] }}"
+        _agwp_body: "{{ _verify_image_body }}"
+      when:
+        - not ansible_check_mode
+        - _img_all | length > 0
+        - _verify_image_denied | length > 0
+        - not (_verify_refused | default(false) | bool)
+
+    - name: "Image probes: keep the refusal's status, error code and bucket flag"
+      ansible.builtin.set_fact:
+        _keyed_img_refused: "{{ _agwp_out.status | int }}"
+        _keyed_img_refused_code: "{{ ((_agwp_out.json | default({}, true)).error | default({}, true)).code | default('', true) }}"
+        _keyed_img_refused_bucket: "{{ (_agwp_out.status | int) == 429 and (_agwp_out.content | default('') | trim) == 'rate limit exceeded' }}"
+      when:
+        - not ansible_check_mode
+        - _img_all | length > 0
+        - _verify_image_denied | length > 0
+        - not (_verify_refused | default(false) | bool)
+
+    - name: "Require the gateway to refuse an image model an outside identity may not use"
+      ansible.builtin.assert:
+        that: >-
+          ((_keyed_img_refused | int) == 403 and _keyed_img_refused_code == 'model_not_allowed')
+          or ((_keyed_img_refused_bucket | bool) and (agw_verify_allow_unproven | default(false) | bool))
+        fail_msg: >-
+          {% if _keyed_img_refused_bucket | bool %}{{ _verify_image_denied }}'s image refusal probe was refused by the
+          gateway's own request bucket (HTTP 429), so the image allow-list was not proven; rerun after the window, or
+          accept with agw_verify_allow_unproven=true.{% else %}{{ _verify_image_denied }} is not allowed image models,
+          but a request for {{ _verify_image_models[0] }} answered HTTP {{ _keyed_img_refused }}{{ (' (' ~ _keyed_img_refused_code ~ ')') if _keyed_img_refused_code else '' }},
+          not the gateway's refusal (403 model_not_allowed): the image allow-list did not hold or the gateway changed its refusal.{% endif %}
+        quiet: true
+      when:
+        - not ansible_check_mode
+        - _img_all | length > 0
+        - _verify_image_denied | length > 0
+        - not (_verify_refused | default(false) | bool)
 
     # ── MCP (agentgateway-mcp task 3.4) ─────────────────────────────────────────────────────────
     # agw_mcp_enabled true: a request with no key is 401 (answered before any target is contacted), an
