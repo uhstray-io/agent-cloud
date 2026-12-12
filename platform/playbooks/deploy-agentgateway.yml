@@ -57,8 +57,8 @@
 #                          passing it through unchanged (service-deployment-workflow 0.5/3.3)
 #   agw_verify_image       (default false) make ONE real image request (`/v1/images/generations`, n 1, size
 #                          1024x1024) as agw_verify_image_client; off, the image verify proves the listing and the refusals only
-#   agw_verify_image_client (optional) the image identity the image verify runs as; default the verifying identity when
-#                          it is an image identity, else the first image identity
+#   agw_verify_image_client (optional) the identity the image verify runs as, in the image union; default the verifying
+#                          identity when it is in the image union, else the union's first identity
 #   agw_clients            [names] one API-key identity each -> secret field client_<name>
 #   agw_admin_identities_enabled (default false) gate for the personal identities below: off,
 #                          agw_identities == agw_clients and the admin list is not read
