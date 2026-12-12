@@ -189,6 +189,10 @@ def list_archives(data):
     not_online = [n for n in data["nodes"] if n.get("status") != "online"]
     # While a node is not online the guest listing may miss its guests, so a guest it does not show may live.
     node_off = bool(not_online)
+    offline = [f"{n.get('node')} is {n.get('status')}" for n in not_online if n.get("node") not in kept_off]
+    if offline:
+        raise Refusal(f"Node {', '.join(offline)}: not listed in proxmox_nodes_kept_off, so no archive is listed "
+                      "(guest existence is not trusted and its local storages are not read).")
     for job in data["jobs"]:
         if job.get("type", "vzdump") != "vzdump" or not survey._enabled(job):
             continue
@@ -207,18 +211,14 @@ def list_archives(data):
                               f"{storage}: a node is not online, so the guest listing does not show every guest, "
                               "and the job takes its guests from that listing without being pinned to an online "
                               "node; disable it or drop the declared pair.")
-    offline = [f"{n.get('node')} is {n.get('status')}" for n in not_online if n.get("node") not in kept_off]
-    if offline:
-        raise Refusal(f"Node {', '.join(offline)}: not listed in proxmox_nodes_kept_off, so no archive is listed "
-                      "(guest existence is not trusted and its local storages are not read).")
 
     config = {c.get("storage"): c for c in data.get("storage_config") or []}
     listed, kept = [], {}
+    bucket_names = ["protected", "no_vmid", "gone_not_exclusive", "kept"]
+    if node_off:
+        bucket_names.append("gone_while_node_off")
     for node, storage, v in _backups(data["content_reads"]):
-        buckets = {"protected": [0, 0], "no_vmid": [0, 0], "gone_not_exclusive": [0, 0], "kept": [0, 0]}
-        if node_off:
-            buckets["gone_while_node_off"] = [0, 0]
-        tally = kept.setdefault(storage, buckets)
+        tally = kept.setdefault(storage, {b: [0, 0] for b in bucket_names})
         vmid = _vmid(v)
         size = int(v.get("size") or 0)
         source = None

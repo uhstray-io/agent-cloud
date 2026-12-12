@@ -436,6 +436,17 @@ fn a_declared_pair_an_unpinned_all_job_may_back_up_unseen_is_refused_while_a_nod
 }
 
 #[test]
+fn an_offline_node_not_kept_off_is_named_before_an_unseen_pair_is_blamed_on_its_job() {
+    // Arrange: the unseen pair of the test above, but n2 is offline and not kept off.
+    let mut p = unseen_pair(None);
+    p["kept_off"] = json!([]);
+    // Act
+    let text = refusal("list", &p);
+    // Assert: the remedy named is the node or the kept-off list, not the job or the pair.
+    assert_eq!(text, OFFLINE_N2);
+}
+
+#[test]
 fn a_declared_pair_an_all_job_pinned_to_an_online_node_cannot_see_is_listed_while_a_node_is_off() {
     // Arrange
     let p = unseen_pair(Some("n1"));
