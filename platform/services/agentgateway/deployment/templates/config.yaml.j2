@@ -19,7 +19,8 @@
    side effects) and `timeout.requestTimeout` / `backendRequestTimeout` (streams
    run past any fixed value; the upstream keep-alive owns idle).
    The key loop reads `agw_identities`: inventory agw_clients plus one personal identity per
-   declared platform_admins entry and per agw_group_members entry (vars/secret-declarations/agentgateway.yml). The fallback to
+   declared platform_admins entry (with agw_admin_identities_enabled on) and per agw_group_members
+   entry (vars/secret-declarations/agentgateway.yml). The fallback to
    agw_clients is for a caller that renders this file without that vars file; the deploy checks
    the render against agw_identities (deploy-agentgateway.yml).
    Do NOT edit by hand — re-run the playbook. #}

@@ -6,7 +6,8 @@
 #   - vLLM accepts ONE static --api-key. It cannot know clients apart, so the
 #     gateway owns the per-client layer: "virtual keys" checked by its apiKey
 #     policy, one identity per name in `agw_identities` (inventory `agw_clients` plus one
-#     personal identity per declared `platform_admins` and `agw_group_members` entry), each with its own
+#     personal identity per declared `platform_admins` entry, with the admin gate on, and per
+#     `agw_group_members` entry), each with its own
 #     token budget and its own metrics/log identity. The vLLM key is the gateway's
 #     internal upstream credential (`vllm_api_key`), rotated separately.
 #   - The deploy MINTS: manage-secrets generates `client_<name>` once per declared

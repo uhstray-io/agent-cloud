@@ -12,7 +12,8 @@
 # rotation is a deliberate separate run, never implicit in a deploy.
 # Identities: one personal identity per declared platform admin (`_platform_admins`, the list the
 # Authentik admin entries are rendered from: vars/platform-admins.yml, loaded by
-# tasks/load-platform-admins.yml), merged with the service identities in `agw_clients` into `agw_identities`.
+# tasks/load-platform-admins.yml), plus one per `agw_group_members` entry (below), merged with the service
+# identities in `agw_clients` into `agw_identities`.
 # It is computed HERE, once, and every reader takes it from here: the declaration below,
 # deploy-agentgateway.yml's name checks and render check, the key loop in config.yaml.j2 and
 # manage-agentgateway-client-key.yml. An identity's name is the entry's `agw_identity` when set,
@@ -21,7 +22,8 @@
 #
 # GATED by `agw_admin_identities_enabled` (default false): the list is non-empty by default, so a
 # gateway deploy would otherwise mint a key for every admin before the operator rollout. Off,
-# no admin identity is derived (group members, below, have no gate) and the render is what it was before. On, every
+# no admin identity is derived and, with no group member declared (members have no gate), the render
+# is what it was before. On, every
 # list entry gets an identity (service accounts included) and a bad name is refused. With the
 # shared file absent, an inventory `platform_admins` is what the file would have resolved to.
 # With the gate on, `platform_admins` MUST be declared for the gateway host: the shared file's own
@@ -114,6 +116,7 @@ _agw_identity_problems: >-
   {#- Names read once here, so the member loop below stays linear. -#}
   {%- set member_names = _agw_member_identities | map(attribute='name') | list -%}
   {%- set admin_names = _agw_admin_identities | map(attribute='name') | list -%}
+  {%- set pool_names = _agw_pool_identities -%}
   {%- for m in _agw_member_identities -%}
     {%- set who = m['label'] -%}
     {%- set nm = m['name'] -%}
@@ -128,7 +131,7 @@ _agw_identity_problems: >-
       {%- if (member_names | select('equalto', nm) | list | length) > 1
              and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is used by more than one agw_group_members entry') -%}{%- endif -%}
       {#- A name another key already holds: one sentence, the first that applies. -#}
-      {%- if nm in _agw_pool_identities -%}
+      {%- if nm in pool_names -%}
         {%- if out.append(who ~ ': the gateway identity "' ~ nm ~ '" is already a shared pool identity (agw_models pool_identity)') -%}{%- endif -%}
       {%- elif nm in (agw_clients | default([])) -%}
         {%- if out.append(who ~ ': the gateway identity "' ~ nm ~ '" is already an agw_clients entry') -%}{%- endif -%}
