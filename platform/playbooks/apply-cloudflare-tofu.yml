@@ -574,11 +574,12 @@
               {{ _mail_verify_guard.refused | default('no receipt: the plan or its JSON did not come back') }}.
               A refusal naming an attribute means: declare that attribute in
               cloudflare_mail_dns_records; never edit the live record.
-          # A failed apply must reach the tofu-error assert, which names apply_rc.
+          # Only on a post-apply plan that came back: a failed apply, verify plan or show
+          # must reach the tofu-error assert, which names its exit code.
           when:
             - _mail_declared | bool
-            - _tf_apply is not skipped
-            - _tf_apply.rc == 0
+            - _tf_show_verify is not skipped
+            - _tf_show_verify.rc == 0
 
         - name: "Validate the post-apply zero-diff plan"
           ansible.builtin.command:
@@ -629,10 +630,10 @@
               - _tf_verify_guard.safe | default(false) | bool
               - _tf_verify_guard.status | default('') == 'present'
             fail_msg: "Cloudflare apply did not converge to the reviewed Grafana rule with zero diff."
-          # Gated on the apply's success like the mail guard above.
+          # Gated like the mail guard above.
           when:
-            - _tf_apply is not skipped
-            - _tf_apply.rc == 0
+            - _tf_show_verify is not skipped
+            - _tf_show_verify.rc == 0
             - _cloudflare_grafana_guard | default(false)
             - not ansible_check_mode
             - tofu_action == 'apply'
