@@ -44,7 +44,7 @@ const LIFTED: [&str; 13] = [
 /// $FAKE_VERIFY_SHOW_JSON for the post-apply verify plan when that is set, else $FAKE_SHOW_JSON.
 /// Each call logs, `|`-separated: the command, its physical working directory, whether
 /// mail-imports.tf is there, the number of TF_VAR_ variables, whether AC_MAIL_IMPORTS is set, and
-/// its arguments. A present mail-imports.tf is copied beside the log, one per call.
+/// its arguments. Apply exits $FAKE_APPLY_RC without output when that is non-zero. A present mail-imports.tf is copied beside the log, one per call.
 const FAKE_TOFU: &str = r##"d="${TF_DATA_DIR:-.terraform}"
 n=$(wc -l < "$FAKE_TOFU_LOG" 2>/dev/null | tr -d ' ')
 if [ -f mail-imports.tf ]; then imp=yes; cp mail-imports.tf "$FAKE_TOFU_LOG.${n:-0}"; else imp=no; fi
@@ -65,6 +65,7 @@ case "$1" in
     printf '%s\n' "$j"
     exit "${FAKE_SHOW_RC:-0}" ;;
   apply)
+    if [ "${FAKE_APPLY_RC:-0}" -ne 0 ]; then exit "$FAKE_APPLY_RC"; fi
     echo "Apply complete! Resources: 0 added, 0 changed, 0 destroyed."
     exit 0 ;;
 esac
@@ -138,6 +139,8 @@ struct Opts {
     show: String,
     stale: bool,
     show_rc: i32,
+    /// The exit code of `tofu apply`; non-zero prints no "Apply complete".
+    apply_rc: i32,
     /// What show prints for the post-apply verify plan; None prints `show`.
     verify_show: Option<String>,
 }
@@ -251,7 +254,8 @@ fn tofu_run(tmp: &Path, opts: &Opts) -> Run {
         .env("ANSIBLE_SHOW_CUSTOM_STATS", "1")
         .env("FAKE_TOFU_LOG", &log)
         .env("FAKE_SHOW_JSON", &opts.show)
-        .env("FAKE_SHOW_RC", opts.show_rc.to_string());
+        .env("FAKE_SHOW_RC", opts.show_rc.to_string())
+        .env("FAKE_APPLY_RC", opts.apply_rc.to_string());
     if let Some(verify_show) = &opts.verify_show {
         cmd.env("FAKE_VERIFY_SHOW_JSON", verify_show);
     }
@@ -307,6 +311,7 @@ fn opts(check: bool, action: &'static str, mail: bool, show: String) -> Opts {
         show,
         stale: false,
         show_rc: 0,
+        apply_rc: 0,
         verify_show: None,
     }
 }
@@ -447,6 +452,27 @@ fn a_post_apply_plan_that_would_still_change_a_mail_record_is_refused() {
         "the refusal came after apply: {}",
         run.out
     );
+}
+
+#[test]
+fn a_failed_apply_with_mail_records_reaches_the_tofu_error_and_names_apply_rc() {
+    let tmp = TempDir::new().unwrap();
+    let mut o = opts(false, "apply", true, noop_show());
+    o.apply_rc = 1;
+    let run = tofu_run(tmp.path(), &o);
+    assert!(!run.success, "{}", run.out);
+    assert!(
+        run.calls.iter().any(|c| c.command == "apply"),
+        "apply ran: {}",
+        run.out
+    );
+    assert!(run.out.contains("tofu failed:"), "{}", run.out);
+    assert!(
+        run.out.contains("'apply_rc': 1") || run.out.contains("'apply_rc': '1'"),
+        "{}",
+        run.out
+    );
+    assert!(!run.out.contains("no receipt"), "{}", run.out);
 }
 
 #[test]
