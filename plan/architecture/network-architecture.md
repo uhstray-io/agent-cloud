@@ -804,7 +804,7 @@ document; for the long, frequently edited documents the section name is given as
 53. `platform/playbooks/deploy-opa.yml` (production refusals; `opa_tls` defaults to false)
 54. `platform/playbooks/deploy-launch-gate.yml`; `platform/services/launch-gate/deployment/CLAUDE.md:1-36` (status: deployed in production since 2026-11-09); `AGENTS.md`, Deployment Status, "Launch gate deployed (prod, 2026-11-09)"
 55. `platform/services/o11y/deployment/compose.otlp-tls.yml`; `platform/playbooks/tasks/assert-o11y-otlp-tls.yml`; `platform/playbooks/deploy-o11y-journal-collector.yml` (switch `o11y_otlp_tls_enabled`, default false; merged as PR #756, commit `0bc41a8b`)
-56. `plan/development/29-platform-mail.md`, "Production rollout (2026-12-13)" (Deploy Authentik, Plane and o11y (Dev) tasks 30705, 30969 and 31024)
+56. `plan/development/29-platform-mail.md`, "Production rollout (2026-12-13)"
 
 ## Revision History
 

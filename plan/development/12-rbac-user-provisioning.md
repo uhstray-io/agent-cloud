@@ -72,7 +72,7 @@ Local-dev runs the same blueprints. `make local-deploy-authentik` → confirm: b
 
 ## Open items
 
-- [ ] Migrate D2 to **Authentik enrollment/recovery-link** once prod Authentik SMTP is configured (users self-set passwords; nothing stored). *Note 2026-12-13:* production SMTP is configured and the recovery and enrollment flows are in place ([plan 29](29-platform-mail.md), "Production rollout (2026-12-13)"); this item stays open until a real person has enrolled by mail (plan 29 D4).
+- [ ] Migrate D2 to **Authentik enrollment/recovery-link** once prod Authentik SMTP is configured (users self-set passwords; nothing stored). *Note 2026-12-13:* see the D2 note; this item stays open until a real person has enrolled by mail ([plan 29](29-platform-mail.md) D4).
 - [ ] **Coarse-gate caveat:** `policy-platform-member` admits a group to *all* member-tier apps. A business-**only** user (not a developer) would therefore also reach non-ERP apps. Restricting a group to specific apps needs per-app policy bindings (per-group), not the single member gate — build when a business-only user exists. andrew is unaffected (he's a developer too).
 - [ ] Generalize to a data-driven `authentik_users` inventory var (list of {username, email, groups}) so future users are one inventory line, not a new blueprint file.
 - [ ] **Per-project access levels: decided 2026-10-26.** The access level for a project is a reviewed site-config binding from project to group to access level, and the most specific binding wins over the organization-wide Admin or Developer group. The design is in `plan/architecture/04-credentials-access.md` ("Decided 2026-10-26: per-project access levels are a reviewed binding", [TARGET]). Build it.

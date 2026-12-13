@@ -997,8 +997,7 @@ fails the step, and a 207 is decided by the `status` values in its body.
 It leaves `o11y_alerts_enabled` off, so a local deploy deletes the email receiver as it deletes
 the Discord one. The production inventory leaves the five SMTP names and `o11y_alert_email`
 commented out. No inventory in this repository turns mail on. The first instance turns it on in
-site-config; its first production deploy with mail on was Deploy o11y (Dev) task 31024 on
-2026-12-12. A production deploy with `smtp_host` unset renders no SMTP line, reads no SMTP
+site-config (`plan/development/29-platform-mail.md`, "Production rollout (2026-12-13)"). A production deploy with `smtp_host` unset renders no SMTP line, reads no SMTP
 token, and deletes the email receiver.
 
 ## Local alert-delivery canary
