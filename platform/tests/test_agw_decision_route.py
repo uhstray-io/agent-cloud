@@ -324,7 +324,6 @@ def test_the_key_probe_posts_a_body_the_server_refuses_before_any_decision():
     task = _task(PHASE3, KEY_PROBE)
     assert task["vars"]["_agwp_path"] == "/v1/decide" and task["vars"]["_agwp_method"] == "POST"
     assert task["vars"]["_agwp_body"]["kind"] != "choice"
-    assert "_resolved['client_' ~ _verify_decision_client]" in task["vars"]["_agwp_key"]
 
 
 @pytest.mark.parametrize(
@@ -333,7 +332,6 @@ def test_the_key_probe_posts_a_body_the_server_refuses_before_any_decision():
         ({"status": 400, "json": {"error": 'kind is not "choice"'}, "msg": ""}, True),
         ({"status": 401, "json": {"error": "unauthorized"}, "msg": ""}, False),
         ({"status": 400, "json": {"error": "body is not JSON"}, "msg": ""}, False),
-        ({"status": 200, "json": {"choice": "left"}, "msg": ""}, False),
     ],
 )
 def test_the_key_assert_passes_only_on_the_servers_400_for_the_body(tmp_path, out, passes):

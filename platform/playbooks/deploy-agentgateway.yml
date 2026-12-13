@@ -2118,6 +2118,8 @@
         - agw_decision_route_enabled | default(false) | bool
         - not (_verify_refused | default(false) | bool)
 
+    # Runs before the key probe below: a 200 here shows the gateway took the caller's key, so a 401 there can only be
+    # the decision server refusing decision_api_key.
     - name: "An admitted identity reaches the decision server's info endpoint"
       ansible.builtin.include_tasks: tasks/agw-probe.yml
       vars:
