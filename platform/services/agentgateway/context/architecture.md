@@ -468,6 +468,33 @@ agw_skynet_route_identities: [dev-local]             # declared identities; neve
   model list. The route narrows nothing about `/v1`. Naming an identity here is therefore a grant on
   both surfaces. Checked against the template (`config.yaml.j2` `llm` policy); not run against the gateway.
 
+## Decision route (U5)
+
+With `agw_decision_route_enabled`, the gateway serves the dgx-spark decision server (model `elephant-1`) at
+`POST /v1/decide` and `GET /v1/decide/info` on the `default` gateway. It is off by default: the render carries
+no decision route and the deploy reads no decision key.
+
+```yaml
+agw_decision_route_enabled: true
+agw_decision_backend: <decision-server-host>:<port>   # host:port, plain HTTP, private network only
+agw_decision_route_identities: [dev-local]            # declared identities; never an internal one
+```
+
+- **Admission.** Like the skynet route: its own strict `apiKey` policy holding only the named identities'
+  `client_<name>` hashes, no budget, no model list. A keyless call or a key the route does not name is 401 at
+  the gateway and never reaches the decision server. A route identity is also a `/v1` identity.
+- **Backend credential.** `backendAuth.key` is `$DECISION_API_KEY`, which replaces the caller's
+  `Authorization` upstream. The value is `secret/services/agentgateway:decision_api_key`, kind `existing`
+  (seeded with Seed OpenBao Key, never generated), fetched and written to `.env` only while the route is on;
+  `manage-secrets` stops by name when it is missing.
+- **No rewrite.** The server serves `/v1/decide` itself.
+- **Refusals before any restart.** `_agw_decision_problems` refuses a backend that is not `host:port`, an empty or
+  non-list identity list, an undeclared, internal or repeated name; the transport rule refuses a backend outside
+  the private network. The render check requires the route to match the flag, carry a strict key policy and enrol
+  exactly the declared identities. The verify refuses a keyless `POST /v1/decide` (401), reaches
+  `/v1/decide/info` as the first route identity (200), and refuses an enrolled identity outside the route (401);
+  `agw_verify_decision` adds one real decision.
+
 ## Conformance against direct vLLM (tasks 2.1, 2.2)
 
 **Results.** The first production run (Semaphore task 2592, sent as an enrolled identity for

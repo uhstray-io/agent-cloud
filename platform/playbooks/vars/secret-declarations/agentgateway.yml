@@ -322,6 +322,34 @@ _agw_skynet_route_problems: >-
     {%- endif -%}
   {%- endif -%}
   {{ out }}
+# The decision route: `/v1/decide` on the `default` gateway, proxied to the decision server, admitted only to
+# the declared route identities by a strict key policy, with backendAuth swapping the caller's key for the
+# decision server's own key (`decision_api_key`). Same rules as the skynet route above: what is wrong with the
+# declaration, one sentence per problem, empty while `agw_decision_route_enabled` is false; the deploy refuses
+# a non-empty list before anything is rendered. Names and the backend address only, never a key.
+_agw_decision_problems: >-
+  {%- set out = [] -%}
+  {%- if agw_decision_route_enabled | default(false) | bool -%}
+    {%- set backend = (agw_decision_backend | default('', true)) | string -%}
+    {%- if not (backend is match('^[A-Za-z0-9.-]+:[0-9]{1,5}$'))
+           and out.append('agw_decision_backend must be host:port (the decision server the route proxies to), not "' ~ backend ~ '"') -%}{%- endif -%}
+    {%- set ids = agw_decision_route_identities | default([]) -%}
+    {%- if ids is string or ids is mapping or ids is not sequence -%}
+      {%- if out.append('agw_decision_route_identities must be a list of identity names') -%}{%- endif -%}
+    {%- elif ids | length == 0 -%}
+      {%- if out.append('agw_decision_route_identities must name at least one identity: an enabled route with no identity admits nobody') -%}{%- endif -%}
+    {%- else -%}
+      {%- for i in ids -%}
+        {%- if i in _agw_internal_identities
+               and out.append('agw_decision_route_identities names "' ~ i ~ '", an internal identity that is never admitted to the decision route') -%}{%- endif -%}
+        {%- if i not in agw_identities and i not in _agw_internal_identities
+               and out.append('agw_decision_route_identities names "' ~ i ~ '", which is not a declared gateway identity') -%}{%- endif -%}
+        {%- if (ids[:loop.index0] | select('equalto', i) | list | length) > 0
+               and out.append('agw_decision_route_identities names "' ~ i ~ '" more than once') -%}{%- endif -%}
+      {%- endfor -%}
+    {%- endif -%}
+  {%- endif -%}
+  {{ out }}
 # A native LIST, built in a statement block whose only output is the list itself (no
 # community.general, which is not a declared dependency). Text-built JSON broke on ansible-core
 # 2.19+ (PR 213; MISTAKES 10.16).
@@ -633,6 +661,7 @@ _secret_definitions: >-
      + ([{'name': 'openrouter_api_key', 'type': 'existing'}] if _agw_openrouter_models | length > 0 else [])
      + ([{'name': 'anthropic_api_key', 'type': 'existing'}] if _agw_anthropic_models | length > 0 else [])
      + ([{'name': 'image_api_key', 'type': 'existing'}] if _agw_image_models | length > 0 else [])
+     + ([{'name': 'decision_api_key', 'type': 'existing'}] if agw_decision_route_enabled | default(false) | bool else [])
      + _client_defs }}
 # The upstream key must be present unless the inventory declares an upstream that takes none
 # (agw_upstream_requires_key: false, LM Studio without authentication). The OpenRouter key
@@ -644,4 +673,5 @@ _required_existing_secrets: >-
   {{ (['vllm_api_key'] if agw_upstream_requires_key | default(true) | bool else [])
      + (['openrouter_api_key'] if _agw_openrouter_models | length > 0 else [])
      + (['anthropic_api_key'] if _agw_anthropic_models | length > 0 else [])
-     + (['image_api_key'] if _agw_image_models | length > 0 else []) }}
+     + (['image_api_key'] if _agw_image_models | length > 0 else [])
+     + (['decision_api_key'] if agw_decision_route_enabled | default(false) | bool else []) }}

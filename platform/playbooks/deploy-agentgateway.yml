@@ -113,6 +113,15 @@
 #   agw_skynet_route_identities          (required when enabled) the declared identities that may call /skynet/;
 #                                        each must be in agw_identities and never mcp-self or legacy-shared
 #                                        (_agw_skynet_route_problems)
+#   agw_decision_route_enabled           (default false) serve the decision server (elephant-1) at /v1/decide on the
+#                                        default gateway; false renders no decision route and reads no decision key
+#   agw_decision_backend                 (required when enabled) host:port of the decision server, plain HTTP, so
+#                                        loopback or private only (the transport rule)
+#   agw_decision_route_identities        (required when enabled) the declared identities that may call /v1/decide;
+#                                        each must be in agw_identities and never an internal identity
+#                                        (_agw_decision_problems)
+#   agw_verify_decision                  (default false) make ONE real POST /v1/decide (a two-option choice) as the
+#                                        first route identity; off, the decision verify proves the key policy only
 
 # An extra var outranks every value this playbook computes, so refuse any that sets an
 # internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
@@ -346,6 +355,21 @@
         _assert_bao_url: "http://{{ agw_skynet_backend }}"
         _assert_url_label: "skynet route backend"
       when: agw_skynet_route_enabled | default(false) | bool
+
+    # The decision route (U5): its backend, identities and reserved names are checked before anything is rendered,
+    # and the backend gets the decision key over plain HTTP, so it must be loopback or private like skynet's.
+    - name: "Refuse a malformed decision route declaration"
+      ansible.builtin.assert:
+        that: _agw_decision_problems | length == 0
+        fail_msg: "agw_decision_route_enabled cannot be rendered: {{ _agw_decision_problems | join('; ') }}."
+        quiet: true
+
+    - name: "Refuse a cleartext decision route backend outside the private network"
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "http://{{ agw_decision_backend }}"
+        _assert_url_label: "decision route backend"
+      when: agw_decision_route_enabled | default(false) | bool
 
     # The image server receives its own key in a header, so its base URL must be loopback or private, the same rule
     # as the skynet backend. Only when an image model is declared (AC-787).
@@ -701,11 +725,16 @@
             mcp = text.split("\nmcp:\n", 1)[1] if "\nmcp:\n" in text else None
             if mcp is not None:
                 mcp = re.split(r"^[^\s#]", mcp, maxsplit=1, flags=re.M)[0]
-            # The skynet route the same way. Its block is a top-level list, so its first line starts with "-":
-            # the split is on the next column-0 KEY, not on any non-space character.
-            skynet = text.split("\nroutes:\n", 1)[1] if "\nroutes:\n" in text else None
-            if skynet is not None:
-                skynet = re.split(r"^[A-Za-z]", skynet, maxsplit=1, flags=re.M)[0]
+            # The routes block the same way. It is a top-level list, so its first line starts with "-": the split is
+            # on the next column-0 KEY, not on any non-space character. Each route is then read by its name.
+            routes = text.split("\nroutes:\n", 1)[1] if "\nroutes:\n" in text else ""
+            routes = re.split(r"^[A-Za-z]", routes, maxsplit=1, flags=re.M)[0]
+            items = {}
+            for item in re.split(r"^- ", routes, flags=re.M)[1:]:
+                found = re.match(r"name: (\S+)", item)
+                items[found.group(1) if found else ""] = item
+            skynet = items.get("skynet")
+            decision = items.get("decision")
             names = r"^[ \t]+metadata:\n[ \t]+name: (\S+)[ \t]*$"
             print(json.dumps({
                 "names": re.findall(names, block, re.M),
@@ -718,6 +747,9 @@
                 "skynet_route": skynet is not None,
                 "skynet_apikey": bool(skynet and re.search(r"^    apiKey:$", skynet, re.M) and re.search(r"^      mode: strict$", skynet, re.M)),
                 "skynet_names": re.findall(names, skynet, re.M) if skynet else [],
+                "decision_route": decision is not None,
+                "decision_apikey": bool(decision and re.search(r"^    apiKey:$", decision, re.M) and re.search(r"^      mode: strict$", decision, re.M)),
+                "decision_names": re.findall(names, decision, re.M) if decision else [],
             }))
           - "{{ _deploy_dir }}/config.yaml"
       register: _agw_render_read
@@ -860,6 +892,46 @@
         _expected: "{{ (agw_skynet_route_identities | default([])) if (agw_skynet_route_enabled | default(false) | bool) else [] }}"
         _missing: "{{ _expected | difference(_render.skynet_names) | sort }}"
         _extra: "{{ _render.skynet_names | difference(_expected) | sort }}"
+      when: not ansible_check_mode
+
+    # The decision route in the render (U5), the same three checks as the skynet route.
+    - name: "Require the rendered decision route to match agw_decision_route_enabled"
+      ansible.builtin.assert:
+        that: _render.decision_route | bool == (agw_decision_route_enabled | default(false) | bool)
+        fail_msg: >-
+          The rendered config.yaml has a decision route: {{ _render.decision_route }}, but agw_decision_route_enabled is
+          {{ agw_decision_route_enabled | default(false) | bool }}; the two must agree.
+        quiet: true
+      vars:
+        _render: "{{ _agw_render_read.stdout | from_json }}"
+      when: not ansible_check_mode
+
+    - name: "Require the rendered decision route to carry its own strict key policy"
+      ansible.builtin.assert:
+        that: not (_render.decision_route | bool) or (_render.decision_apikey | bool)
+        fail_msg: >-
+          The rendered config.yaml has a decision route with no strict apiKey policy: /v1/decide would
+          reach the decision server without a key.
+        quiet: true
+      vars:
+        _render: "{{ _agw_render_read.stdout | from_json }}"
+      when: not ansible_check_mode
+
+    - name: "Require the decision route's key policy to enrol exactly the declared route identities"
+      ansible.builtin.assert:
+        that:
+          - _missing | length == 0
+          - _extra | length == 0
+          - _render.decision_names | length == _expected | length
+        fail_msg: >-
+          The rendered decision key policy does not enrol exactly the declared route identities: missing {{ _missing | join(', ') }};
+          not allowed {{ _extra | join(', ') }}; {{ _render.decision_names | length }} key entries for {{ _expected | length }} identities.
+        quiet: true
+      vars:
+        _render: "{{ _agw_render_read.stdout | from_json }}"
+        _expected: "{{ (agw_decision_route_identities | default([])) if (agw_decision_route_enabled | default(false) | bool) else [] }}"
+        _missing: "{{ _expected | difference(_render.decision_names) | sort }}"
+        _extra: "{{ _render.decision_names | difference(_expected) | sort }}"
       when: not ansible_check_mode
 
     # vllm_api_key is `existing`: manage-secrets renders it empty when the store has
@@ -2001,6 +2073,145 @@
         - not ansible_check_mode
         - _img_all | length > 0
         - _verify_image_denied | length > 0
+        - not (_verify_refused | default(false) | bool)
+
+    # ── Decision route (U5) ────────────────────────────────────────────────────────────────────────
+    # The route admits only agw_decision_route_identities and swaps the caller's key for the decision key. The gateway
+    # alone answers the two refusals; the info probe and the opt-in decision reach the decision server.
+    - name: "Decision probes: pick the admitted identity, an identity outside the route and the request body"
+      ansible.builtin.set_fact:
+        _verify_decision_client: "{{ agw_decision_route_identities | first }}"
+        _verify_decision_denied: >-
+          {{ agw_identities | reject('in', agw_decision_route_identities) | reject('in', _agw_internal_identities | default([]))
+             | first | default('', true) }}
+        _verify_decision_body:
+          kind: choice
+          state: a gateway check
+          question: which way?
+          options: [left, right]
+      when:
+        - not ansible_check_mode
+        - agw_decision_route_enabled | default(false) | bool
+
+    - name: "A keyless decision request is refused at the gateway (401, never reaches the decision server)"
+      ansible.builtin.include_tasks: tasks/agw-probe.yml
+      vars:
+        _agwp_path: /v1/decide
+        _agwp_method: POST
+        _agwp_body: "{{ _verify_decision_body }}"
+        _agwp_status: [401]
+      when:
+        - not ansible_check_mode
+        - agw_decision_route_enabled | default(false) | bool
+        - not (_verify_refused | default(false) | bool)
+
+    - name: "Require the keyless decision refusal"
+      ansible.builtin.assert:
+        that: (_agwp_out.status | int) == 401
+        fail_msg: >-
+          Keyless POST /v1/decide at {{ _agwp_base }} answered {{ _agwp_out.status }} {{ _agwp_out.msg }};
+          the gateway must refuse a request with no key with 401.
+        quiet: true
+      when:
+        - not ansible_check_mode
+        - agw_decision_route_enabled | default(false) | bool
+        - not (_verify_refused | default(false) | bool)
+
+    - name: "An admitted identity reaches the decision server's info endpoint"
+      ansible.builtin.include_tasks: tasks/agw-probe.yml
+      vars:
+        _agwp_path: /v1/decide/info
+        _agwp_status: [200]
+        _agwp_timeout: 30
+        _agwp_key: "{{ _resolved['client_' ~ _verify_decision_client] }}"
+      when:
+        - not ansible_check_mode
+        - agw_decision_route_enabled | default(false) | bool
+        - not (_verify_refused | default(false) | bool)
+
+    - name: "Require the decision info endpoint to answer the admitted identity"
+      ansible.builtin.assert:
+        that: (_agwp_out.status | int) == 200
+        fail_msg: >-
+          {{ _verify_decision_client }} asked {{ _agwp_base }}/v1/decide/info and got {{ _agwp_out.status }} {{ _agwp_out.msg }};
+          the route must reach the decision server at {{ agw_decision_backend }} with its own key.
+        quiet: true
+      when:
+        - not ansible_check_mode
+        - agw_decision_route_enabled | default(false) | bool
+        - not (_verify_refused | default(false) | bool)
+
+    - name: "An identity outside the decision route is refused (401, never reaches the decision server)"
+      ansible.builtin.include_tasks: tasks/agw-probe.yml
+      vars:
+        _agwp_path: /v1/decide/info
+        _agwp_status: [401]
+        _agwp_key: "{{ _resolved['client_' ~ _verify_decision_denied] }}"
+      when:
+        - not ansible_check_mode
+        - agw_decision_route_enabled | default(false) | bool
+        - _verify_decision_denied | length > 0
+        - not (_verify_refused | default(false) | bool)
+
+    - name: "Require the gateway to refuse the decision route to an identity it does not admit"
+      ansible.builtin.assert:
+        that: (_agwp_out.status | int) == 401
+        fail_msg: >-
+          {{ _verify_decision_denied }} is not in agw_decision_route_identities, but /v1/decide/info answered
+          {{ _agwp_out.status }} {{ _agwp_out.msg }}, not the gateway's 401: the route's key list did not hold.
+        quiet: true
+      when:
+        - not ansible_check_mode
+        - agw_decision_route_enabled | default(false) | bool
+        - _verify_decision_denied | length > 0
+        - not (_verify_refused | default(false) | bool)
+
+    # Opt-in with agw_verify_decision: one real decision, the only probe that runs the model.
+    - name: "Decision probes: one real decision (agw_verify_decision)"
+      ansible.builtin.include_tasks: tasks/agw-probe.yml
+      vars:
+        _agwp_path: /v1/decide
+        _agwp_method: POST
+        _agwp_status: [200]
+        _agwp_timeout: 120
+        _agwp_key: "{{ _resolved['client_' ~ _verify_decision_client] }}"
+        _agwp_body: "{{ _verify_decision_body }}"
+      when:
+        - not ansible_check_mode
+        - agw_decision_route_enabled | default(false) | bool
+        - agw_verify_decision | default(false) | bool
+        - not (_verify_refused | default(false) | bool)
+
+    # Keep the status and two booleans only: never the whole response.
+    - name: "Decision probes: keep the real decision's status and shape checks"
+      ansible.builtin.set_fact:
+        _keyed_decide_status: "{{ _agwp_out.status | int }}"
+        _keyed_decide_choice_ok: "{{ (_agwp_out.json | default({}, true)).choice | default(none) in _verify_decision_body.options }}"
+        _keyed_decide_probs_ok: >-
+          {{ ((_agwp_out.json | default({}, true)).probabilities | default(none)) is sequence
+             and ((_agwp_out.json | default({}, true)).probabilities | default(none)) is not string
+             and ((_agwp_out.json | default({}, true)).probabilities | length) == 2
+             and ((_agwp_out.json | default({}, true)).probabilities | select('number') | list | length) == 2 }}
+      when:
+        - not ansible_check_mode
+        - agw_decision_route_enabled | default(false) | bool
+        - agw_verify_decision | default(false) | bool
+        - not (_verify_refused | default(false) | bool)
+
+    - name: "Require one real decision to answer 200 with a choice among the options and two probabilities"
+      ansible.builtin.assert:
+        that:
+          - (_keyed_decide_status | int) == 200
+          - _keyed_decide_choice_ok | bool
+          - _keyed_decide_probs_ok | bool
+        fail_msg: >-
+          {{ _verify_decision_client }}'s POST /v1/decide answered HTTP {{ _keyed_decide_status }}; choice among the
+          options: {{ _keyed_decide_choice_ok }}; probabilities a list of 2 numbers: {{ _keyed_decide_probs_ok }}.
+        quiet: true
+      when:
+        - not ansible_check_mode
+        - agw_decision_route_enabled | default(false) | bool
+        - agw_verify_decision | default(false) | bool
         - not (_verify_refused | default(false) | bool)
 
     # ── MCP (agentgateway-mcp task 3.4) ─────────────────────────────────────────────────────────
