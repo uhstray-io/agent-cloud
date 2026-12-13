@@ -61,8 +61,6 @@ PY
   for name in '"weft",' '"\*.weft",' '"staging.weft",' '"\*.staging.weft",'; do
     assert_grep -qE "^[[:space:]]*${name}" "$DNS"
   done
-  # Two-level wildcards need their own edge certificate.
-  sed -n '/resource "cloudflare_certificate_pack" "weft_edge"/,/^}/p' "$DNS" > "$BATS_TEST_TMPDIR/cert.tf"
-  assert_grep -qF '"*.staging.weft.${var.zone_name}",' "$BATS_TEST_TMPDIR/cert.tf"
-  assert_grep -qF '"*.weft.${var.zone_name}",' "$BATS_TEST_TMPDIR/cert.tf"
+  # The zone's Total TLS issues the two-level wildcards' edge certificates; no pack is declared.
+  refute_grep -qF 'resource "cloudflare_certificate_pack"' "$DNS"
 }
