@@ -198,7 +198,7 @@ Merge order is unit order, with these dependencies. S3 follows S2. S4, S6 and S7
 
 ## Production rollout (2026-12-13)
 
-S9 ran from 2026-12-11 to 2026-12-13. Each production action was approved one at a time; the Semaphore task ids below are the record. Dates are UTC.
+S9 ended on 2026-12-13. Each production action was approved one at a time; the Semaphore task ids below are the record. Dates are UTC.
 
 - Mail is on in production. The first instance sets the SMTP names in its site-config inventory on the Authentik, Plane and o11y hosts, and the production Semaphore inventory was synced from it before the deploys below.
 - G4 holds. Each (Dev) deploy ran with `mail_test_send` true and sent one test mail, and a person confirmed that each one arrived in the mailbox site-config names:
