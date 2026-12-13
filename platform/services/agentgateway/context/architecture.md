@@ -492,7 +492,9 @@ agw_decision_route_identities: [dev-local]            # declared identities; nev
   non-list identity list, an undeclared, internal or repeated name; the transport rule refuses a backend outside
   the private network. The render check requires the route to match the flag, carry a strict key policy and enrol
   exactly the declared identities. The verify refuses a keyless `POST /v1/decide` (401), reaches
-  `/v1/decide/info` as the first route identity (200), and refuses an enrolled identity outside the route (401);
+  `/v1/decide/info` as the first route identity (200; that endpoint checks no key), proves the decision server takes
+  the gateway's key with a keyed `POST /v1/decide` whose body the server refuses with 400 before any decision (401
+  there means `decision_api_key` is wrong), and refuses an enrolled identity outside the route (401);
   `agw_verify_decision` adds one real decision.
 
 ## Conformance against direct vLLM (tasks 2.1, 2.2)

@@ -47,12 +47,16 @@ OPT_IN = "Decision probes: one real decision (agw_verify_decision)"
 KEEP = "Decision probes: keep the real decision's status and shape checks"
 SHAPE = "Require one real decision to answer 200 with a choice among the options and two probabilities"
 DENIED = "An identity outside the decision route is refused (401, never reaches the decision server)"
+KEY_PROBE = "The decision server accepts the gateway's decision key (a body it refuses before any decision)"
+KEY_ASSERT = "Require the decision server to accept the gateway's decision key"
 VERIFY_TASKS = [
     PICK,
     "A keyless decision request is refused at the gateway (401, never reaches the decision server)",
     "Require the keyless decision refusal",
     "An admitted identity reaches the decision server's info endpoint",
     "Require the decision info endpoint to answer the admitted identity",
+    KEY_PROBE,
+    KEY_ASSERT,
     DENIED,
     "Require the gateway to refuse the decision route to an identity it does not admit",
     OPT_IN,
@@ -314,6 +318,28 @@ def test_the_shape_checks_read_choice_and_probabilities(tmp_path, reply, ok):
     r = _ansible(tmp_path, ROUTE_HV, [task, {"ansible.builtin.copy": {"content": keep, "dest": str(out)}}], play_vars)
     assert r.returncode == 0, r.stdout + r.stderr
     assert tuple(json.loads(out.read_text())) == ok
+
+
+def test_the_key_probe_posts_a_body_the_server_refuses_before_any_decision():
+    task = _task(PHASE3, KEY_PROBE)
+    assert task["vars"]["_agwp_path"] == "/v1/decide" and task["vars"]["_agwp_method"] == "POST"
+    assert task["vars"]["_agwp_body"]["kind"] != "choice"
+    assert "_resolved['client_' ~ _verify_decision_client]" in task["vars"]["_agwp_key"]
+
+
+@pytest.mark.parametrize(
+    "out, passes",
+    [
+        ({"status": 400, "json": {"error": 'kind is not "choice"'}, "msg": ""}, True),
+        ({"status": 401, "json": {"error": "unauthorized"}, "msg": ""}, False),
+        ({"status": 400, "json": {"error": "body is not JSON"}, "msg": ""}, False),
+        ({"status": 200, "json": {"choice": "left"}, "msg": ""}, False),
+    ],
+)
+def test_the_key_assert_passes_only_on_the_servers_400_for_the_body(tmp_path, out, passes):
+    task = {**_task(PHASE3, KEY_ASSERT), "when": True}
+    r = _ansible(tmp_path, ROUTE_HV, [task], {"_agwp_out": out, "_verify_decision_client": "opencode"})
+    assert (r.returncode == 0) == passes, r.stdout + r.stderr
 
 
 def test_keys_reach_only_the_no_log_probe_and_no_task_keeps_the_whole_response():

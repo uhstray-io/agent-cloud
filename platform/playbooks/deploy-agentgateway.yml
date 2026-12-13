@@ -2135,7 +2135,39 @@
         that: (_agwp_out.status | int) == 200
         fail_msg: >-
           {{ _verify_decision_client }} asked {{ _agwp_base }}/v1/decide/info and got {{ _agwp_out.status }} {{ _agwp_out.msg }};
-          the route must reach the decision server at {{ agw_decision_backend }} with its own key.
+          the route must reach the decision server at {{ agw_decision_backend }} (the info endpoint takes no key).
+        quiet: true
+      when:
+        - not ansible_check_mode
+        - agw_decision_route_enabled | default(false) | bool
+        - not (_verify_refused | default(false) | bool)
+
+    # The info endpoint checks no key, so it cannot show that decision_api_key is the server's. POST /v1/decide checks
+    # the key before it reads the body, then refuses any kind but "choice" with 400 before the model runs: a 400 naming
+    # kind means the gateway's key was accepted, a 401 means decision_api_key differs from the server's key.
+    - name: "The decision server accepts the gateway's decision key (a body it refuses before any decision)"
+      ansible.builtin.include_tasks: tasks/agw-probe.yml
+      vars:
+        _agwp_path: /v1/decide
+        _agwp_method: POST
+        _agwp_body: {kind: probe}
+        _agwp_status: [400, 401]
+        _agwp_timeout: 30
+        _agwp_key: "{{ _resolved['client_' ~ _verify_decision_client] }}"
+      when:
+        - not ansible_check_mode
+        - agw_decision_route_enabled | default(false) | bool
+        - not (_verify_refused | default(false) | bool)
+
+    - name: "Require the decision server to accept the gateway's decision key"
+      ansible.builtin.assert:
+        that:
+          - (_agwp_out.status | int) == 400
+          - "'kind' in ((_agwp_out.json | default({}, true)).error | default('') | string)"
+        fail_msg: >-
+          POST /v1/decide with a probe body as {{ _verify_decision_client }} answered {{ _agwp_out.status }} {{ _agwp_out.msg }},
+          not the decision server's 400 for the body: a 401 means secret/services/agentgateway:decision_api_key is not
+          the decision server's key.
         quiet: true
       when:
         - not ansible_check_mode
