@@ -629,7 +629,7 @@
               - _tf_verify_guard.safe | default(false) | bool
               - _tf_verify_guard.status | default('') == 'present'
             fail_msg: "Cloudflare apply did not converge to the reviewed Grafana rule with zero diff."
-          # A failed apply must reach the tofu-error assert, which names apply_rc.
+          # Gated on the apply's success like the mail guard above.
           when:
             - _tf_apply is not skipped
             - _tf_apply.rc == 0

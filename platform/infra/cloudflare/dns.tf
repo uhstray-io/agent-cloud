@@ -35,8 +35,7 @@ locals {
     # weft (agent-cloud add-weft-service): the front door at the apex weft.<zone> (weft D576) and
     # each workspace at <name>.weft.<zone>, and the same pair under staging.weft. Every weft name is
     # proxied like every platform name, which is why live calls are off on the rack (weft D578).
-    # The wildcards are two labels deep, which Universal SSL does not cover; the zone's Total
-    # TLS (ACM) issues a per-hostname edge certificate for each proxied weft name.
+    # The wildcards are two labels deep; Total TLS covers them, as for admin.inference above.
     "weft",
     "*.weft",
     "staging.weft",

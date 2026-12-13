@@ -44,7 +44,8 @@ const LIFTED: [&str; 13] = [
 /// $FAKE_VERIFY_SHOW_JSON for the post-apply verify plan when that is set, else $FAKE_SHOW_JSON.
 /// Each call logs, `|`-separated: the command, its physical working directory, whether
 /// mail-imports.tf is there, the number of TF_VAR_ variables, whether AC_MAIL_IMPORTS is set, and
-/// its arguments. Apply exits $FAKE_APPLY_RC without output when that is non-zero. A present mail-imports.tf is copied beside the log, one per call.
+/// its arguments. A present mail-imports.tf is copied beside the log, one per call. A non-zero
+/// $FAKE_APPLY_RC makes apply exit with it and print nothing.
 const FAKE_TOFU: &str = r##"d="${TF_DATA_DIR:-.terraform}"
 n=$(wc -l < "$FAKE_TOFU_LOG" 2>/dev/null | tr -d ' ')
 if [ -f mail-imports.tf ]; then imp=yes; cp mail-imports.tf "$FAKE_TOFU_LOG.${n:-0}"; else imp=no; fi
@@ -467,11 +468,7 @@ fn a_failed_apply_with_mail_records_reaches_the_tofu_error_and_names_apply_rc() 
         run.out
     );
     assert!(run.out.contains("tofu failed:"), "{}", run.out);
-    assert!(
-        run.out.contains("'apply_rc': 1") || run.out.contains("'apply_rc': '1'"),
-        "{}",
-        run.out
-    );
+    assert!(run.out.contains("'apply_rc': 1"), "{}", run.out);
     assert!(!run.out.contains("no receipt"), "{}", run.out);
 }
 
