@@ -310,9 +310,10 @@ PY
 
 @test "agentgateway: playbook verifies through the one probe path, asserts the 401, puts no key on an argv" {
   # Every gateway probe outside Caddy is tasks/agw-probe.yml (task 6.1a). The client key reaches
-  # exactly thirteen tasks (the keyed /v1 listing, completion and schema-constrained completion, the
+  # exactly seventeen tasks (the keyed /v1 listing, completion and schema-constrained completion, the
   # opt-in OpenRouter completion, the OpenRouter and Anthropic refusal probes, the image listing, the opt-in image
-  # request and the image refusal probe, and the four keyed MCP probes), all includes of that file, and inside it
+  # request and the image refusal probe, the decision info, key, refusal and opt-in decision probes, and the four keyed
+  # MCP probes), all includes of that file, and inside it
   # only a no_log `uri` header: no command or shell task ever sees it (a shell probe put it on wget's
   # argv, PR 221 Codex review).
   PROBE="$REPO_ROOT/platform/playbooks/tasks/agw-probe.yml"
@@ -340,6 +341,10 @@ assert [t.get("name") for t in keyed] == [
     "An image identity lists the image models it may use",
     "Image probes: one real image request (agw_verify_image)",
     "An identity outside the image union is refused an image model (403 model_not_allowed)",
+    "An admitted identity reaches the decision server's info endpoint",
+    "The decision server accepts the gateway's decision key (a body it refuses before any decision)",
+    "An identity outside the decision route is refused (401, never reaches the decision server)",
+    "Decision probes: one real decision (agw_verify_decision)",
     "MCP: an enrolled identity initialises a session",
     "MCP: an enrolled identity lists the tools",
     "MCP: an enrolled identity makes one model call through the chat tool",

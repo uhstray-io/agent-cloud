@@ -648,6 +648,7 @@ mcp:
 {{ apikey_policy((_agw_admin_identities | default([]) | map(attribute='name') | list) | reject('in', _internal_ids) | list, false, false) | trim('\n') }}
 {% endif %}
 {% set _skynet = agw_skynet_route_enabled | default(false) | bool %}
+{% set _decision = agw_decision_route_enabled | default(false) | bool %}
 {% if _skynet %}
 # The skynet orchestration route (agentgateway task 3.3, render half): `/skynet/...` on the default gateway,
 # admitted only to the declared route identities. It has its own strict key policy, built by the same macro as
@@ -669,4 +670,24 @@ routes:
       key: $SKYNET_API_TOKEN
   backends:
   - host: {{ agw_skynet_backend }}
+{% endif %}
+{% if _decision %}
+{% if not _skynet %}
+routes:
+{% endif %}
+# The decision route (U5): `/v1/decide` and `/v1/decide/info` on the default gateway reach the dgx-spark decision
+# server (elephant-1), admitted only to agw_decision_route_identities by its own strict key policy (the same macro,
+# no budgets, no model lists). backendAuth.key $DECISION_API_KEY replaces the caller's Authorization upstream, so the
+# decision server sees only its own key. No path rewrite: the server serves /v1/decide itself. It shares the
+# `routes:` key with the skynet route, which opens it when on; with both off there is no `routes:` key.
+- name: decision
+  gateways: [default]
+  matches:
+  - path: {pathPrefix: /v1/decide}
+  policies:
+{{ apikey_policy(agw_decision_route_identities | default([]), false, false) | trim('\n') }}
+    backendAuth:
+      key: $DECISION_API_KEY
+  backends:
+  - host: {{ agw_decision_backend }}
 {% endif %}
