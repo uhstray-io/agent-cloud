@@ -517,6 +517,10 @@ _agw_image_models: >-
     {%- if (m['provider'] | default('', true)) == 'image' and out.append(m) -%}{%- endif -%}
   {%- endfor -%}
   {{ out }}
+# Whether the image models need a key of their own: yes unless the inventory says the image server checks the vLLM
+# key (`agw_image_uses_vllm_key: true`); then the env renders IMAGE_API_KEY from vllm_api_key and image_api_key is
+# neither declared nor required, so nothing is copied or seeded for it.
+_agw_image_own_key: "{{ _agw_image_models | length > 0 and not (agw_image_uses_vllm_key | default(false) | bool) }}"
 # Who may call image models: the explicit `agw_image_identities` list, plus, when `agw_image_admins` is true (default
 # false), every admin-derived identity. The same union shape as the Anthropic one, each name once.
 _agw_image_identities: >-
@@ -563,6 +567,9 @@ _agw_image_problems: >-
     {%- if not (base is match('^https?://[^/?#@\\s]+/?$'))
            and out.append('agw_image_base_url must be the image server origin only (http or https, a host and an optional port, '
                           ~ 'no path, query or userinfo; for example http://host:port)') -%}{%- endif -%}
+    {%- if (agw_image_uses_vllm_key | default(false) | bool) and not (agw_upstream_requires_key | default(true) | bool)
+           and out.append('agw_image_uses_vllm_key needs the vLLM key, but agw_upstream_requires_key is false, so it may be '
+                          ~ 'empty; set agw_upstream_requires_key to true or give the image server its own image_api_key') -%}{%- endif -%}
     {%- if _agw_image_identities | length == 0
            and out.append('no identity may call the image models: declare agw_image_identities and/or set '
                           ~ 'agw_image_admins with admin identities enabled (agw_admin_identities_enabled) '
@@ -632,7 +639,7 @@ _secret_definitions: >-
       {'name': 'agw_oidc_cookie_seed', 'type': 'random', 'length': 48}]
      + ([{'name': 'openrouter_api_key', 'type': 'existing'}] if _agw_openrouter_models | length > 0 else [])
      + ([{'name': 'anthropic_api_key', 'type': 'existing'}] if _agw_anthropic_models | length > 0 else [])
-     + ([{'name': 'image_api_key', 'type': 'existing'}] if _agw_image_models | length > 0 else [])
+     + ([{'name': 'image_api_key', 'type': 'existing'}] if _agw_image_own_key | bool else [])
      + _client_defs }}
 # The upstream key must be present unless the inventory declares an upstream that takes none
 # (agw_upstream_requires_key: false, LM Studio without authentication). The OpenRouter key
@@ -644,4 +651,4 @@ _required_existing_secrets: >-
   {{ (['vllm_api_key'] if agw_upstream_requires_key | default(true) | bool else [])
      + (['openrouter_api_key'] if _agw_openrouter_models | length > 0 else [])
      + (['anthropic_api_key'] if _agw_anthropic_models | length > 0 else [])
-     + (['image_api_key'] if _agw_image_models | length > 0 else []) }}
+     + (['image_api_key'] if _agw_image_own_key | bool else []) }}
