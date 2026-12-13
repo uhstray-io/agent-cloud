@@ -547,7 +547,8 @@ _agw_image_identities: >-
 # pool_identity (its name is sent as declared, and it is not charged to a shared pool), is named once, and needs the base
 # URL of the image server as an origin only (proof: platform/services/agentgateway/deployment/templates/config.yaml.j2
 # comment on the image branch), a non-empty caller union, and an optional shared provider name that is well formed and
-# differs from agw_own_provider_name. effort_map is refused in _agw_effort_map_problems.
+# differs from agw_own_provider_name. agw_image_uses_vllm_key is refused while the vLLM key may be empty
+# (agw_upstream_requires_key false). effort_map is refused in _agw_effort_map_problems.
 _agw_image_problems: >-
   {%- set out = [] -%}
   {%- for m in _agw_image_models -%}
