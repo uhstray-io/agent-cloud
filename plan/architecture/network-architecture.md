@@ -512,7 +512,8 @@ flowchart LR
 - **Outbound mail goes straight from each sending service.** Authentik, Plane and Grafana send
   through the SMTP submission service named by the site-config inventory (`smtp_host`, `smtp_port`),
   with no relay in this repository. The shared guard `tasks/assert-smtp-settings.yml` refuses
-  STARTTLS off outside a local-dev inventory, and mail is off wherever `smtp_host` is not set.
+  STARTTLS off outside a local-dev inventory, and mail is off wherever `smtp_host` is not set. Live
+  in production since the first send on 2026-12-12 [56].
 
 - **The launch gate is an HTTPS service, live in production since 2026-11-09.** It is the only identity that may ask Semaphore to launch a task for an agent. Its listener is HTTPS with an internal-CA server leaf, and its host admits connections on 8443 only from the skynet and console VMs. skynet's wiring to the gate is deployed. A skynet-initiated launch through the gate is proven in local-dev (OpenSpec change `skynet-launch-containment`, task 4.4) but not yet in production [54].
 
@@ -803,6 +804,7 @@ document; for the long, frequently edited documents the section name is given as
 53. `platform/playbooks/deploy-opa.yml` (production refusals; `opa_tls` defaults to false)
 54. `platform/playbooks/deploy-launch-gate.yml`; `platform/services/launch-gate/deployment/CLAUDE.md:1-36` (status: deployed in production since 2026-11-09); `AGENTS.md`, Deployment Status, "Launch gate deployed (prod, 2026-11-09)"
 55. `platform/services/o11y/deployment/compose.otlp-tls.yml`; `platform/playbooks/tasks/assert-o11y-otlp-tls.yml`; `platform/playbooks/deploy-o11y-journal-collector.yml` (switch `o11y_otlp_tls_enabled`, default false; merged as PR #756, commit `0bc41a8b`)
+56. `plan/development/29-platform-mail.md`, "Production rollout (2026-12-13)"
 
 ## Revision History
 
@@ -812,3 +814,4 @@ document; for the long, frequently edited documents the section name is given as
 | 2026-11-04 | Corrected in place against the repository: OPA production path and the launch gate (HTTPS, not deployed) added; o11y OTLP mutual TLS (PR #756) recorded as built and off by default; label count corrected to nineteen; rate-limit modes stated (inference block, MCP log only); the every-hop row now records the plain-HTTP gateway-to-vLLM gap and its compensating control; vLLM TLS status brought up to the 2026-10-26 handoff |
 | 2026-11-09 | Corrected the launch gate to live in production since 2026-11-09 in the diagrams, the component table and the control-plane prose; the gate-to-OPA and gate-to-Semaphore edges are solid, and the skynet-to-gate edge stays dashed until a skynet-initiated launch is recorded; the recorded gateway-to-vLLM gap is cited as a dated exception in PRINCIPLES.md §6; ADR-0017 is named as dgx-spark's |
 | 2026-11-12 | The launch-gate control-plane note records a skynet-initiated launch through the gate as proven in local-dev (task 4.4), not yet in production; the skynet-to-gate edge stays dashed until it is proven in production |
+| 2026-12-13 | Outbound mail recorded as live in production since the first send on 2026-12-12 [56] |
