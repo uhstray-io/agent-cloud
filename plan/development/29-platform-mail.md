@@ -8,7 +8,7 @@ Author: Joseph A. Wisneski IV <stray@uhstray.io>
 
 **Date:** 2026-11-27
 
-**Status:** ACTIVE (accepted 2026-11-27 by the operator). Units S1 to S9, Plane AC-1122 to AC-1130. Production actions are approved one at a time. S1 to S8 are merged into `dev`: S1 #1237, S2 #1242, S3 #1246, S4 #1247, S5 #1293, S6 #1249, S7 #1250, S8 #1248, with the supporting fixes #1241 (AC-1135), #1277 (AC-1243) and #1278 (AC-1346). S9, the production rollout, is open.
+**Status:** ACTIVE (accepted 2026-11-27 by the operator). Units S1 to S9, Plane AC-1122 to AC-1130. Production actions are approved one at a time. S1 to S8 are merged into `dev`: S1 #1237, S2 #1242, S3 #1246, S4 #1247, S5 #1293, S6 #1249, S7 #1250, S8 #1248, with the supporting fixes #1241 (AC-1135), #1277 (AC-1243) and #1278 (AC-1346). S9, the production rollout, is done: platform mail is live in production, with the first production send on 2026-12-12 UTC (see "Production rollout (2026-12-13)" below).
 
 **Plane:** module `proton-smtp`, milestone `v0.18.0`; one work item per unit (see the units table). The DigitalOcean work is AC-1131 to AC-1133, module `digitalocean-foundation`, milestone `v0.19.0`.
 
@@ -194,7 +194,21 @@ Merge order is unit order, with these dependencies. S3 follows S2. S4, S6 and S7
 - Each local proof sends to a recipient made for its run; `mail_captured_since` is only a second condition (`platform/playbooks/tasks/assert-mail-captured.yml:22-28`).
 - The deploy reads the S5 flows back with `ak shell` inside `authentik-server`, not through the API (`platform/playbooks/deploy-authentik.yml:529-583`).
 - G3 was proven by hand on 2026-12-05: a recovery mail for a throwaway account reached the catcher, and its link opened the new-password step (description of PR #1293, "Local proof"). No playbook repeats it.
-- G4's production test mails are sent from each deploy's verify play, by an opt-in block (AC-1486): `platform/playbooks/deploy-authentik.yml:820`, `platform/playbooks/deploy-plane.yml:811`, `platform/playbooks/deploy-o11y.yml:2218`. A block sends one test mail only when mail is on, the run sets the survey field `mail_test_send` to true, the inventory is not local-dev, and the run is real; a dry run only reports what it would send. The recipient comes from the inventory alone: `smtp_test_recipient` for Authentik and Plane, `o11y_alert_email` for Grafana, and `tasks/assert-smtp-settings.yml` refuses both as extra vars. A missing recipient fails the run before any send. The launch gate does not yet refuse an agent launch that sets `mail_test_send` (AC-1493). The tests run each block against a fake container engine; no production send has run yet. Local-dev keeps its own per-run proof.
+- G4's production test mails are sent from each deploy's verify play, by an opt-in block (AC-1486): `platform/playbooks/deploy-authentik.yml:820`, `platform/playbooks/deploy-plane.yml:811`, `platform/playbooks/deploy-o11y.yml:2230`. A block sends one test mail only when mail is on, the run sets the survey field `mail_test_send` to true, the inventory is not local-dev, and the run is real; a dry run only reports what it would send. The recipient comes from the inventory alone: `smtp_test_recipient` for Authentik and Plane, `o11y_alert_email` for Grafana, and `tasks/assert-smtp-settings.yml` refuses both as extra vars. A missing recipient fails the run before any send. OPA refuses every agent launch that sets `mail_test_send` to anything but a false spelling (AC-1493, PR #1301, merged 2026-12-07; `platform/services/opa/deployment/policies/agentcloud/agent_actions.rego:350-359`). The tests run each block against a fake container engine. The first production sends ran on 2026-12-12 (see "Production rollout (2026-12-13)"). Local-dev keeps its own per-run proof.
+
+## Production rollout (2026-12-13)
+
+S9 ran from 2026-12-11 to 2026-12-13. Each production action was approved one at a time; the Semaphore task ids below are the record. Dates are UTC.
+
+- Mail is on in production. The first instance sets the SMTP names in its site-config inventory on the Authentik, Plane and o11y hosts, and the production Semaphore inventory was synced from it before the deploys below.
+- G4 holds. Each (Dev) deploy ran with `mail_test_send` true and sent one test mail, and a person confirmed that each one arrived in the mailbox site-config names:
+  - Deploy Authentik (Dev), task 30705, 2026-12-12: `ak test_email` to `smtp_test_recipient`.
+  - Deploy Plane (Dev), task 30969, 2026-12-12: Plane's mail instance settings written, then `test_email` from the Plane worker to `smtp_test_recipient`.
+  - Deploy o11y (Dev), task 31024, 2026-12-12: the email receiver `o11y_ops_email` on `agent-cloud-ops` is live, and Grafana's receiver test reached `o11y_alert_email`.
+- The recovery flow and the invitation-only enrollment flow (S5) are in place in production. Deploy Authentik reads both flows and the two reset-link pointers back and fails on a mismatch, and tasks 30685 (mail off) and 30705 (mail on) succeeded.
+- G5 holds. Apply Cloudflare Tofu (Dev) task 31064 (2026-12-12) was the only apply of the rollout, and the check-mode plan of task 31082 after it showed no mail import pending, so the eight mail records are in state. Task 31064 ended in error at its post-apply mail guard; the weft certificate pack it was to create was never made, and PR #1332 (AC-1672) removed that pack from the code. The real plan of task 32106 (2026-12-13), at `dev` commit `ff69c564`, printed no changes, and the mail plan guard passed.
+- G7 holds: plan 12 D2 and its open item, and plan 22 A6, carry dated notes that mail exists.
+- Still open (D4): the stored first-login passwords and Print User Credentials stay until a real person has enrolled by mail in production, and no such enrollment is recorded yet. Two YAML comments still say enrollment links need production SMTP (`platform/playbooks/print-platform-user-credentials.yml:13`, `platform/services/authentik/deployment/blueprints/platform-users.yaml:18`); AC-1686 updates them.
 
 ## Production actions
 

@@ -12,7 +12,7 @@
 | # | Decision | Rationale |
 |---|---|---|
 | D1 | **Users are Authentik blueprints** (`authentik_core.user`), mirroring `stray-admin.yaml` | Blueprints are declarative — the worker reconciles them on every deploy, so "add a user" is idempotent by construction; no ad-hoc API calls (Critical Rule) |
-| D2 | **Initial password = OpenBao-generated** per user (`!Env` from a `*_password` in `deploy-authentik.yml`), retrieved out-of-band, changed on first login | Matches the operator-admin precedent; needs no email infra. **Future:** migrate to Authentik enrollment/recovery-link (self-set password) once prod SMTP is configured — see Open items |
+| D2 | **Initial password = OpenBao-generated** per user (`!Env` from a `*_password` in `deploy-authentik.yml`), retrieved out-of-band, changed on first login | Matches the operator-admin precedent; needs no email infra. **Future:** migrate to Authentik enrollment/recovery-link (self-set password) once prod SMTP is configured — see Open items **Note 2026-12-13:** production SMTP works since the first production send on 2026-12-12 UTC (Deploy Authentik (Dev) task 30705), and the recovery and invitation-only enrollment flows are in place ([plan 29](29-platform-mail.md), "Production rollout (2026-12-13)"). The migration still waits until a real person has enrolled by mail (plan 29 D4). |
 | D3 | **Enforce per-service roles now**, not access-only | The access gate is binary (log-in-or-not); read-vs-write must be mapped service-side off the groups claim. The user asked for literal read/write, so we build those maps |
 | D4 | **New `platform-business` group** for ERPNext read/write | The existing tiers are admins/developers/user; "business user" (ERP rw without dev access) is a distinct capability that ERPNext maps to a role |
 | D5 | Emails live only in **site-config** (`!Env` `*_EMAIL`), never in this public repo | Repo rule: no real addresses/IPs in agent-cloud |
@@ -72,7 +72,7 @@ Local-dev runs the same blueprints. `make local-deploy-authentik` → confirm: b
 
 ## Open items
 
-- [ ] Migrate D2 to **Authentik enrollment/recovery-link** once prod Authentik SMTP is configured (users self-set passwords; nothing stored).
+- [ ] Migrate D2 to **Authentik enrollment/recovery-link** once prod Authentik SMTP is configured (users self-set passwords; nothing stored). *Note 2026-12-13:* production SMTP is configured and the recovery and enrollment flows are in place ([plan 29](29-platform-mail.md), "Production rollout (2026-12-13)"); this item stays open until a real person has enrolled by mail (plan 29 D4).
 - [ ] **Coarse-gate caveat:** `policy-platform-member` admits a group to *all* member-tier apps. A business-**only** user (not a developer) would therefore also reach non-ERP apps. Restricting a group to specific apps needs per-app policy bindings (per-group), not the single member gate — build when a business-only user exists. andrew is unaffected (he's a developer too).
 - [ ] Generalize to a data-driven `authentik_users` inventory var (list of {username, email, groups}) so future users are one inventory line, not a new blueprint file.
 - [ ] **Per-project access levels: decided 2026-10-26.** The access level for a project is a reviewed site-config binding from project to group to access level, and the most specific binding wins over the organization-wide Admin or Developer group. The design is in `plan/architecture/04-credentials-access.md` ("Decided 2026-10-26: per-project access levels are a reviewed binding", [TARGET]). Build it.
