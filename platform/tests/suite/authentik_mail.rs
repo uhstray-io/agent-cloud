@@ -383,9 +383,9 @@ fn skip_problems(task: &Node) -> Vec<String> {
 }
 
 /// The problems specific to Authentik's production block; its gates, assert and check-mode gates are checked by
-/// `production_test_mail_playbook::problems`, shared by the three services. Here: a block of other than four tasks, a send
-/// (the third task) whose argv does not read `smtp_test_recipient` or that does not set `expand_argument_vars: false`, or a
-/// `no_log`. Empty when it is as it must be.
+/// `production_test_mail_playbook::problems`, shared by the three services, which also requires `expand_argument_vars:
+/// false` on every `exec` send. Here: a block of other than four tasks, a send (the third task) whose argv does not read
+/// `smtp_test_recipient`, or a `no_log`. Empty when it is as it must be.
 fn prod_problems(task: &Node) -> Vec<String> {
     let mut problems = Vec::new();
     let kids = children(task);
@@ -400,12 +400,6 @@ fn prod_problems(task: &Node) -> Vec<String> {
     );
     if argv != PROD_ARGV {
         problems.push(format!("the send's argv is {argv:?}"));
-    }
-    let expand = send
-        .get("ansible.builtin.command")
-        .and_then(|command| command.get("expand_argument_vars"));
-    if !matches!(expand, Some(Node::Bool(false))) {
-        problems.push("the send does not set `expand_argument_vars: false`".to_owned());
     }
     for node in std::iter::once(task).chain(kids.iter()) {
         if node.get("no_log").is_some() {
@@ -1036,22 +1030,6 @@ fn the_authentik_production_check_refuses_each_break_it_guards_against() {
         "a send that does not read `smtp_test_recipient` is refused"
     );
 
-    // A send that expands the recipient's text as variables.
-    let mut expanding = kids.clone();
-    let command = with_key(
-        kids[2]
-            .get("ansible.builtin.command")
-            .expect("the send is a command"),
-        "expand_argument_vars",
-        Node::Bool(true),
-    );
-    expanding[2] = with_key(&kids[2], "ansible.builtin.command", command);
-    assert!(
-        prod_problems(&with_key(&good, "block", Node::Seq(expanding)))
-            .iter()
-            .any(|p| p.contains("expand_argument_vars")),
-        "a send that expands argument vars is refused"
-    );
     let dropped = Node::Seq(kids[1..].to_vec());
     assert!(
         !prod_problems(&with_key(&good, "block", dropped)).is_empty(),
