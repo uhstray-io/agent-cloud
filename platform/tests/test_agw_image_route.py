@@ -194,6 +194,14 @@ def test_image_admins_adds_the_admin_identities_to_the_union(tmp_path):
     assert "z-image-turbo" not in _allowed(cfg, "alice")
 
 
+def test_uses_vllm_key_renders_the_vllm_key_as_the_image_key(tmp_path):
+    secrets = {k: v for k, v in SECRETS.items() if k != "image_api_key"}
+    cfg, env = _render(tmp_path, **_good(agw_image_uses_vllm_key=True), secrets=secrets)
+    assert _image_entries(cfg)[0]["params"]["apiKey"] == "$IMAGE_API_KEY"
+    assert f"IMAGE_API_KEY={SECRETS['vllm_api_key']}\n" in env
+    assert SECRETS["vllm_api_key"] not in (tmp_path / "config.yaml").read_text()
+
+
 # ── Secrets ───────────────────────────────────────────────────────────────────
 
 
@@ -206,6 +214,13 @@ def test_the_image_key_is_declared_only_while_an_image_model_exists(tmp_path):
     assert "image_api_key" in with_image["required"]
     assert not any(d["name"] == "image_api_key" for d in plain["defs"])
     assert "image_api_key" not in plain["required"]
+
+
+def test_uses_vllm_key_neither_declares_nor_requires_the_image_key(tmp_path):
+    got = checks(tmp_path, {**BASE, **_good(agw_image_uses_vllm_key=True)})
+    assert not any(d["name"] == "image_api_key" for d in got["defs"])
+    assert "image_api_key" not in got["required"]
+    assert "vllm_api_key" in got["required"]
 
 
 # ── Refusals ──────────────────────────────────────────────────────────────────
@@ -227,6 +242,11 @@ REFUSALS = [
     ("identities-not-a-list", {"agw_image_identities": "opencode"}, "must be a list of identity names"),
     ("internal-identity", {"agw_image_identities": ["mcp-self"]}, "an internal identity"),
     ("undeclared-identity", {"agw_image_identities": ["nobody"]}, "not a declared gateway identity"),
+    (
+        "vllm-key-not-required",
+        {"agw_image_uses_vllm_key": True, "agw_upstream_requires_key": False},
+        "agw_image_uses_vllm_key needs the vLLM key",
+    ),
     ("provider-malformed", {"agw_image_provider_name": "Image_Name"}, "must be unset, empty or null"),
     ("provider-not-a-string", {"agw_image_provider_name": 5}, "must be unset, empty or null"),
     (

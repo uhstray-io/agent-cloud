@@ -45,7 +45,8 @@
 #   agw_models[].provider: image  an image model (AC-787), named as the image server knows it, with no upstream_model
 #                          and no pool_identity; served by the image server at agw_image_base_url (origin only, for
 #                          example http://host:port) with the key secret/services/agentgateway:image_api_key (Seed
-#                          OpenBao Key; never generated, required only while an image model is declared).
+#                          OpenBao Key; never generated, required only while an image model is declared), or with
+#                          agw_image_uses_vllm_key: true (default false) the vLLM key, for an image server that checks it.
 #   agw_image_identities / agw_image_admins / agw_image_members  who may call the image models: the explicit list, plus
 #                          every admin-derived identity when agw_image_admins is true (default false), plus every group member
 #                          (agw_group_members) when agw_image_members is true (default false). Every other identity is denied them
