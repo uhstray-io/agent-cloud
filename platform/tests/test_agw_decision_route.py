@@ -33,6 +33,11 @@ ROUTE_HV = {
     "agw_decision_backend": BACKEND,
     "agw_decision_route_identities": ["alice"],
 }
+CATALOG_HV = {
+    **ROUTE_HV,
+    "agw_models": [{"name": "m"}],
+    "agw_client_policies": {"alice": {"allowed_models": ["m"]}, "bob": {"allowed_models": ["m"]}},
+}
 GUARD = "Refuse a malformed decision route declaration"
 TRANSPORT = "Refuse a cleartext decision route backend outside the private network"
 READ_TASK = "Read the identity names and key-entry count the render wrote"
@@ -132,6 +137,31 @@ def test_on_renders_the_decision_route_with_its_own_strict_key_policy(tmp_path):
 def test_the_key_policy_names_exactly_the_declared_identities(tmp_path):
     route = _decision(render(tmp_path, **{**ROUTE_HV, "agw_decision_route_identities": ["bob", "alice"]}))
     assert [k["metadata"]["name"] for k in route["policies"]["apiKey"]["keys"]] == ["bob", "alice"]
+
+
+def test_the_elephant_catalog_entry_is_deny_only_and_visible_to_route_identities(tmp_path):
+    cfg = render(tmp_path, **CATALOG_HV)
+    alice, bob = cfg["llm"]["policies"]["apiKey"]["keys"]
+    (model,) = [m for m in cfg["llm"]["models"] if m["name"] == "elephant-1"]
+    assert alice["allowedModels"] == ["m", "elephant-1"]
+    assert bob["allowedModels"] == ["m"]
+    assert model["provider"]["custom"]["formats"] == [{"type": "completions"}, {"type": "responses"}]
+    assert model["params"]["baseUrl"] == "http://elephant.invalid:1/v1"
+    assert model["authorization"]["rules"] == [{"require": 'request.method == "GET" && request.path == "/v1/models"'}]
+
+
+def test_the_elephant_catalog_is_absent_and_does_not_change_llm_allow_lists_when_route_is_off(tmp_path):
+    hv = {**CATALOG_HV, "agw_decision_route_enabled": False}
+    cfg = render(tmp_path, **hv)
+    assert all(m["name"] != "elephant-1" for m in cfg["llm"]["models"])
+    assert [key["allowedModels"] for key in cfg["llm"]["policies"]["apiKey"]["keys"]] == [["m"], ["m"]]
+
+
+def test_the_elephant_name_is_reserved_from_regular_model_inventory(tmp_path):
+    assert problems(tmp_path, **{**ROUTE_HV, "agw_decision_route_enabled": False,
+                                 "agw_models": [{"name": "elephant-1"}]}) == [
+        'agw_models reserves "elephant-1" for the decision server catalog, remove that model entry'
+    ]
 
 
 def test_backend_auth_is_the_env_reference_and_the_value_is_only_in_env(tmp_path):
@@ -397,5 +427,20 @@ def test_the_pinned_image_admits_only_the_route_identity_and_sends_only_the_deci
             assert _call(port, "POST", "/v1/decide", STORE["client_alice"], BODY) == 200
             assert [s["path"] for s in Backend.seen] == ["/v1/decide/info", "/v1/decide"]
             assert {s["auth"] for s in Backend.seen} == {f"Bearer {KEY}"}
+            for client, visible in (("alice", True), ("bob", False)):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/v1/models",
+                    headers={"Authorization": f"Bearer {STORE[f'client_{client}']}"},
+                )
+                with urllib.request.urlopen(req, timeout=15) as response:
+                    assert response.status == 200
+                    models = {model["id"] for model in json.load(response)["data"]}
+                assert ("elephant-1" in models) is visible
+            for path, body in (
+                ("/v1/chat/completions", {"model": "elephant-1", "messages": [{"role": "user", "content": "x"}]}),
+                ("/v1/responses", {"model": "elephant-1", "input": "x"}),
+            ):
+                assert _call(port, "POST", path, STORE["client_alice"], body) == 403
+            assert [s["path"] for s in Backend.seen] == ["/v1/decide/info", "/v1/decide"]
         finally:
             subprocess.run(["podman", "rm", "-f", name], capture_output=True)

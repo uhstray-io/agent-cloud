@@ -474,6 +474,13 @@ With `agw_decision_route_enabled`, the gateway serves the dgx-spark decision ser
 `POST /v1/decide` and `GET /v1/decide/info` on the `default` gateway. It is off by default: the render carries
 no decision route and the deploy reads no decision key.
 
+While enabled, `elephant-1` appears in the operator Models configuration. `GET /v1/models` returns it only for
+`agw_decision_route_identities`. The same model is excluded from every other identity's `allowedModels`, including
+`legacy-shared`. Its model-level rule allows only `GET /v1/models`. All completion and Responses calls are denied,
+so the decision route remains its only usable path. The pinned v1.5.0 gateway requires a model provider format and
+`baseUrl`, so this catalog-only entry uses the reserved `.invalid` host and has no real upstream. The name is
+reserved from `agw_models` to prevent an ordinary provider declaration from replacing that boundary.
+
 ```yaml
 agw_decision_route_enabled: true
 agw_decision_backend: <decision-server-host>:<port>   # host:port, plain HTTP, private network only

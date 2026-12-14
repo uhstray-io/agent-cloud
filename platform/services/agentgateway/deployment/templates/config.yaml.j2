@@ -36,6 +36,7 @@
    the external listener or at /mcp (a target pointing back at /mcp recurses without a bound, spike 1.5). #}
 {% set _mcp = agw_mcp_enabled | default(false) | bool %}
 {% set _lb_port = agw_loopback_port | default(4002) %}
+{% set _decision = agw_decision_route_enabled | default(false) | bool %}
 {# agw_own_provider_name (optional; unset, empty or null = off): renders ONE shared llm.providers entry of that name
    holding the vLLM `custom` block, and every plain vLLM model references it by name (`provider: {reference: <name>}`),
    so the gateway's admin UI shows that name for those models (agentgateway v1.5.0 ui/src/pages/Models.tsx:1772-1789,
@@ -191,6 +192,13 @@
 {% set _am = (_am if _has_am else _all_names) | reject('in', _pool_names) | list %}
 {% set _has_am = true %}
 {% endif %}
+{% if _decision %}
+{% set _am = (_am if _has_am else _all_names) | reject('equalto', 'elephant-1') | list %}
+{% if c in agw_decision_route_identities %}
+{% set _am = _am + ['elephant-1'] %}
+{% endif %}
+{% set _has_am = true %}
+{% endif %}
 {% if _has_am %}
         # Per-identity model allow-list (inventory agw_client_policies.<name>.allowed_models).
         allowedModels: {{ _am | to_json }}
@@ -244,6 +252,10 @@
 {% endif %}
 {% if _pool_names %}
 {% set _am = (_am if _has_am else _all_names) | reject('in', _pool_names) | list %}
+{% set _has_am = true %}
+{% endif %}
+{% if _decision %}
+{% set _am = (_am if _has_am else _all_names) | reject('equalto', 'elephant-1') | list %}
 {% set _has_am = true %}
 {% endif %}
 {% if _has_am %}
@@ -605,6 +617,21 @@ llm:
 {% endif %}
 {% endif %}
 {% endfor %}
+{% if _decision %}
+  # Catalog entry only. v1.5.0 requires a format and baseUrl, so the reserved .invalid target is paired
+  # with a model-level deny on every LLM operation. Only decision-route identities receive it in allowedModels.
+  - name: elephant-1
+    provider:
+      custom:
+        formats:
+        - type: completions
+        - type: responses
+    params:
+      baseUrl: http://elephant.invalid:1/v1
+    authorization:
+      rules:
+      - require: 'request.method == "GET" && request.path == "/v1/models"'
+{% endif %}
 {% if _mcp %}
 # MCP (agentgateway-mcp). One virtual MCP server at /mcp on the `default` gateway only (so /mcp is not also
 # served on the operator-UI listener), authenticated by the SAME key policy as /v1 minus the identities that
@@ -648,7 +675,6 @@ mcp:
 {{ apikey_policy((_agw_admin_identities | default([]) | map(attribute='name') | list) | reject('in', _internal_ids) | list, false, false) | trim('\n') }}
 {% endif %}
 {% set _skynet = agw_skynet_route_enabled | default(false) | bool %}
-{% set _decision = agw_decision_route_enabled | default(false) | bool %}
 {% if _skynet %}
 # The skynet orchestration route (agentgateway task 3.3, render half): `/skynet/...` on the default gateway,
 # admitted only to the declared route identities. It has its own strict key policy, built by the same macro as

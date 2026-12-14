@@ -1017,3 +1017,9 @@
 - [ ] 7.3 Validation gate: with the Cloudflare skip rule temporarily disabled in a declared
       window, a gateway restart loads Authentik's discovery document and serves `/v1`; no
       probing host carries the interim marker line
+
+## 8. Decision model catalog (AC-1687)
+- [x] 8.1 Render `elephant-1` only while the decision route is enabled and expose it in
+      `/v1/models` only to the route identities and refuse every other LLM path
+- [x] 8.2 Prove catalog visibility and chat/Responses refusal on the pinned v1.5.0 image
+- [x] 8.3 Document the operator Models configuration, caller visibility, and decision-only path
