@@ -2766,7 +2766,9 @@ def test_source_split_limits_match_reviewed_inventory_with_public_only_receipt(t
         path = directory / "dgx-spark.yml"
         data = path.read_text(encoding="utf-8")
         job = data[data.index("  - job_name: dgx-spark-vllm"):]
-        path.write_text(data + job.replace("dgx-spark-vllm", "dgx-spark-image"), encoding="utf-8")
+        for target in ("dgx-spark-gpu", "dgx-spark-image"):
+            data += job.replace("dgx-spark-vllm", target)
+        path.write_text(data, encoding="utf-8")
 
     internal = SURVEY._source_scrape_limit_readback(str(directory))
     receipt = BUDGET.o11y_source_scrape_limit_coverage(internal, _loaded_inventory(), True)

@@ -67,6 +67,7 @@
     - vars/secret-declarations/o11y.yml
     # _o11y_forbidden_metric_label_names_regex, shared by Alloy and every scrape job
     - vars/o11y-metric-labels.yml
+    - vars/o11y-image-scrape.yml
   vars:
     _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
     _deploy_dir: "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}"
@@ -87,12 +88,6 @@
     _o11y_availability_internal_ca: >-
       {{ (_o11y_availability | default({})).get('targets', [])
          | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0 }}
-    _o11y_image_primary_hosts: "{{ groups.get('image_primary_svc', []) }}"
-    _o11y_image_primary_host: "{{ _o11y_image_primary_hosts | first | default('') }}"
-    _o11y_image_tls_scrape_enabled: >-
-      {{ (dgx_spark_scrape_enabled | default(false) | bool) and
-         _o11y_image_primary_hosts | length == 1 and
-         hostvars[_o11y_image_primary_host].image_server_tls | default(false) | bool }}
     _o11y_source_review_required: >-
       {{ ((_o11y_availability | default({})).get('enabled', false) | bool) or
          ((o11y_expected_metrics_targets_reviewed | default(false) | bool) and
@@ -895,6 +890,8 @@
   hosts: o11y_svc
   gather_facts: false
   become: false
+  vars_files:
+    - vars/o11y-image-scrape.yml
   vars:
     _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
     _deploy_dir: "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}"
@@ -993,6 +990,8 @@
   hosts: o11y_svc
   gather_facts: false
   become: false
+  vars_files:
+    - vars/o11y-image-scrape.yml
   vars:
     _engine: "{{ container_engine | default('podman') }}"
     _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
@@ -1005,12 +1004,6 @@
     _o11y_availability_internal_ca: >-
       {{ (_o11y_availability | default({})).get('targets', [])
          | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0 }}
-    _o11y_image_primary_hosts: "{{ groups.get('image_primary_svc', []) }}"
-    _o11y_image_primary_host: "{{ _o11y_image_primary_hosts | first | default('') }}"
-    _o11y_image_tls_scrape_enabled: >-
-      {{ (dgx_spark_scrape_enabled | default(false) | bool) and
-         _o11y_image_primary_hosts | length == 1 and
-         hostvars[_o11y_image_primary_host].image_server_tls | default(false) | bool }}
 
   # The verify reads smtp_host for the local test send, so it starts with the SMTP guard (AC-1192).
   pre_tasks:

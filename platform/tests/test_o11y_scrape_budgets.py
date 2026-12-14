@@ -1757,8 +1757,23 @@ def test_proxmox_listener_overlay_follows_the_tls_overlay_in_every_site_under_it
         "_o11y_availability": {"enabled": False, "targets": []},
         "_expected_source_availability": {"enabled": False, "targets": []},
     }
+    image_vars = "vars/o11y-image-scrape.yml"
+    for source in {path for path, _ in sites if "/tasks/" not in path}:
+        plays = yaml.safe_load((ROOT / source).read_text(encoding="utf-8"))
+        for play in plays:
+            if play.get("hosts") == "o11y_svc":
+                assert image_vars in play.get("vars_files", []), (source, play["name"])
+
+    expressions = yaml.safe_load((playbooks / image_vars).read_text(encoding="utf-8"))
     for path, overlays in sites:
         assert term in overlays, path
+        for enabled, tls, expected in [(True, True, True), (True, False, False), (False, True, False)]:
+            context = dict(base, dgx_spark_scrape_enabled=enabled, groups={"image_primary_svc": ["spark"]},
+                           hostvars={"spark": {"image_server_tls": tls}})
+            for name, expression in expressions.items():
+                context[name] = env.compile_expression(expression.strip()[2:-2])(**context)
+            files = env.from_string(overlays).render(**context).split()
+            assert ("compose.prometheus-ca.yml" in files) is expected, path
         on = env.from_string(overlays).render(**base, o11y_otlp_http_tls_enabled=True).split()
         off = env.from_string(overlays).render(**base, o11y_otlp_http_tls_enabled=False).split()
         assert "compose.otlp-http-tls.yml" in on, path
@@ -1810,6 +1825,7 @@ PROXMOX_OVERLAY = ["compose.otlp-http-tls.yml"]
 
 def test_verifier_admits_the_proxmox_port_only_with_its_overlay(monkeypatch, tmp_path):
     assert _effective_outcome(monkeypatch, tmp_path, PUBLISHED_RECEIVERS, []) == "o11y"
+    assert _effective_outcome(monkeypatch, tmp_path, PUBLISHED_RECEIVERS, ["compose.prometheus-ca.yml"]) == "o11y"
     assert _effective_outcome(
         monkeypatch, tmp_path, PUBLISHED_RECEIVERS + ["127.0.0.1:4319:4319"], PROXMOX_OVERLAY,
     ) == "o11y"

@@ -689,7 +689,7 @@ def _availability_provider_context() -> tuple[list[str], list[str], str, str, li
     overlays = os.environ.get("COMPOSE_OVERLAYS", "").split()
     allowed_overlays = {
         "capacity/compose.textfile.yml", "compose.prod.yml", "compose.otlp-tls.yml", "compose.otlp-http-tls.yml",
-        "compose.availability.yml", "compose.availability-ca.yml",
+        "compose.availability.yml", "compose.availability-ca.yml", "compose.prometheus-ca.yml",
     }
     final_start = os.environ.get("O11Y_AVAILABILITY_FINAL_START", "")
     if final_start not in {"", "true"}:

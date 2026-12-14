@@ -521,7 +521,7 @@ def _o11y_source_scrape_limit_coverage(
     ):
         return _loaded_unavailable("source_readback_unavailable")
     jobs = readback.get("jobs")
-    if not isinstance(jobs, list) or not 2 <= len(jobs) <= 4:
+    if not isinstance(jobs, list) or not 2 <= len(jobs) <= len(SOURCE_JOB_CATEGORIES):
         return _loaded_unavailable("source_readback_unavailable")
 
     seen: set[str] = set()

@@ -1,0 +1,8 @@
+---
+# Use the same Prometheus CA mount during preparation, startup and readback.
+_o11y_image_primary_hosts: "{{ groups.get('image_primary_svc', []) }}"
+_o11y_image_primary_host: "{{ _o11y_image_primary_hosts | first | default('') }}"
+_o11y_image_tls_scrape_enabled: >-
+  {{ (dgx_spark_scrape_enabled | default(false) | bool) and
+     _o11y_image_primary_hosts | length == 1 and
+     hostvars[_o11y_image_primary_host].image_server_tls | default(false) | bool }}
