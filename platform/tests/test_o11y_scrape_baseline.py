@@ -2735,6 +2735,7 @@ def test_loaded_inline_limit_receipt_matches_inventory_and_marks_split_jobs_unve
             [
                 {"pool": "prometheus", "job": "prometheus"},
                 {"pool": "dgx-spark-gpu", "job": "dgx-spark-gpu"},
+                {"pool": "dgx-spark-image", "job": "dgx-spark-image"},
             ],
         ),
         baseline,
@@ -2756,9 +2757,16 @@ def test_loaded_inline_limit_receipt_matches_inventory_and_marks_split_jobs_unve
     }
 
 
-def test_source_split_limits_match_reviewed_inventory_with_public_only_receipt(tmp_path):
+@pytest.mark.parametrize("image", [False, True])
+def test_source_split_limits_match_reviewed_inventory_with_public_only_receipt(tmp_path, image):
     directory = _source_config_dir(tmp_path)
     _write_source_configs(directory)
+
+    if image:
+        path = directory / "dgx-spark.yml"
+        data = path.read_text(encoding="utf-8")
+        job = data[data.index("  - job_name: dgx-spark-vllm"):]
+        path.write_text(data + job.replace("dgx-spark-vllm", "dgx-spark-image"), encoding="utf-8")
 
     internal = SURVEY._source_scrape_limit_readback(str(directory))
     receipt = BUDGET.o11y_source_scrape_limit_coverage(internal, _loaded_inventory(), True)

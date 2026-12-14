@@ -73,6 +73,7 @@ PUBLIC_JOB_ALIASES = {
     "dgx-spark": "dgx-spark",
     "dgx-spark-node": "dgx-spark",
     "dgx-spark-gpu": "dgx-spark",
+    "dgx-spark-image": "dgx-spark",
     "dgx-spark-vllm": "dgx-spark",
     "host-node": "host-node",
 }
@@ -136,6 +137,7 @@ SOURCE_JOB_CATEGORIES = {
     "agentgateway": "agentgateway",
     "dgx-spark-node": "dgx-spark",
     "dgx-spark-gpu": "dgx-spark",
+    "dgx-spark-image": "dgx-spark",
     "dgx-spark-vllm": "dgx-spark",
 }
 

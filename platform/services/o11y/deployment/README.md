@@ -11,6 +11,14 @@ GPU exporter is validated on the nodes. `dgx_spark_scrape_enabled` defaults to
 false: declaring nodes alone does not start scraping or page the ops channel.
 The deployment removes the DGX scrape file while scraping is disabled.
 
+With DGX scraping enabled, a single `image_primary_svc` host adds the
+`dgx-spark-image` job. It reads `/metrics` at `image_bind` and `image_port`
+without an API key. The job follows `image_server_tls`. For HTTPS, Prometheus
+mounts only the public CA bundle and verifies `image_tls_server_name`
+(default `image-primary.<dns_site>.<dns_zone>`). Coordinate the switch with
+the server and gateway. Verify `up{job="dgx-spark-image"} == 1` and
+`vllm_omni:peak_memory_mb{job="dgx-spark-image"}` after deployment.
+
 Before enabling scraping, publish `Probe o11y DGX Exporter (Dev)` through the
 scoped Semaphore template workflow. With the exact reviewed Dev SHA, select one
 inventory-declared `probe_node_name` per run. The play reports the receiver's

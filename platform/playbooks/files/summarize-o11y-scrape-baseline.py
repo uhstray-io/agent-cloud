@@ -85,7 +85,7 @@ MAX_SOURCE_CONFIG_BYTES = 1024 * 1024
 SOURCE_CONFIG_SUFFIX = ("platform", "services", "o11y", "deployment", "config", "scrape.d")
 SOURCE_CONFIG_FILES = {
     "agentgateway.yml": {"agentgateway"},
-    "dgx-spark.yml": {"dgx-spark-node", "dgx-spark-gpu", "dgx-spark-vllm"},
+    "dgx-spark.yml": {"dgx-spark-node", "dgx-spark-gpu", "dgx-spark-image", "dgx-spark-vllm"},
 }
 SOURCE_LIMIT_FIELDS = (
     "body_size_limit",
@@ -106,6 +106,7 @@ JOB_ALIASES = {
     "agentgateway": "agentgateway",
     "dgx-spark-node": "dgx-spark",
     "dgx-spark-gpu": "dgx-spark",
+    "dgx-spark-image": "dgx-spark",
     "dgx-spark-vllm": "dgx-spark",
 }
 HOST_JOB = re.compile(r"host-node-[a-z0-9][a-z0-9_-]{0,31}\Z")
