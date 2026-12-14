@@ -67,6 +67,7 @@
     - vars/secret-declarations/o11y.yml
     # _o11y_forbidden_metric_label_names_regex, shared by Alloy and every scrape job
     - vars/o11y-metric-labels.yml
+    - vars/o11y-image-scrape.yml
   vars:
     _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
     _deploy_dir: "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}"
@@ -347,6 +348,23 @@
           - not (dgx_spark_gpu_exporter_enabled | default(false) | bool) or dgx_spark_gpu_exporter_port is defined
         fail_msg: "DGX scrape inventory needs the head address/name and enabled collector ports."
       when: dgx_spark_scrape_enabled | default(false) | bool
+
+    - name: "Require one complete image server scrape target when declared"
+      ansible.builtin.assert:
+        that:
+          - _o11y_image_primary_hosts | length == 1
+          - hostvars[_o11y_image_primary_host].image_bind | default('') | string is match('^([0-9]{1,3}([.][0-9]{1,3}){3}|[0-9A-Fa-f.:]*:[0-9A-Fa-f.:]*)$')
+          - hostvars[_o11y_image_primary_host].image_server_tls | default(false) is boolean
+          - hostvars[_o11y_image_primary_host].image_port | default('') | string is match('^[1-9][0-9]{0,4}$')
+          - hostvars[_o11y_image_primary_host].image_port | int > 0
+          - hostvars[_o11y_image_primary_host].image_port | int < 65536
+          - not (hostvars[_o11y_image_primary_host].image_server_tls | default(false) | bool) or groups.get('step_ca_svc', []) | length == 1
+          - not (hostvars[_o11y_image_primary_host].image_server_tls | default(false) | bool) or (hostvars[_o11y_image_primary_host].image_tls_server_name | default('image-primary.' ~ (hostvars[_o11y_image_primary_host].dns_site | default('')) ~ '.' ~ (hostvars[_o11y_image_primary_host].dns_zone | default(''))) | string) is match('^[A-Za-z0-9-]+([.][A-Za-z0-9-]+)+$')
+        fail_msg: "The image_primary_svc scrape target needs one host, an IP bind, a valid image_port, and internal CA trust plus a DNS SAN name when TLS is enabled."
+        quiet: true
+      when:
+        - dgx_spark_scrape_enabled | default(false) | bool
+        - _o11y_image_primary_hosts | length > 0
 
     - name: "Require whole-minute DGX vLLM recovery windows longer than the 2-minute query window"
       ansible.builtin.assert:
@@ -775,13 +793,13 @@
             _agwr_ip: "{{ _probe_gw_address }}"
             _agwr_expect: "{{ _probe_gw_address }}"
 
-    - name: Place the fixed public CA bundle for native availability trust when OTLP mTLS is off
+    - name: Place the public CA bundle for internal-CA scrapes and availability when OTLP mTLS is off
       ansible.builtin.include_tasks: tasks/distribute-ca-root.yml
       vars:
         _ca_root_dest_dir: "{{ _deploy_dir }}"
         _ca_host: "{{ groups['step_ca_svc'] | first }}"
       when:
-        - _o11y_availability_internal_ca | bool
+        - _o11y_availability_internal_ca | bool or _o11y_image_tls_scrape_enabled | bool
         - not (o11y_otlp_tls_enabled | default(false) | bool)
 
     # Synthetic inference probe. Its environment file (key from OpenBao) was rendered
@@ -872,6 +890,8 @@
   hosts: o11y_svc
   gather_facts: false
   become: false
+  vars_files:
+    - vars/o11y-image-scrape.yml
   vars:
     _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
     _deploy_dir: "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}"
@@ -927,7 +947,7 @@
             CONTAINER_ENGINE: "{{ container_engine | default('podman') }}"
             LOCAL_MODE: "{{ 'true' if (local_mode | default(false) | bool) else '' }}"
             # Production always scrapes capacity; local mode enables textfiles for the probe only.
-            COMPOSE_OVERLAYS: "{{ ((['capacity/compose.textfile.yml'] if (not (local_mode | default(false) | bool) or (o11y_inference_probe_enabled | default(false) | bool)) else []) + (['compose.otlp-tls.yml'] if (o11y_otlp_tls_enabled | default(false) | bool) else []) + (['compose.otlp-http-tls.yml'] if (o11y_otlp_http_tls_enabled | default(false) | bool) else []) + (['compose.availability.yml'] if ((_o11y_availability | default({})).get('enabled', false) | bool) else []) + (['compose.availability-ca.yml'] if (((_o11y_availability | default({})).get('targets', []) | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0) and not (o11y_otlp_tls_enabled | default(false) | bool)) else [])) | join(' ') }}"
+            COMPOSE_OVERLAYS: "{{ ((['capacity/compose.textfile.yml'] if (not (local_mode | default(false) | bool) or (o11y_inference_probe_enabled | default(false) | bool)) else []) + (['compose.otlp-tls.yml'] if (o11y_otlp_tls_enabled | default(false) | bool) else []) + (['compose.otlp-http-tls.yml'] if (o11y_otlp_http_tls_enabled | default(false) | bool) else []) + (['compose.availability.yml'] if ((_o11y_availability | default({})).get('enabled', false) | bool) else []) + (['compose.availability-ca.yml'] if (((_o11y_availability | default({})).get('targets', []) | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0) and not (o11y_otlp_tls_enabled | default(false) | bool)) else []) + (['compose.prometheus-ca.yml'] if _o11y_image_tls_scrape_enabled | default(false) | bool else [])) | join(' ') }}"
             O11Y_AVAILABILITY_ENABLED: "{{ 'true' if ((_o11y_availability | default({})).get('enabled', false) | bool) else 'false' }}"
             O11Y_EXPECTED_NAMESPACE_SNAPSHOT_SHA256: "{{ (_o11y_namespace_preplacement_result | default({})).get('namespace_snapshot_sha256', '') }}"
             O11Y_EXPECTED_RUNTIME_CONTEXT_SHA256: "{{ (_o11y_namespace_preplacement_result | default({})).get('runtime_context_sha256', '') }}"
@@ -970,6 +990,8 @@
   hosts: o11y_svc
   gather_facts: false
   become: false
+  vars_files:
+    - vars/o11y-image-scrape.yml
   vars:
     _engine: "{{ container_engine | default('podman') }}"
     _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
@@ -1511,7 +1533,7 @@
         COMPOSE_CMD: podman-compose
         O11Y_DEPLOYMENT_DIR: "{{ _deploy_dir }}"
         O11Y_AVAILABILITY_ENABLED: "{{ 'true' if ((_o11y_availability | default({})).get('enabled', false) | bool) else 'false' }}"
-        COMPOSE_OVERLAYS: "{{ ((['capacity/compose.textfile.yml'] if (not (local_mode | default(false) | bool) or (o11y_inference_probe_enabled | default(false) | bool)) else []) + (['compose.otlp-tls.yml'] if (o11y_otlp_tls_enabled | default(false) | bool) else []) + (['compose.otlp-http-tls.yml'] if (o11y_otlp_http_tls_enabled | default(false) | bool) else []) + (['compose.availability.yml'] if ((_o11y_availability | default({})).get('enabled', false) | bool) else []) + (['compose.availability-ca.yml'] if (((_o11y_availability | default({})).get('targets', []) | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0) and not (o11y_otlp_tls_enabled | default(false) | bool)) else [])) | join(' ') }}"
+        COMPOSE_OVERLAYS: "{{ ((['capacity/compose.textfile.yml'] if (not (local_mode | default(false) | bool) or (o11y_inference_probe_enabled | default(false) | bool)) else []) + (['compose.otlp-tls.yml'] if (o11y_otlp_tls_enabled | default(false) | bool) else []) + (['compose.otlp-http-tls.yml'] if (o11y_otlp_http_tls_enabled | default(false) | bool) else []) + (['compose.availability.yml'] if ((_o11y_availability | default({})).get('enabled', false) | bool) else []) + (['compose.availability-ca.yml'] if (((_o11y_availability | default({})).get('targets', []) | selectattr('trust', 'equalto', 'internal-ca') | list | length > 0) and not (o11y_otlp_tls_enabled | default(false) | bool)) else []) + (['compose.prometheus-ca.yml'] if _o11y_image_tls_scrape_enabled | default(false) | bool else [])) | join(' ') }}"
       when:
         - not ansible_check_mode
         - _o11y_source_review_required | bool

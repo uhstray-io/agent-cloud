@@ -235,6 +235,7 @@ and why.
 | 6.9 | Scoped a restart-policy fix to rootless podman, the runtime a review named; the repo's own test says rootful's boot unit is the same | Assumed runtime semantics | 1 | Test (rootful case) |
 | 6.10 | Acted on a merged plan as current state while a peer session was building the same scope; the handoff was called checked — **x2** (2026-11-16: two fixes briefed from pre-merge Plane text, already on dev) — **x3** (2026-11-16: a brief section not re-checked after a later decision; #1177 opened with a false milestone) (widened by 5.50) | Assumption about files | 3 | Convention (dispatch refuses a brief older than the latest index decision, proposed; count 3) |
 | 6.11 | Moved line citations to a file, then edited that file again and pushed the old citations; a review found seven one line late | Assumption about files | 2 | Convention (a moved-citation comparison check proposed) |
+| 6.12 | Counted CA overlay references without checking which plays supplied the switch | Assumption about files | 1 | Scrape budget and baseline tests |
 | 8.1 | Repeated 1.3 — masked an exit code with a pipe, minutes after writing the rule against it | Unverified claim | 1 | Test for committed scripts (`test_scripts_set_pipefail.bats` + ratchet); agent side Convention |
 | 8.2 | Referenced tests by identifiers that did not exist — **x2** (a PR number in a commit message) | Unverified claim | 2 | Test (`test_ledger_test_citations.py` + ratchet) |
 | 8.3 | Took two tool-invocation errors as findings before establishing a baseline | Unverified claim | 1 | Convention |
@@ -7290,6 +7291,18 @@ over the docs diff against the base, not by reading the hunks.
 head lines (the reviewer's comparison on #1257) is proposed.
 
 **Occurrence 2 — 2026-12-04.** Owner 03 (defined under occurrence 11 of 1.28 above) posted a citation of `platform/tests/suite/cloudflare_record_playbook.rs:139` in PR #1288's deferred comment. The line came from a reviewer's read of the file before the simplify fix, which had moved the helper to line 141. The comment was corrected minutes later. Why the rule did not fire: the rule covers citations in the branch's documents and checks them with a script over the docs diff, and this citation sat in a pull request comment, not in a document.
+
+### 6.12 Counted CA overlay references without checking which plays supplied the switch
+
+**2026-12-14, #1337.** The first test counted two mentions of the Prometheus CA overlay.
+It passed even though the startup play lacked the switch and would treat HTTPS as disabled.
+A fixture with only one optional job also missed the four-job cap when both GPU and image jobs run.
+
+**The rule.** Render the overlay list at each use site with the variables that play loads.
+Exercise optional jobs together at the supported maximum.
+
+**Enforced by.** `platform/tests/test_o11y_scrape_budgets.py` checks the shared variables
+and all six overlay lists. `platform/tests/test_o11y_scrape_baseline.py` exercises five jobs.
 
 ## 7. Which of these OPA can carry
 

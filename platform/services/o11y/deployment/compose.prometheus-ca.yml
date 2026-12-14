@@ -1,0 +1,10 @@
+# Public trust bundle for Prometheus when it scrapes an internal-CA image endpoint.
+services:
+  prometheus:
+    volumes:
+      - type: bind
+        source: ./certs/step-ca-bundle.crt
+        target: /etc/prometheus/step-ca-bundle.crt
+        read_only: true
+        bind:
+          create_host_path: false

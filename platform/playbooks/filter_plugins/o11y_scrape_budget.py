@@ -73,6 +73,7 @@ PUBLIC_JOB_ALIASES = {
     "dgx-spark": "dgx-spark",
     "dgx-spark-node": "dgx-spark",
     "dgx-spark-gpu": "dgx-spark",
+    "dgx-spark-image": "dgx-spark",
     "dgx-spark-vllm": "dgx-spark",
     "host-node": "host-node",
 }
@@ -136,6 +137,7 @@ SOURCE_JOB_CATEGORIES = {
     "agentgateway": "agentgateway",
     "dgx-spark-node": "dgx-spark",
     "dgx-spark-gpu": "dgx-spark",
+    "dgx-spark-image": "dgx-spark",
     "dgx-spark-vllm": "dgx-spark",
 }
 
@@ -519,7 +521,7 @@ def _o11y_source_scrape_limit_coverage(
     ):
         return _loaded_unavailable("source_readback_unavailable")
     jobs = readback.get("jobs")
-    if not isinstance(jobs, list) or not 2 <= len(jobs) <= 4:
+    if not isinstance(jobs, list) or not 2 <= len(jobs) <= len(SOURCE_JOB_CATEGORIES):
         return _loaded_unavailable("source_readback_unavailable")
 
     seen: set[str] = set()
