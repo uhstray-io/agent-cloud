@@ -201,3 +201,29 @@ MUST amend plan 06 with a dated pointer rather than editing its text.
 - THEN one record states both roles, the rejected alternatives and their reasons, and
   `plan/development/06-inference-skynet.md` carries a dated line pointing at it with
   its prior text unchanged
+
+### Requirement: The decision model is catalog-only on LLM routes
+When `agw_decision_route_enabled` is true, the gateway SHALL include `elephant-1` in
+its operator Models configuration and SHALL return it from `/v1/models` only to
+`agw_decision_route_identities`. The model MUST allow only `GET /v1/models` and MUST
+refuse chat completions, Responses and other LLM paths before forwarding. When the
+decision route is off, the model MUST be absent. The `elephant-1` name MUST be reserved
+from ordinary `agw_models` entries.
+
+#### Scenario: Decision identities can discover the model
+- WHEN an identity named in `agw_decision_route_identities` calls `/v1/models` while
+  the decision route is enabled
+- THEN the response includes `elephant-1`
+
+#### Scenario: Other identities cannot discover the model
+- WHEN another enrolled identity calls `/v1/models` while the decision route is enabled
+- THEN the response omits `elephant-1`
+
+#### Scenario: LLM forwarding is refused
+- WHEN an admitted decision identity sends a chat completion or Responses request for
+  `elephant-1`
+- THEN the gateway refuses the request without forwarding it
+
+#### Scenario: The disabled route removes the catalog model
+- WHEN `agw_decision_route_enabled` is false or absent
+- THEN no `elephant-1` model entry is rendered

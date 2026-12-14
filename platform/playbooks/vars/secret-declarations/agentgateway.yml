@@ -325,10 +325,12 @@ _agw_skynet_route_problems: >-
 # The decision route: `/v1/decide` on the `default` gateway, proxied to the decision server, admitted only to
 # the declared route identities by a strict key policy, with backendAuth swapping the caller's key for the
 # decision server's own key (`decision_api_key`). Same rules as the skynet route above: what is wrong with the
-# declaration, one sentence per problem, empty while `agw_decision_route_enabled` is false; the deploy refuses
-# a non-empty list before anything is rendered. Names and the backend address only, never a key.
+# declaration, one sentence per problem. Route-specific checks are skipped while `agw_decision_route_enabled` is
+# false, but the `elephant-1` name is always reserved from the regular model list. Names and backend address only.
 _agw_decision_problems: >-
   {%- set out = [] -%}
+  {%- if agw_models | default([]) | selectattr('name', 'equalto', 'elephant-1') | list
+         and out.append('agw_models reserves "elephant-1" for the decision server catalog, remove that model entry') -%}{%- endif -%}
   {%- if agw_decision_route_enabled | default(false) | bool -%}
     {%- set backend = (agw_decision_backend | default('', true)) | string -%}
     {%- if not (backend is match('^[A-Za-z0-9.-]+:[0-9]{1,5}$'))

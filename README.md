@@ -95,6 +95,8 @@ deploy.sh does NOT generate secrets or interact with OpenBao. All credential man
 
 The AI layer is skynet, the orchestration API ([`platform/services/skynet/deployment/CLAUDE.md`](platform/services/skynet/deployment/CLAUDE.md)). Its agent roles are `infra-agent`, `security-agent`, `o11y-agent`, `service-agent`, `network-agent` and `skynet-eval`. Models are reached through the agentgateway inference edge.
 
+When the agentgateway decision route is enabled, its operator Models configuration includes `elephant-1`. `/v1/models` returns it only to the declared decision-route identities, and LLM completion requests for it are denied.
+
 ## Platform Services
 
 For current service purposes, status, and owning records, see the
