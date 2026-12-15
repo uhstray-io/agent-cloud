@@ -638,6 +638,8 @@ _agw_unified_problems: >-
     {%- if agw_image_provider_name is defined
            and out.append('agw_image_provider_name must be unset in unified provider mode') -%}{%- endif -%}
     {%- set models = agw_models | default([]) -%}
+    {#- The OpenRouter guard also checks every served name for glob characters. -#}
+    {%- if _agw_openrouter_problems and out.extend(_agw_openrouter_problems) -%}{%- endif -%}
     {%- if not (models | rejectattr('provider', 'defined') | rejectattr('pool_identity', 'defined') | list)
            and out.append('unified provider mode requires at least one unpooled first-party text model') -%}{%- endif -%}
     {%- for m in models -%}

@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 import pytest
 import yaml
 from fake_http import DrainingHandler, serve
+from seed_harness import LOGIN, FakeBao
 from test_agw_admin_identities import MANAGE_PLAY, PHASE1, REPO, SECRETS, _ansible, _task
 from test_agw_decision_route import BODY
 from test_agw_decision_route import Backend as DecisionBackend
@@ -429,6 +430,7 @@ def test_image_key_sharing_still_omits_the_separate_image_key(tmp_path):
         {"agw_upstream_base_url": "http://example.com:1234/v1"},
         {"agw_image_identities": ["missing"]},
         {"agw_decision_route_identities": ["missing"]},
+        {"agw_models": [{"name": "chat*"}, {"name": "image", "provider": "image"}]},
     ],
 )
 def test_refuse_bad_declarations_before_mutation(tmp_path, play, guard, barriers, changes):
@@ -448,12 +450,52 @@ def test_refuse_bad_declarations_before_mutation(tmp_path, play, guard, barriers
     assert not sentinel.exists()
 
 
+@pytest.mark.parametrize("action", ["rotate", "revoke"])
+@pytest.mark.parametrize("enabled,hop,valid", [(True, TEXT_KEY, False), (True, HOP_KEY, True), (False, TEXT_KEY, True)])
+def test_key_management_checks_stored_credentials_before_either_write(tmp_path, action, enabled, hop, valid):
+    hv = _unified(agw_unified_provider_enabled=enabled)
+    stored = hv.pop("secrets")
+    stored["agw_unified_hop_key"] = hop
+
+    class Store(FakeBao):
+        requests = []
+
+        def do_GET(self):
+            self.record("GET")
+            self.reply({"data": {"data": stored}})
+
+    names = [task.get("name") for task in MANAGE_PLAY["tasks"]]
+    guard = "Validate stored unified provider credentials before changing a client key"
+    write = next(name for name in names if name and name.startswith(action.title() + ": ") and "field" in name)
+    assert names.index("Authenticate to OpenBao") < names.index(guard) < names.index(write)
+    sentinel = tmp_path / "before-write"
+    with serve(Store) as address:
+        result = _ansible(
+            tmp_path,
+            hv,
+            [_task(MANAGE_PLAY, guard), {"ansible.builtin.file": {"path": str(sentinel), "state": "touch"}}],
+            {
+                "_action": action,
+                "_bao_url": address,
+                "service_name": "agentgateway",
+                "_bao_auth": {"json": {"auth": {"client_token": LOGIN}}},
+            },
+            host="gw-local",
+        )
+    assert Store.requests == ([("GET", "/v1/secret/data/services/agentgateway")] if enabled else [])
+    assert (result.returncode == 0) == valid
+    assert sentinel.exists() == valid
+    assert all(value not in result.stdout + result.stderr for value in [LOGIN, TEXT_KEY, HOP_KEY, CALLER_KEY])
+
+
 @pytest.mark.parametrize("source", [CONFIG_TEMPLATE, ENV_TEMPLATE], ids=["config", "env"])
-@pytest.mark.parametrize("change", ["string-flag", "public", "missing", "blank", "collision", "missing-text"])
+@pytest.mark.parametrize("change", ["string-flag", "public", "missing", "blank", "collision", "missing-text", "glob"])
 def test_direct_render_fails_closed(tmp_path, source, change):
     hv = _unified()
     if change == "string-flag":
         hv["agw_unified_provider_enabled"] = "false"
+    elif change == "glob":
+        hv["agw_models"][0]["name"] = "chat*"
     elif change == "public":
         hv["agw_image_base_url"] = "http://example.com:8080"
     elif change == "missing":
@@ -557,8 +599,13 @@ def test_unified_provider_render_references_one_hop_and_preserves_other_routes(t
     ]
     assert routes["private-image"]["matches"] == [{"method": "POST", "path": {"exact": "/v1/images/generations"}}]
     hop_hash = "sha256:" + hashlib.sha256(HOP_KEY.encode()).hexdigest()
-    assert routes["private-chat"]["policies"]["apiKey"]["keys"][0]["keyHash"] == hop_hash
-    assert routes["private-image"]["policies"]["apiKey"]["keys"][0]["keyHash"] == hop_hash
+    for route in ("private-chat", "private-image"):
+        assert routes[route]["gateways"] == ["private"]
+        assert routes[route]["policies"]["apiKey"] == {
+            "mode": "strict",
+            "location": {"header": {"name": "authorization", "prefix": "Bearer "}},
+            "keys": [{"keyHash": hop_hash, "metadata": {"name": "private-hop"}}],
+        }
     assert routes["private-chat"]["policies"]["backendAuth"]["key"] == "$VLLM_API_KEY"
     assert routes["private-image"]["policies"]["backendAuth"]["key"] == "$IMAGE_API_KEY"
     assert "AGW_UNIFIED_HOP_KEY=" + HOP_KEY + "\n" in env
