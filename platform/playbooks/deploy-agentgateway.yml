@@ -194,6 +194,26 @@
       - { src: config.yaml.j2, dest: config.yaml, mode: "0644" }
 
   tasks:
+    - name: "Refuse agw_personal_sso as a command-line extra var"
+      ansible.builtin.assert:
+        that: "'agw_personal_sso' not in ('' | extra_var_names)"
+        fail_msg: "agw_personal_sso must be declared in inventory, not supplied as an extra var."
+        quiet: true
+
+    - name: "Refuse extra vars that can override enrolled personal SSO inputs"
+      ansible.builtin.assert:
+        that: >-
+          agw_personal_sso is not defined
+          or not (agw_personal_sso is mapping and agw_personal_sso.get('enabled') is sameas true)
+          or _agw_personal_sso_extra_names | length == 0
+        fail_msg: "Personal SSO enrollment, budget, model and key inputs must come from inventory and OpenBao."
+      vars:
+        _agw_personal_sso_extra_names: >-
+          {{ ('' | extra_var_names | select('match', '^agw_') | list)
+             + (['bao_role_id', 'bao_secret_id', 'openbao_addr', 'platform_admins', 'secrets',
+                 'service_name', 'vault_secret_prefix', 'vllm_api_key'] | intersect('' | extra_var_names))
+             + ('' | extra_var_names | select('match', '^client_') | list) }}
+
     # Each task that reads a play var renders it again, so a run spanning midnight UTC could read two
     # dates; set_fact freezes it once (docs/MISTAKES.md 10.8).
     - name: "Freeze today's UTC date for the shared-key grace period"
@@ -214,6 +234,12 @@
     # (tasks/load-platform-admins.yml); every play that reads agw_identities includes it.
     - name: "Load the shared platform admin list"
       ansible.builtin.include_tasks: tasks/load-platform-admins.yml
+
+    - name: "Refuse malformed personal SSO declaration"
+      ansible.builtin.assert:
+        that: _agw_personal_sso_problems | length == 0
+        fail_msg: "The personal SSO declaration cannot be rendered."
+        quiet: true
 
     # One personal identity per declared platform admin, and per agw_group_members entry, joins agw_clients in agw_identities
     # (vars/secret-declarations/agentgateway.yml). A derived name that repeats, is reserved
@@ -584,7 +610,7 @@
     # with the current one. Both names are gitignored, which is also what keeps local-dev's
     # rsync --delete off them.
     #
-    # Raw keys are never kept. Under the local-dev agw_plaintext_keys flag nothing is staged,
+    # Raw keys and JWT trust are never kept. Under the local-dev agw_plaintext_keys flag nothing is staged,
     # and a staged copy is promoted only when it carries no `- key:` entry (config.yaml.j2 writes
     # that shape only under the flag; hashed entries are `- keyHash:`), so a config rendered
     # with the flag and replaced after it was turned off is discarded, not kept past its keys'
@@ -601,9 +627,9 @@
     # A run interrupted after the render but before the promotion leaves the config that was
     # live before it staged, and a config.yaml that differs from it: that copy is the last-good
     # one, so it is kept now rather than lost to the restage below.
-    - name: "Does the interrupted run's staged copy carry a raw client key?"
+    - name: "Does the interrupted run's staged copy carry a raw client key or JWT trust?"
       ansible.builtin.command:
-        argv: [grep, -qE, '^[[:space:]]*- key:', "{{ _deploy_dir }}/config.yaml.replaced"]
+        argv: [grep, -qE, '^[[:space:]]*- key:|^[[:space:]]*jwtAuth:', "{{ _deploy_dir }}/config.yaml.replaced"]
       register: _cfg_left_raw
       changed_when: false
       failed_when: false
@@ -690,9 +716,9 @@
       register: _cfg_after
       when: _keep_previous and not ansible_check_mode
 
-    - name: "Does the staged copy carry a raw client key?"
+    - name: "Does the staged copy carry a raw client key or JWT trust?"
       ansible.builtin.command:
-        argv: [grep, -qE, '^[[:space:]]*- key:', "{{ _deploy_dir }}/config.yaml.replaced"]
+        argv: [grep, -qE, '^[[:space:]]*- key:|^[[:space:]]*jwtAuth:', "{{ _deploy_dir }}/config.yaml.replaced"]
       register: _cfg_staged_raw
       changed_when: false
       failed_when: false

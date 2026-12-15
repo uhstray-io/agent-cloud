@@ -184,6 +184,36 @@
 
   tasks:
     # ── Stage 0: preflight ──────────────────────────────────────────────
+    - name: "Refuse agw_personal_sso as a command-line extra var"
+      ansible.builtin.assert:
+        that: "'agw_personal_sso' not in ('' | extra_var_names)"
+        fail_msg: "agw_personal_sso must be declared in inventory, not supplied as an extra var."
+        quiet: true
+
+    - name: "Refuse personal SSO in plaintext local bootstrap inventories"
+      ansible.builtin.assert:
+        that:
+          - >-
+            'agw_personal_sso' not in hostvars.get('localhost', {}) or
+            (hostvars['localhost'].agw_personal_sso is mapping and
+            hostvars['localhost'].agw_personal_sso | length == 1 and
+            'enabled' in hostvars['localhost'].agw_personal_sso and
+            hostvars['localhost'].agw_personal_sso.enabled is sameas false)
+          - >-
+            'agw_personal_sso' not in hostvars.get('local', {}) or
+            (hostvars['local'].agw_personal_sso is mapping and
+            hostvars['local'].agw_personal_sso | length == 1 and
+            'enabled' in hostvars['local'].agw_personal_sso and
+            hostvars['local'].agw_personal_sso.enabled is sameas false)
+          - >-
+            'agw_personal_sso' not in hostvars.get('agentgateway-local', {}) or
+            (hostvars['agentgateway-local'].agw_personal_sso is mapping and
+            hostvars['agentgateway-local'].agw_personal_sso | length == 1 and
+            'enabled' in hostvars['agentgateway-local'].agw_personal_sso and
+            hostvars['agentgateway-local'].agw_personal_sso.enabled is sameas false)
+        fail_msg: "Personal SSO must remain absent or explicitly disabled in plaintext local bootstrap inventories."
+        quiet: true
+
     - name: "Assert the local Semaphore host port is a usable unprivileged port"
       # `| int | string` round-trips only a canonical decimal integer: int gives 0 for
       # text, truncates 3100.5, and drops leading zeros, so each of those compares

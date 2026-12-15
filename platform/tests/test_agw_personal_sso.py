@@ -172,6 +172,319 @@ def _render_env(tmp_path, **extra):
     return result, output
 
 
+def _isolated_task(tmp_path, task, host_vars=None, *, extra_vars=None, play_vars=None, vars_file=True):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    sentinel = tmp_path / "must-not-run"
+    tasks = [task, {"ansible.builtin.file": {"path": str(sentinel), "state": "touch"}}]
+    inv = tmp_path / "guard-inventory.yml"
+    play = tmp_path / "guard-play.yml"
+    inv.write_text(yaml.safe_dump({"all": {"hosts": {"gw-local": {
+        "ansible_connection": "local", **(host_vars or {})
+    }}}}))
+    spec = {"hosts": "all", "gather_facts": False, "tasks": tasks, "vars": play_vars or {}}
+    if vars_file:
+        spec["vars_files"] = [str(FILTER_PATH.parents[1] / "vars/secret-declarations/agentgateway.yml")]
+    play.write_text(yaml.safe_dump([spec]))
+    argv = ["ansible-playbook", "-i", str(inv), str(play)]
+    if extra_vars is not None:
+        extras = tmp_path / "extra-vars.yml"
+        extras.write_text(yaml.safe_dump(extra_vars))
+        argv += ["-e", f"@{extras}"]
+    result = harness_sandbox.run(
+        argv,
+        tmp_path,
+        cwd=FILTER_PATH.parents[3],
+        env=harness_sandbox.env_for(tmp_path),
+    )
+    return result, sentinel
+
+
+def _valid_sso_inventory(**extra):
+    return {
+        "agw_group_members": [{"username": "alice", "group": "platform-developers"}],
+        "agw_clients": ["service-client"],
+        "agw_client_policies": {"alice": {"tokens_per_hour": 10000}},
+        "agw_tier_tokens_per_hour": {"admin": 20000, "developer": 10000},
+        "agw_rate_tokens_per_hour": 30000,
+        "agw_personal_sso": _declaration(),
+        **extra,
+    }
+
+
+def _named_task(path, task_name, play_name=None):
+    plays = yaml.safe_load(path.read_text())
+    for play in plays:
+        if play_name is not None and play.get("name") != play_name:
+            continue
+        for task in play.get("tasks", []):
+            if task.get("name") == task_name:
+                return copy.deepcopy(task)
+    raise AssertionError(f"task not found: {task_name}")
+
+
+def _bootstrap_guard(tmp_path, inventory_hosts, *, extra_vars=None):
+    path = FILTER_PATH.parents[1] / "bootstrap-local-dev.yml"
+    task = _named_task(path, "Refuse personal SSO in plaintext local bootstrap inventories")
+    direct = _named_task(path, "Refuse agw_personal_sso as a command-line extra var")
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    sentinel = tmp_path / "must-not-run"
+    inv = tmp_path / "bootstrap-inventory.yml"
+    play = tmp_path / "bootstrap-guard.yml"
+    hosts = {name: {"ansible_connection": "local", **vars_} for name, vars_ in inventory_hosts.items()}
+    inv.write_text(yaml.safe_dump({"all": {"hosts": hosts}}))
+    play.write_text(yaml.safe_dump([{
+        "hosts": "localhost",
+        "gather_facts": False,
+        "tasks": [direct, task, {"ansible.builtin.file": {"path": str(sentinel), "state": "touch"}}],
+    }]))
+    argv = ["ansible-playbook", "-i", str(inv), str(play)]
+    if extra_vars is not None:
+        extras = tmp_path / "extra-vars.yml"
+        extras.write_text(yaml.safe_dump(extra_vars))
+        argv += ["-e", f"@{extras}"]
+    result = harness_sandbox.run(argv, tmp_path, cwd=FILTER_PATH.parents[3], env=harness_sandbox.env_for(tmp_path))
+    return result, sentinel
+
+
+@pytest.mark.parametrize(
+    "path,play_name",
+    [
+        (FILTER_PATH.parents[1] / "deploy-agentgateway.yml", "Phase 1: Place repo + manage agentgateway secrets"),
+        (FILTER_PATH.parents[1] / "manage-agentgateway-client-key.yml", "Rotate or revoke one agentgateway client key"),
+    ],
+    ids=["deploy", "key-management"],
+)
+@pytest.mark.parametrize("declaration", [{"enabled": False}, {"enabled": True}])
+def test_direct_personal_sso_extra_var_is_refused_even_when_disabled(tmp_path, path, play_name, declaration):
+    task = _named_task(path, "Refuse agw_personal_sso as a command-line extra var", play_name)
+    result, sentinel = _isolated_task(
+        tmp_path,
+        task,
+        host_vars=_valid_sso_inventory(agw_personal_sso={"enabled": False}),
+        extra_vars={"agw_personal_sso": declaration},
+    )
+
+    assert result.returncode != 0
+    assert not sentinel.exists()
+    assert "agw_personal_sso must be declared in inventory" in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "path,play_name",
+    [
+        (FILTER_PATH.parents[1] / "deploy-agentgateway.yml", "Phase 1: Place repo + manage agentgateway secrets"),
+        (FILTER_PATH.parents[1] / "manage-agentgateway-client-key.yml", "Rotate or revoke one agentgateway client key"),
+    ],
+    ids=["deploy", "key-management"],
+)
+@pytest.mark.parametrize(
+    "extra_vars",
+    [
+        {"agw_group_members": []},
+        {"agw_client_policies": {}},
+        {"agw_models": [{"name": "synthetic-model"}]},
+        {"platform_admins": []},
+        {"secrets": {"client_alice": "synthetic-forged-key"}},
+        {"openbao_addr": "https://synthetic.invalid"},
+        {"service_name": "forged-service"},
+        {"client_alice": "synthetic-forged-key"},
+    ],
+    ids=["enrollment", "budget", "models", "admins", "secrets", "secret-source", "credential-path", "direct-key"],
+)
+def test_enabled_sso_rejects_extra_vars_that_override_enrollment_or_keys(tmp_path, path, play_name, extra_vars):
+    task = _named_task(path, "Refuse extra vars that can override enrolled personal SSO inputs", play_name)
+    result, sentinel = _isolated_task(tmp_path, task, _valid_sso_inventory(), extra_vars=extra_vars)
+
+    assert result.returncode != 0
+    assert not sentinel.exists()
+    assert "must come from inventory and OpenBao" in result.stdout + result.stderr
+    assert "synthetic-forged-key" not in result.stdout + result.stderr
+
+
+def test_absent_sso_allows_ordinary_key_management_extra_vars(tmp_path):
+    path = FILTER_PATH.parents[1] / "manage-agentgateway-client-key.yml"
+    task = _named_task(path, "Refuse extra vars that can override enrolled personal SSO inputs",
+                       "Rotate or revoke one agentgateway client key")
+    inventory = _valid_sso_inventory()
+    inventory.pop("agw_personal_sso")
+    result, sentinel = _isolated_task(
+        tmp_path,
+        task,
+        inventory,
+        extra_vars={"client": "alice", "action": "rotate"},
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sentinel.exists()
+
+
+@pytest.mark.parametrize(
+    "path,play_name,task_name",
+    [
+        (
+            FILTER_PATH.parents[1] / "deploy-agentgateway.yml",
+            "Phase 1: Place repo + manage agentgateway secrets",
+            "Refuse malformed personal SSO declaration",
+        ),
+        (
+            FILTER_PATH.parents[1] / "manage-agentgateway-client-key.yml",
+            "Rotate or revoke one agentgateway client key",
+            "Refuse malformed personal SSO declaration before key rotation",
+        ),
+    ],
+    ids=["deploy", "key-management"],
+)
+def test_malformed_personal_sso_declaration_stops_before_following_mutation(tmp_path, path, play_name, task_name):
+    task = _named_task(path, task_name, play_name)
+    result, sentinel = _isolated_task(
+        tmp_path,
+        task,
+        _valid_sso_inventory(agw_personal_sso={"enabled": True}),
+    )
+
+    assert result.returncode != 0
+    assert not sentinel.exists()
+    assert "invalid agw_personal_sso declaration" in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {},
+        {"client_alice": "synthetic key with spaces"},
+        {"client_alice": "synthetic-${SECRET}-key"},
+        {"client_alice": "synthetic-duplicate-key", "unrelated": "synthetic-duplicate-key"},
+    ],
+    ids=["missing", "spaces", "interpolation", "duplicate"],
+)
+def test_key_management_actual_preflight_assert_rejects_bad_stored_personal_keys(tmp_path, stored):
+    path = FILTER_PATH.parents[1] / "manage-agentgateway-client-key.yml"
+    plays = yaml.safe_load(path.read_text())
+    play = next(play for play in plays if play.get("name") == "Rotate or revoke one agentgateway client key")
+    block = next(
+        task for task in play["tasks"]
+        if task.get("name") == "Validate stored unified provider credentials before changing a client key"
+    )
+    task = copy.deepcopy(next(
+        item for item in block["block"]
+        if item.get("name") == "Require enrolled personal keys before changing a client key"
+    ))
+    task["vars"] = {"_existing": stored}
+    result, sentinel = _isolated_task(tmp_path, task, _valid_sso_inventory())
+
+    assert result.returncode != 0
+    assert not sentinel.exists()
+    assert all(value not in result.stdout + result.stderr for value in stored.values())
+
+
+def test_key_management_actual_preflight_assert_skips_stored_sso_check_when_disabled(tmp_path):
+    path = FILTER_PATH.parents[1] / "manage-agentgateway-client-key.yml"
+    plays = yaml.safe_load(path.read_text())
+    play = next(play for play in plays if play.get("name") == "Rotate or revoke one agentgateway client key")
+    block = next(
+        task for task in play["tasks"]
+        if task.get("name") == "Validate stored unified provider credentials before changing a client key"
+    )
+    task = copy.deepcopy(next(
+        item for item in block["block"]
+        if item.get("name") == "Require enrolled personal keys before changing a client key"
+    ))
+    task["vars"] = {"_existing": {}}
+    result, sentinel = _isolated_task(
+        tmp_path,
+        task,
+        {"agw_personal_sso": {"enabled": False}},
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sentinel.exists()
+
+
+@pytest.mark.parametrize("host", ["local", "agentgateway-local"])
+@pytest.mark.parametrize(
+    "value",
+    [True, {"enabled": True}, {"enabled": 0}, None, {"enabled": False, "extra": "synthetic"}],
+    ids=["boolean", "enabled", "integer-is-not-false", "null", "extra-field"],
+)
+def test_plaintext_bootstrap_rejects_enabled_or_malformed_inventory_sso(tmp_path, host, value):
+    result, sentinel = _bootstrap_guard(tmp_path, {"localhost": {}, host: {"agw_personal_sso": value}})
+
+    assert result.returncode != 0
+    assert not sentinel.exists()
+
+
+def test_plaintext_bootstrap_accepts_absent_and_explicitly_disabled_inventory_sso(tmp_path):
+    result, sentinel = _bootstrap_guard(
+        tmp_path,
+        {"localhost": {}, "local": {"agw_personal_sso": {"enabled": False}},
+         "agentgateway-local": {"agw_personal_sso": {"enabled": False}}},
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sentinel.exists()
+
+
+def test_plaintext_bootstrap_rejects_even_disabled_personal_sso_extra_var(tmp_path):
+    result, sentinel = _bootstrap_guard(
+        tmp_path, {"localhost": {}}, extra_vars={"agw_personal_sso": {"enabled": False}}
+    )
+
+    assert result.returncode != 0
+    assert not sentinel.exists()
+
+
+@pytest.mark.parametrize(
+    "check_name,keep_name,stats_name",
+    [
+        (
+            "Does the interrupted run's staged copy carry a raw client key or JWT trust?",
+            "Keep the interrupted run's staged copy as config.yaml.previous",
+            "_cfg_before",
+        ),
+        (
+            "Does the staged copy carry a raw client key or JWT trust?",
+            "Keep the replaced config as config.yaml.previous (only when the render changed it)",
+            "_cfg_after",
+        ),
+    ],
+    ids=["interrupted-before-render", "staged-after-render"],
+)
+def test_jwt_bearing_replaced_config_is_never_promoted_to_previous(tmp_path, check_name, keep_name, stats_name):
+    path = FILTER_PATH.parents[1] / "deploy-agentgateway.yml"
+    d = tmp_path / "deploy"
+    d.mkdir()
+    (d / "config.yaml").write_text("llm: {}\n")
+    replaced = d / "config.yaml.replaced"
+    replaced.write_text("jwtAuth:\n  issuer: https://issuer.invalid/application/o/inference/\n")
+    phases = yaml.safe_load(path.read_text())
+    phase = next(play for play in phases if play.get("name") == "Phase 1: Place repo + manage agentgateway secrets")
+    check = copy.deepcopy(next(task for task in phase["tasks"] if task.get("name") == check_name))
+    keep = copy.deepcopy(next(task for task in phase["tasks"] if task.get("name") == keep_name))
+    stats = {"results": [
+        {"stat": {"exists": True, "checksum": "new-config"}},
+        {"stat": {"exists": True, "checksum": "old-config"}},
+    ]}
+    inv = tmp_path / "rollback-inventory.yml"
+    play = tmp_path / "rollback-guard.yml"
+    inv.write_text(yaml.safe_dump({"all": {"hosts": {"gw-local": {"ansible_connection": "local"}}}}))
+    play.write_text(yaml.safe_dump([{
+        "hosts": "all", "gather_facts": False,
+        "vars": {"_deploy_dir": str(d), "_keep_previous": True, stats_name: stats},
+        "tasks": [check, keep],
+    }]))
+
+    result = harness_sandbox.run(
+        ["ansible-playbook", "-i", str(inv), str(play)],
+        tmp_path,
+        cwd=FILTER_PATH.parents[3],
+        env=harness_sandbox.env_for(tmp_path),
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert replaced.exists()
+    assert not (d / "config.yaml.previous").exists()
+
+
 def test_absent_inventory_default_is_explicitly_disabled():
     assert FILTER.agw_personal_sso({"enabled": False}, object()) == {"enabled": False}
 
