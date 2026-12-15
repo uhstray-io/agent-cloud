@@ -207,7 +207,7 @@ PY
   refute_grep -E '192\.168\.|10\.[0-9]+\.' "$CONFIG"
 }
 
-@test "agentgateway: the key loop is written once, in the shared macro every apiKey policy calls" {
+@test "agentgateway: the key loop is written once, in the shared macro every client apiKey policy calls" {
   # llm and mcp authenticate with the same key list; a second loop is where they would drift.
   python3 - "$CONFIG" <<'PY'
 import re
@@ -217,11 +217,40 @@ macro = re.search(r"\{% macro apikey_policy\(.*?\{% endmacro %\}", text, re.S)
 assert macro, "no apikey_policy macro"
 inside, outside = macro.group(0), text.replace(macro.group(0), "")
 assert text.count("{% macro apikey_policy(") == 1
-# The loop, and every place a key or its hash is written, are inside the macro and nowhere else.
+# Only the shared macro may iterate over clients or emit their keys.
+assert len(re.findall(r"\{%[-+]?\s*for\s+(?:c\s+in\b|\w+\s+in\s+identities\b)", text)) == 1, "duplicate client loop"
 for needle in ("{% for c in identities %}", "secrets['client_' ~ c]", "keyHash: sha256:{{", "- key: {{"):
     assert needle in inside, needle
+# Both private routes share one strict policy in the template. Allow its hash only here.
+private = """
+- name: {{ name }}
+  gateways: [private]
+  matches:
+{% for path in paths %}
+  - method: POST
+    path: {exact: {{ path }}}
+{% endfor %}
+  policies:
+    apiKey:
+      mode: strict
+      location:
+        header:
+          name: authorization
+          prefix: 'Bearer '
+      keys:
+      - keyHash: sha256:{{ secrets.agw_unified_hop_key | hash('sha256') }}
+        metadata:
+          name: private-hop
+    backendAuth:
+"""
+assert text.count("secrets.agw_unified_hop_key") == 1, "expected one private-hop key reference"
+assert outside.count(private) == 1, "expected one strict private-hop policy"
+outside = outside.replace(private, "", 1)
 for needle in ("{% for c in", "secrets['client_'", "keyHash: sha256:{{", "- key: {{"):
     assert needle not in outside, needle
+# Also reject literal and differently formatted hashes. The template header documents keyHash.
+active = re.sub(r"\{#.*?#\}", "", outside, flags=re.S)
+assert not re.search(r"""\bkeyHash['"]?\s*:""", active), "unexpected keyHash outside apikey_policy"
 # The llm policy calls it with the legacy block and the limits.
 llm = text.split("\nllm:\n", 1)[1]
 assert re.search(r"\{\{ apikey_policy\(agw_identities \| default\(agw_clients \| default\(\[\]\)\), true, true\) \| trim\('\\n'\) \}\}", llm), "llm call shape"
