@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from test_agw_admin_identities import _ansible as _run_ansible
 from test_agw_unified_provider import _inventory as _unified_inventory
-from test_agw_unified_provider import _unified
+from test_agw_unified_provider import _render_actual, _unified
 
 FILTER_PATH = Path(__file__).resolve().parents[1] / "playbooks/filter_plugins/agw_personal_sso.py"
 SPEC = importlib.util.spec_from_file_location("agw_personal_sso", FILTER_PATH)
@@ -26,6 +26,10 @@ SPEC.loader.exec_module(FILTER)
 
 SUBJECT = "550e8400-e29b-41d4-a716-446655440000"
 ISSUER = "https://issuer.invalid/application/o/inference/"
+ALICE_SUBJECT = "550e8400-e29b-41d4-a716-446655440000"
+BOB_SUBJECT = "550e8400-e29b-41d4-a716-446655440001"
+ALICE_KEY = "synthetic-alice-key-0123456789abcdef"
+BOB_KEY = "synthetic-bob-key-0123456789abcdef"
 
 
 def _b64url(value):
@@ -704,3 +708,92 @@ def test_personal_enrollment_cannot_overlap_legacy_reserved_identity():
 
     with pytest.raises(ValueError, match="^invalid agw_personal_sso declaration$"):
         _validate(declaration, enrollment)
+
+
+def test_personal_sso_real_render_is_opt_in_and_isolated_from_ui(tmp_path):
+    subjects = [
+        {"sub": ALICE_SUBJECT, "identity": "alice"},
+        {"sub": BOB_SUBJECT, "identity": "bob"},
+    ]
+    base = _unified(
+        agw_group_members=[
+            {"username": "alice", "group": "platform-developers"},
+            {"username": "bob", "group": "platform-developers"},
+        ],
+        agw_client_policies={
+            "opencode": {"tokens_per_hour": 1000},
+            "restricted": {"tokens_per_hour": 1000},
+            "alice": {"tokens_per_hour": 120},
+            "bob": {"allowed_models": ["chat"], "tokens_per_hour": 1000},
+            "pool-test": {"tokens_per_hour": 1000},
+        },
+        agw_image_identities=["alice"],
+        agw_decision_route_identities=["alice"],
+        agw_ui_enabled=True,
+        agw_personal_sso={**_declaration(), "subjects": subjects},
+        secrets={
+            **_unified()["secrets"],
+            "client_alice": ALICE_KEY,
+            "client_bob": BOB_KEY,
+            "agentgateway_oidc_client_secret": "synthetic-ui-client-secret",
+            "agw_oidc_cookie_seed": "synthetic-ui-cookie-seed",
+        },
+    )
+    for name in ("enabled", "implicit", "explicit", "no-decision"):
+        (tmp_path / name).mkdir()
+    config, env = _render_actual(tmp_path / "enabled", host_vars=base)
+
+    routes = {route["name"]: route for route in config["routes"]}
+    public = routes["personal-sso"]
+    assert public["gateways"] == ["default"]
+    assert public["policies"]["urlRewrite"]["path"]["prefix"] == "/v1/"
+    assert public["policies"]["jwtAuth"]["issuer"] == ISSUER
+    assert public["policies"]["jwtAuth"]["audiences"] == ["agentgateway-inference"]
+    public_jwks = json.loads(public["policies"]["jwtAuth"]["jwks"])
+    assert set(public_jwks["keys"][0]) == {"kty", "kid", "alg", "use", "n", "e"}
+    policy = public["policies"]["authorization"]["rules"][0]["require"]
+    assert all(path in policy for path in (
+        "/v1/sso/models", "/v1/sso/chat/completions", "/v1/sso/responses",
+        "/v1/sso/images/generations", "/v1/sso/decide",
+    ))
+    assert "jwt.aud == \"agentgateway-inference\"" in policy
+    assert ALICE_SUBJECT in policy and BOB_SUBJECT in policy
+    assert config["gateways"]["ui"]["port"] == 4001
+    assert config["ui"]["gateways"] == "ui"
+    assert config["llm"]["gateways"] == ["default", "ui", "loopback", "personal-inner"]
+    assert all("ui" not in route["gateways"] for route in routes.values())
+    assert config["gateways"]["personal-selector"]["authorization"]["rules"] == [
+        {"require": 'source.address == "127.0.0.1"'}
+    ]
+    assert config["gateways"]["personal-inner"]["authorization"]["rules"] == [
+        {"require": 'source.address == "127.0.0.1"'}
+    ]
+    assert routes["personal-selector-alice"]["policies"]["backendAuth"]["key"] == "$AGW_SSO_KEY_ALICE"
+    assert routes["personal-selector-bob"]["policies"]["backendAuth"]["key"] == "$AGW_SSO_KEY_BOB"
+    assert routes["personal-selector-alice"]["policies"]["transformations"]["request"]["remove"] == [
+        "x-agw-personal-subject"
+    ]
+    assert routes["decision"]["gateways"] == ["default", "personal-inner"]
+    assert {model["name"] for model in config["llm"]["models"]} >= {"chat", "image", "pooled"}
+    assert len(routes) == len(config["routes"])
+    rendered = (tmp_path / "enabled" / "config.yaml").read_text()
+    assert all(secret not in rendered for secret in (ALICE_KEY, BOB_KEY, "synthetic-ui-client-secret"))
+    assert "AGW_SSO_KEY_ALICE=" + ALICE_KEY in env
+    assert "AGW_SSO_KEY_BOB=" + BOB_KEY in env
+
+    no_sso = _unified()
+    explicit_disabled = _unified(agw_personal_sso={"enabled": False})
+    implicit_config, _ = _render_actual(tmp_path / "implicit", host_vars=no_sso)
+    explicit_config, _ = _render_actual(tmp_path / "explicit", host_vars=explicit_disabled)
+    assert implicit_config == explicit_config
+    assert (tmp_path / "implicit" / "config.yaml").read_text() == (
+        tmp_path / "explicit" / "config.yaml"
+    ).read_text()
+    assert "personal-selector" not in implicit_config["gateways"]
+    assert "personal-inner" not in implicit_config["gateways"]
+
+    no_decision = {**base, "agw_unified_provider_enabled": False, "agw_decision_route_enabled": False}
+    no_decision_config, _ = _render_actual(tmp_path / "no-decision", host_vars=no_decision)
+    sso_policy = next(route for route in no_decision_config["routes"] if route["name"] == "personal-sso")
+    assert "/v1/sso/decide" not in sso_policy["policies"]["authorization"]["rules"][0]["require"]
+    assert all(route["name"] != "decision" for route in no_decision_config["routes"])
