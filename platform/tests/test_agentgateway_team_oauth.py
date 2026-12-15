@@ -1,6 +1,7 @@
 """Offline contract checks for the inert team-inference OAuth template."""
 
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -17,6 +18,8 @@ TEMPLATE = REPO / "platform/services/authentik/deployment/templates/inference-oa
 DEPLOY = REPO / "platform/playbooks/deploy-authentik.yml"
 CATALOG = REPO / "platform/services/authentik/deployment/app-catalog.yml"
 IMAGE = "ghcr.io/goauthentik/server:2024.12.3"
+POSTGRES_IMAGE = "docker.io/library/postgres:16-alpine"
+VALKEY_IMAGE = "docker.io/valkey/valkey:8-alpine"
 CALLBACK = "http://127.0.0.1:43127/callback"
 CLIENT_ID = "agentgateway-inference"
 
@@ -138,8 +141,12 @@ def test_pinned_authentik_imports_and_enforces_the_public_client(rendered_bluepr
     podman = shutil.which("podman")
     if not podman:
         pytest.skip("Podman is unavailable; local proof requires the cached Authentik image")
-    if subprocess.run([podman, "image", "exists", IMAGE], capture_output=True).returncode != 0:
-        pytest.skip("Authentik 2024.12.3 image is not cached; the proof does not pull images")
+    for image in (IMAGE, POSTGRES_IMAGE, VALKEY_IMAGE):
+        check = subprocess.run([podman, "image", "exists", image], capture_output=True, timeout=15)
+        if check.returncode == 1:
+            pytest.skip(f"{image} is not cached. The proof does not pull images.")
+        if check.returncode:
+            pytest.fail("Podman could not check the local image cache", pytrace=False)
 
     rendered, _ = rendered_blueprint
     suffix = uuid.uuid4().hex[:10]
@@ -172,6 +179,8 @@ def test_pinned_authentik_imports_and_enforces_the_public_client(rendered_bluepr
             [podman, *args], input=input_text, text=True, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, check=False, timeout=timeout, env=env
         )
+
+    started = []
 
     def start(name, image, *, options=(), command=()):
         result = run(
@@ -220,12 +229,13 @@ def test_pinned_authentik_imports_and_enforces_the_public_client(rendered_bluepr
             env=fixture_env,
         )
         assert result.returncode == 0, "isolated Authentik fixture container did not start"
+        started.append(name)
 
+    created = run(["network", "create", "--internal", network])
+    assert created.returncode == 0, "isolated Authentik network did not start"
     try:
-        created = run(["network", "create", "--internal", network])
-        assert created.returncode == 0, "isolated Authentik network did not start"
-        start(postgres, "docker.io/library/postgres:16-alpine", options=("--network-alias", "postgresql"))
-        start(redis, "docker.io/valkey/valkey:8-alpine", options=("--network-alias", "redis"))
+        start(postgres, POSTGRES_IMAGE, options=("--network-alias", "postgresql"))
+        start(redis, VALKEY_IMAGE, options=("--network-alias", "redis"))
         start(server, IMAGE, command=("server",))
         start(worker, IMAGE, command=("worker",))
 
@@ -346,13 +356,9 @@ try:
     valid = auth_request(prompt="consent")
     assert not isinstance(valid, AccessDeniedResponse)
     stage = "valid S256 request user authenticated"
-    authenticated = valid.wsgi_request.user.is_authenticated
-    stage = "valid S256 request user authenticated: " + str(authenticated)
-    assert authenticated
+    assert valid.wsgi_request.user.is_authenticated
     stage = "valid S256 request login event present"
-    login_event_present = bool(valid.wsgi_request.session.get(SESSION_LOGIN_EVENT))
-    stage = "valid S256 request login event present: " + str(login_event_present)
-    assert login_event_present
+    assert valid.wsgi_request.session.get(SESSION_LOGIN_EVENT)
     stage = "valid S256 authorization request status"
     assert valid.status_code == 302
     location = urlsplit(valid["Location"])
@@ -393,8 +399,10 @@ try:
     assert len(callback_query.get("code", [])) == 1
     code = callback_query["code"][0]
 
+    # Native clients exchange and renew without the browser's authenticated cookies.
+    public_client = Client()
     stage = "authorization-code exchange requires verifier"
-    missing_verifier = client.post(
+    missing_verifier = public_client.post(
         "/application/o/token/",
         {{
             "grant_type": "authorization_code",
@@ -407,7 +415,7 @@ try:
     )
     assert missing_verifier.status_code == 400
     stage = "authorization-code exchange"
-    token = client.post(
+    token = public_client.post(
         "/application/o/token/",
         {{
             "grant_type": "authorization_code",
@@ -419,6 +427,7 @@ try:
         secure=True,
         HTTP_HOST=host,
     )
+    assert not token.wsgi_request.user.is_authenticated
     assert token.status_code == 200
     first = token.json()
     assert first["token_type"].lower() == "bearer"
@@ -441,7 +450,7 @@ try:
     assert jwt.get_unverified_header(first["id_token"])["alg"] == "RS256"
 
     stage = "refresh-token renewal"
-    renewed = client.post(
+    renewed = public_client.post(
         "/application/o/token/",
         {{
             "grant_type": "refresh_token",
@@ -451,6 +460,7 @@ try:
         secure=True,
         HTTP_HOST=host,
     )
+    assert not renewed.wsgi_request.user.is_authenticated
     assert renewed.status_code == 200
     second = renewed.json()
     access2 = jwt.decode(
@@ -471,7 +481,7 @@ try:
     assert "azp" not in identity2 and "uid" not in identity2
 
     stage = "public client refresh-token revocation response"
-    public_revoke = client.post(
+    public_revoke = public_client.post(
         "/application/o/revoke/",
         {{"client_id": "agentgateway-inference", "token": second["refresh_token"]}},
         secure=True, HTTP_HOST=host,
@@ -482,7 +492,7 @@ try:
     revoked_count = RefreshToken.objects.filter(provider=provider, token=second["refresh_token"]).update(revoked=True)
     assert revoked_count == 1
     stage = "revoked refresh-token renewal refusal"
-    revoked_renewal = client.post(
+    revoked_renewal = public_client.post(
         "/application/o/token/",
         {{
             "grant_type": "refresh_token",
@@ -524,18 +534,20 @@ except Exception:
             input_text=runtime,
             timeout=180,
         )
-        output_lines = proof.stdout.splitlines()
-        marker = next(
-            (line for line in output_lines if line.startswith("FAIL_STAGE:")),
-            "offline Authentik OAuth proof failed",
-        )
-        assert proof.returncode == 0, marker
-        assert output_lines == ["offline Authentik OAuth proof passed"]
+        # Pytest assertion rewriting would include unexpected provider output in failures.
+        if proof.returncode or proof.stdout.splitlines() != ["offline Authentik OAuth proof passed"]:
+            stages = re.findall(r'^ *stage = "([^"]+)"$', runtime, re.MULTILINE)
+            lines = proof.stdout.splitlines()
+            failed = next((name for name in stages if f"FAIL_STAGE:{name}" in lines), "unknown")
+            pytest.fail(f"Offline Authentik OAuth proof failed at {failed}", pytrace=False)
     finally:
         cleanup_errors = []
-        for name in (worker, server, redis, postgres):
-            if run(["rm", "--force", name], timeout=30).returncode != 0:
-                cleanup_errors.append("container")
-        if run(["network", "rm", network], timeout=30).returncode != 0:
-            cleanup_errors.append("network")
-        assert not cleanup_errors, "isolated Authentik fixture cleanup failed"
+        cleanup = [["rm", "--force", name] for name in reversed(started)]
+        cleanup.append(["network", "rm", network])
+        for args in cleanup:
+            try:
+                if run(args, timeout=30).returncode:
+                    cleanup_errors.append(args[-1])
+            except subprocess.TimeoutExpired:
+                cleanup_errors.append(args[-1])
+        assert not cleanup_errors, f"Isolated Authentik fixture cleanup failed for {cleanup_errors}"
