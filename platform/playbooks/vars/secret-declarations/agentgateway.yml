@@ -625,6 +625,77 @@ _agw_image_problems: >-
          and (agw_own_provider_name | default('', true) | string) == pn
          and out.append('agw_image_provider_name must differ from agw_own_provider_name (both would name one llm.providers entry)') -%}{%- endif -%}
   {{ out }}
+# Deployment, key management and both templates use the same opt-in checks.
+_agw_unified_problems: >-
+  {%- set out = [] -%}
+  {%- set enabled = agw_unified_provider_enabled | default(false) -%}
+  {%- if enabled is not boolean -%}
+    {%- if out.append('agw_unified_provider_enabled must be a native boolean') -%}{%- endif -%}
+  {%- elif enabled -%}
+    {%- set pn = agw_own_provider_name | default('') -%}
+    {%- if not (pn is string and pn is match('^[a-z0-9][a-z0-9-]{0,62}\\Z'))
+           and out.append('agw_own_provider_name must be a non-empty safe provider name') -%}{%- endif -%}
+    {%- if agw_image_provider_name is defined
+           and out.append('agw_image_provider_name must be unset in unified provider mode') -%}{%- endif -%}
+    {%- set models = agw_models | default([]) -%}
+    {%- if not (models | rejectattr('provider', 'defined') | rejectattr('pool_identity', 'defined') | list)
+           and out.append('unified provider mode requires at least one unpooled first-party text model') -%}{%- endif -%}
+    {%- for m in models -%}
+      {%- if m.provider is defined and m.provider not in ['image', 'openrouter', 'anthropic']
+             and out.append('agw_models contains an unsupported provider') -%}{%- endif -%}
+      {%- if m.provider is not defined and not (m.name is defined and m.name is string and m.name | trim | length > 0)
+             and out.append('every first-party model needs a name') -%}{%- endif -%}
+    {%- endfor -%}
+    {%- if not _agw_image_models and out.append('unified provider mode requires at least one image model') -%}{%- endif -%}
+    {%- if _agw_image_problems and out.extend(_agw_image_problems) -%}{%- endif -%}
+    {%- if not (agw_decision_route_enabled | default(false) | bool) or _agw_decision_problems -%}
+      {%- if out.append('enable the decision catalog with a valid backend and authorized identities') -%}{%- endif -%}
+    {%- endif -%}
+    {%- if not (agw_upstream_requires_key | default(true) | bool)
+           and out.append('unified provider upstreams must be keyed') -%}{%- endif -%}
+    {%- set lb = agw_loopback_port | default(4002) | string -%}
+    {%- set listeners = [4000, 4001, 15000, 19001, 19002, 4003] -%}
+    {%- if lb is not match('^[1-9][0-9]{3,4}\\Z') or lb | int < 1024 or lb | int > 65535 or lb | int in listeners -%}
+      {%- if out.append('agw_loopback_port must be unprivileged and avoid existing listeners and the fixed unified provider listener port 4003') -%}{%- endif -%}
+    {%- endif -%}
+    {#- Match assert-bao-transport.yml, with an explicit port and the exact path consumed by each route. -#}
+    {%- set octet = '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])' -%}
+    {%- set private = '(?:localhost|(?:127|10)(?:[.]' ~ octet ~ '){3}|(?:192[.]168|172[.](?:1[6-9]|2[0-9]|3[01]))(?:[.]' ~ octet ~ '){2})' -%}
+    {%- set local = '(?:[A-Za-z][A-Za-z0-9-]*|host[.]containers[.]internal)' -%}
+    {%- set endpoints = [
+      ('agw_upstream_base_url', agw_upstream_base_url | default(''), '/v1/?'),
+      ('agw_image_base_url', agw_image_base_url | default(''), '/?'),
+      ('agw_decision_backend', 'http://' ~ (agw_decision_backend | default('')), '')
+    ] -%}
+    {%- for label, url, suffix in endpoints -%}
+      {%- if url is not string or url is not match('^http://[A-Za-z0-9.-]+:[1-9][0-9]{0,4}' ~ suffix ~ '\\Z') -%}
+        {%- if out.append(label ~ ' must use private HTTP with host:port, text /v1 or image origin only, no userinfo, query or fragment') -%}{%- endif -%}
+      {%- else -%}
+        {#- The shape is known. urlsplit would raise on an out-of-range port before we can report it. -#}
+        {%- set host, port = url.split('/')[2].split(':') -%}
+        {%- if not (host is match('^' ~ private ~ '$') or (groups['all'] | local_dev_inventory and host is match('^' ~ local ~ '$')))
+               and out.append(label ~ ' must use a private HTTP host') -%}{%- endif -%}
+        {%- if port | int > 65535 and out.append(label ~ ' port must be from 1 to 65535') -%}{%- endif -%}
+        {%- if (host is match('^127[.]') or host is match('^' ~ local ~ '$')) and port | int in listeners + [lb | int]
+               and out.append(label ~ ' must not target a gateway listener') -%}{%- endif -%}
+      {%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {{ out }}
+# Resolve secrets checks the stored values before writing. Only a missing hop key may be generated.
+# Direct renders must already have a complete key set. Never include values in an error.
+_agw_unified_keys_valid: >-
+  {%- set keys = secrets | default(_existing | default({})) -%}
+  {%- set hop = keys.agw_unified_hop_key | default('') -%}
+  {%- set required = ['vllm_api_key', 'decision_api_key'] + (['image_api_key'] if _agw_image_own_key else []) -%}
+  {%- set invalid = [] -%}
+  {%- for name in required -%}
+    {%- set value = keys[name] | default('') -%}
+    {%- if (value is not string or value is not match('^\\S+\\Z')) and invalid.append(name) -%}{%- endif -%}
+  {%- endfor -%}
+  {%- set distinct = hop is string and hop is match('^\\S+\\Z') and
+      hop not in (keys | dict2items | rejectattr('key', 'equalto', 'agw_unified_hop_key') | map(attribute='value') | list) -%}
+  {{ not invalid and ((secrets is not defined and hop == '') or distinct) }}
 # What is wrong with an identity's allowed_models (agw_client_policies.<name>.allowed_models): each is a list of literal
 # model names, so a value that is not a list is refused, and so is a glob character (* ? [ ]) in one, as it is in a served
 # name. One sentence per problem, empty when nothing is. The deploy refuses a non-empty list before anything is rendered.
@@ -665,6 +736,9 @@ _agw_allowed_models_undeclared: >-
 # agw_oidc_cookie_seed: random seed the env template hashes into the 64-hex
 # OIDC session cookie key — stable so UI sessions survive a redeploy.
 _secret_definitions: >-
+  {%- if agw_unified_provider_enabled | default(false) is sameas true and _existing is defined and not _agw_unified_keys_valid -%}
+    {{ undef() | mandatory('Invalid unified provider credentials') }}
+  {%- endif -%}
   {{ [{'name': 'vllm_api_key', 'type': 'existing'},
       {'name': 'agw_db_password', 'type': 'random', 'length': 32},
       {'name': 'agw_oidc_cookie_seed', 'type': 'random', 'length': 48}]
@@ -672,6 +746,8 @@ _secret_definitions: >-
      + ([{'name': 'anthropic_api_key', 'type': 'existing'}] if _agw_anthropic_models | length > 0 else [])
      + ([{'name': 'image_api_key', 'type': 'existing'}] if _agw_image_own_key | bool else [])
      + ([{'name': 'decision_api_key', 'type': 'existing'}] if agw_decision_route_enabled | default(false) | bool else [])
+     + ([{'name': 'agw_unified_hop_key', 'type': 'random', 'length': 48}]
+        if agw_unified_provider_enabled | default(false) is sameas true else [])
      + _client_defs }}
 # The upstream key must be present unless the inventory declares an upstream that takes none
 # (agw_upstream_requires_key: false, LM Studio without authentication). The OpenRouter key

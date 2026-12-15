@@ -70,6 +70,13 @@
     - name: "Load the shared platform admin list"
       ansible.builtin.include_tasks: tasks/load-platform-admins.yml
 
+    - name: "Refuse a malformed unified provider declaration before key rotation"
+      ansible.builtin.assert:
+        that: _agw_unified_problems | length == 0
+        fail_msg: >-
+          The unified provider cannot be rendered: {{ _agw_unified_problems | join('; ') }}.
+        quiet: true
+
     # A malformed admin list would make the deploy this run ends with refuse, after the store had
     # already been written. Refuse it first.
     - name: "Refuse derived admin identities that collide, are reserved or are malformed"

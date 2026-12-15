@@ -290,6 +290,13 @@
           The image models cannot be rendered: {{ _agw_image_problems | join('; ') }}.
         quiet: true
 
+    - name: "Refuse a malformed unified provider declaration"
+      ansible.builtin.assert:
+        that: _agw_unified_problems | length == 0
+        fail_msg: >-
+          The unified provider cannot be rendered: {{ _agw_unified_problems | join('; ') }}.
+        quiet: true
+
     # An identity's allowed_models are literal model names: a glob would be read as a pattern by the allow-list.
     - name: "Refuse a glob in an identity's allowed models"
       ansible.builtin.assert:
@@ -380,6 +387,13 @@
         _assert_bao_url: "{{ agw_image_base_url | default('', true) }}"
         _assert_url_label: "image server"
       when: _agw_image_models | length > 0
+
+    - name: "Refuse a cleartext unified text upstream outside the private network"
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ agw_upstream_base_url | default('', true) }}"
+        _assert_url_label: "unified text upstream"
+      when: agw_unified_provider_enabled | default(false) is boolean and agw_unified_provider_enabled | default(false)
 
     # `legacy-shared` is rendered from the vLLM key's fingerprint, never minted as a client key,
     # and its expiry must be a real calendar date in ISO form, or the string comparison above
