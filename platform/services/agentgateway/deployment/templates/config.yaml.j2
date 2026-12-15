@@ -738,10 +738,8 @@ mcp:
 {{ apikey_policy((_agw_admin_identities | default([]) | map(attribute='name') | list) | reject('in', _internal_ids) | list, false, false) | trim('\n') }}
 {% endif %}
 {% set _skynet = agw_skynet_route_enabled | default(false) | bool %}
-{% if _sso_enabled or _skynet or _decision %}
-routes:
-{% endif %}
 {% if _sso_enabled %}
+routes:
 # Public SSO admission is a narrow access-token surface. A selected enrolled key is injected only
 # on the loopback hop; the inner listener then applies the existing strict key grants and budgets.
 - name: personal-sso
@@ -793,6 +791,9 @@ routes:
 # caller's Authorization on the upstream call, so skynet sees only its own bearer and never the caller's key
 # (proven on the pinned v1.5.0 image 2026-10-19). No path rewrite: skynet serves under /skynet/ itself.
 # Disabled, there is no `routes:` key at all, so a disabled render is what it was before this route existed.
+{% if not _sso_enabled %}
+routes:
+{% endif %}
 - name: skynet
   # Pinned to the external listener: never the `ui` listener or the MCP self-call's `loopback` one
   # (`gateways` on a route is accepted by v1.5.0, validated 2026-10-19).
@@ -807,6 +808,9 @@ routes:
   - host: {{ agw_skynet_backend }}
 {% endif %}
 {% if _decision %}
+{% if not _sso_enabled and not _skynet %}
+routes:
+{% endif %}
 {% if _unified %}
 # backendAuth replaces the private hop key. Preserve the request path, including /v1, exactly once.
 {% for name, paths, url, key in [

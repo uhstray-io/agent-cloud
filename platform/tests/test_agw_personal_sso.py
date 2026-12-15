@@ -18,6 +18,7 @@ from cryptography.x509.oid import NameOID
 from test_agw_admin_identities import _ansible as _run_ansible
 from test_agw_unified_provider import _inventory as _unified_inventory
 from test_agw_unified_provider import _render_actual, _unified
+from test_check_secrets_verdict import _verdict as _check_secrets_verdict
 
 FILTER_PATH = Path(__file__).resolve().parents[1] / "playbooks/filter_plugins/agw_personal_sso.py"
 SPEC = importlib.util.spec_from_file_location("agw_personal_sso", FILTER_PATH)
@@ -1065,12 +1066,19 @@ def test_personal_sso_real_render_is_opt_in_and_isolated_from_ui(tmp_path):
     public_jwks = json.loads(public["policies"]["jwtAuth"]["jwks"])
     assert set(public_jwks["keys"][0]) == {"kty", "kid", "alg", "use", "n", "e"}
     policy = public["policies"]["authorization"]["rules"][0]["require"]
-    assert all(path in policy for path in (
-        "/v1/sso/models", "/v1/sso/chat/completions", "/v1/sso/responses",
-        "/v1/sso/images/generations", "/v1/sso/decide",
-    ))
-    assert "jwt.aud == \"agentgateway-inference\"" in policy
-    assert ALICE_SUBJECT in policy and BOB_SUBJECT in policy
+    assert policy == (
+        '((request.method == "GET" && request.path == "/v1/sso/models") || '
+        '(request.method == "POST" && (request.path == "/v1/sso/chat/completions" || '
+        'request.path == "/v1/sso/responses" || request.path == "/v1/sso/images/generations" || '
+        'request.path == "/v1/sso/decide"))) && has(jwt.exp) && has(jwt.uid) && '
+        'type(jwt.uid) == string && jwt.uid != "" && jwt.azp == "agentgateway-inference" && '
+        'jwt.aud == "agentgateway-inference" && jwt.scope == "inference" && '
+        f'jwt.sub in ["{ALICE_SUBJECT}", "{BOB_SUBJECT}"]'
+    )
+    assert public["policies"]["transformations"]["request"]["set"] == {
+        "x-agw-personal-subject": "jwt.sub"
+    }
+    assert public["policies"]["transformations"]["request"]["remove"] == ["authorization"]
     assert config["gateways"]["ui"]["port"] == 4001
     assert config["ui"]["gateways"] == "ui"
     assert config["llm"]["gateways"] == ["default", "ui", "loopback", "personal-inner"]
@@ -1081,11 +1089,18 @@ def test_personal_sso_real_render_is_opt_in_and_isolated_from_ui(tmp_path):
     assert config["gateways"]["personal-inner"]["authorization"]["rules"] == [
         {"require": 'source.address == "127.0.0.1"'}
     ]
-    assert routes["personal-selector-alice"]["policies"]["backendAuth"]["key"] == "$AGW_SSO_KEY_ALICE"
-    assert routes["personal-selector-bob"]["policies"]["backendAuth"]["key"] == "$AGW_SSO_KEY_BOB"
-    assert routes["personal-selector-alice"]["policies"]["transformations"]["request"]["remove"] == [
-        "x-agw-personal-subject"
-    ]
+    for identity, subject, key in (
+        ("alice", ALICE_SUBJECT, "$AGW_SSO_KEY_ALICE"),
+        ("bob", BOB_SUBJECT, "$AGW_SSO_KEY_BOB"),
+    ):
+        selector = routes[f"personal-selector-{identity}"]
+        assert selector["matches"][0]["headers"] == [{
+            "name": "x-agw-personal-subject", "value": {"exact": subject}
+        }]
+        assert selector["policies"]["backendAuth"]["key"] == key
+        assert selector["policies"]["transformations"]["request"]["remove"] == [
+            "x-agw-personal-subject"
+        ]
     assert routes["decision"]["gateways"] == ["default", "personal-inner"]
     assert {model["name"] for model in config["llm"]["models"]} >= {"chat", "image", "pooled"}
     assert len(routes) == len(config["routes"])
@@ -1105,8 +1120,91 @@ def test_personal_sso_real_render_is_opt_in_and_isolated_from_ui(tmp_path):
     assert "personal-selector" not in implicit_config["gateways"]
     assert "personal-inner" not in implicit_config["gateways"]
 
+    skynet_dir = tmp_path / "skynet-disabled-sso"
+    skynet_dir.mkdir()
+    skynet_host_vars = _unified(
+        agw_personal_sso={"enabled": False},
+        agw_skynet_route_enabled=True,
+        agw_skynet_backend="host.containers.internal:9000",
+        agw_skynet_route_identities=["opencode"],
+        secrets={**_unified()["secrets"], "api_token": "synthetic-skynet-token"},
+    )
+    _render_actual(skynet_dir, host_vars=skynet_host_vars)
+    raw_skynet = (skynet_dir / "config.yaml").read_text()
+    skynet_comment = raw_skynet.index("# The skynet orchestration route")
+    routes_key = raw_skynet.index("\nroutes:\n")
+    skynet_route = raw_skynet.index("\n- name: skynet\n")
+    assert skynet_comment < routes_key < skynet_route
+    assert raw_skynet.count("\nroutes:\n") == 1
+
     no_decision = {**base, "agw_unified_provider_enabled": False, "agw_decision_route_enabled": False}
     no_decision_config, _ = _render_actual(tmp_path / "no-decision", host_vars=no_decision)
     sso_policy = next(route for route in no_decision_config["routes"] if route["name"] == "personal-sso")
     assert "/v1/sso/decide" not in sso_policy["policies"]["authorization"]["rules"][0]["require"]
     assert all(route["name"] != "decision" for route in no_decision_config["routes"])
+
+
+def test_enrolled_sso_keys_are_required_by_check_secrets(tmp_path):
+    vars_file = FILTER_PATH.parents[1] / "vars/secret-declarations/agentgateway.yml"
+    inventory = _valid_sso_inventory()
+    required = {"vllm_api_key": "synthetic-upstream-key", "client_alice": ALICE_KEY}
+    for name in ("complete", "missing", "empty", "disabled"):
+        (tmp_path / name).mkdir()
+    complete = _check_secrets_verdict(
+        tmp_path / "complete", service="agentgateway", vars_file=vars_file,
+        host_vars=inventory, stored=required,
+    )
+    assert complete["status"] == "pass", complete
+
+    missing = _check_secrets_verdict(
+        tmp_path / "missing", service="agentgateway", vars_file=vars_file,
+        host_vars=inventory, stored={"vllm_api_key": "synthetic-upstream-key"},
+    )
+    assert missing["status"] == "fail" and missing["evidence"]["missing"] == ["client_alice"], missing
+
+    empty = _check_secrets_verdict(
+        tmp_path / "empty", service="agentgateway", vars_file=vars_file,
+        host_vars=inventory, stored={**required, "client_alice": ""},
+    )
+    assert empty["status"] == "fail" and empty["evidence"]["empty"] == ["client_alice"], empty
+
+    no_sso_inventory = _valid_sso_inventory()
+    no_sso_inventory.pop("agw_personal_sso")
+    no_sso = _check_secrets_verdict(
+        tmp_path / "disabled", service="agentgateway", vars_file=vars_file,
+        host_vars=no_sso_inventory, stored={"vllm_api_key": "synthetic-upstream-key"},
+    )
+    assert no_sso["status"] == "pass", no_sso
+
+
+def test_enrolled_sso_keys_are_checked_before_placement_with_synthetic_stored_data(tmp_path):
+    deploy = FILTER_PATH.parents[1] / "deploy-agentgateway.yml"
+    play = next(item for item in yaml.safe_load(deploy.read_text())
+                if item.get("name") == "Phase 1: Place repo + manage agentgateway secrets")
+    tasks = play["tasks"]
+    guard = next(task for task in tasks
+                 if task.get("name") == "Validate enrolled personal SSO keys before gateway placement")
+    nested = guard["block"]
+    assertion = next(task for task in nested
+                     if task.get("name") == "Require enrolled personal keys before gateway placement")
+    names = [task.get("name") for task in tasks]
+    assert names.index("Refuse a cleartext OpenBao endpoint") < names.index(guard["name"])
+    assert names.index(guard["name"]) < names.index("Place the monorepo + ensure podman/compose")
+    assert names.index(guard["name"]) < names.index("Stage the config.yaml this render may replace")
+
+    registration = "_agw_personal_sso_preflight"
+    (tmp_path / "valid").mkdir()
+    (tmp_path / "invalid-missing").mkdir()
+    (tmp_path / "invalid-empty").mkdir()
+    valid = _run_ansible(
+        tmp_path / "valid", _valid_sso_inventory(), [assertion],
+        play_vars={registration: {"json": {"data": {"data": {"client_alice": ALICE_KEY}}}}},
+    )
+    assert valid.returncode == 0, valid.stdout + valid.stderr
+    for dirname, stored in (("invalid-missing", {}), ("invalid-empty", {"client_alice": ""})):
+        result = _run_ansible(
+            tmp_path / dirname,
+            _valid_sso_inventory(), [assertion],
+            play_vars={registration: {"json": {"data": {"data": stored}}}},
+        )
+        assert result.returncode != 0

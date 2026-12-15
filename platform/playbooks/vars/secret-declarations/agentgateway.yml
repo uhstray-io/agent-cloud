@@ -818,4 +818,7 @@ _required_existing_secrets: >-
      + (['openrouter_api_key'] if _agw_openrouter_models | length > 0 else [])
      + (['anthropic_api_key'] if _agw_anthropic_models | length > 0 else [])
      + (['image_api_key'] if _agw_image_own_key | bool else [])
-     + (['decision_api_key'] if agw_decision_route_enabled | default(false) | bool else []) }}
+     + (['decision_api_key'] if agw_decision_route_enabled | default(false) | bool else [])
+     + (_client_defs | selectattr('type', 'equalto', 'existing')
+        | map(attribute='name') | list
+        if _agw_personal_sso.enabled else []) }}

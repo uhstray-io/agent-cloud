@@ -429,11 +429,21 @@ shared = os.path.join(os.path.dirname(sys.argv[1]), 'tasks', 'agw-validate-confi
 tasks += list(walk(yaml.safe_load(open(shared, encoding='utf-8'))))
 validation = next(task for task in tasks if task.get('name', '').startswith('Validate the rendered config'))
 no_log_tasks = {task.get('name') for task in tasks if task.get('no_log') is True}
+sso_preflight = next(task for task in tasks if task.get('name') ==
+                     'Validate enrolled personal SSO keys before gateway placement')
+assert sso_preflight.get('no_log') is True
+assert [task.get('name') for task in sso_preflight.get('block', [])] == [
+    'Authenticate to OpenBao for personal SSO key preflight',
+    'Read stored gateway keys for personal SSO key preflight',
+    'Require enrolled personal keys before gateway placement',
+]
+assert all('no_log' not in task for task in walk(sso_preflight['block']))
 assert no_log_tasks == {
     'Require the rendered Compose image to match the reviewed pin',
     validation.get('name'),
     'Classify the validator result without exposing its output',
     'Normalize validator diagnostics to a protected allowlisted category',
+    sso_preflight.get('name'),
 }
 PY
   refute_grep -qE "secrets\['client_" "$PLAYBOOK"
