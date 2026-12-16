@@ -48,8 +48,9 @@ configuration; this source-side verifier does not claim that field has landed.
 
 `deploy.sh` is container lifecycle only. Both files the container reads (`.env`,
 `config.yaml`) are rendered by `deploy-agentgateway.yml` from OpenBao + inventory and
-are gitignored. Operational reference: `../context/architecture.md`. When a deploy's render changes `config.yaml`, an eligible replaced file is kept
-beside it as `config.yaml.previous` (an unchanged render leaves that copy alone; never under
+are gitignored. Operational reference: `../context/architecture.md`. When a render changes
+`config.yaml`, the deploy keeps the old file if it contains neither raw keys nor JWT
+trust. It saves that file as `config.yaml.previous` (an unchanged render leaves that copy alone; never under
 local-dev's `agw_plaintext_keys`), which `rollback-inference-route.yml` gateway-config mode puts back. The
 rollback refuses, before any write, a kept copy that enrols an identity the live config does not
 (a rotated or revoked key) or `legacy-shared` past `legacy_shared_expires`, naming the identities
@@ -63,6 +64,11 @@ grants need separate approval. Use the normal **Deploy agentgateway** Semaphore
 template for enrollment changes. **Clean Deploy agentgateway** removes state before
 the enrollment checks run.
 
+- For the [Authentik registration](../../../../plan/development/agw-team-oauth.md),
+  declare `authentik_inference_oauth` with `state: present` and a `usernames`
+  list of approved, active people. Run **Deploy Authentik** through Semaphore.
+  An omitted declaration leaves a new site unmanaged. Once managed, keep the
+  declaration in inventory.
 - For [personal sign-in](../../../../plan/development/agw-team-identity.md), set
   `agw_personal_sso.enabled` to `true`. Supply the exact issuer, audience, trusted
   public signing keys and a `subjects` list. Map each signed Authentik subject to
@@ -76,7 +82,12 @@ the enrollment checks run.
 
 To withdraw sign-in, remove the subject mapping and redeploy before revoking the
 key or removing the identity. Set `agw_personal_sso: {enabled: false}` for the
-last mapping. For rollback, redeploy the last approved source with current
+last mapping. To retire the registration, disable sign-in at the gateway first.
+Then keep `authentik_inference_oauth: {state: absent}` in inventory and run
+**Deploy Authentik**. Stopping renewal alone leaves issued tokens valid until
+they expire or the gateway rejects them.
+
+For rollback, redeploy the last approved source with current
 enrollment and keys. Never restore an older token policy or `.env`. A key hash
 cannot reveal a removed subject. The deploy excludes staged configurations with
 `jwtAuth` from `config.yaml.previous` but leaves pre-existing backups unchecked.
@@ -85,6 +96,8 @@ AC-1695 tracks the exact expiry cutoff. The synthetic checks cover missing expir
 and a token five minutes past expiry. Live sign-in, secure storage and Orca
 structured chat remain unverified. Use the [client setup guide](../context/skills/connecting-to-agentgateway/SKILL.md)
 in preview mode until enrollment, client support and secure storage are confirmed.
+For Codex CLI 0.177.4 the guide sets `credentials_store = "keyring"` under
+`gateway_oauth`. Strict configuration checks cannot prove keyring access.
 
 ## MCP and the declared admin list: variables
 

@@ -46,12 +46,15 @@ base_url = "https://gateway.example.invalid/v1/sso"
 wire_api = "responses"
 
 [model_providers.demo.gateway_oauth]
+credentials_store = "keyring"
 authorization_url = "https://id.example.invalid/authorize"
 token_url = "https://id.example.invalid/token"
 client_id = "demo-public"
 scopes = ["scope-a", "scope-b"]
 redirect_port = 56001
 ```
+
+Codex CLI 0.177.4 accepts `credentials_store = "keyring"` in strict configuration checks. Confirm that the operating system can store and retrieve credentials securely before login. Stop if the keyring is unavailable.
 
 For this example, the registered redirect is exactly `http://127.0.0.1:56001/callback`. Set `redirect_port` to the registered port. Stop if the client's full callback URI differs from the registration.
 
