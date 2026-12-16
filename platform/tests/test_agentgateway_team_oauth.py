@@ -173,23 +173,14 @@ def _ansible(tmp_path, play, extra=None, inventory=None, *, check=False):
     play_path.write_text(yaml.safe_dump([play]))
     inventory_path = tmp_path / "inventory.yml"
     inventory_path.write_text(yaml.safe_dump({"all": {"hosts": {"localhost": {}}, "vars": inventory or {}}}))
-    env = {key: value for key, value in os.environ.items() if key != "ANSIBLE_CONFIG"}
-    env["ANSIBLE_NOCOLOR"] = "1"
+    env = harness_sandbox.env_for(tmp_path)
     env["ANSIBLE_FILTER_PLUGINS"] = str(PLAYBOOKS / "filter_plugins")
     command = ["ansible-playbook", "-i", str(inventory_path), str(play_path)]
     if extra:
         command.extend(("-e", json.dumps(extra)))
     if check:
         command.append("--check")
-    return subprocess.run(
-        command,
-        cwd=tmp_path,
-        env=env,
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=harness_sandbox.DEFAULT_TIMEOUT_SECONDS,
-    )
+    return harness_sandbox.run(command, tmp_path, cwd=tmp_path, env=env)
 
 
 def _oauth_guard(tmp_path, declaration=None, *, include_declaration=True):

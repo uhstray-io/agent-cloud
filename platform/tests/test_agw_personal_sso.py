@@ -559,9 +559,6 @@ def test_real_inventory_maps_enabled_sso_to_an_existing_client_key(tmp_path):
     {"client_alice": "synthetic-duplicate-key", "unrelated": "synthetic-duplicate-key"},
 ])
 def test_bad_stored_personal_keys_stop_before_following_mutation(tmp_path, stored):
-    sentinel = tmp_path / "must-not-run"
-    inv = tmp_path / "inv.yml"
-    play = tmp_path / "play.yml"
     host_vars = {
         "agw_group_members": [{"username": "alice", "group": "platform-developers"}],
         "agw_client_policies": {"alice": {"tokens_per_hour": 10000}},
@@ -569,22 +566,10 @@ def test_bad_stored_personal_keys_stop_before_following_mutation(tmp_path, store
         "agw_personal_sso": _declaration(),
         "_existing": stored,
     }
-    inv.write_text(yaml.safe_dump({"all": {"hosts": {"gw-local": {"ansible_connection": "local", **host_vars}}}}))
-    play.write_text(yaml.safe_dump([{
-        "hosts": "all",
-        "gather_facts": False,
-        "vars_files": [str(FILTER_PATH.parents[1] / "vars/secret-declarations/agentgateway.yml")],
-        "tasks": [
-            {"ansible.builtin.set_fact": {"definitions": "{{ _secret_definitions }}"}},
-            {"ansible.builtin.file": {"path": str(sentinel), "state": "touch"}},
-        ],
-    }]))
-
-    result = harness_sandbox.run(
-        ["ansible-playbook", "-i", str(inv), str(play)],
+    result, sentinel = _isolated_task(
         tmp_path,
-        cwd=FILTER_PATH.parents[3],
-        env=harness_sandbox.env_for(tmp_path),
+        {"ansible.builtin.set_fact": {"definitions": "{{ _secret_definitions }}"}},
+        host_vars=host_vars,
     )
 
     output = result.stdout + result.stderr
@@ -597,9 +582,6 @@ def test_bad_stored_personal_keys_stop_before_following_mutation(tmp_path, store
 
 
 def test_forged_render_values_cannot_mask_a_missing_stored_personal_key(tmp_path):
-    sentinel = tmp_path / "must-not-run"
-    inv = tmp_path / "inv.yml"
-    play = tmp_path / "play.yml"
     host_vars = {
         "agw_group_members": [{"username": "alice", "group": "platform-developers"}],
         "agw_client_policies": {"alice": {"tokens_per_hour": 10000}},
@@ -608,22 +590,10 @@ def test_forged_render_values_cannot_mask_a_missing_stored_personal_key(tmp_path
         "_existing": {},
         "secrets": {"client_alice": "synthetic-forged-render-key"},
     }
-    inv.write_text(yaml.safe_dump({"all": {"hosts": {"gw-local": {"ansible_connection": "local", **host_vars}}}}))
-    play.write_text(yaml.safe_dump([{
-        "hosts": "all",
-        "gather_facts": False,
-        "vars_files": [str(FILTER_PATH.parents[1] / "vars/secret-declarations/agentgateway.yml")],
-        "tasks": [
-            {"ansible.builtin.set_fact": {"definitions": "{{ _secret_definitions }}"}},
-            {"ansible.builtin.file": {"path": str(sentinel), "state": "touch"}},
-        ],
-    }]))
-
-    result = harness_sandbox.run(
-        ["ansible-playbook", "-i", str(inv), str(play)],
+    result, sentinel = _isolated_task(
         tmp_path,
-        cwd=FILTER_PATH.parents[3],
-        env=harness_sandbox.env_for(tmp_path),
+        {"ansible.builtin.set_fact": {"definitions": "{{ _secret_definitions }}"}},
+        host_vars=host_vars,
     )
 
     output = result.stdout + result.stderr
@@ -706,26 +676,14 @@ def test_real_env_render_keeps_absent_and_disabled_output_byte_stable(tmp_path):
 
 
 def test_direct_env_render_rejects_opt_in_without_shared_declarations(tmp_path):
-    inv = tmp_path / "inv.yml"
-    play = tmp_path / "play.yml"
     output = tmp_path / "direct.env"
-    inv.write_text(yaml.safe_dump({"all": {"hosts": {"gw-local": {
-        "ansible_connection": "local",
-        "agw_personal_sso": _declaration(),
-    }}}}))
-    play.write_text(yaml.safe_dump([{
-        "hosts": "all",
-        "gather_facts": False,
-        "tasks": [{"ansible.builtin.template": {"src": str(
-            FILTER_PATH.parents[2] / "services/agentgateway/deployment/templates/env.j2"
-        ), "dest": str(output)}}],
-    }]))
-
-    result = harness_sandbox.run(
-        ["ansible-playbook", "-i", str(inv), str(play)],
+    result, _ = _isolated_task(
         tmp_path,
-        cwd=FILTER_PATH.parents[3],
-        env=harness_sandbox.env_for(tmp_path),
+        {"ansible.builtin.template": {"src": str(
+            FILTER_PATH.parents[2] / "services/agentgateway/deployment/templates/env.j2"
+        ), "dest": str(output)}},
+        host_vars={"agw_personal_sso": _declaration()},
+        vars_file=False,
     )
 
     assert result.returncode != 0 and "Invalid personal SSO declaration" in result.stdout + result.stderr

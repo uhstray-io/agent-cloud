@@ -36,6 +36,18 @@ def _sequence(value):
     return isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray))
 
 
+def _decode_base64url(value):
+    if not isinstance(value, str) or not _B64URL.fullmatch(value):
+        _invalid()
+    try:
+        raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    except (ValueError, TypeError):
+        _invalid()
+    if not raw or base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii") != value:
+        _invalid()
+    return raw
+
+
 def _positive_integer(value):
     if isinstance(value, bool):
         return None
@@ -47,15 +59,9 @@ def _positive_integer(value):
 
 
 def _public_number(value, max_length):
-    if not isinstance(value, str) or len(value) > max_length or not _B64URL.fullmatch(value):
+    if not isinstance(value, str) or len(value) > max_length:
         _invalid()
-    try:
-        raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
-    except (ValueError, TypeError):
-        _invalid()
-    if not raw or base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii") != value:
-        _invalid()
-    return int.from_bytes(raw, "big")
+    return int.from_bytes(_decode_base64url(value), "big")
 
 
 def _issuer(value):
@@ -77,7 +83,6 @@ def _issuer(value):
         or parsed.query
         or parsed.fragment
         or parsed.path != "/application/o/inference/"
-        or "%" in parsed.path
         or (port == 443)
         or (port is not None and port < 1)
         or (port is not None and port_text != str(port))
@@ -130,19 +135,8 @@ def _jwks(value):
             except ValueError:
                 _invalid()
         for thumbprint, size in (("x5t", 20), ("x5t#S256", 32)):
-            if thumbprint in key:
-                encoded = key[thumbprint]
-                if (
-                    not isinstance(encoded, str)
-                    or not _B64URL.fullmatch(encoded)
-                ):
-                    _invalid()
-                try:
-                    digest = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
-                except (ValueError, TypeError):
-                    _invalid()
-                if len(digest) != size or base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii") != encoded:
-                    _invalid()
+            if thumbprint in key and len(_decode_base64url(key[thumbprint])) != size:
+                _invalid()
         kids.add(kid)
         result.append({"kty": "RSA", "kid": kid, "alg": "RS256", "use": "sig", "n": key["n"], "e": key["e"]})
     return {"keys": result}
@@ -217,6 +211,7 @@ def _human_identities(context):
         expected_admins.append(identity)
     if any(not isinstance(entry, Mapping) or not _name(entry.get("name")) for entry in admin_identities):
         _invalid()
+    # Keep both comparisons: validate raw declarations independently of derived inventory values.
     if [entry["name"] for entry in admin_identities] != expected_admins:
         _invalid()
 

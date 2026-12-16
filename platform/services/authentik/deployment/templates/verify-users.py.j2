@@ -159,6 +159,7 @@ if INFERENCE_STATE in ("present", "absent"):
                      if p.get("client_id") == "agentgateway-inference"
                      or p.get("name") == "agentgateway-inference"]
     if INFERENCE_STATE == "present":
+        registration_errors = len(bad)
         if len(app_rows) != 1:
             bad.append("inference OAuth application: expected exactly one managed application")
         if len(provider_rows) != 1:
@@ -172,12 +173,8 @@ if INFERENCE_STATE in ("present", "absent"):
                 bad.append("inference OAuth provider: strict callback differs from intent")
             if str(app.get("provider")) != str(provider.get("pk")) or app.get("policy_engine_mode") != "all":
                 bad.append("inference OAuth application: provider binding or all-policies mode differs from intent")
-            if (provider.get("client_id") == "agentgateway-inference"
-                    and provider.get("client_type") == "public"
-                    and provider.get("redirect_uris") == [{"matching_mode": "strict", "url": "http://127.0.0.1:43127/callback"}]
-                    and str(app.get("provider")) == str(provider.get("pk"))
-                    and app.get("policy_engine_mode") == "all"):
-                print("OK   inference OAuth registration: public client, strict callback, and application binding")
+        if len(bad) == registration_errors:
+            print("OK   inference OAuth registration: public client, strict callback, and application binding")
     elif app_rows or provider_rows:
         bad.append("inference OAuth registration: expected no application or provider in %s state" % INFERENCE_STATE)
     else:
