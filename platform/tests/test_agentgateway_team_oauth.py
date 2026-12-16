@@ -10,6 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
+import forgeries
 import harness_sandbox
 import pytest
 import yaml
@@ -254,7 +255,15 @@ def test_invalid_enrollment_is_refused_before_any_following_write(tmp_path, decl
     assert facts is None
 
 
-def test_inventory_declaration_is_refused_as_a_command_line_extra_var(tmp_path):
+@pytest.mark.parametrize(
+    "forge",
+    forgeries.templated_forgeries(
+        "authentik_inference_oauth",
+        {"state": "absent"},
+        {"state": "present", "usernames": ["developer"]},
+    ),
+)
+def test_inventory_declaration_is_refused_as_a_command_line_extra_var(tmp_path, forge):
     tasks = _task_slice(
         "Refuse command-line Authentik inference OAuth enrollment",
         "Refuse command-line Authentik inference OAuth enrollment",
@@ -262,7 +271,7 @@ def test_inventory_declaration_is_refused_as_a_command_line_extra_var(tmp_path):
     marker = tmp_path / "after-preflight"
     tasks.append({"ansible.builtin.copy": {"dest": str(marker), "content": "unexpected"}})
     play = {"hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": tasks}
-    done = _ansible(tmp_path, play, {"authentik_inference_oauth": {"state": "present", "usernames": ["developer"]}})
+    done = _ansible(tmp_path, play, json.loads(forge(tmp_path)))
     assert done.returncode != 0, done.stdout
     assert "inventory-only" in done.stdout
     assert not marker.exists()
@@ -482,36 +491,34 @@ def test_pinned_authentik_imports_and_enforces_the_public_client(rendered_bluepr
         start(worker, IMAGE, command=("worker",))
 
         deadline = time.monotonic() + 180
-        ready = False
-        while time.monotonic() < deadline:
-            health = run(["exec", server, "ak", "healthcheck"], timeout=10)
-            if health.returncode == 0:
-                ready = True
-                break
-            time.sleep(2)
-        assert ready, "isolated Authentik server did not become ready"
 
-        defaults_ready = False
-        while time.monotonic() < deadline:
-            defaults = run(
-                [
-                    "exec",
-                    server,
-                    "python3",
-                    "-c",
-                    (
-                        "import django; django.setup(); "
-                        "from authentik.flows.models import Flow; "
-                        "assert Flow.objects.filter(slug='default-provider-authorization-implicit-consent').exists()"
-                    ),
-                ],
-                timeout=10,
-            )
-            if defaults.returncode == 0:
-                defaults_ready = True
-                break
-            time.sleep(2)
-        assert defaults_ready, "isolated Authentik default blueprint was not applied"
+        def wait_for_readiness(args, probe_timeout):
+            while (remaining := deadline - time.monotonic()) > 0:
+                try:
+                    if run(args, timeout=min(probe_timeout, remaining)).returncode == 0:
+                        return True
+                except subprocess.TimeoutExpired:
+                    continue
+                time.sleep(min(2, max(0, deadline - time.monotonic())))
+            return False
+
+        assert wait_for_readiness(["exec", server, "ak", "healthcheck"], 10), (
+            "isolated Authentik server did not become ready"
+        )
+        assert wait_for_readiness(
+            [
+                "exec",
+                server,
+                "python3",
+                "-c",
+                (
+                    "import django; django.setup(); "
+                    "from authentik.flows.models import Flow; "
+                    "assert Flow.objects.filter(slug='default-provider-authorization-implicit-consent').exists()"
+                ),
+            ],
+            60,
+        ), "isolated Authentik default blueprint was not applied"
 
         runtime = f'''import base64, hashlib
 import django

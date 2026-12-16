@@ -194,6 +194,12 @@
       - { src: config.yaml.j2, dest: config.yaml, mode: "0644" }
 
   tasks:
+    # Each task that reads a play var renders it again, so a run spanning midnight UTC could read two
+    # dates; set_fact freezes it once (docs/MISTAKES.md 10.8).
+    - name: "Freeze today's UTC date for the shared-key grace period"
+      ansible.builtin.set_fact:
+        _agw_today: "{{ agw_today | default(now(utc=true).strftime('%Y-%m-%d')) | string }}"
+
     - name: "Refuse agw_personal_sso as a command-line extra var"
       ansible.builtin.assert:
         that: "'agw_personal_sso' not in ('' | extra_var_names)"
@@ -214,11 +220,6 @@
                  'service_name', 'vault_secret_prefix', 'vllm_api_key'] | intersect('' | extra_var_names))
              + ('' | extra_var_names | select('match', '^client_') | list) }}
 
-    # Each task that reads a play var renders it again, so a run spanning midnight UTC could read two
-    # dates; set_fact freezes it once (docs/MISTAKES.md 10.8).
-    - name: "Freeze today's UTC date for the shared-key grace period"
-      ansible.builtin.set_fact:
-        _agw_today: "{{ agw_today | default(now(utc=true).strftime('%Y-%m-%d')) | string }}"
     - name: "Refuse to render a gateway with no upstream or no served model"
       ansible.builtin.assert:
         that:

@@ -14,6 +14,7 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
+import forgeries
 import harness_sandbox
 import pytest
 import yaml
@@ -273,14 +274,23 @@ def _bootstrap_guard(tmp_path, inventory_hosts, *, extra_vars=None):
     ],
     ids=["deploy", "key-management"],
 )
-@pytest.mark.parametrize("declaration", [{"enabled": False}, {"enabled": True}])
-def test_direct_personal_sso_extra_var_is_refused_even_when_disabled(tmp_path, path, play_name, declaration):
+@pytest.mark.parametrize(
+    "forge",
+    [
+        pytest.param(forgery.values[0], id=f"{declaration['enabled']}-{forgery.id}")
+        for declaration in ({"enabled": False}, {"enabled": True})
+        for forgery in forgeries.templated_forgeries(
+            "agw_personal_sso", {"enabled": not declaration["enabled"]}, declaration
+        )
+    ],
+)
+def test_direct_personal_sso_extra_var_is_refused_even_when_disabled(tmp_path, path, play_name, forge):
     task = _named_task(path, "Refuse agw_personal_sso as a command-line extra var", play_name)
     result, sentinel = _isolated_task(
         tmp_path,
         task,
         host_vars=_valid_sso_inventory(agw_personal_sso={"enabled": False}),
-        extra_vars={"agw_personal_sso": declaration},
+        extra_vars=json.loads(forge(tmp_path)),
     )
 
     assert result.returncode != 0
@@ -581,14 +591,18 @@ def test_bad_stored_personal_keys_stop_before_following_mutation(tmp_path, store
     )
 
 
-def test_forged_render_values_cannot_mask_a_missing_stored_personal_key(tmp_path):
+@pytest.mark.parametrize(
+    "forge",
+    forgeries.templated_forgeries("secrets", {}, {"client_alice": "synthetic-forged-render-key"}),
+)
+def test_forged_render_values_cannot_mask_a_missing_stored_personal_key(tmp_path, forge):
     host_vars = {
         "agw_group_members": [{"username": "alice", "group": "platform-developers"}],
         "agw_client_policies": {"alice": {"tokens_per_hour": 10000}},
         "agw_tier_tokens_per_hour": {"admin": 20000, "developer": 10000},
         "agw_personal_sso": _declaration(),
         "_existing": {},
-        "secrets": {"client_alice": "synthetic-forged-render-key"},
+        **json.loads(forge(tmp_path)),
     }
     result, sentinel = _isolated_task(
         tmp_path,
