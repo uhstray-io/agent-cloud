@@ -295,7 +295,6 @@
       ansible.builtin.stat:
         path: "{{ _deploy_dir }}/blueprints-active/inference-oauth.yaml"
       register: _inference_oauth_previous_file
-      when: _inference_oauth_state == 'unmanaged'
 
     - name: "Refuse to silently unmanage inference OAuth"
       ansible.builtin.assert:
@@ -304,12 +303,6 @@
         fail_msg: "inference-oauth.yaml was previously managed; declare state: absent and deploy its retirement before removing the inventory declaration."
         quiet: true
       when: _inference_oauth_state == 'unmanaged'
-
-    - name: "Read the previous managed inference OAuth blueprint"
-      ansible.builtin.stat:
-        path: "{{ _deploy_dir }}/blueprints-active/inference-oauth.yaml"
-      register: _inference_oauth_previous_file
-      when: _inference_oauth_state in ['present', 'absent']
 
     - name: "Preflight managed inference OAuth ownership and collisions"
       ansible.builtin.command:
@@ -343,7 +336,6 @@
           named_providers = list(OAuth2Provider.objects.filter(name="agentgateway-inference"))
           client_providers = list(OAuth2Provider.objects.filter(client_id="agentgateway-inference"))
           providers = {row.pk: row for row in named_providers + client_providers}
-          base_providers = {row.pk: row for row in base_named_providers}
           blueprint = BlueprintInstance.objects.filter(path="custom/inference-oauth.yaml").first()
           previous_hash = ""
           previous_is_present = False
@@ -391,7 +383,7 @@
               elif (len(app_by_pk) != 1 or len(provider_by_pk) != 1
                     or apps[0].pk != app_by_pk[0].pk
                     or all_provider_by_pk[0].pk != provider_by_pk[0].pk
-                    or providers[named_providers[0].pk].pk != provider_by_pk[0].pk
+                    or named_providers[0].pk != provider_by_pk[0].pk
                     or apps[0].provider_id != provider_by_pk[0].pk):
                   refuse("retirement identifiers do not match the linked application and provider")
               else:

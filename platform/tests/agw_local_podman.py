@@ -17,9 +17,7 @@ class LocalPodman:
     env: dict[str, str] = field(repr=False)
 
     def run(self, args, *, input=None, timeout=60, env=None, text=True, **kwargs):
-        selected_env = dict(self.env if env is None else env)
-        selected_env.pop("CONTAINER_HOST", None)
-        selected_env.pop("CONTAINER_CONNECTION", None)
+        selected_env = _base_env(self.env if env is None else env)
         return subprocess.run(
             [self.binary, *self.prefix, *args],
             input=input,

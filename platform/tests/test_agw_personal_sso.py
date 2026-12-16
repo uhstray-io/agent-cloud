@@ -512,10 +512,9 @@ def test_jwt_bearing_replaced_config_is_never_promoted_to_previous(tmp_path, che
     (d / "config.yaml").write_text("llm: {}\n")
     replaced = d / "config.yaml.replaced"
     replaced.write_text("jwtAuth:\n  issuer: https://issuer.invalid/application/o/inference/\n")
-    phases = yaml.safe_load(path.read_text())
-    phase = next(play for play in phases if play.get("name") == "Phase 1: Place repo + manage agentgateway secrets")
-    check = copy.deepcopy(next(task for task in phase["tasks"] if task.get("name") == check_name))
-    keep = copy.deepcopy(next(task for task in phase["tasks"] if task.get("name") == keep_name))
+    phase_name = "Phase 1: Place repo + manage agentgateway secrets"
+    check = _named_task(path, check_name, phase_name)
+    keep = _named_task(path, keep_name, phase_name)
     stats = {"results": [
         {"stat": {"exists": True, "checksum": "new-config"}},
         {"stat": {"exists": True, "checksum": "old-config"}},

@@ -409,13 +409,8 @@ def _render_verify(tmp_path, state=None, *, check=False):
 
 
 def _render_preflight(state, *, application_pk="", provider_pk=0, source_file_exists=False):
-    playbook = yaml.safe_load(DEPLOY.read_text())
-    phase = next(
-        play for play in playbook
-        if play.get("name") == "Phase 1: Place repo + manage authentik secrets"
-    )
     task = next(
-        task for task in phase["tasks"]
+        task for task in _phase_one_tasks()
         if task.get("name") == "Preflight managed inference OAuth ownership and collisions"
     )
     source = task["ansible.builtin.command"]["stdin"]
@@ -430,12 +425,7 @@ def _render_preflight(state, *, application_pk="", provider_pk=0, source_file_ex
 
 
 def test_managed_preflight_is_bounded_read_only_and_precedes_placement():
-    playbook = yaml.safe_load(DEPLOY.read_text())
-    phase = next(
-        play for play in playbook
-        if play.get("name") == "Phase 1: Place repo + manage authentik secrets"
-    )
-    tasks = phase["tasks"]
+    tasks = _phase_one_tasks()
     preflight = next(
         task for task in tasks
         if task.get("name") == "Preflight managed inference OAuth ownership and collisions"
