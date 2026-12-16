@@ -48,13 +48,43 @@ configuration; this source-side verifier does not claim that field has landed.
 
 `deploy.sh` is container lifecycle only. Both files the container reads (`.env`,
 `config.yaml`) are rendered by `deploy-agentgateway.yml` from OpenBao + inventory and
-are gitignored. Operational reference: `../context/architecture.md`. When a deploy's render changes `config.yaml`, the file it replaced is kept
+are gitignored. Operational reference: `../context/architecture.md`. When a deploy's render changes `config.yaml`, an eligible replaced file is kept
 beside it as `config.yaml.previous` (an unchanged render leaves that copy alone; never under
 local-dev's `agw_plaintext_keys`), which `rollback-inference-route.yml` gateway-config mode puts back. The
 rollback refuses, before any write, a kept copy that enrols an identity the live config does not
 (a rotated or revoked key) or `legacy-shared` past `legacy_shared_expires`, naming the identities
 only; and `manage-agentgateway-client-key.yml` removes the copy once its deploy succeeds, so a
 rotation or revocation leaves no rollback path to the old key.
+
+## Personal sign-in and shared model routing
+
+Both options default to off. Keep settings in private inventory. Activation and access
+grants need separate approval. Use the normal **Deploy agentgateway** Semaphore
+template for enrollment changes. **Clean Deploy agentgateway** removes state before
+the enrollment checks run.
+
+- For [personal sign-in](../../../../plan/development/agw-team-identity.md), set
+  `agw_personal_sso.enabled` to `true`. Supply the exact issuer, audience, trusted
+  public signing keys and a `subjects` list. Map each signed Authentik subject to
+  one existing personal identity. Requests under `/v1/sso/` share its model grants
+  and hourly budget with direct key requests, including after token renewal.
+  Service keys and the operator UI keep their own authentication.
+- For [shared routing](../../../../plan/development/agw-team-access.md), enable
+  `agw_unified_provider_enabled`, set `agw_own_provider_name` and omit
+  `agw_image_provider_name`. The provider name grants no access. Image generation
+  and decisions keep their dedicated operations.
+
+To withdraw sign-in, remove the subject mapping and redeploy before revoking the
+key or removing the identity. Set `agw_personal_sso: {enabled: false}` for the
+last mapping. For rollback, redeploy the last approved source with current
+enrollment and keys. Never restore an older token policy or `.env`. A key hash
+cannot reveal a removed subject. The deploy excludes staged configurations with
+`jwtAuth` from `config.yaml.previous` but leaves pre-existing backups unchecked.
+
+AC-1695 tracks the exact expiry cutoff. The synthetic checks cover missing expiry
+and a token five minutes past expiry. Live sign-in, secure storage and Orca
+structured chat remain unverified. Use the [client setup guide](../context/skills/connecting-to-agentgateway/SKILL.md)
+in preview mode until enrollment, client support and secure storage are confirmed.
 
 ## MCP and the declared admin list: variables
 
