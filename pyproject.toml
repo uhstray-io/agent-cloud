@@ -30,7 +30,7 @@ test = [
     "ansible-core==2.20.8",
     # Runs the suite across the runner's cores (`-n auto --dist worksteal`). Pinned because
     # the scheduler flags are its interface, not pytest's.
-    "pytest-xdist==3.8.0",
+    "pytest-xdist==3.9.0",
 ]
 # Packages the ORCHESTRATOR (Semaphore controller) needs beyond what Ansible itself pulls
 # in, used by playbooks running on localhost and never installed on a service VM. Tests
