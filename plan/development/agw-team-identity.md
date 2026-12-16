@@ -47,9 +47,9 @@ Only GET `models` and POST `chat/completions`, `responses`, `images/generations`
 | Local configuration | `python3 -m pytest -q -rs platform/tests/test_agw_personal_sso.py platform/tests/test_agw_config_previous.py` passes without skipped tests. |
 | Existing gateway behavior | `bats platform/tests/test_service_agentgateway.bats` passes. |
 | Source checks | `ruff check platform/tests/test_agw_personal_sso.py platform/playbooks/filter_plugins/agw_personal_sso.py` and the scoped diff checks pass. |
-| Runtime before activation | Establish strict expiration, the shared budget across renewals and direct keys, grant isolation, denied paths, private listener isolation and absence of credential or subject leakage. This remains open. |
+| Runtime before activation | Reject missing and unambiguously expired synthetic token claims; prove a shared budget across renewed tokens and direct keys, grant isolation, denied paths, private listener isolation, and absence of credential or subject leakage. Exact expiry tolerance and live activation remain open. |
 
-On 2026-12-15 the draft on the pinned Agentgateway v1.5.0 image returned HTTP 200 for synthetic model discovery one second after the signed expiration time and HTTP 401 two minutes after it. These two observations do not establish the cutoff. **Strict expiration and live activation remain unresolved.**
+On 2026-12-15, the draft against the pinned Agentgateway v1.5.0 image returned HTTP 200 for synthetic model discovery one second after the signed expiration time and HTTP 401 two minutes after it. These two observations do not establish the cutoff. Joseph deferred investigation of exact expiration tolerance to AC-1695; AC-1694 checks only missing expiry and a token expired by five minutes. **The exact cutoff and live activation remain unresolved.**
 
 In an isolated draft check, removing one synthetic subject and rendering again changed that person's discovery response from HTTP 200 to HTTP 403. A second person and a service retained HTTP 200. This used the same credentials across two gateway starts. Live revocation, hot reload and rollback remain unverified.
 
@@ -70,4 +70,4 @@ For rollback, render the last approved source with current enrollment and curren
 
 | Date | Summary |
 |---|---|
-| 2026-12-15 | Recorded the offline enrollment design, configuration checks, rollback constraints and unresolved runtime boundaries. |
+| 2026-12-15 | Recorded the offline enrollment design, configuration checks, rollback constraints and unresolved runtime boundaries; AC-1694 adds synthetic pinned-image coverage while AC-1695 owns exact expiry tolerance. |

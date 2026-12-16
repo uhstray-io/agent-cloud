@@ -4,6 +4,11 @@ import base64
 import copy
 import importlib.util
 import json
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from contextlib import ExitStack
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -13,9 +18,14 @@ import pytest
 import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.x509.oid import NameOID
+from fake_http import DrainingHandler, serve
 from test_agw_admin_identities import _ansible as _run_ansible
+from test_agw_decision_route import BODY
+from test_agw_decision_route import Backend as DecisionBackend
+from test_agw_image_route import _recorder
+from test_agw_stream_usage import IMAGE, _free_port
 from test_agw_unified_provider import _inventory as _unified_inventory
 from test_agw_unified_provider import _render_actual, _unified
 from test_check_secrets_verdict import _verdict as _check_secrets_verdict
@@ -31,6 +41,8 @@ ALICE_SUBJECT = "550e8400-e29b-41d4-a716-446655440000"
 BOB_SUBJECT = "550e8400-e29b-41d4-a716-446655440001"
 ALICE_KEY = "synthetic-alice-key-0123456789abcdef"
 BOB_KEY = "synthetic-bob-key-0123456789abcdef"
+SERVICE_KEY = "synthetic-service-key-0123456789abcdef"
+POSTGRES_IMAGE = "docker.io/library/postgres:16-alpine"
 
 
 def _b64url(value):
@@ -38,8 +50,13 @@ def _b64url(value):
 
 
 @lru_cache
+def _signing_key():
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+@lru_cache
 def _jwks():
-    signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    signing_key = _signing_key()
     public_numbers = signing_key.public_key().public_numbers()
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "synthetic issuer")])
     certificate = (
@@ -1022,6 +1039,325 @@ def test_personal_enrollment_cannot_overlap_legacy_reserved_identity():
 
     with pytest.raises(ValueError, match="^invalid agw_personal_sso declaration$"):
         _validate(declaration, enrollment)
+
+
+def _access_token(subject, *, claims=None, header=None, signing_key=None):
+    def encode(value):
+        return base64.urlsafe_b64encode(json.dumps(value, separators=(",", ":")).encode()).rstrip(b"=").decode()
+
+    payload = {
+        "iss": ISSUER,
+        "aud": "agentgateway-inference",
+        "azp": "agentgateway-inference",
+        "scope": "inference",
+        "exp": int(time.time()) + 3600,
+        "sub": subject,
+        "uid": "synthetic-uid-" + subject[-4:],
+    }
+    payload.update(claims or {})
+    token_header = {"alg": "RS256", "kid": "0123456789abcdef0123456789abcdef", "typ": "JWT"}
+    token_header.update(header or {})
+    signing_input = f"{encode(token_header)}.{encode(payload)}".encode()
+    signature = (signing_key or _signing_key()).sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
+    return f"{signing_input.decode()}.{base64.urlsafe_b64encode(signature).rstrip(b'=').decode()}"
+
+
+def _personal_request(port, method, path, credential, body=None, *, scheme="Bearer", headers=None):
+    data = json.dumps(body).encode() if body is not None else None
+    request_headers = {"Content-Type": "application/json", "Authorization": f"{scheme} {credential}"}
+    request_headers.update(headers or {})
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}", data=data, headers=request_headers, method=method
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
+
+
+def _personal_gateway_vars(chat_url, image_url, decision_url):
+    return _unified(
+        agw_clients=["service-client", "pool-test"],
+        agw_group_members=[
+            {"username": "alice", "group": "platform-developers"},
+            {"username": "bob", "group": "platform-developers"},
+        ],
+        agw_client_policies={
+            "alice": {"tokens_per_hour": 99},
+            "bob": {"allowed_models": ["chat"], "tokens_per_hour": 49},
+            "service-client": {"allowed_models": ["chat"], "tokens_per_hour": 1000},
+            "pool-test": {"tokens_per_hour": 1000},
+        },
+        agw_tier_tokens_per_hour={"admin": 20000, "developer": 10000},
+        agw_image_identities=["alice"],
+        agw_decision_route_identities=["alice"],
+        agw_upstream_base_url=chat_url,
+        agw_image_base_url=image_url,
+        agw_decision_backend=decision_url,
+        agw_personal_sso={
+            **_declaration(),
+            "subjects": [
+                {"sub": ALICE_SUBJECT, "identity": "alice"},
+                {"sub": BOB_SUBJECT, "identity": "bob"},
+            ],
+        },
+        secrets={
+            **_unified()["secrets"],
+            "client_alice": ALICE_KEY,
+            "client_bob": BOB_KEY,
+            "client_service-client": SERVICE_KEY,
+        },
+    )
+
+
+def _start_personal_gateway(config_path, env_path):
+    ports = {port: _free_port() for port in (4000, 4003, 4004, 4005)}
+    command = ["podman", "run", "-d", "--rm", "--pull=never"]
+    for container_port, host_port in ports.items():
+        command.extend(["-p", f"127.0.0.1:{host_port}:{container_port}"])
+    command.extend([
+        "--env-file", str(env_path), "--env", "AGW_DATABASE_URL=sqlite:///tmp/budget.db",
+        "-v", f"{config_path}:/config.yaml:ro", IMAGE, "-f", "/config.yaml",
+    ])
+    started = subprocess.run(command, capture_output=True, text=True)
+    output = started.stdout + started.stderr
+    for secret in (ALICE_KEY, BOB_KEY, SERVICE_KEY):
+        output = output.replace(secret, "[redacted]")
+    assert started.returncode == 0, f"pinned gateway failed to start: {output}"
+    container = started.stdout.strip()
+    deadline = time.time() + 30
+    while True:
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{ports[4000]}/", timeout=2).close()
+            break
+        except urllib.error.HTTPError:
+            break
+        except OSError:
+            if time.time() >= deadline:
+                logs = subprocess.run(["podman", "logs", container], capture_output=True, text=True)
+                output = logs.stdout + logs.stderr
+                for secret in (ALICE_KEY, BOB_KEY, SERVICE_KEY):
+                    output = output.replace(secret, "[redacted]")
+                subprocess.run(["podman", "rm", "-f", container], capture_output=True)
+                pytest.fail(f"pinned gateway did not open the public listener: {output}")
+            time.sleep(0.25)
+    return container, ports
+
+
+class _PersonalTextBackend:
+    def __init__(self, stack):
+        self.seen = []
+        owner = self
+
+        class Handler(DrainingHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                owner.seen.append({
+                    "path": self.path,
+                    "auth": self.headers.get("Authorization"),
+                    "selector": self.headers.get("x-agw-personal-subject"),
+                })
+                if self.path == "/v1/responses":
+                    payload = {
+                        "id": "response_synthetic", "object": "response", "status": "completed",
+                        "model": "chat", "output": [{"id": "message_synthetic", "type": "message",
+                            "status": "completed", "role": "assistant", "content": [{
+                                "type": "output_text", "annotations": [], "text": "synthetic",
+                            }]}], "usage": {"input_tokens": 20, "output_tokens": 30, "total_tokens": 50},
+                    }
+                else:
+                    payload = {
+                        "id": "chat_synthetic", "object": "chat.completion", "created": 1, "model": "chat",
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": "synthetic"},
+                                     "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 20, "completion_tokens": 30, "total_tokens": 50},
+                    }
+                data = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.url = stack.enter_context(serve(Handler, host="0.0.0.0"))
+
+
+def test_personal_sso_real_render_and_pinned_gateway(tmp_path):
+    assert subprocess.run(["podman", "image", "exists", POSTGRES_IMAGE], capture_output=True).returncode == 0
+    with ExitStack() as stack:
+        chat = _PersonalTextBackend(stack)
+        image_seen = []
+        image_url = stack.enter_context(serve(_recorder(image_seen), host="0.0.0.0"))
+        DecisionBackend.seen = []
+        decision_url = stack.enter_context(serve(DecisionBackend, host="0.0.0.0"))
+        host_vars = _personal_gateway_vars(
+            f"http://host.containers.internal:{chat.url.rsplit(':', 1)[1]}/v1",
+            f"http://host.containers.internal:{image_url.rsplit(':', 1)[1]}",
+            f"host.containers.internal:{decision_url.rsplit(':', 1)[1]}",
+        )
+        config, env = _render_actual(tmp_path, host_vars=host_vars)
+        route_map = {route["name"]: route for route in config["routes"]}
+        public = route_map["personal-sso"]
+        assert public["policies"]["urlRewrite"]["path"]["prefix"] == "/v1/"
+        assert public["policies"]["jwtAuth"]["issuer"] == ISSUER
+        assert public["policies"]["jwtAuth"]["audiences"] == ["agentgateway-inference"]
+        assert public["policies"]["authorization"]["rules"]
+        for port in ("personal-selector", "personal-inner"):
+            assert config["gateways"][port]["authorization"]["rules"] == [
+                {"require": 'source.address == "127.0.0.1"'}
+            ]
+        assert config["llm"]["gateways"] == ["default", "loopback", "personal-inner"]
+        assert route_map["decision"]["gateways"] == ["default", "personal-inner"]
+        rendered = (tmp_path / "config.yaml").read_text()
+        for secret in (ALICE_KEY, BOB_KEY, SERVICE_KEY):
+            assert secret not in rendered
+        assert "AGW_SSO_KEY_ALICE=" + ALICE_KEY in env
+        assert "AGW_SSO_KEY_BOB=" + BOB_KEY in env
+
+        container = None
+        try:
+            container, ports = _start_personal_gateway(tmp_path / "config.yaml", tmp_path / "env")
+            alice = _access_token(ALICE_SUBJECT)
+            bob = _access_token(BOB_SUBJECT)
+            status, body = _personal_request(ports[4000], "GET", "/v1/sso/models", alice)
+            assert status == 200 and {row["id"] for row in json.loads(body)["data"]} == {
+                "chat", "image", "pooled", "elephant-1"
+            }
+            status, body = _personal_request(ports[4000], "GET", "/v1/sso/models", bob)
+            assert status == 200 and [row["id"] for row in json.loads(body)["data"]] == ["chat"]
+
+            for port, headers in (
+                (4003, {}),
+                (4004, {"x-agw-personal-subject": ALICE_SUBJECT}),
+                (4005, {}),
+            ):
+                assert _personal_request(
+                    ports[port], "POST", "/v1/chat/completions", ALICE_KEY,
+                    {"model": "chat", "messages": []}, headers=headers,
+                )[0] == 403
+
+            wrong_signature = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            invalid = [
+                ("invalid signature", _access_token(ALICE_SUBJECT, signing_key=wrong_signature), "Bearer"),
+                ("wrong issuer", _access_token(ALICE_SUBJECT, claims={"iss": "https://other.invalid/"}), "Bearer"),
+                ("wrong audience", _access_token(ALICE_SUBJECT, claims={"aud": "other"}), "Bearer"),
+                ("wrong azp", _access_token(ALICE_SUBJECT, claims={"azp": "other"}), "Bearer"),
+                ("wrong scope", _access_token(ALICE_SUBJECT, claims={"scope": "openid inference"}), "Bearer"),
+                ("missing expiry", _access_token(ALICE_SUBJECT, claims={"exp": None}), "Bearer"),
+                ("expired", _access_token(ALICE_SUBJECT, claims={"exp": int(time.time()) - 300}), "Bearer"),
+                ("missing uid", _access_token(ALICE_SUBJECT, claims={"uid": None}), "Bearer"),
+                ("empty uid", _access_token(ALICE_SUBJECT, claims={"uid": ""}), "Bearer"),
+                ("id token", _access_token(ALICE_SUBJECT, claims={"azp": None, "uid": None}), "Bearer"),
+                ("unmapped subject", _access_token("550e8400-e29b-41d4-a716-446655440009"), "Bearer"),
+                ("refresh token", "synthetic-refresh-token", "Bearer"),
+                ("wrong authorization type", alice, "Basic"),
+            ]
+            before = (len(chat.seen), len(image_seen), len(DecisionBackend.seen))
+            for label, token, scheme in invalid:
+                status, _ = _personal_request(ports[4000], "GET", "/v1/sso/models", token, scheme=scheme)
+                assert status in (401, 403), (label, status)
+            for method, path in (
+                ("GET", "/v1/sso/models/extra"),
+                ("POST", "/v1/sso/embeddings"),
+                ("GET", "/v1/sso/images/generations"),
+            ):
+                assert _personal_request(ports[4000], method, path, alice)[0] in (401, 403, 404, 405)
+            assert _personal_request(
+                ports[4000], "POST", "/v1/sso/images/generations", bob,
+                {"model": "image", "prompt": "synthetic"},
+            )[0] in (401, 403, 404)
+            assert _personal_request(ports[4000], "POST", "/v1/sso/decide", bob, BODY)[0] in (401, 403, 404)
+            assert (len(chat.seen), len(image_seen), len(DecisionBackend.seen)) == before
+
+            assert _personal_request(
+                ports[4000], "POST", "/v1/sso/images/generations", alice,
+                {"model": "image", "prompt": "synthetic"},
+                headers={"x-agw-personal-subject": BOB_SUBJECT},
+            )[0] == 200
+            assert _personal_request(ports[4000], "POST", "/v1/sso/decide", alice, BODY)[0] == 200
+            status, response = _personal_request(
+                ports[4000], "POST", "/v1/sso/chat/completions", alice,
+                {"model": "chat", "messages": [{"role": "user", "content": "synthetic"}]},
+            )
+            assert status == 200 and json.loads(response)["usage"]["total_tokens"] == 50
+            renewed = _access_token(ALICE_SUBJECT, claims={"uid": "synthetic-refreshed-uid"})
+            assert renewed != alice
+            status, response = _personal_request(
+                ports[4000], "POST", "/v1/sso/chat/completions", renewed,
+                {"model": "chat", "messages": [{"role": "user", "content": "synthetic"}]},
+            )
+            assert status == 200 and json.loads(response)["usage"]["total_tokens"] == 50
+            assert _personal_request(
+                ports[4000], "POST", "/v1/chat/completions", ALICE_KEY,
+                {"model": "chat", "messages": []},
+            )[0] == 429
+            status, response = _personal_request(
+                ports[4000], "POST", "/v1/sso/responses", bob,
+                {"model": "chat", "input": "synthetic"},
+            )
+            assert status == 200 and json.loads(response)["usage"]["total_tokens"] == 50
+            assert _personal_request(
+                ports[4000], "POST", "/v1/chat/completions", BOB_KEY,
+                {"model": "chat", "messages": []},
+            )[0] == 429
+            assert _personal_request(
+                ports[4000], "POST", "/v1/chat/completions", SERVICE_KEY,
+                {"model": "chat", "messages": []},
+            )[0] == 200
+            assert all(row["auth"] == "Bearer " + _unified()["secrets"]["vllm_api_key"] for row in chat.seen)
+            assert all(row["selector"] is None for row in chat.seen)
+            assert image_seen == [{
+                "path": "/v1/images/generations",
+                "auth": "Bearer " + _unified()["secrets"]["image_api_key"],
+            }]
+            assert DecisionBackend.seen == [{
+                "method": "POST",
+                "path": "/v1/decide",
+                "auth": "Bearer " + _unified()["secrets"]["decision_api_key"],
+            }]
+
+            dump = subprocess.run(
+                ["podman", "run", "--rm", "--pull=never", "--network", f"container:{container}",
+                 POSTGRES_IMAGE, "wget", "-T", "3", "-qO-", "http://127.0.0.1:15000/config_dump"],
+                capture_output=True,
+            )
+            logs = subprocess.run(["podman", "logs", container], capture_output=True)
+            assert dump.returncode == 0 and logs.returncode == 0
+            dump_text = json.dumps(json.loads(dump.stdout))
+            for secret in (ALICE_KEY, BOB_KEY, SERVICE_KEY):
+                assert secret not in dump_text and secret.encode() not in logs.stdout + logs.stderr
+
+            subprocess.run(["podman", "rm", "-f", container], capture_output=True, check=True)
+            container = None
+            removed = copy.deepcopy(host_vars)
+            removed["agw_personal_sso"]["subjects"] = [{"sub": BOB_SUBJECT, "identity": "bob"}]
+            removed_root = tmp_path / "subject-removed"
+            removed_root.mkdir()
+            _render_actual(removed_root, host_vars=removed)
+            container, removed_ports = _start_personal_gateway(removed_root / "config.yaml", removed_root / "env")
+            before = (len(chat.seen), len(image_seen), len(DecisionBackend.seen))
+            assert _personal_request(
+                removed_ports[4000], "POST", "/v1/sso/chat/completions", alice,
+                {"model": "chat", "messages": []},
+            )[0] in (401, 403, 404)
+            assert (len(chat.seen), len(image_seen), len(DecisionBackend.seen)) == before
+            assert _personal_request(
+                removed_ports[4000], "POST", "/v1/sso/chat/completions", bob,
+                {"model": "chat", "messages": []},
+            )[0] == 200
+            assert _personal_request(
+                removed_ports[4000], "POST", "/v1/chat/completions", SERVICE_KEY,
+                {"model": "chat", "messages": []},
+            )[0] == 200
+        finally:
+            if container:
+                subprocess.run(["podman", "rm", "-f", container], capture_output=True)
 
 
 def test_personal_sso_real_render_is_opt_in_and_isolated_from_ui(tmp_path):
