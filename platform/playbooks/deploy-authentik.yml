@@ -314,6 +314,19 @@
       register: _inference_oauth_record
       when: _inference_oauth_state in ['present', 'absent']
 
+    - name: "Read the inference OAuth pending transition checksum"
+      ansible.builtin.stat:
+        path: "{{ _deploy_dir }}/.inference-oauth.pending"
+        checksum_algorithm: sha512
+      register: _inference_oauth_pending
+      when: _inference_oauth_state in ['present', 'absent']
+
+    - name: "Compute the exact intended inference OAuth blueprint hash"
+      ansible.builtin.set_fact:
+        _inference_oauth_proposed_hash: >-
+          {{ lookup('ansible.builtin.template', _authentik_tpls ~ '/templates/inference-oauth.yaml.j2') | hash('sha512') }}
+      when: _inference_oauth_state in ['present', 'absent']
+
     - name: "Preflight managed inference OAuth ownership and collisions"
       ansible.builtin.command: &inference_oauth_probe
         argv:
@@ -345,6 +358,8 @@
           SOURCE_FILE_EXISTS = {{ 'True' if (_inference_oauth_previous_file.stat.exists | default(false)) else 'False' }}
 
           RECORD_CHECKSUM = {{ _inference_oauth_record.stat.checksum | default('') | to_json }}
+          PENDING_CHECKSUM = {{ _inference_oauth_pending.stat.checksum | default('') | to_json }}
+          PROPOSED_HASH = {{ _inference_oauth_proposed_hash | to_json }}
           apps = list(Application.objects.filter(slug="inference"))
           base_named_providers = list(Provider.objects.filter(name="agentgateway-inference"))
           named_providers = list(OAuth2Provider.objects.filter(name="agentgateway-inference"))
@@ -377,7 +392,9 @@
 
           if len(blueprints) > 1:
               refuse("multiple instances claim the inference blueprint")
-          successful = bool(blueprint and blueprint.status == "successful" and blueprint.last_applied_hash)
+          # A failed apply retains the old successful hash but changes the status to error.
+          applied_hash = blueprint.last_applied_hash if blueprint else ""
+          successful = bool(applied_hash and blueprint.status == "successful")
           paired = (len(apps) == len(base_named_providers) == len(named_providers) == len(client_providers) == 1
                     and apps[0].provider_id == named_providers[0].pk == client_providers[0].pk)
           has_registration = bool(apps or base_named_providers or providers)
@@ -390,19 +407,28 @@
 
           # The previous receipt stays authoritative during a pending render. Bind both
           # registration rows and every retained helper to the last successful application.
-          if successful:
-              pair_ids = f"{apps[0].pk}:{apps[0].provider_id}" if paired else "absent"
-              helper_ids = ":".join(str(row.pk) if row else "-" for row in helpers)
-              record = f"inference-record:{blueprint.pk}:{blueprint.last_applied_hash}:{pair_ids}:{helper_ids}"
-          else:
-              record = ""
+          pair_ids = f"{apps[0].pk}:{apps[0].provider_id}" if paired else "absent"
+          helper_ids = ":".join(str(row.pk) if row else "-" for row in helpers)
+
+          def identity_record(content_hash, ids):
+              return f"inference-record:{blueprint.pk}:{content_hash}:{ids}:{helper_ids}"
+
+          def digest(value):
+              return hashlib.sha512(value.encode()).hexdigest()
+
+          record = identity_record(applied_hash, pair_ids) if applied_hash else ""
+          matched = bool(record and RECORD_CHECKSUM and digest(record) == RECORD_CHECKSUM)
+          # Pending evidence is valid only for a change staged by the last recorded
+          # owner and the exact applied outcome. Never use it for first placement.
+          staged = bool(RECORD_CHECKSUM and successful and previous_hash == applied_hash == PROPOSED_HASH
+                        and digest(f"inference-pending:{RECORD_CHECKSUM}:{record}") == PENDING_CHECKSUM)
           if CONFIRM:
-              if not successful or previous_hash != blueprint.last_applied_hash or previous_is_present != (STATE == "present"):
+              if not successful or previous_hash != applied_hash or applied_hash != PROPOSED_HASH or previous_is_present != (STATE == "present"):
                   refuse("the requested blueprint has not been successfully applied")
               if paired != (STATE == "present"):
                   refuse("the registration presence does not match the applied declaration")
           elif has_registration or any(helpers):
-              if not record or not previous_hash or hashlib.sha512(record.encode()).hexdigest() != RECORD_CHECKSUM:
+              if not previous_hash or not (matched or staged):
                   refuse("registration or helper collision without an exact last-applied ownership record")
 
           if STATE == "absent":
@@ -415,11 +441,23 @@
                   refuse("a reviewed primary key still exists under an unrelated identifier")
           if CONFIRM:
               print(record)
+          elif paired and matched and applied_hash != PROPOSED_HASH:
+              expected = identity_record(PROPOSED_HASH, pair_ids if STATE == "present" else "absent")
+              print(f"inference-pending:{RECORD_CHECKSUM}:{expected}")
       register: _inference_oauth_collision_preflight
       changed_when: false
       check_mode: false
       timeout: 45
       when: _inference_oauth_state in ['present', 'absent']
+
+    - name: "Stage the expected outcome for an already owned inference OAuth change"
+      ansible.builtin.copy:
+        dest: "{{ _deploy_dir }}/.inference-oauth.pending"
+        content: "{{ _inference_oauth_collision_preflight.stdout_lines | select('match', '^inference-pending:') | first }}"
+        mode: "0600"
+      when:
+        - _inference_oauth_state in ['present', 'absent']
+        - _inference_oauth_collision_preflight.stdout_lines | select('match', '^inference-pending:') | list | length == 1
 
     - name: "Place the monorepo + ensure podman/compose"
       ansible.builtin.include_tasks: tasks/place-monorepo.yml

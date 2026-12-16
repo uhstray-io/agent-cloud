@@ -1,6 +1,7 @@
 """Offline contract checks for the inventory-gated team-inference OAuth client."""
 
 import copy
+import hashlib
 import http.client
 import json
 import os
@@ -354,12 +355,12 @@ def test_opt_in_placement_is_idempotent_and_retirement_is_explicit(tmp_path):
         {
             "model": "authentik_providers_oauth2.oauth2provider",
             "state": "absent",
-            "conditions": [["NOR", ["authentik_core.application", ["pk", APPLICATION_PK],
-                                    ["backchannel_providers__isnull", False]]], [
+            "conditions": [["NOR", ["authentik_core.application", ["pk", APPLICATION_PK]]], [
                 "authentik_providers_oauth2.oauth2provider",
                 ["pk", PROVIDER_PK],
                 ["name", "agentgateway-inference"],
                 ["client_id", "agentgateway-inference"],
+                ["application__isnull", True],
             ]],
             "identifiers": {"pk": PROVIDER_PK},
         },
@@ -420,6 +421,7 @@ def _render_preflight(state, *, application_pk="", provider_pk=0, source_file_ex
         _inference_oauth_provider_pk=provider_pk,
         _inference_oauth_previous_file={"stat": {"exists": source_file_exists}},
         _inference_oauth_record={"stat": {}},
+        _inference_oauth_pending={"stat": {}}, _inference_oauth_proposed_hash="",
     )
 
 
@@ -462,6 +464,7 @@ def test_ownership_record_requires_successful_readback_and_survives_repeated_run
                 "container_engine": str(engine), "local_monorepo_dir": str(tmp_path), "monorepo_deploy_path": "deploy",
                 "_inference_oauth_state": "present", "_inference_oauth_application_pk": "",
                 "_inference_oauth_provider_pk": 0, "_inference_oauth_record": {"stat": {}},
+                "_inference_oauth_pending": {"stat": {}}, "_inference_oauth_proposed_hash": "",
                 "_inference_oauth_previous_file": {"stat": {"exists": False}}, "_users_verify": {"rc": status},
             },
             "tasks": [check],
@@ -480,6 +483,42 @@ def test_ownership_record_requires_successful_readback_and_survives_repeated_run
     engine.write_text("#!/bin/sh\nexit 1\n")
     invoke(status=2)
     assert record_file.read_text() == record
+
+
+def test_pending_change_uses_actual_rendered_hash_and_never_writes_in_check_mode(tmp_path):
+    done = _assembly(tmp_path, "present", ["developer"])
+    assert done.returncode == 0, done.stdout
+    directory = tmp_path / "deploy"
+    target = directory / "blueprints-active/inference-oauth.yaml"
+    pending = directory / ".inference-oauth.pending"
+    digest = hashlib.sha512(target.read_bytes()).hexdigest()
+    marker = "inference-pending:" + digest
+    names = [t.get("name") for t in _phase_one_tasks()]
+    compute_name = "Compute the exact intended inference OAuth blueprint hash"
+    stage_name = "Stage the expected outcome for an already owned inference OAuth change"
+    assert names.index(compute_name) < names.index("Preflight managed inference OAuth ownership and collisions")
+    assert names.index(stage_name) < names.index("Place the monorepo + ensure podman/compose")
+    tasks = _phase_one_tasks()
+    play = {
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": {
+            "_deploy_dir": str(directory), "_authentik_tpls": str(DEPLOYMENT),
+            "_inference_oauth_state": "present", "_inference_oauth_usernames": ["developer"],
+            "_inference_oauth_collision_preflight": {"stdout_lines": [marker]},
+        },
+        "tasks": [
+            tasks[names.index(compute_name)],
+            {"ansible.builtin.assert": {"that": [f"_inference_oauth_proposed_hash == '{digest}'"]}},
+            tasks[names.index(stage_name)],
+        ],
+    }
+    dry_run = _ansible(tmp_path, play, check=True)
+    assert dry_run.returncode == 0, dry_run.stdout + dry_run.stderr
+    assert not pending.exists()
+    run = _ansible(tmp_path, play)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert pending.read_text() == marker and pending.stat().st_mode & 0o777 == 0o600
+    assert re.search(r"changed=0\b", _ansible(tmp_path, play).stdout)
 
 
 def test_managed_preflight_runs_in_check_mode_and_refuses_before_sentinel(tmp_path):
@@ -506,6 +545,7 @@ def test_managed_preflight_runs_in_check_mode_and_refuses_before_sentinel(tmp_pa
             "_inference_oauth_provider_pk": 0,
             "_inference_oauth_previous_file": {"stat": {"exists": False}},
             "_inference_oauth_record": {"stat": {}},
+            "_inference_oauth_pending": {"stat": {}}, "_inference_oauth_proposed_hash": "",
         },
         "tasks": tasks,
     }
@@ -686,6 +726,11 @@ def test_local_podman_pins_host_engine_and_clears_foreign_connection_settings(mo
         assert calls[-1][0] == ["/local/bin/podman", "machine", "inspect", name]
         assert all("CONTAINER_HOST" not in opts["env"] and "CONTAINER_CONNECTION" not in opts["env"]
                    for _, opts in calls)
+    machines = [{"Name": "stopped", "Running": False}]
+    assert local_podman(system="Darwin", which=lambda _name: "/local/bin/podman", run=inspect, env=inherited) is None
+    machines = [{"Name": "unknown", "Running": "false"}]
+    with pytest.raises(RuntimeError, match="exactly one running machine"):
+        local_podman(system="Darwin", which=lambda _name: "/local/bin/podman", run=inspect, env=inherited)
     machines = [{"Name": "one", "Running": True}, {"Name": "two", "Running": True}]
     with pytest.raises(RuntimeError, match="exactly one running machine"):
         local_podman(system="Darwin", which=lambda _name: "/local/bin/podman", run=inspect, env=inherited)
@@ -705,7 +750,7 @@ def test_local_podman_pins_host_engine_and_clears_foreign_connection_settings(mo
 def test_pinned_authentik_imports_and_enforces_the_public_client(rendered_blueprint):
     podman = local_podman()
     if podman is None:
-        pytest.skip("Podman is unavailable; local proof requires cached images")
+        pytest.skip("No local Podman executable or running machine is available for the issuer proof")
     podman.require_images((IMAGE, POSTGRES_IMAGE, VALKEY_IMAGE))
 
     runtime_rendered = Environment(undefined=StrictUndefined).from_string(TEMPLATE.read_text()).render(
@@ -920,7 +965,10 @@ try:
     assert blueprint_instance.last_applied_hash == hashlib.sha512(blueprint_path.read_text().encode()).hexdigest()
     stage = "managed repeat preflight"
     def confirm(source):
-        return run_preflight(source.replace("CONFIRM = False", "CONFIRM = True"))
+        target = hashlib.sha512(blueprint_path.read_bytes()).hexdigest()
+        return run_preflight(source.replace("CONFIRM = False", "CONFIRM = True").replace(
+            'PROPOSED_HASH = ""', 'PROPOSED_HASH = %r' % target,
+        ))
 
     assert run_preflight({preflight_active!r})[0] == 3
     active_preflight, active_output = confirm({preflight_active!r})
@@ -929,8 +977,11 @@ try:
     assert record.startswith("inference-record:")
     checksum = hashlib.sha512(record.encode()).hexdigest()
 
-    def retry_preflight(source, checksum=checksum):
-        return run_preflight(source.replace('RECORD_CHECKSUM = ""', 'RECORD_CHECKSUM = %r' % checksum))
+    def retry_preflight(source, checksum=checksum, pending="", target=None):
+        expected = hashlib.sha512((target.encode() if target else blueprint_path.read_bytes())).hexdigest()
+        return run_preflight(source.replace('RECORD_CHECKSUM = ""', 'RECORD_CHECKSUM = %r' % checksum).replace(
+            'PENDING_CHECKSUM = ""', 'PENDING_CHECKSUM = %r' % pending,
+        ).replace('PROPOSED_HASH = ""', 'PROPOSED_HASH = %r' % expected))
 
     stage = "provider readback"
     provider = OAuth2Provider.objects.get(client_id={CLIENT_ID!r})
@@ -964,14 +1015,37 @@ try:
     assert retry_preflight({preflight_active!r}, "0" * 128)[0] == 3
     retry_code, retry_output = retry_preflight({preflight_active!r})
     assert retry_code == 0
-    assert "inference-record:" not in retry_output
+    assert not retry_output.startswith("inference-record:")
     assert retry_preflight(wrong_provider_preflight)[0] == 3
+    assert retry_output.startswith("inference-pending:")
+    update_transition = hashlib.sha512(retry_output.strip().encode()).hexdigest()
+    stage = "failed apply retains the prior successful hash"
+    changed_contents = blueprint_path.read_text()
+    blueprint_path.write_text(original_contents.replace("designation: authorization", "designation: unsupported"))
+    prior_hash = blueprint_instance.last_applied_hash
+    apply_blueprint(str(blueprint_instance.pk))
+    blueprint_instance.refresh_from_db()
+    assert blueprint_instance.status == "error" and blueprint_instance.last_applied_hash == prior_hash
+    assert confirm({preflight_active!r})[0] == 3
+    assert retry_preflight({preflight_active!r}, target=changed_contents)[0] == 0
+    assert retry_preflight({preflight_active!r}, "0" * 128, target=changed_contents)[0] == 3
+    stage = "applied update awaiting receipt"
+    blueprint_path.write_text(changed_contents)
+    apply_blueprint(str(blueprint_instance.pk))
+    blueprint_instance.refresh_from_db()
+    assert blueprint_instance.status == "successful"
+    assert retry_preflight({preflight_active!r})[0] == 3
+    assert retry_preflight({preflight_active!r}, pending=update_transition)[0] == 0
+    assert retry_preflight({preflight_active!r}, pending=update_transition, target=original_contents)[0] == 3
+    assert retry_preflight({preflight_active!r}, "0" * 128, pending=update_transition)[0] == 3
+    assert retry_preflight({preflight_active!r}, "", pending=update_transition)[0] == 3
     stage = "same-name replacement during an interrupted update"
     try:
         with transaction.atomic():
             Application.objects.filter(pk=original_app_pk).delete()
             replacement = Application.objects.create(name="different", slug="inference", provider=provider)
             assert replacement.pk != original_app_pk
+            assert retry_preflight({preflight_active!r}, pending=update_transition)[0] == 3
             assert retry_preflight({preflight_active!r})[0] == 3
             assert retry_preflight(preflight_absent_actual)[0] == 3
             assert Application.objects.filter(pk=replacement.pk).exists()
@@ -979,6 +1053,10 @@ try:
     except RollbackSyntheticChange:
         pass
     blueprint_path.write_text(original_contents)
+    apply_blueprint(str(blueprint_instance.pk))
+    blueprint_instance.refresh_from_db()
+    assert blueprint_instance.status == "successful" and blueprint_instance.last_applied_hash == prior_hash
+    assert retry_preflight({preflight_active!r})[0] == 0
     stage = "one-sided retirement refusal"
     try:
         with transaction.atomic():
@@ -1361,13 +1439,29 @@ try:
     assert Provider.objects.filter(pk=original_provider_pk).exists()
     assert Provider.objects.filter(pk=dependent.pk).exists()
     dependent.delete()
+    stage = "provider reassigned between preflight and deletion"
+    try:
+        with transaction.atomic():
+            Application.objects.filter(pk=original_app_pk).update(provider=None)
+            other = Application.objects.create(name="other", slug="other-app", provider=provider)
+            moved = Importer.from_string(retirement_contents)
+            assert moved.validate()[0]
+            assert moved.apply()
+            other.refresh_from_db()
+            assert other.provider_id == original_provider_pk
+            assert Provider.objects.filter(pk=original_provider_pk).exists()
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
     blueprint_path.write_text(retirement_contents)
     stage = "interrupted retirement"
     assert run_preflight(preflight_absent_actual)[0] == 3
     assert retry_preflight(preflight_absent_actual, "0" * 128)[0] == 3
     retry_code, retry_output = retry_preflight(preflight_absent_actual)
     assert retry_code == 0
-    assert "inference-record:" not in retry_output
+    assert not retry_output.startswith("inference-record:")
+    assert retry_output.startswith("inference-pending:")
+    retirement_transition = hashlib.sha512(retry_output.strip().encode()).hexdigest()
     stage = "apply resumed retirement"
     apply_blueprint(str(blueprint_instance.pk))
     blueprint_instance.refresh_from_db()
@@ -1375,6 +1469,11 @@ try:
     assert blueprint_instance.last_applied_hash == hashlib.sha512(retirement_contents.encode()).hexdigest()
     assert not Application.objects.filter(slug="inference").exists()
     assert not OAuth2Provider.objects.filter(client_id="agentgateway-inference").exists()
+    stage = "applied retirement awaiting receipt"
+    assert retry_preflight(preflight_absent_actual)[0] == 3
+    assert retry_preflight(preflight_absent_actual, pending=retirement_transition)[0] == 0
+    assert retry_preflight(preflight_absent_actual, pending=update_transition)[0] == 3
+    assert retry_preflight(preflight_absent_actual, "0" * 128, pending=retirement_transition)[0] == 3
     stage = "repeat retirement preflight"
     absent_preflight, absent_output = confirm(preflight_absent_actual)
     assert absent_preflight == 0
@@ -1400,6 +1499,7 @@ try:
     assert run_preflight(preflight_absent_actual)[0] == 3
     assert retry_preflight(preflight_absent_actual)[0] == 3
     assert retry_preflight({preflight_active!r}, absent_checksum)[0] == 3
+    assert retry_preflight({preflight_active!r}, pending=retirement_transition)[0] == 3
     assert blueprint_path.read_text() == retirement_contents
     replay_contents = retirement_contents + "\\n# synthetic repeated retirement\\n"
     blueprint_path.write_text(replay_contents)

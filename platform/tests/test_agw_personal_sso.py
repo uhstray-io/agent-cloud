@@ -1337,7 +1337,7 @@ class _PersonalTextBackend:
 def test_personal_sso_real_render_and_pinned_gateway(tmp_path):
     podman = local_podman()
     if podman is None:
-        pytest.skip("Podman is unavailable; local pinned gateway proof requires cached images")
+        pytest.skip("No local Podman executable or running machine is available for the pinned gateway proof")
     podman.require_images((IMAGE, POSTGRES_IMAGE))
     with ExitStack() as stack:
         chat = _PersonalTextBackend(stack)
@@ -1352,9 +1352,10 @@ def test_personal_sso_real_render_and_pinned_gateway(tmp_path):
         )
         # Enable both log emitters on the pin. The unused OTLP destination is
         # loopback inside the disposable gateway and cannot reach an external collector.
-        host_vars.update(agw_otlp_logs=True, agw_otlp_host="127.0.0.1:4317")
+        host_vars.update(agw_otlp_logs=True, agw_otlp_traces=True, agw_otlp_host="127.0.0.1:4317")
         config, env = _render_actual(tmp_path, host_vars=host_vars)
         access_log = config["frontendPolicies"]["accessLog"]
+        assert "jwt.sub" in config["frontendPolicies"]["tracing"]["remove"]
         assert "jwt.sub" in access_log["remove"]
         assert "jwt.sub" in access_log["otlp"]["fields"]["remove"]
         route_map = {route["name"]: route for route in config["routes"]}

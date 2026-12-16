@@ -92,8 +92,17 @@ def local_podman(*, system=None, which=None, run=None, env=None):
         return json.loads(result.stdout)
 
     try:
-        running = [row["Name"] for row in machine("list", "--format", "json") if row["Running"] is True]
-        if len(running) != 1 or not isinstance(running[0], str) or not running[0] or running[0].startswith("-"):
+        machines = machine("list", "--format", "json")
+        if not isinstance(machines, list) or not all(
+            isinstance(row, dict) and isinstance(row.get("Running"), bool)
+            and isinstance(row.get("Name"), str) and row["Name"] and not row["Name"].startswith("-")
+            for row in machines
+        ):
+            raise ValueError
+        running = [row["Name"] for row in machines if row["Running"]]
+        if not running:
+            return None
+        if len(running) != 1:
             raise ValueError
         inspected = machine("inspect", running[0])
         if isinstance(inspected, dict):

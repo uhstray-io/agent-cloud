@@ -433,6 +433,9 @@ frontendPolicies:
     clientSampling: false
     resources:
       service.name: '"agentgateway"'
+{% if _sso_enabled %}
+    remove: [jwt.sub]
+{% endif %}
     # Spans filter same-name defaults, then append CEL attributes (trc.rs:288-294,
     # 318-332); v1.5.0 exposes these under TracingConfig.attributes
     # (types/agent.rs:2452-2460).

@@ -14,8 +14,8 @@ entries:
   - model: authentik_providers_oauth2.oauth2provider
     state: absent
     conditions:
-      - !Condition [NOR, !Find [authentik_core.application, [pk, {{ _inference_oauth_application_pk }}], [backchannel_providers__isnull, false]]]
-      - !Find [authentik_providers_oauth2.oauth2provider, [pk, {{ _inference_oauth_provider_pk }}], [name, agentgateway-inference], [client_id, agentgateway-inference]]
+      - !Condition [NOR, !Find [authentik_core.application, [pk, {{ _inference_oauth_application_pk }}]]]
+      - !Find [authentik_providers_oauth2.oauth2provider, [pk, {{ _inference_oauth_provider_pk }}], [name, agentgateway-inference], [client_id, agentgateway-inference], [application__isnull, true]]
     identifiers:
       pk: {{ _inference_oauth_provider_pk }}
 {% else %}
