@@ -1,0 +1,122 @@
+# Authentik public OAuth client for team inference. This template is inert until
+# inventory opts in. The inventory list limits consent to declared active human users.
+version: 1
+metadata:
+  name: agent-cloud - team inference OAuth
+{% if _inference_oauth_state == 'absent' %}
+entries:
+  - model: authentik_core.application
+    state: absent
+    identifiers:
+      slug: inference
+  - model: authentik_providers_oauth2.oauth2provider
+    state: absent
+    identifiers:
+      name: agentgateway-inference
+{% else %}
+entries:
+  - model: authentik_flows.flow
+    id: inference-authorization
+    identifiers:
+      slug: inference-authorization
+    attrs:
+      designation: authorization
+      name: Team inference authorization
+      title: Authorize team inference
+      authentication: require_authenticated
+  - model: authentik_policies_expression.expressionpolicy
+    id: inference-require-s256
+    identifiers:
+      name: agentgateway-inference-require-s256
+    attrs:
+      expression: |
+        params = request.context.get('goauthentik.io/providers/oauth2/params')
+        if params is None:
+            response_type = request.context.get('oauth_response_type')
+            grant_type = request.context.get('oauth_grant_type')
+            challenge = request.context.get('oauth_code_challenge')
+            method = request.context.get('oauth_code_challenge_method')
+        else:
+            response_type = params.response_type
+            grant_type = params.grant_type
+            challenge = params.code_challenge
+            method = params.code_challenge_method
+        return (
+            response_type == 'code'
+            and grant_type == 'authorization_code'
+            and bool(challenge)
+            and method == 'S256'
+        )
+  - model: authentik_policies_expression.expressionpolicy
+    id: inference-authorized-users
+    identifiers:
+      name: agentgateway-inference-authorized-users
+    attrs:
+      expression: |
+        allowed_usernames = {{ _inference_oauth_usernames | tojson }}
+        return bool(
+            request.user.is_authenticated
+            and request.user.is_active
+            and request.user.username in allowed_usernames
+        )
+  - model: authentik_providers_oauth2.scopemapping
+    id: inference-scope
+    identifiers:
+      name: agentgateway-inference-scope
+    attrs:
+      name: agentgateway-inference-scope
+      scope_name: inference
+      description: Access to the team inference gateway.
+      expression: |
+        return {"scope": "inference"}
+  - model: authentik_providers_oauth2.oauth2provider
+    id: provider-inference
+    identifiers:
+      name: agentgateway-inference
+    attrs:
+      client_type: public
+      client_id: agentgateway-inference
+      authorization_flow: !KeyOf inference-authorization
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+      redirect_uris:
+        - matching_mode: strict
+          url: http://127.0.0.1:43127/callback
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-offline_access]]
+        - !KeyOf inference-scope
+      include_claims_in_id_token: true
+      sub_mode: user_uuid
+      issuer_mode: per_provider
+  - model: authentik_core.application
+    id: inference-app
+    identifiers:
+      slug: inference
+    attrs:
+      name: Team inference
+      provider: !KeyOf provider-inference
+      open_in_new_tab: false
+      policy_engine_mode: all
+  - model: authentik_policies.policybinding
+    identifiers:
+      order: 0
+      policy: !KeyOf inference-require-s256
+      target: !KeyOf inference-authorization
+    attrs:
+      failure_result: false
+  - model: authentik_policies.policybinding
+    identifiers:
+      order: 1
+      policy: !KeyOf inference-authorized-users
+      target: !KeyOf inference-app
+    attrs:
+      failure_result: false
+  - model: authentik_policies.policybinding
+    identifiers:
+      order: 0
+      policy: !KeyOf inference-require-s256
+      target: !KeyOf inference-app
+    attrs:
+      failure_result: false
+{% endif %}
