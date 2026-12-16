@@ -4,6 +4,7 @@ import base64
 import copy
 import importlib.util
 import json
+import shutil
 import subprocess
 import time
 import urllib.error
@@ -1189,7 +1190,22 @@ class _PersonalTextBackend:
 
 
 def test_personal_sso_real_render_and_pinned_gateway(tmp_path):
-    assert subprocess.run(["podman", "image", "exists", POSTGRES_IMAGE], capture_output=True).returncode == 0
+    if shutil.which("podman") is None:
+        pytest.skip("podman is required for the pinned gateway runtime test")
+    for image in (IMAGE, POSTGRES_IMAGE):
+        try:
+            result = subprocess.run(
+                ["podman", "image", "exists", image], capture_output=True, timeout=10
+            )
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"timed out checking cached prerequisite image {image!r}")
+        if result.returncode == 1:
+            pytest.skip(f"pinned gateway runtime test requires cached image {image!r}")
+        if result.returncode != 0:
+            pytest.fail(
+                f"could not check cached prerequisite image {image!r}: "
+                f"podman image exists exited {result.returncode}"
+            )
     with ExitStack() as stack:
         chat = _PersonalTextBackend(stack)
         image_seen = []
