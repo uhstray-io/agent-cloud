@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import time
@@ -50,7 +51,7 @@ def _tag_value(loader, node):
     return loader.construct_mapping(node)
 
 
-for _tag in ("!Find", "!KeyOf", "!Env", "!Context"):
+for _tag in ("!Find", "!KeyOf", "!Env", "!Context", "!Condition"):
     BlueprintLoader.add_constructor(_tag, _tag_value)
 
 
@@ -150,11 +151,6 @@ def test_template_is_placed_only_by_the_inventory_opt_in():
     catalog = yaml.safe_load(CATALOG.read_text())["authentik_app_catalog"]
     assert all(entry["file"] != rendered_path for entry in catalog.values())
     assert "inference" not in catalog
-    play = DEPLOY.read_text()
-    assert "authentik_inference_oauth" in play
-    assert "extra_var_names" in play
-    assert "inference-oauth.yaml" in play
-    assert "Refuse to silently unmanage inference OAuth" in play
 
 
 def _phase_one_tasks():
@@ -351,13 +347,15 @@ def test_opt_in_placement_is_idempotent_and_retirement_is_explicit(tmp_path):
                 ["pk", APPLICATION_PK],
                 ["slug", "inference"],
                 ["provider", PROVIDER_PK],
+                ["backchannel_providers__isnull", True],
             ]],
             "identifiers": {"pk": APPLICATION_PK},
         },
         {
             "model": "authentik_providers_oauth2.oauth2provider",
             "state": "absent",
-            "conditions": [[
+            "conditions": [["NOR", ["authentik_core.application", ["pk", APPLICATION_PK],
+                                    ["backchannel_providers__isnull", False]]], [
                 "authentik_providers_oauth2.oauth2provider",
                 ["pk", PROVIDER_PK],
                 ["name", "agentgateway-inference"],
@@ -421,6 +419,7 @@ def _render_preflight(state, *, application_pk="", provider_pk=0, source_file_ex
         _inference_oauth_application_pk=application_pk,
         _inference_oauth_provider_pk=provider_pk,
         _inference_oauth_previous_file={"stat": {"exists": source_file_exists}},
+        _inference_oauth_record={"stat": {}},
     )
 
 
@@ -442,12 +441,53 @@ def test_managed_preflight_is_bounded_read_only_and_precedes_placement():
             "authentik-retirement-preflight.py", "exec")
 
 
+def test_ownership_record_requires_successful_readback_and_survives_repeated_runs(tmp_path):
+    directory = tmp_path / "deploy"
+    directory.mkdir()
+    record_file = directory / ".inference-oauth.last-applied"
+    record = f"inference-record:{APPLICATION_PK}:{'a' * 128}:{APPLICATION_PK}:{PROVIDER_PK}"
+    check = next(task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+                 if task.get("name") == "Confirm the applied inference OAuth objects and record their identities")
+    preflight = next(task for task in _phase_one_tasks()
+                     if task.get("name") == "Preflight managed inference OAuth ownership and collisions")
+    assert check["block"][0]["ansible.builtin.command"] == preflight["ansible.builtin.command"]
+    engine = tmp_path / "fake engine"
+    engine.write_text(f"#!/bin/sh\ngrep -q '^CONFIRM = True' || exit 3\nprintf '%s' {shlex.quote(record)}\n")
+    engine.chmod(0o700)
+
+    def invoke(*, check_mode=False, status=0):
+        play = {
+            "hosts": "localhost", "connection": "local", "gather_facts": False,
+            "vars": {
+                "container_engine": str(engine), "local_monorepo_dir": str(tmp_path), "monorepo_deploy_path": "deploy",
+                "_inference_oauth_state": "present", "_inference_oauth_application_pk": "",
+                "_inference_oauth_provider_pk": 0, "_inference_oauth_record": {"stat": {}},
+                "_inference_oauth_previous_file": {"stat": {"exists": False}}, "_users_verify": {"rc": status},
+            },
+            "tasks": [check],
+        }
+        result = _ansible(tmp_path, play, check=check_mode)
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result.stdout
+
+    invoke(check_mode=True)
+    invoke(status=2)
+    assert not record_file.exists()
+    invoke()
+    assert record_file.read_text() == record
+    assert record_file.stat().st_mode & 0o777 == 0o600
+    assert re.search(r"changed=0\b", invoke())
+    engine.write_text("#!/bin/sh\nexit 1\n")
+    invoke(status=2)
+    assert record_file.read_text() == record
+
+
 def test_managed_preflight_runs_in_check_mode_and_refuses_before_sentinel(tmp_path):
     task = next(task for task in _phase_one_tasks()
                 if task.get("name") == "Preflight managed inference OAuth ownership and collisions")
     invoked = tmp_path / "mock-engine-invoked"
     engine = tmp_path / "mock-container-engine"
-    engine.write_text(f"#!/bin/sh\nprintf invoked > {invoked}\ncat >/dev/null\nexit 3\n")
+    engine.write_text(f"#!/bin/sh\nprintf invoked > {shlex.quote(str(invoked))}\ncat >/dev/null\nexit 3\n")
     engine.chmod(0o700)
     sentinel = tmp_path / "must-not-run"
     tasks = [copy.deepcopy(task), {
@@ -465,6 +505,7 @@ def test_managed_preflight_runs_in_check_mode_and_refuses_before_sentinel(tmp_pa
             "_inference_oauth_application_pk": "",
             "_inference_oauth_provider_pk": 0,
             "_inference_oauth_previous_file": {"stat": {"exists": False}},
+            "_inference_oauth_record": {"stat": {}},
         },
         "tasks": tasks,
     }
@@ -626,19 +667,28 @@ def test_local_podman_pins_host_engine_and_clears_foreign_connection_settings(mo
 
     calls = []
 
-    class Result:
-        returncode = 0
-        stdout = '[{"State":"running","ConnectionInfo":{"PodmanSocket":{"Path":"/tmp/podman.sock"}}}]'
-
     def inspect(args, **kwargs):
         calls.append((args, kwargs))
-        return Result()
+        if args[2] == "list":
+            result = machines
+        else:
+            result = [{"Name": args[3], "State": "running",
+                       "ConnectionInfo": {"PodmanSocket": {"Path": "/tmp/podman.sock"}}}]
+        return subprocess.CompletedProcess(args, 0, json.dumps(result), "")
 
-    mac = local_podman(system="Darwin", which=lambda _name: "/local/bin/podman", run=inspect, env=inherited)
-    assert mac.prefix == ("--url", "unix:///tmp/podman.sock")
-    assert calls[0][0] == ["/local/bin/podman", "machine", "inspect"]
-    assert "CONTAINER_HOST" not in calls[0][1]["env"]
-    assert "CONTAINER_CONNECTION" not in calls[0][1]["env"]
+    for name in ("podman-machine-default", "fixture-vm"):
+        machines = [{"Name": name, "Running": True}]
+        if name != "podman-machine-default":
+            machines.append({"Name": "podman-machine-default", "Running": False})
+        mac = local_podman(system="Darwin", which=lambda _name: "/local/bin/podman", run=inspect, env=inherited)
+        assert mac.prefix == ("--url", "unix:///tmp/podman.sock")
+        assert calls[-2][0] == ["/local/bin/podman", "machine", "list", "--format", "json"]
+        assert calls[-1][0] == ["/local/bin/podman", "machine", "inspect", name]
+        assert all("CONTAINER_HOST" not in opts["env"] and "CONTAINER_CONNECTION" not in opts["env"]
+                   for _, opts in calls)
+    machines = [{"Name": "one", "Running": True}, {"Name": "two", "Running": True}]
+    with pytest.raises(RuntimeError, match="exactly one running machine"):
+        local_podman(system="Darwin", which=lambda _name: "/local/bin/podman", run=inspect, env=inherited)
 
     assert local_podman(system="Linux", which=lambda _name: None) is None
 
@@ -831,6 +881,21 @@ try:
     assert collision_result == 3
     assert Application.objects.filter(pk=unrelated.pk, slug="inference").exists()
     unrelated.delete()
+    stage = "first-use authorization helper collision refusal"
+    from authentik.flows.models import Flow
+    from authentik.core.models import Provider, PropertyMapping
+    from authentik.policies.expression.models import ExpressionPolicy
+    for create_collision in (
+        lambda: Flow.objects.create(name="other", slug="inference-authorization", designation="authorization"),
+        lambda: ExpressionPolicy.objects.create(name="agentgateway-inference-require-s256", expression="return False"),
+        lambda: ExpressionPolicy.objects.create(
+            name="agentgateway-inference-authorized-users", expression="return False",
+        ),
+        lambda: PropertyMapping.objects.create(name="agentgateway-inference-scope", expression="return None"),
+    ):
+        collision = create_collision()
+        assert run_preflight({preflight_initial!r})[0] == 3
+        collision.delete()
     stage = "first-use empty preflight"
     clean_result, _ = run_preflight({preflight_initial!r})
     assert clean_result == 0
@@ -854,8 +919,19 @@ try:
     assert blueprint_instance.status == "successful"
     assert blueprint_instance.last_applied_hash == hashlib.sha512(blueprint_path.read_text().encode()).hexdigest()
     stage = "managed repeat preflight"
-    active_preflight, _ = run_preflight({preflight_active!r})
+    def confirm(source):
+        return run_preflight(source.replace("CONFIRM = False", "CONFIRM = True"))
+
+    assert run_preflight({preflight_active!r})[0] == 3
+    active_preflight, active_output = confirm({preflight_active!r})
     assert active_preflight == 0
+    record = active_output.strip()
+    assert record.startswith("inference-record:")
+    checksum = hashlib.sha512(record.encode()).hexdigest()
+
+    def retry_preflight(source, checksum=checksum):
+        return run_preflight(source.replace('RECORD_CHECKSUM = ""', 'RECORD_CHECKSUM = %r' % checksum))
+
     stage = "provider readback"
     provider = OAuth2Provider.objects.get(client_id={CLIENT_ID!r})
     flow = provider.authorization_flow
@@ -869,21 +945,45 @@ try:
         "APPLICATION_PK = %r" % str(app.pk),
     ).replace("PROVIDER_PK = 101", "PROVIDER_PK = %r" % provider.pk)
     stage = "exact retirement preflight"
-    exact_absent_preflight, _ = run_preflight(preflight_absent_actual)
+    assert retry_preflight({preflight_active!r})[0] == 0
+    exact_absent_preflight, _ = retry_preflight(preflight_absent_actual)
     assert exact_absent_preflight == 0
     wrong_provider_preflight = preflight_absent_actual.replace(
         "PROVIDER_PK = %r" % provider.pk, "PROVIDER_PK = %r" % (provider.pk + 1),
     )
     stage = "mismatched retirement identifier refusal"
-    assert run_preflight(wrong_provider_preflight)[0] == 3
+    assert retry_preflight(wrong_provider_preflight)[0] == 3
     from django.db import transaction
     class RollbackSyntheticChange(Exception):
         pass
+    stage = "interrupted active update"
+    original_contents = blueprint_path.read_text()
+    blueprint_path.write_text(original_contents.replace("offline-inactive-proof", "different-enrollment"))
+    assert blueprint_path.read_text() != original_contents
+    assert run_preflight({preflight_active!r})[0] == 3
+    assert retry_preflight({preflight_active!r}, "0" * 128)[0] == 3
+    retry_code, retry_output = retry_preflight({preflight_active!r})
+    assert retry_code == 0
+    assert "inference-record:" not in retry_output
+    assert retry_preflight(wrong_provider_preflight)[0] == 3
+    stage = "same-name replacement during an interrupted update"
+    try:
+        with transaction.atomic():
+            Application.objects.filter(pk=original_app_pk).delete()
+            replacement = Application.objects.create(name="different", slug="inference", provider=provider)
+            assert replacement.pk != original_app_pk
+            assert retry_preflight({preflight_active!r})[0] == 3
+            assert retry_preflight(preflight_absent_actual)[0] == 3
+            assert Application.objects.filter(pk=replacement.pk).exists()
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    blueprint_path.write_text(original_contents)
     stage = "one-sided retirement refusal"
     try:
         with transaction.atomic():
             Application.objects.filter(pk=app.pk).delete()
-            assert run_preflight(preflight_absent_actual)[0] == 3
+            assert retry_preflight(preflight_absent_actual)[0] == 3
             raise RollbackSyntheticChange
     except RollbackSyntheticChange:
         pass
@@ -1069,9 +1169,13 @@ try:
         secure=True,
         HTTP_HOST=host,
     )
+    from authentik.flows.views.executor import SESSION_KEY_PLAN
     if isinstance(inactive, AccessDeniedResponse):
         assert inactive.policy_result is not None and not inactive.policy_result.passing
     else:
+        assert inactive.status_code == 302
+        assert urlsplit(inactive["Location"]).path == reverse("authentik_flows:default-authentication")
+        assert SESSION_KEY_PLAN not in inactive_client.session
         active_human_policy = user_policy_binding.policy
         inactive_result = active_human_policy.passes(PolicyRequest(inactive_user))
         active_result = active_human_policy.passes(PolicyRequest(user))
@@ -1247,7 +1351,24 @@ try:
     retirement = Importer.from_string(retirement_contents)
     valid_retirement, _ = retirement.validate()
     assert valid_retirement
+    stage = "backchannel cascade refusal in preflight and the importer"
+    dependent = Provider.objects.create(name="other-backchannel", backchannel_application=app, is_backchannel=True)
+    assert retry_preflight(preflight_absent_actual)[0] == 3
+    guarded = Importer.from_string(retirement_contents)
+    assert guarded.validate()[0]
+    assert guarded.apply()
+    assert Application.objects.filter(pk=original_app_pk).exists()
+    assert Provider.objects.filter(pk=original_provider_pk).exists()
+    assert Provider.objects.filter(pk=dependent.pk).exists()
+    dependent.delete()
     blueprint_path.write_text(retirement_contents)
+    stage = "interrupted retirement"
+    assert run_preflight(preflight_absent_actual)[0] == 3
+    assert retry_preflight(preflight_absent_actual, "0" * 128)[0] == 3
+    retry_code, retry_output = retry_preflight(preflight_absent_actual)
+    assert retry_code == 0
+    assert "inference-record:" not in retry_output
+    stage = "apply resumed retirement"
     apply_blueprint(str(blueprint_instance.pk))
     blueprint_instance.refresh_from_db()
     assert blueprint_instance.status == "successful"
@@ -1255,8 +1376,18 @@ try:
     assert not Application.objects.filter(slug="inference").exists()
     assert not OAuth2Provider.objects.filter(client_id="agentgateway-inference").exists()
     stage = "repeat retirement preflight"
-    absent_preflight, _ = run_preflight(preflight_absent_actual)
+    absent_preflight, absent_output = confirm(preflight_absent_actual)
     assert absent_preflight == 0
+    absent_checksum = hashlib.sha512(absent_output.strip().encode()).hexdigest()
+    assert retry_preflight(preflight_absent_actual, absent_checksum)[0] == 0
+    assert retry_preflight({preflight_active!r}, absent_checksum)[0] == 0
+    stage = "renamed registration survivors are detected by reviewed primary key"
+    for survivor in (
+        Application.objects.create(pk=original_app_pk, name="moved", slug="renamed"),
+        Provider.objects.create(pk=original_provider_pk, name="other-provider-name"),
+    ):
+        assert confirm(preflight_absent_actual)[0] == 3
+        survivor.delete()
     stage = "same-name replacement preservation"
     replacement_importer = Importer.from_string({runtime_rendered!r})
     valid_replacement, _ = replacement_importer.validate()
@@ -1267,6 +1398,8 @@ try:
     assert replacement_app.pk != original_app_pk
     assert replacement_provider.pk != original_provider_pk
     assert run_preflight(preflight_absent_actual)[0] == 3
+    assert retry_preflight(preflight_absent_actual)[0] == 3
+    assert retry_preflight({preflight_active!r}, absent_checksum)[0] == 3
     assert blueprint_path.read_text() == retirement_contents
     replay_contents = retirement_contents + "\\n# synthetic repeated retirement\\n"
     blueprint_path.write_text(replay_contents)

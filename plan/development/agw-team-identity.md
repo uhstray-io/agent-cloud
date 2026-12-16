@@ -6,7 +6,7 @@
 
 ## Problem
 
-A renewed access token and a direct client key must carry the same model permissions and consume the same personal budget. A service account, a caller-supplied header or an unknown subject must never select a person's key.
+A renewed access token and a direct client key must carry the same model permissions and consume the same personal budget. Decision requests at `/v1/sso/decide` are exempt from the hourly token budget. Their authorization checks remain unchanged. A service account, a caller-supplied header or an unknown subject must never select a person's key.
 
 ## Design Principles
 

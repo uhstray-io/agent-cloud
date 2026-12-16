@@ -384,6 +384,10 @@ frontendPolicies:
   # bounded client identity without recording prompts or completions. The old
   # config.logging setting cannot coexist with this policy (v1.5.0).
   accessLog:
+{% if _sso_enabled %}
+    # The pinned gateway otherwise logs the signed subject even on denied requests.
+    remove: [jwt.sub]
+{% endif %}
     add:
       identity: apiKey.name
       # v1.5.0 emits built-in http.path (telemetry/log.rs:1516). Its same-name
@@ -409,6 +413,9 @@ frontendPolicies:
     otlp:
       host: {{ agw_otlp_host }}
       fields:
+{% if _sso_enabled %}
+        remove: [jwt.sub]
+{% endif %}
         add:
           service: '"agentgateway"'
           identity: apiKey.name

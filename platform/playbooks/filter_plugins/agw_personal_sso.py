@@ -7,8 +7,12 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 _FAILURE = "invalid agw_personal_sso declaration"
+# The pinned gateway represents integral amounts with a 96-bit decimal mantissa.
+_MAX_TOKENS_PER_HOUR = (1 << 96) - 1
 _CONTEXT_KEYS = {
     "raw_admins",
     "admin_identities",
@@ -52,9 +56,12 @@ def _positive_integer(value):
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
-        return value if value > 0 else None
+        return value if 0 < value <= _MAX_TOKENS_PER_HOUR else None
     if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value):
-        return int(value)
+        if len(value) > len(str(_MAX_TOKENS_PER_HOUR)):
+            return None
+        parsed = int(value)
+        return parsed if parsed <= _MAX_TOKENS_PER_HOUR else None
     return None
 
 
@@ -131,8 +138,13 @@ def _jwks(value):
             except (ValueError, TypeError):
                 _invalid()
             try:
-                x509.load_der_x509_certificate(certificate)
-            except ValueError:
+                certificate_key = x509.load_der_x509_certificate(certificate).public_key()
+            except (ValueError, UnsupportedAlgorithm):
+                _invalid()
+            if not isinstance(certificate_key, rsa.RSAPublicKey):
+                _invalid()
+            certificate_numbers = certificate_key.public_numbers()
+            if certificate_numbers.n != modulus or certificate_numbers.e != exponent:
                 _invalid()
         for thumbprint, size in (("x5t", 20), ("x5t#S256", 32)):
             if thumbprint in key and len(_decode_base64url(key[thumbprint])) != size:

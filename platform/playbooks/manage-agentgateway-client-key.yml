@@ -219,6 +219,10 @@
         _bm_path: "services/{{ service_name }}"
         _bm_data: "{{ {_field: _new_value} }}"
         _bm_on_missing: fail
+        _bm_guard_version: >-
+          {{ (_agw_stored.json.data.metadata.version | default(-1, true))
+             if ((agw_unified_provider_enabled | default(false) is sameas true) or _agw_personal_sso.enabled)
+             else none }}
         _bm_missing_msg: "secret/services/{{ service_name }} does not exist yet — run the deploy first; it mints every declared identity."
       when: _action == 'rotate'
 
@@ -230,6 +234,10 @@
         _bm_path: "services/{{ service_name }}"
         _bm_remove: ["{{ _field }}"]
         _bm_on_missing: fail
+        _bm_guard_version: >-
+          {{ (_agw_stored.json.data.metadata.version | default(-1, true))
+             if ((agw_unified_provider_enabled | default(false) is sameas true) or _agw_personal_sso.enabled)
+             else none }}
         _bm_missing_msg: "secret/services/{{ service_name }} does not exist — nothing to revoke."
       when: _action == 'revoke'
 

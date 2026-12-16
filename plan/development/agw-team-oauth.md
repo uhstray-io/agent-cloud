@@ -48,6 +48,8 @@ The local check proves the template's token contract in the pinned image with sy
 4. Require the recorded IDs to match the linked application and provider or confirm both are gone. Refuse mismatched, one-sided or ambiguous records before placement. The retirement blueprint targets only those primary keys, application first. Keep the shared mappings, signing certificate and unrelated applications.
 5. Already-issued access tokens can remain valid until expiry. During rollback, keep gateway acceptance disabled until the intended issuer, client and enrollment have been verified.
 
+After successful application and readback, the deployment records the blueprint ID, applied hash, linked application and provider IDs, and the IDs of the flow, policies and scope mapping in `.inference-oauth.last-applied` beside `blueprints-active`. This host-local record has mode `0600`. A retry after rendering a changed file uses the last successful record and refuses unrelated rows. If the first application stops after creating rows but before saving that record, a retry refuses to adopt them. Stop for reviewed recovery. Do not create a record by hand.
+
 Check mode still runs the read-only preflight. It skips managed post-apply verification because it does not apply the blueprint.
 
 ## Implementation phases
@@ -57,21 +59,21 @@ Check mode still runs the read-only preflight. It skips managed post-apply verif
 3. Place the existing Jinja blueprint through `Deploy Authentik` only for a managed inventory state, with a new-application-only S256 policy and exact declared-human authorization policy.
 4. Verify the managed or absent application/provider state after application. Preserve the check-mode path that cannot expect a new registration to exist.
 5. Validate the rendered blueprint with the cached Authentik 2024.12.3 image in an isolated fixture with external networking disabled and no real credentials.
-6. Run targeted tests, the existing blueprint-placement test, review the diff and commit locally.
+6. Run `python3 -m pytest -q -rs --tb=short platform/tests/test_agentgateway_team_oauth.py` and the existing blueprint placement test. Review the diff and commit locally.
 
 ## Validation criteria
 
-| Check | Pass condition |
-|---|---|
-| Focused registration proof | The target pytest command passes and shows the expected rendered contract. |
-| Existing blueprint placement | `platform/tests/test_authentik_retired_apps.py` passes; the template is not a `blueprints/*.yaml` file. |
-| Deployment opt-in | An omitted declaration places no registration; only the validated inventory state selects the template. |
-| Managed lifecycle | Repeated `present` placement is idempotent; explicit `absent` removes only the application and provider in order; omission of a prior managed file is refused. |
-| Post-apply verification | Check the provider by client ID and name, public client type, strict callback, application link and all-policies mode. Verify the enabled active-human and S256 bindings on the declared targets. After retirement both objects must be absent. |
-| Authentik 2024.12.3 validation | The installed image accepts the rendered blueprint and the local policy check rejects missing/plain PKCE, including after a positive S256 check in the same user/session. |
-| In-process consent and callback exchange | The isolated Django client follows the consent challenge through the dedicated executor to the exact fixed callback, then exchanges that callback code. A real browser or gateway client is not exercised. |
-| Refresh revocation | Refresh rotates the token and access-token `uid` while preserving subject and scope. Public-client revocation without a secret returns `401 invalid_client`; synthetic provider-side revocation blocks later renewal. Already-issued access JWT revocation is not tested. |
-| Change scope | Managed registration, preflight, verification, offline proof, linked gateway identity and operator guidance. Live activation remains separate. |
+| Step | Check | Pass condition |
+|---|---|---|
+| 2 | Focused registration proof | `python3 -m pytest -q -rs --tb=short platform/tests/test_agentgateway_team_oauth.py` passes and verifies the rendered contract. |
+| 6 | Existing blueprint placement | `platform/tests/test_authentik_retired_apps.py` passes; the template is not a `blueprints/*.yaml` file. |
+| 3 | Deployment opt-in | An omitted declaration places no registration; only the validated inventory state selects the template. |
+| 3 | Managed lifecycle | Repeated `present` placement is idempotent; explicit `absent` removes only the application and provider in order; omission of a prior managed file is refused. |
+| 4 | Post-apply verification | Check the provider by client ID and name, public client type, strict callback, application link and all-policies mode. Verify the enabled active-human and S256 bindings on the declared targets. After retirement both objects must be absent. |
+| 5 | Authentik 2024.12.3 validation | The installed image accepts the rendered blueprint and the local policy check rejects missing/plain PKCE, including after a positive S256 check in the same user/session. |
+| 5 | In-process consent and callback exchange | The isolated Django client follows the consent challenge through the dedicated executor to the exact fixed callback, then exchanges that callback code. A real browser or gateway client is not exercised. |
+| 5 | Refresh revocation | Refresh rotates the token and access-token `uid` while preserving subject and scope. Public-client revocation without a secret returns `401 invalid_client`; synthetic provider-side revocation blocks later renewal. Already-issued access JWT revocation is not tested. |
+| 1 | Change scope | Managed registration, preflight, verification, offline proof, linked gateway identity and operator guidance. Live activation remains separate. |
 
 ## Security considerations
 

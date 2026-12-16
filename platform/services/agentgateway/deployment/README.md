@@ -76,7 +76,9 @@ the enrollment checks run.
   public signing keys and a `subjects` list. Map each signed Authentik subject to
   one existing personal identity. Requests under `/v1/sso/` share its model grants
   and hourly budget with direct key requests, including after token renewal.
-  Service keys and the operator UI keep their own authentication.
+  Decision requests at `/v1/sso/decide` are exempt from the hourly token budget.
+  Their authorization checks remain unchanged. Service keys and the operator UI
+  keep their own authentication.
 - For [shared routing](../../../../plan/development/agw-team-access.md), enable
   `agw_unified_provider_enabled`, set `agw_own_provider_name` and omit
   `agw_image_provider_name`. The provider name grants no access. Image generation
@@ -102,9 +104,11 @@ inventory. Run **Deploy Authentik**. Issued access tokens may remain valid
 until they expire or the gateway rejects them.
 
 For rollback, redeploy the last approved source with current
-enrollment and keys. Never restore an older token policy or `.env`. A key hash
-cannot reveal a removed subject. The deploy excludes staged configurations with
-`jwtAuth` from `config.yaml.previous` but leaves pre-existing backups unchecked.
+enrollment and keys. Never restore `config.yaml.previous`, an older token policy
+or `.env` for personal sign-in. A key hash cannot reveal a removed subject.
+The deploy discards staged configurations containing raw client keys or
+`jwtAuth` and leaves any existing `config.yaml.previous` untouched. That
+snapshot can predate the last change.
 
 AC-1695 tracks the exact expiry cutoff. The synthetic checks cover missing expiry
 and a token five minutes past expiry. Live sign-in, secure storage and Orca

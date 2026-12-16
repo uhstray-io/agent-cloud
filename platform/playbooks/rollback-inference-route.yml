@@ -10,9 +10,10 @@
 # rotated away. This playbook encodes both, so neither is a manual step.
 #
 # Modes (-e mode=..., default gateway-config):
-#   gateway-config  The gateway stays in the path. The rendered config that was live before
-#                   the last change (`config.yaml.previous` in the deploy directory) goes back
-#                   into place and the gateway is recreated on it. Caddy is not touched.
+#   gateway-config  The gateway stays in the path. It uses the last eligible snapshot
+#                   (`config.yaml.previous` in the deploy directory). Replaced configs
+#                   containing raw keys or JWT trust are ineligible, so the snapshot may
+#                   predate the last change. The gateway is recreated. Caddy is untouched.
 #                   The previous config is first validated with the pinned gateway image
 #                   (tasks/agw-validate-config.yml, the deploy's own check, also under --check):
 #                   one that does not validate is refused with nothing changed. The config it
@@ -469,12 +470,11 @@
         that: _rb_cfg.results[1].stat.exists
         fail_msg: >-
           {{ _deploy_dir }}/config.yaml.previous does not exist: no earlier rendered config was
-          kept, so there is nothing to go back to. The deploy keeps the config it replaces
-          there; until a deploy has replaced one, roll back in direct mode or fix forward.
+          kept. Deploys exclude replaced configurations containing raw keys or JWT trust.
+          Fix forward if no eligible snapshot exists.
       when: _rb_mode == 'gateway-config'
 
-    # A kept config can enrol a key that has since been rotated or revoked (the deploy keeps
-    # whatever the last changed render replaced, and rotate/revoke IS a changed render), or the
+    # A kept config can enrol a key that has since been rotated or revoked, or the
     # shared vLLM key after its grace period ended. Putting it back would re-admit that key, so
     # the rollback refuses before any write. The files hold key hashes (or, under local-dev's
     # agw_plaintext_keys, keys), so they are read and compared in no_log tasks that keep only

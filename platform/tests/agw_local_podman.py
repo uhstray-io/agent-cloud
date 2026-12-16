@@ -81,24 +81,26 @@ def local_podman(*, system=None, which=None, run=None, env=None):
         return LocalPodman(binary, ("--remote=false",), selected_env)
     if selected_system != "Darwin":
         raise RuntimeError(f"unsupported local Podman host platform: {selected_system}")
-    inspect = (subprocess.run if run is None else run)(
-        [binary, "machine", "inspect"],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        env=selected_env,
-        check=False,
-    )
-    if inspect.returncode != 0:
-        raise RuntimeError(f"local Podman machine inspection failed with status {inspect.returncode}")
+
+    def machine(*args):
+        result = (subprocess.run if run is None else run)(
+            [binary, "machine", *args],
+            capture_output=True, text=True, timeout=15, env=selected_env, check=False,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"local Podman machine {args[0]} failed with status {result.returncode}")
+        return json.loads(result.stdout)
+
     try:
-        machines = json.loads(inspect.stdout)
-        if isinstance(machines, dict):
-            machines = [machines]
-        running = [machine for machine in machines if machine.get("State") == "running"]
-        if len(running) != 1:
+        running = [row["Name"] for row in machine("list", "--format", "json") if row["Running"] is True]
+        if len(running) != 1 or not isinstance(running[0], str) or not running[0] or running[0].startswith("-"):
             raise ValueError
-        socket_path = running[0]["ConnectionInfo"]["PodmanSocket"]["Path"]
+        inspected = machine("inspect", running[0])
+        if isinstance(inspected, dict):
+            inspected = [inspected]
+        if len(inspected) != 1 or inspected[0]["Name"] != running[0] or inspected[0]["State"] != "running":
+            raise ValueError
+        socket_path = inspected[0]["ConnectionInfo"]["PodmanSocket"]["Path"]
         if not isinstance(socket_path, str) or not socket_path.startswith("/"):
             raise ValueError
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):

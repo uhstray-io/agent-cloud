@@ -300,12 +300,22 @@
       ansible.builtin.assert:
         that:
           - not (_inference_oauth_previous_file.stat.exists | default(false))
-        fail_msg: "inference-oauth.yaml was previously managed; declare state: absent and deploy its retirement before removing the inventory declaration."
+        fail_msg: "inference-oauth.yaml was previously managed; declare state: absent for retirement and retain that declaration after deployment."
         quiet: true
       when: _inference_oauth_state == 'unmanaged'
 
+    # The watched file may already contain a pending update after an interrupted run.
+    # Read only a checksum outside that directory. The server independently reconstructs
+    # the expected record from its last successful blueprint and the exact linked rows.
+    - name: "Read the inference OAuth last-applied record checksum"
+      ansible.builtin.stat:
+        path: "{{ _deploy_dir }}/.inference-oauth.last-applied"
+        checksum_algorithm: sha512
+      register: _inference_oauth_record
+      when: _inference_oauth_state in ['present', 'absent']
+
     - name: "Preflight managed inference OAuth ownership and collisions"
-      ansible.builtin.command:
+      ansible.builtin.command: &inference_oauth_probe
         argv:
           - "{{ container_engine | default('podman') }}"
           - exec
@@ -320,7 +330,9 @@
           import django
           django.setup()
           from authentik.blueprints.models import BlueprintInstance
-          from authentik.core.models import Application, Provider
+          from authentik.core.models import Application, Provider, PropertyMapping
+          from authentik.flows.models import Flow
+          from authentik.policies.models import Policy
           from authentik.providers.oauth2.models import OAuth2Provider
           import hashlib
           import os
@@ -329,17 +341,26 @@
           STATE = {{ _inference_oauth_state | to_json }}
           APPLICATION_PK = {{ _inference_oauth_application_pk | string | to_json }}
           PROVIDER_PK = {{ _inference_oauth_provider_pk | int | to_json }}
+          CONFIRM = {{ 'True' if (_inference_oauth_confirm | default(false)) else 'False' }}
           SOURCE_FILE_EXISTS = {{ 'True' if (_inference_oauth_previous_file.stat.exists | default(false)) else 'False' }}
 
+          RECORD_CHECKSUM = {{ _inference_oauth_record.stat.checksum | default('') | to_json }}
           apps = list(Application.objects.filter(slug="inference"))
           base_named_providers = list(Provider.objects.filter(name="agentgateway-inference"))
           named_providers = list(OAuth2Provider.objects.filter(name="agentgateway-inference"))
           client_providers = list(OAuth2Provider.objects.filter(client_id="agentgateway-inference"))
           providers = {row.pk: row for row in named_providers + client_providers}
-          blueprint = BlueprintInstance.objects.filter(path="custom/inference-oauth.yaml").first()
+          helpers = [
+              Flow.objects.filter(slug="inference-authorization").first(),
+              Policy.objects.filter(name="agentgateway-inference-require-s256").first(),
+              Policy.objects.filter(name="agentgateway-inference-authorized-users").first(),
+              PropertyMapping.objects.filter(name="agentgateway-inference-scope").first(),
+          ]
+          blueprints = list(BlueprintInstance.objects.filter(path="custom/inference-oauth.yaml"))
+          blueprint = blueprints[0] if len(blueprints) == 1 else None
           previous_hash = ""
           previous_is_present = False
-          if SOURCE_FILE_EXISTS and os.path.isfile("/blueprints/custom/inference-oauth.yaml"):
+          if (CONFIRM or SOURCE_FILE_EXISTS) and os.path.isfile("/blueprints/custom/inference-oauth.yaml"):
               with open("/blueprints/custom/inference-oauth.yaml", "rb") as source:
                   previous_bytes = source.read()
               previous_hash = hashlib.sha512(previous_bytes).hexdigest()
@@ -350,44 +371,50 @@
                   and any(entry.get("id") == "inference-app" for entry in previous_entries)
                   and any(entry.get("id") == "provider-inference" for entry in previous_entries)
               )
-          prior_active = bool(
-              previous_is_present and blueprint is not None
-              and blueprint.status == "successful"
-              and blueprint.last_applied_hash == previous_hash
-          )
-
           def refuse(reason):
               print("inference OAuth preflight refused: " + reason)
               sys.exit(3)
 
-          if STATE == "present":
-              if prior_active:
-                  if len(apps) != 1 or len(named_providers) != 1 or len(client_providers) != 1:
-                      refuse("previously managed application or provider is missing or ambiguous")
-                  if apps[0].provider_id != named_providers[0].pk or named_providers[0].pk != client_providers[0].pk:
-                      refuse("previously managed application and provider no longer form the declared pair")
-              elif apps or base_named_providers or providers:
-                  refuse("an application or provider collision exists without prior active management")
-          elif STATE == "absent":
-              app_by_pk = list(Application.objects.filter(pk=APPLICATION_PK))
-              provider_by_pk = list(OAuth2Provider.objects.filter(pk=PROVIDER_PK))
-              all_provider_by_pk = list(Provider.objects.filter(pk=PROVIDER_PK))
-              if len(apps) > 1 or len(base_named_providers) > 1 or len(named_providers) > 1 or len(client_providers) > 1 or len(providers) > 1:
-                  refuse("retirement identifiers collide with ambiguous rows")
-              if not apps and not base_named_providers and not providers and not app_by_pk and not all_provider_by_pk:
-                  print("inference OAuth preflight: both declared rows already absent")
-              elif not prior_active:
-                  refuse("existing rows cannot be retired without prior active managed blueprint evidence")
-              elif len(apps) != 1 or len(base_named_providers) != 1 or len(named_providers) != 1 or len(client_providers) != 1:
-                  refuse("retirement is one-sided or has unrelated identifier collisions")
-              elif (len(app_by_pk) != 1 or len(provider_by_pk) != 1
-                    or apps[0].pk != app_by_pk[0].pk
-                    or all_provider_by_pk[0].pk != provider_by_pk[0].pk
-                    or named_providers[0].pk != provider_by_pk[0].pk
-                    or apps[0].provider_id != provider_by_pk[0].pk):
-                  refuse("retirement identifiers do not match the linked application and provider")
-              else:
-                  print("inference OAuth preflight: exact linked rows match retirement identifiers")
+          if len(blueprints) > 1:
+              refuse("multiple instances claim the inference blueprint")
+          successful = bool(blueprint and blueprint.status == "successful" and blueprint.last_applied_hash)
+          paired = (len(apps) == len(base_named_providers) == len(named_providers) == len(client_providers) == 1
+                    and apps[0].provider_id == named_providers[0].pk == client_providers[0].pk)
+          has_registration = bool(apps or base_named_providers or providers)
+          if has_registration and not paired:
+              refuse("application or provider is one-sided, unrelated or ambiguous")
+          if paired and not all(helpers):
+              refuse("the managed authorization flow, policies or scope mapping are missing")
+          if paired and Provider.objects.filter(backchannel_application=apps[0]).exists():
+              refuse("a backchannel provider depends on the inference application")
+
+          # The previous receipt stays authoritative during a pending render. Bind both
+          # registration rows and every retained helper to the last successful application.
+          if successful:
+              pair_ids = f"{apps[0].pk}:{apps[0].provider_id}" if paired else "absent"
+              helper_ids = ":".join(str(row.pk) if row else "-" for row in helpers)
+              record = f"inference-record:{blueprint.pk}:{blueprint.last_applied_hash}:{pair_ids}:{helper_ids}"
+          else:
+              record = ""
+          if CONFIRM:
+              if not successful or previous_hash != blueprint.last_applied_hash or previous_is_present != (STATE == "present"):
+                  refuse("the requested blueprint has not been successfully applied")
+              if paired != (STATE == "present"):
+                  refuse("the registration presence does not match the applied declaration")
+          elif has_registration or any(helpers):
+              if not record or not previous_hash or hashlib.sha512(record.encode()).hexdigest() != RECORD_CHECKSUM:
+                  refuse("registration or helper collision without an exact last-applied ownership record")
+
+          if STATE == "absent":
+              app_by_pk = Application.objects.filter(pk=APPLICATION_PK).exists()
+              provider_by_pk = Provider.objects.filter(pk=PROVIDER_PK).exists()
+              if paired:
+                  if str(apps[0].pk) != APPLICATION_PK or named_providers[0].pk != PROVIDER_PK:
+                      refuse("retirement identifiers do not match the linked application and provider")
+              elif app_by_pk or provider_by_pk:
+                  refuse("a reviewed primary key still exists under an unrelated identifier")
+          if CONFIRM:
+              print(record)
       register: _inference_oauth_collision_preflight
       changed_when: false
       check_mode: false
@@ -885,6 +912,31 @@
       # Judged below with the OIDC check, so the step result records the failure.
       failed_when: false
       check_mode: false
+
+    # Check immutable identifiers through the ORM because the application API
+    # looks up by slug. A renamed row must not pass a retirement check. Persist
+    # only verified identifiers, never a rendered declaration or credentials.
+    - name: "Confirm the applied inference OAuth objects and record their identities"
+      when:
+        - not ansible_check_mode
+        - _inference_oauth_state | default('unmanaged') in ['present', 'absent']
+        - _users_verify.rc == 0
+      block:
+        - name: "Check the successfully applied inference OAuth identifiers"
+          ansible.builtin.command: *inference_oauth_probe
+          vars:
+            _inference_oauth_confirm: true
+          changed_when: false
+          register: _inference_oauth_verified
+          timeout: 45
+
+        - name: "Save the verified inference OAuth record outside the watched directory"
+          ansible.builtin.copy:
+            dest: "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}/.inference-oauth.last-applied"
+            content: "{{ _inference_oauth_verified.stdout_lines | select('match', '^inference-record:') | first }}"
+            mode: "0600"
+          vars:
+            _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
 
     - name: "Blueprint verify: result"
       ansible.builtin.debug:

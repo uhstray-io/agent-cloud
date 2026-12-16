@@ -10,7 +10,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -58,12 +58,9 @@ def _signing_key():
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
-@lru_cache
-def _jwks():
-    signing_key = _signing_key()
-    public_numbers = signing_key.public_key().public_numbers()
+def _certificate_for(signing_key):
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "synthetic issuer")])
-    certificate = (
+    return (
         x509.CertificateBuilder()
         .subject_name(name)
         .issuer_name(name)
@@ -74,6 +71,13 @@ def _jwks():
         .sign(signing_key, hashes.SHA256())
         .public_bytes(serialization.Encoding.DER)
     )
+
+
+@lru_cache
+def _jwks():
+    signing_key = _signing_key()
+    public_numbers = signing_key.public_key().public_numbers()
+    certificate = _certificate_for(signing_key)
     return {
         "keys": [{
             "kty": "RSA",
@@ -231,6 +235,44 @@ def _valid_sso_inventory(**extra):
         "agw_personal_sso": _declaration(),
         **extra,
     }
+
+
+@contextmanager
+def _fake_openbao(stored):
+    requests = []
+    token = "synthetic-openbao-token"
+    role_id = "synthetic-openbao-role"
+    secret_id = "synthetic-openbao-secret"
+
+    class Handler(DrainingHandler):
+        def log_message(self, *_args):
+            pass
+
+        def _json(self, payload):
+            data = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append((self.path, payload == {"role_id": role_id, "secret_id": secret_id}))
+            if self.path != "/v1/auth/approle/login":
+                self.send_error(404)
+                return
+            self._json({"auth": {"client_token": token}})
+
+        def do_GET(self):
+            requests.append((self.path, self.headers.get("X-Vault-Token") == token))
+            if self.path != "/v1/secret/data/services/agentgateway":
+                self.send_error(404)
+                return
+            self._json({"data": {"data": stored}})
+
+    with serve(Handler) as url:
+        yield url, requests, role_id, secret_id
 
 
 def _named_task(path, task_name, play_name=None):
@@ -404,6 +446,33 @@ def test_malformed_personal_sso_declaration_stops_before_following_mutation(tmp_
 
 
 @pytest.mark.parametrize(
+    "budget_override",
+    [
+        {"agw_client_policies": {"alice": {"tokens_per_hour": 1 << 96}}},
+        {"agw_client_policies": {}, "agw_tier_tokens_per_hour": {"admin": 20000, "developer": 1 << 96}},
+        {"agw_rate_tokens_per_hour": 1 << 96},
+    ],
+    ids=["explicit-budget", "tier-budget", "global-budget"],
+)
+def test_unrepresentable_budget_stops_before_key_management_mutation(tmp_path, budget_override):
+    path = FILTER_PATH.parents[1] / "manage-agentgateway-client-key.yml"
+    task = _named_task(
+        path,
+        "Refuse malformed personal SSO declaration before key rotation",
+        "Rotate or revoke one agentgateway client key",
+    )
+    result, sentinel = _isolated_task(
+        tmp_path,
+        task,
+        _valid_sso_inventory(**budget_override),
+    )
+
+    assert result.returncode != 0
+    assert not sentinel.exists()
+    assert "invalid agw_personal_sso declaration" in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
     "stored",
     [
         {},
@@ -431,6 +500,43 @@ def test_key_management_actual_preflight_assert_rejects_bad_stored_personal_keys
     assert result.returncode != 0
     assert not sentinel.exists()
     assert all(value not in result.stdout + result.stderr for value in stored.values())
+
+
+@pytest.mark.parametrize(
+    "stored,accepted",
+    [
+        ({"client_alice": "synthetic-openbao-key-0123456789abcdef"}, True),
+        ({}, False),
+    ],
+    ids=["valid-response", "missing-personal-key"],
+)
+def test_deploy_openbao_preflight_block_gates_placement(tmp_path, stored, accepted):
+    path = FILTER_PATH.parents[1] / "deploy-agentgateway.yml"
+    task = _named_task(
+        path,
+        "Validate enrolled personal SSO keys before gateway placement",
+        "Phase 1: Place repo + manage agentgateway secrets",
+    )
+    inventory = _valid_sso_inventory(service_name="agentgateway")
+    with _fake_openbao(stored) as (url, requests, role_id, secret_id):
+        result, sentinel = _isolated_task(
+            tmp_path,
+            task,
+            inventory,
+            play_vars={"_bao_url": url, "_bao_role_id": role_id, "_bao_secret_id": secret_id},
+        )
+
+    assert [path for path, _ in requests] == [
+        "/v1/auth/approle/login",
+        "/v1/secret/data/services/agentgateway",
+    ]
+    assert all(token_matched for _, token_matched in requests)
+    assert (result.returncode == 0) is accepted
+    assert sentinel.exists() is accepted
+    output = result.stdout + result.stderr
+    assert all(value not in output for value in (
+        "synthetic-openbao-key-0123456789abcdef", role_id, secret_id, "synthetic-openbao-token",
+    ))
 
 
 def test_key_management_actual_preflight_assert_skips_stored_sso_check_when_disabled(tmp_path):
@@ -834,6 +940,11 @@ def test_issuer_allows_an_explicit_nondefault_https_port():
     lambda jwks: jwks["keys"][0].update(x5c=[123]),
     lambda jwks: jwks["keys"][0].update(x5c=["AA==", "AA=="]),
     lambda jwks: jwks["keys"][0].update(x5c=jwks["keys"][0]["x5c"] * 2),
+    lambda jwks: jwks["keys"][0].update(
+        x5c=[base64.b64encode(
+            _certificate_for(rsa.generate_private_key(public_exponent=65537, key_size=2048))
+        ).decode("ascii")]
+    ),
     lambda jwks: jwks["keys"][0].update(x5c=[base64.b64encode(b"\x30\x03\x02\x01\x01").decode("ascii")]),
     lambda jwks: jwks["keys"][0].update(x5t="not-a-thumbprint"),
     lambda jwks: jwks["keys"][0].update(x5t=_b64url(b"\x01" * 19)),
@@ -920,6 +1031,9 @@ def test_subject_rows_require_unique_canonical_subjects_for_enrolled_people(subj
     lambda enrollment: enrollment.update(policies={"alice": {"tokens_per_hour": "unbounded"}}),
     lambda enrollment: enrollment.update(tier_budgets={"developer": 0}),
     lambda enrollment: enrollment.update(global_budget=-1),
+    lambda enrollment: enrollment.update(policies={"alice": {"tokens_per_hour": 1 << 96}}),
+    lambda enrollment: enrollment.update(tier_budgets={"developer": 1 << 96}),
+    lambda enrollment: enrollment.update(global_budget=1 << 96),
 ])
 def test_malformed_or_unbudgeted_enrollment_fails_closed(change):
     enrollment = _enrollment()
@@ -945,6 +1059,13 @@ def test_enrollment_context_rejects_unrecognized_fields():
 def test_personal_identity_uses_its_explicit_per_identity_budget():
     enrollment = _enrollment()
     enrollment["policies"]["alice"] = {"tokens_per_hour": 1234}
+
+    assert _validate(enrollment=enrollment)["enabled"] is True
+
+
+def test_personal_identity_accepts_the_maximum_supported_budget():
+    enrollment = _enrollment()
+    enrollment["policies"]["alice"] = {"tokens_per_hour": (1 << 96) - 1}
 
     assert _validate(enrollment=enrollment)["enabled"] is True
 
@@ -1055,7 +1176,7 @@ def test_personal_enrollment_cannot_overlap_legacy_reserved_identity():
         _validate(declaration, enrollment)
 
 
-def _access_token(subject, *, claims=None, header=None, signing_key=None):
+def _access_token(subject, *, claims=None, header=None, signing_key=None, omit_claims=()):
     def encode(value):
         return base64.urlsafe_b64encode(json.dumps(value, separators=(",", ":")).encode()).rstrip(b"=").decode()
 
@@ -1069,6 +1190,8 @@ def _access_token(subject, *, claims=None, header=None, signing_key=None):
         "uid": "synthetic-uid-" + subject[-4:],
     }
     payload.update(claims or {})
+    for claim in omit_claims:
+        payload.pop(claim, None)
     token_header = {"alg": "RS256", "kid": "0123456789abcdef0123456789abcdef", "typ": "JWT"}
     token_header.update(header or {})
     signing_input = f"{encode(token_header)}.{encode(payload)}".encode()
@@ -1227,7 +1350,13 @@ def test_personal_sso_real_render_and_pinned_gateway(tmp_path):
             f"http://host.containers.internal:{image_url.rsplit(':', 1)[1]}",
             f"host.containers.internal:{decision_url.rsplit(':', 1)[1]}",
         )
+        # Enable both log emitters on the pin. The unused OTLP destination is
+        # loopback inside the disposable gateway and cannot reach an external collector.
+        host_vars.update(agw_otlp_logs=True, agw_otlp_host="127.0.0.1:4317")
         config, env = _render_actual(tmp_path, host_vars=host_vars)
+        access_log = config["frontendPolicies"]["accessLog"]
+        assert "jwt.sub" in access_log["remove"]
+        assert "jwt.sub" in access_log["otlp"]["fields"]["remove"]
         route_map = {route["name"]: route for route in config["routes"]}
         public = route_map["personal-sso"]
         assert public["policies"]["urlRewrite"]["path"]["prefix"] == "/v1/"
@@ -1275,9 +1404,11 @@ def test_personal_sso_real_render_and_pinned_gateway(tmp_path):
                 ("wrong audience", _access_token(ALICE_SUBJECT, claims={"aud": "other"}), "Bearer"),
                 ("wrong azp", _access_token(ALICE_SUBJECT, claims={"azp": "other"}), "Bearer"),
                 ("wrong scope", _access_token(ALICE_SUBJECT, claims={"scope": "openid inference"}), "Bearer"),
-                ("missing expiry", _access_token(ALICE_SUBJECT, claims={"exp": None}), "Bearer"),
+                ("null expiry", _access_token(ALICE_SUBJECT, claims={"exp": None}), "Bearer"),
+                ("missing expiry", _access_token(ALICE_SUBJECT, omit_claims=("exp",)), "Bearer"),
                 ("expired", _access_token(ALICE_SUBJECT, claims={"exp": int(time.time()) - 300}), "Bearer"),
-                ("missing uid", _access_token(ALICE_SUBJECT, claims={"uid": None}), "Bearer"),
+                ("null uid", _access_token(ALICE_SUBJECT, claims={"uid": None}), "Bearer"),
+                ("missing uid", _access_token(ALICE_SUBJECT, omit_claims=("uid",)), "Bearer"),
                 ("empty uid", _access_token(ALICE_SUBJECT, claims={"uid": ""}), "Bearer"),
                 ("id token", _access_token(ALICE_SUBJECT, claims={"azp": None, "uid": None}), "Bearer"),
                 ("unmapped subject", _access_token("550e8400-e29b-41d4-a716-446655440009"), "Bearer"),
@@ -1359,6 +1490,8 @@ def test_personal_sso_real_render_and_pinned_gateway(tmp_path):
             dump_text = json.dumps(json.loads(dump.stdout))
             for secret in (ALICE_KEY, BOB_KEY, SERVICE_KEY):
                 assert secret not in dump_text and secret.encode() not in logs.stdout + logs.stderr
+            for subject in (ALICE_SUBJECT, BOB_SUBJECT):
+                assert subject.encode() not in logs.stdout + logs.stderr
 
             podman.remove_container(container)
             container = None
