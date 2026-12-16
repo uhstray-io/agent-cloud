@@ -1,8 +1,19 @@
 # Authentik public OAuth client for team inference. This template is inert until
-# a separately reviewed deploy path places it and the application permission is approved.
+# inventory opts in. The inventory list limits consent to declared active human users.
 version: 1
 metadata:
   name: agent-cloud - team inference OAuth
+{% if _inference_oauth_state == 'absent' %}
+entries:
+  - model: authentik_core.application
+    state: absent
+    identifiers:
+      slug: inference
+  - model: authentik_providers_oauth2.oauth2provider
+    state: absent
+    identifiers:
+      name: agentgateway-inference
+{% else %}
 entries:
   - model: authentik_flows.flow
     id: inference-authorization
@@ -35,6 +46,18 @@ entries:
             and grant_type == 'authorization_code'
             and bool(challenge)
             and method == 'S256'
+        )
+  - model: authentik_policies_expression.expressionpolicy
+    id: inference-authorized-users
+    identifiers:
+      name: agentgateway-inference-authorized-users
+    attrs:
+      expression: |
+        allowed_usernames = {{ _inference_oauth_usernames | tojson }}
+        return bool(
+            request.user.is_authenticated
+            and request.user.is_active
+            and request.user.username in allowed_usernames
         )
   - model: authentik_providers_oauth2.scopemapping
     id: inference-scope
@@ -84,8 +107,16 @@ entries:
       failure_result: false
   - model: authentik_policies.policybinding
     identifiers:
+      order: 1
+      policy: !KeyOf inference-authorized-users
+      target: !KeyOf inference-app
+    attrs:
+      failure_result: false
+  - model: authentik_policies.policybinding
+    identifiers:
       order: 0
       policy: !KeyOf inference-require-s256
       target: !KeyOf inference-app
     attrs:
       failure_result: false
+{% endif %}

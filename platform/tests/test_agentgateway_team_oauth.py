@@ -1,5 +1,6 @@
-"""Offline contract checks for the inert team-inference OAuth template."""
+"""Offline contract checks for the inventory-gated team-inference OAuth client."""
 
+import json
 import os
 import re
 import secrets
@@ -9,8 +10,10 @@ import time
 import uuid
 from pathlib import Path
 
+import harness_sandbox
 import pytest
 import yaml
+from ansible_python import needs_ansible
 from jinja2 import Environment, StrictUndefined
 
 REPO = Path(__file__).resolve().parents[2]
@@ -22,6 +25,10 @@ POSTGRES_IMAGE = "docker.io/library/postgres:16-alpine"
 VALKEY_IMAGE = "docker.io/valkey/valkey:8-alpine"
 CALLBACK = "http://127.0.0.1:43127/callback"
 CLIENT_ID = "agentgateway-inference"
+PLAYBOOKS = REPO / "platform/playbooks"
+DEPLOYMENT = REPO / "platform/services/authentik/deployment"
+
+pytestmark = needs_ansible
 
 
 class BlueprintLoader(yaml.SafeLoader):
@@ -43,7 +50,10 @@ for _tag in ("!Find", "!KeyOf", "!Env", "!Context"):
 @pytest.fixture
 def rendered_blueprint():
     template = Environment(undefined=StrictUndefined).from_string(TEMPLATE.read_text())
-    rendered = template.render()
+    rendered = template.render(
+        _inference_oauth_state="present",
+        _inference_oauth_usernames=["offline-inference-proof"],
+    )
     return rendered, yaml.load(rendered, Loader=BlueprintLoader)
 
 
@@ -51,7 +61,7 @@ def _entries(document):
     return {entry.get("id"): entry for entry in document["entries"] if entry.get("id")}
 
 
-def test_template_renders_an_inert_public_client_with_a_fixed_redirect(rendered_blueprint):
+def test_template_renders_a_public_client_with_a_fixed_redirect(rendered_blueprint):
     rendered, document = rendered_blueprint
     entries = _entries(document)
     provider = entries["provider-inference"]
@@ -85,14 +95,22 @@ def test_s256_policy_is_narrowly_bound_and_fails_closed(rendered_blueprint):
     assert "request.context.get('oauth_response_type')" in expression
     assert "method == 'S256'" in expression
     assert "bool(challenge)" in expression
-    assert len(bindings) == 2
-    assert {b["identifiers"]["target"] for b in bindings} == {
+    s256_bindings = [b for b in bindings if b["identifiers"]["policy"] == "inference-require-s256"]
+    assert len(s256_bindings) == 2
+    assert {b["identifiers"]["target"] for b in s256_bindings} == {
         "inference-authorization",
         "inference-app",
     }
-    assert all(b["identifiers"]["policy"] == "inference-require-s256" for b in bindings)
-    app_binding = next(b for b in bindings if b["identifiers"]["target"] == "inference-app")
+    app_binding = next(b for b in s256_bindings if b["identifiers"]["target"] == "inference-app")
     assert app_binding["attrs"]["failure_result"] is False
+
+    authorization = next(e for e in document["entries"] if e.get("id") == "inference-authorized-users")
+    assert authorization["model"] == "authentik_policies_expression.expressionpolicy"
+    assert 'allowed_usernames = ["offline-inference-proof"]' in authorization["attrs"]["expression"]
+    assert "request.user.is_active" in authorization["attrs"]["expression"]
+    user_binding = next(b for b in bindings if b["identifiers"]["policy"] == "inference-authorized-users")
+    assert user_binding["identifiers"]["target"] == "inference-app"
+    assert user_binding["attrs"]["failure_result"] is False
 
 
 def test_provider_uses_only_explicit_inference_and_refresh_scopes(rendered_blueprint):
@@ -120,21 +138,250 @@ def test_provider_uses_only_explicit_inference_and_refresh_scopes(rendered_bluep
     assert entries["inference-app"]["attrs"]["policy_engine_mode"] == "all"
 
 
-def test_template_is_not_placed_or_enabled_by_any_deployment_path():
+def test_template_is_placed_only_by_the_inventory_opt_in():
     rendered_path = "inference-oauth.yaml.j2"
     catalog = yaml.safe_load(CATALOG.read_text())["authentik_app_catalog"]
-    deploy_roots = [REPO / "platform/playbooks", REPO / "platform/services/authentik/deployment"]
-    deploy_sources = [
-        path
-        for root in deploy_roots
-        for path in root.rglob("*")
-        if path.is_file() and path != TEMPLATE and path.suffix in {".yml", ".yaml", ".j2"}
-    ]
-
-    assert all(rendered_path not in path.read_text() for path in deploy_sources)
     assert all(entry["file"] != rendered_path for entry in catalog.values())
     assert "inference" not in catalog
-    assert "_enabled_apps" in DEPLOY.read_text()
+    play = DEPLOY.read_text()
+    assert "authentik_inference_oauth" in play
+    assert "extra_var_names" in play
+    assert "inference-oauth.yaml" in play
+    assert "Refuse to silently unmanage inference OAuth" in play
+
+
+def _phase_one_tasks():
+    plays = yaml.safe_load(DEPLOY.read_text())
+    return next(play["tasks"] for play in plays if play.get("name") == "Phase 1: Place repo + manage authentik secrets")
+
+
+def _task_slice(first, last):
+    tasks = _phase_one_tasks()
+    names = [task.get("name", "") for task in tasks]
+    return tasks[names.index(first): names.index(last) + 1]
+
+
+def _ansible(tmp_path, play, extra=None, inventory=None, *, check=False):
+    playbooks = tmp_path / "playbooks"
+    playbooks.mkdir(exist_ok=True)
+    for link, target in (("vars", PLAYBOOKS / "vars"), ("tasks", PLAYBOOKS / "tasks")):
+        if not (playbooks / link).exists():
+            (playbooks / link).symlink_to(target)
+    if not (tmp_path / "services").exists():
+        (tmp_path / "services").symlink_to(REPO / "platform/services")
+    play_path = playbooks / "play.yml"
+    play_path.write_text(yaml.safe_dump([play]))
+    inventory_path = tmp_path / "inventory.yml"
+    inventory_path.write_text(yaml.safe_dump({"all": {"hosts": {"localhost": {}}, "vars": inventory or {}}}))
+    env = {key: value for key, value in os.environ.items() if key != "ANSIBLE_CONFIG"}
+    env["ANSIBLE_NOCOLOR"] = "1"
+    env["ANSIBLE_FILTER_PLUGINS"] = str(PLAYBOOKS / "filter_plugins")
+    command = ["ansible-playbook", "-i", str(inventory_path), str(play_path)]
+    if extra:
+        command.extend(("-e", json.dumps(extra)))
+    if check:
+        command.append("--check")
+    return subprocess.run(
+        command,
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=harness_sandbox.DEFAULT_TIMEOUT_SECONDS,
+    )
+
+
+def _oauth_guard(tmp_path, declaration=None, *, include_declaration=True):
+    tasks = _task_slice(
+        "Read the username declarations out of env.j2",
+        "Refuse to silently unmanage inference OAuth",
+    )
+    facts = tmp_path / "facts.json"
+    tasks.append({
+        "ansible.builtin.copy": {
+            "dest": str(facts),
+            "content": "{{ {'state': _inference_oauth_state, 'usernames': _inference_oauth_usernames} | to_json }}",
+        }
+    })
+    play = {
+        "hosts": "localhost",
+        "connection": "local",
+        "gather_facts": False,
+        "vars_files": [
+            str(PLAYBOOKS / "vars/platform-admins.yml"),
+            str(PLAYBOOKS / "vars/secret-declarations/authentik.yml"),
+        ],
+        "vars": {"_deploy_dir": str(tmp_path / "deploy")},
+        "tasks": tasks,
+    }
+    inventory = {"andrew_username": "offline-inference-personal"}
+    if include_declaration:
+        inventory["authentik_inference_oauth"] = declaration
+    done = _ansible(tmp_path, play, inventory=inventory)
+    return done, (yaml.safe_load(facts.read_text()) if facts.exists() else None)
+
+
+def test_omitted_inventory_is_an_unmanaged_noop(tmp_path):
+    done, facts = _oauth_guard(tmp_path, include_declaration=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert facts == {"state": "unmanaged", "usernames": []}
+
+
+def test_valid_opt_in_accepts_an_exact_declared_active_human(tmp_path):
+    done, facts = _oauth_guard(
+        tmp_path,
+        {"state": "present", "usernames": ["offline-inference-personal"]},
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert facts == {"state": "present", "usernames": ["offline-inference-personal"]}
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        [],
+        {"state": "enabled", "usernames": ["developer"]},
+        {"state": "present", "usernames": []},
+        {"state": "present", "usernames": [""]},
+        {"state": "present", "usernames": ["developer", "developer"]},
+        {"state": "present", "usernames": ["not-declared"]},
+        {"state": "present", "usernames": ["svc-automation"]},
+        {"state": "present", "usernames": ["developer' or True #"]},
+        {"state": "absent", "usernames": []},
+        {"state": "present", "usernames": ["developer"], "extra": True},
+    ],
+    ids=[
+        "non-mapping", "unknown-state", "empty-list", "empty-name", "duplicate-name",
+        "unknown-user", "service-account", "unsafe-name", "absent-extra-field", "unknown-field",
+    ],
+)
+def test_invalid_enrollment_is_refused_before_any_following_write(tmp_path, declaration):
+    done, facts = _oauth_guard(tmp_path, declaration)
+    assert done.returncode != 0, done.stdout
+    assert "malformed or unauthorized inference OAuth enrollment" in done.stdout
+    assert facts is None
+
+
+def test_inventory_declaration_is_refused_as_a_command_line_extra_var(tmp_path):
+    tasks = _task_slice(
+        "Refuse command-line Authentik inference OAuth enrollment",
+        "Refuse command-line Authentik inference OAuth enrollment",
+    )
+    marker = tmp_path / "after-preflight"
+    tasks.append({"ansible.builtin.copy": {"dest": str(marker), "content": "unexpected"}})
+    play = {"hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": tasks}
+    done = _ansible(tmp_path, play, {"authentik_inference_oauth": {"state": "present", "usernames": ["developer"]}})
+    assert done.returncode != 0, done.stdout
+    assert "inventory-only" in done.stdout
+    assert not marker.exists()
+
+
+def _assembly(tmp_path, state, usernames=()):
+    (tmp_path / "deploy").mkdir(exist_ok=True)
+    play = {
+        "hosts": "localhost",
+        "connection": "local",
+        "gather_facts": False,
+        "vars_files": [str(PLAYBOOKS / "vars/platform-admins.yml")],
+        "vars": {
+            "_deploy_dir": str(tmp_path / "deploy"),
+            "_authentik_tpls": str(DEPLOYMENT),
+            "_shared_blueprints": ["platform-groups.yaml"],
+            "_enabled_apps": [],
+            "authentik_app_catalog": {},
+            "_retired_blueprints": [],
+            "_platform_retired_accounts": [],
+            "_inference_oauth_state": state,
+            "_inference_oauth_usernames": list(usernames),
+        },
+        "tasks": _task_slice(
+            "Ensure the active-blueprints dir exists",
+            "Render platform-retired from the retired-account list",
+        ),
+    }
+    return _ansible(tmp_path, play)
+
+
+def test_opt_in_placement_is_idempotent_and_retirement_is_explicit(tmp_path):
+    assert _assembly(tmp_path, "unmanaged").returncode == 0
+    path = tmp_path / "deploy/blueprints-active/inference-oauth.yaml"
+    assert not path.exists()
+
+    present = _assembly(tmp_path, "present", ["developer"])
+    assert present.returncode == 0, present.stdout + present.stderr
+    document = yaml.load(path.read_text(), Loader=BlueprintLoader)
+    assert any(entry.get("id") == "inference-app" for entry in document["entries"])
+    repeated = _assembly(tmp_path, "present", ["developer"])
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert re.search(r"changed=0\b", repeated.stdout), repeated.stdout
+
+    retired = _assembly(tmp_path, "absent")
+    assert retired.returncode == 0, retired.stdout + retired.stderr
+    assert yaml.safe_load(path.read_text())["entries"] == [
+        {"model": "authentik_core.application", "state": "absent", "identifiers": {"slug": "inference"}},
+        {
+            "model": "authentik_providers_oauth2.oauth2provider",
+            "state": "absent",
+            "identifiers": {"name": "agentgateway-inference"},
+        },
+    ]
+    repeated = _assembly(tmp_path, "absent")
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert re.search(r"changed=0\b", repeated.stdout), repeated.stdout
+
+    forgotten, _ = _oauth_guard(tmp_path, include_declaration=False)
+    assert forgotten.returncode != 0, forgotten.stdout
+    assert "previously managed" in forgotten.stdout
+
+
+def _render_verify(tmp_path, state=None, *, check=False):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    vars = {
+        "_shared_blueprints": ["platform-groups.yaml"],
+        "_enabled_apps": [],
+        "authentik_app_catalog": {},
+        "_inference_oauth_state": state,
+        "_inference_oauth_usernames": ["developer"] if state == "present" else [],
+        "_active_usernames": ["developer"],
+        "_retired_usernames": [],
+        "_retired_blueprints": [],
+    }
+    destination = tmp_path / "verify-users.py"
+    play = {
+        "hosts": "localhost",
+        "connection": "local",
+        "gather_facts": False,
+        "vars": vars,
+        "tasks": [{
+            "name": "Render verifier",
+            "ansible.builtin.template": {
+                "src": str(DEPLOYMENT / "templates/verify-users.py.j2"),
+                "dest": str(destination),
+                "mode": "0644",
+            },
+            "check_mode": False,
+        }],
+    }
+    done = _ansible(tmp_path, play, check=check)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return destination.read_text()
+
+
+def test_verify_tracks_only_managed_registration_and_skips_first_check_mode(tmp_path):
+    unmanaged = _render_verify(tmp_path / "unmanaged")
+    state = _render_verify(tmp_path / "present", "present")
+    check = _render_verify(tmp_path / "check", "present", check=True)
+    def state_value(source):
+        return json.loads(re.search(r"^INFERENCE_STATE = (.+)$", source, re.M).group(1))
+
+    assert state_value(unmanaged) == "unmanaged"
+    assert state_value(state) == "present"
+    assert state_value(check) == "skip"
+    assert '"custom/inference-oauth.yaml"' in state
+    assert '"custom/inference-oauth.yaml"' not in check
+    assert 'provider.get("client_type") != "public"' in state
+    assert '"matching_mode": "strict"' in state
 
 
 def test_pinned_authentik_imports_and_enforces_the_public_client(rendered_blueprint):
@@ -149,6 +396,10 @@ def test_pinned_authentik_imports_and_enforces_the_public_client(rendered_bluepr
             pytest.fail("Podman could not check the local image cache", pytrace=False)
 
     rendered, _ = rendered_blueprint
+    retired_rendered = Environment(undefined=StrictUndefined).from_string(TEMPLATE.read_text()).render(
+        _inference_oauth_state="absent",
+        _inference_oauth_usernames=[],
+    )
     suffix = uuid.uuid4().hex[:10]
     network = f"ac1691-{suffix}"
     postgres = f"ac1691-postgres-{suffix}"
@@ -313,6 +564,12 @@ try:
         policy__name="agentgateway-inference-require-s256",
     )
     assert app_policy_binding.failure_result is False
+    stage = "application active-human policy readback"
+    user_policy_binding = PolicyBinding.objects.get(
+        target=app,
+        policy__name="agentgateway-inference-authorized-users",
+    )
+    assert user_policy_binding.failure_result is False
     scopes = set(ScopeMapping.objects.filter(provider__in=[provider]).values_list("scope_name", flat=True))
     stage = "openid scope readback"
     assert "openid" in scopes
@@ -365,6 +622,61 @@ try:
     expected_flow_path = reverse("authentik_core:if-flow", kwargs={{"flow_slug": "inference-authorization"}})
     assert (location.scheme, location.netloc) in (("", ""), ("https", host))
     assert location.path == expected_flow_path
+
+    stage = "unenrolled user refusal"
+    unenrolled_user = User.objects.create(
+        username="offline-unenrolled-proof", email="unenrolled@example.invalid", is_active=True
+    )
+    unenrolled_client = Client()
+    unenrolled_client.force_login(unenrolled_user)
+    if not unenrolled_client.session.get(SESSION_LOGIN_EVENT):
+        login_request = RequestFactory().get("/", secure=True, HTTP_HOST=host)
+        login_request.user = unenrolled_user
+        login_request.session = unenrolled_client.session
+        on_user_logged_in(sender=User, request=login_request, user=unenrolled_user)
+    denied = unenrolled_client.get(
+        "/application/o/authorize/?" + urlencode({{
+            "client_id": {CLIENT_ID!r},
+            "redirect_uri": callback,
+            "response_type": "code",
+            "scope": "openid inference offline_access",
+            "state": "synthetic-denied-state",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }}),
+        secure=True,
+        HTTP_HOST=host,
+    )
+    assert isinstance(denied, AccessDeniedResponse)
+    assert denied.policy_result is not None and not denied.policy_result.passing
+
+    stage = "inactive user refusal"
+    inactive_user = User.objects.create(
+        username="offline-inactive-proof", email="inactive@example.invalid", is_active=False
+    )
+    inactive_client = Client()
+    inactive_client.force_login(inactive_user)
+    inactive_request = RequestFactory().get("/", secure=True, HTTP_HOST=host)
+    inactive_request.user = inactive_user
+    inactive_request.session = inactive_client.session
+    on_user_logged_in(sender=User, request=inactive_request, user=inactive_user)
+    inactive_code_count = AuthorizationCode.objects.filter(provider=provider, user=inactive_user).count()
+    inactive = inactive_client.get(
+        "/application/o/authorize/?" + urlencode({{
+            "client_id": {CLIENT_ID!r},
+            "redirect_uri": callback,
+            "response_type": "code",
+            "scope": "openid inference offline_access",
+            "state": "synthetic-inactive-state",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }}),
+        secure=True,
+        HTTP_HOST=host,
+    )
+    assert (not isinstance(inactive, AccessDeniedResponse)
+            or inactive.policy_result is not None and not inactive.policy_result.passing)
+    assert AuthorizationCode.objects.filter(provider=provider, user=inactive_user).count() == inactive_code_count
     from authentik.stages.consent.stage import SESSION_KEY_CONSENT_TOKEN
     executor_path = reverse("authentik_api:flow-executor", kwargs={{"flow_slug": "inference-authorization"}})
     executor_url = executor_path + "?" + urlencode({{"query": location.query}})
@@ -523,6 +835,16 @@ try:
     assert mismatch.status_code == 400
     stage = "negative authorization code count"
     assert AuthorizationCode.objects.filter(provider=provider, user=user).count() == prior
+
+    stage = "managed registration retirement"
+    signing_key = provider.signing_key
+    retirement = Importer.from_string({retired_rendered!r})
+    valid_retirement, _ = retirement.validate()
+    assert valid_retirement and retirement.apply()
+    assert not Application.objects.filter(slug="inference").exists()
+    assert not OAuth2Provider.objects.filter(client_id="agentgateway-inference").exists()
+    assert signing_key.pk is not None and signing_key.__class__.objects.filter(pk=signing_key.pk).exists()
+    assert User.objects.get(pk=user.pk).is_active
 
     print("offline Authentik OAuth proof passed")
 except Exception:
