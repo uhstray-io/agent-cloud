@@ -157,7 +157,7 @@ and why.
 | 4.5 | Truncated a live inventory by opening it for writing in the expression that computed its content | Live-state damage | 1 | Convention |
 | 4.6 | **x3** — A failure-path diagnostic printed the very values the success path was built to keep out of stdout | Secret in transcript | 3 | Test (static guard, `test_no_request_in_loop_items.py`; `test_no_log_error_redaction.py`) + stdout callback (`callback_plugins/redact_requests.py`) |
 | 4.7 | An address edit replaced every matching line and left a production runner declared at the new VM's address | Data handling | 1 | Playbook guard + test (provision-vm address-claim check) |
-| 4.8 | **x2** — A credential-shaped test fixture was pushed; CI's unscoped all-detectors scan let it fail other PRs (the second time the scan was already scoped, and the PR was replaced) | Data handling | 2 | CI (scan scoped to the PR's commits); pre-commit hook flags a staged literal; the fixture rule itself Convention |
+| 4.8 | **x3** — A credential-shaped test fixture failed the all-detectors scan. The first also blocked unrelated pull requests. The third was a synthetic URI. | Data handling | 3 | CI scopes the scan to the PR's commits. The pre-commit hook checks staged literals. The fixture rule remains a convention. |
 | 4.9 | **x5** — Private site data in public code: Discord destination IDs in a fixture; the operator's account in a Proxmox token fallback, gateway fixtures and path-derived ids; a plan note naming the operator's gateway key field; the production internal zone in a status entry and two PR bodies; a production vmid and node name in an executor's test fixture (2026-12-05, #1291) (widened by 4.12) | Data handling | 5 | Test (`test_no_site_identity.py`, the three account shapes; caught by CI both times it fired); other private values Convention; site-config-derived name scan for commits and PR text proposed (count ≥ 3): AC-1449 |
 | 4.10 | **x4** — A heredoc script and a stdin redirect both targeted one interpreter; it parsed the operator token file as source and the syntax error printed the token | Secret in transcript | 4 | Test + Claude project PreToolUse hook (`.claude/hooks/guard-secret-stdin.py`); Codex hook remains open |
 | 4.11 | A workstation home path reached a committed ledger entry; the audit grep for it ran by hand only | Data handling | 1 | Pre-commit hook (`no-machine-paths`) |
@@ -5096,7 +5096,7 @@ other inventory host claims as `ansible_host` or `vm_ip`, on every run, and
 
 ### 4.8 A credential-shaped test fixture was pushed, and one branch failed every PR's scan
 
-**Occurrences: 2** — 2026-09-23, 2026-10-14
+**Occurrences: 3** — 2026-09-23, 2026-10-14, 2026-12-15
 
 **What happened.** On 2026-09-23 a new BATS file for container diagnostics (PR 230) fed its
 redaction test a literal Postgres connection string carrying a user and a password. CI's all-detectors TruffleHog
@@ -5134,6 +5134,14 @@ filesystem scan, and in a checkout whose refs hold a branch with such a literal 
 PR's branch) the git half exits 183 on history it does not own, since it has no `--branch`, so the filesystem
 half decides; both halves flagged a staged literal in the scratch repository. The fixture shape is the 4.8 rule's own: assemble the string at run
 time, or carry `trufflehog:ignore` with the reason.
+
+**Occurrence 3 — 2026-12-15.** PR 1339's Security Scan (run 49712485307) flagged a synthetic
+URI at `platform/tests/test_agw_unified_provider.py:324` in commit
+`dcb36092bf22e82016ca19a3e64e3b27d59c583b`. The negative test needed a URL with user information
+to prove that the gateway refuses it. The URL contained no real credential. The pre-push audit
+ran the verified-only scan and missed the all-detectors check this rule requires. The latter
+reproduced the failure locally. The replacement branch assembles the same URL at runtime from
+a scheme variable and preserves the original branch's history.
 
 ### 4.9 Private Discord destination IDs in a public test fixture
 

@@ -43,8 +43,13 @@ CUSTOM_PREFIX = "custom/"
 EXPECT_BLUEPRINTS = {{ ((_shared_blueprints | default([]))
                         + ((_enabled_apps | default([])) | map('extract', authentik_app_catalog | default({}), 'file') | list)
                         + ['zz-sso-bindings.yaml', 'platform-admins.yaml']
+                        + (['inference-oauth.yaml'] if (_inference_oauth_state | default('unmanaged', true)) in ['present', 'absent'] and not (ansible_check_mode | default(false)) else [])
                         + (_retired_blueprints | default([]))) | map('regex_replace', '^', 'custom/') | list | to_json }}
 SETTLE_SECONDS = {{ authentik_blueprint_settle_seconds | default(120) | int }}
+# A first --check of an opt-in cannot expect the registration to exist yet: the template and
+# apply tasks are simulated/skipped. The unmanaged default remains verifiable during --check.
+INFERENCE_STATE = {{ ('skip' if ((ansible_check_mode | default(false)) and (_inference_oauth_state | default('unmanaged', true)) != 'unmanaged')
+                       else (_inference_oauth_state | default('unmanaged', true)) ) | to_json }}
 
 tok = os.environ.get("AUTHENTIK_BOOTSTRAP_TOKEN")
 if not tok:
@@ -59,7 +64,14 @@ def get(path):
     if resp.status != 200:
         print("VERIFY: %s returned %s" % (path, resp.status))
         sys.exit(3)
-    return json.load(resp)
+    payload = json.load(resp)
+    if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+        print("VERIFY: %s returned an unexpected response shape" % path)
+        sys.exit(3)
+    if any(not isinstance(row, dict) for row in payload["results"]):
+        print("VERIFY: %s returned a malformed result row" % path)
+        sys.exit(3)
+    return payload
 
 
 # ── 1. Every custom blueprint has settled, and settled SUCCESSFULLY ────────────
@@ -144,7 +156,90 @@ for name in EXPECT_ABSENT:
     else:
         print("OK   absent    %-40s" % name)
 
-# ── 5. The Dispatch Console's view-only directory token (console app enabled only) ──
+# ── 5. The inventory-gated team inference registration ────────────────────────
+# This registration is separate from the default-all app catalog. The unmanaged default does
+# not query Authentik; managed present/absent states are verified after their ordered apply.
+if INFERENCE_STATE in ("present", "absent"):
+    app_rows = [a for a in get("/api/v3/core/applications/?slug=inference&page_size=50")["results"]
+                if a.get("slug") == "inference"]
+    provider_name_rows = [p for p in get("/api/v3/providers/oauth2/?name=agentgateway-inference&page_size=50")["results"]
+                          if p.get("name") == "agentgateway-inference"]
+    provider_client_rows = [p for p in get("/api/v3/providers/oauth2/?client_id=agentgateway-inference&page_size=50")["results"]
+                            if p.get("client_id") == "agentgateway-inference"]
+    provider_by_pk = {}
+    for row in provider_name_rows + provider_client_rows:
+        pk = row.get("pk")
+        if pk is None:
+            bad.append("inference OAuth provider: response row has no primary key")
+            continue
+        provider_by_pk[str(pk)] = row
+    provider_rows = list(provider_by_pk.values())
+    if INFERENCE_STATE == "present":
+        registration_errors = len(bad)
+        provider_queries_match = (
+            len(provider_name_rows) == 1
+            and len(provider_client_rows) == 1
+            and len(provider_rows) == 1
+            and provider_name_rows[0].get("pk") == provider_client_rows[0].get("pk")
+        )
+        if len(app_rows) != 1:
+            bad.append("inference OAuth application: expected exactly one managed application")
+        if not provider_queries_match:
+            bad.append("inference OAuth provider: expected exactly one managed provider")
+        if len(app_rows) == 1 and len(provider_rows) == 1:
+            app = app_rows[0]
+            provider = provider_rows[0]
+            if (provider.get("name") != "agentgateway-inference"
+                    or provider.get("client_id") != "agentgateway-inference"
+                    or provider.get("client_type") != "public"):
+                bad.append("inference OAuth provider: name, client identifier or public-client type differs from intent")
+            if provider.get("redirect_uris") != [{"matching_mode": "strict", "url": "http://127.0.0.1:43127/callback"}]:
+                bad.append("inference OAuth provider: strict callback differs from intent")
+            if str(app.get("provider")) != str(provider.get("pk")) or app.get("policy_engine_mode") != "all":
+                bad.append("inference OAuth application: provider binding or all-policies mode differs from intent")
+            flow_rows = [f for f in get("/api/v3/flows/instances/?slug=inference-authorization&page_size=50")["results"]
+                         if f.get("slug") == "inference-authorization"]
+            if len(flow_rows) != 1 or flow_rows[0].get("pk") is None:
+                bad.append("inference OAuth authorization flow: expected exactly one managed flow")
+            elif flow_rows[0].get("policybindingmodel_ptr_id") is None:
+                bad.append("inference OAuth authorization flow: policy-binding target identifier is missing")
+            else:
+                expected_by_target = [
+                    (str(app.get("pk")), str(app.get("pk")), {
+                        ("agentgateway-inference-require-s256", 0),
+                        ("agentgateway-inference-authorized-users", 1),
+                    }),
+                    (str(flow_rows[0]["policybindingmodel_ptr_id"]), str(flow_rows[0]["pk"]),
+                     {("agentgateway-inference-require-s256", 0)}),
+                ]
+                if str(provider.get("authorization_flow")) != str(flow_rows[0]["pk"]):
+                    bad.append("inference OAuth provider: authorization flow differs from intent")
+                for query_target, expected_target, expected in expected_by_target:
+                    q = urllib.parse.quote(query_target, safe="")
+                    binding_path = "/api/v3/policies/bindings/?target=%s&page_size=100" % q
+                    bindings = get(binding_path)["results"]
+                    actual = []
+                    for binding in bindings:
+                        policy_obj = binding.get("policy_obj")
+                        if not isinstance(policy_obj, dict) or not isinstance(policy_obj.get("name"), str):
+                            bad.append("inference OAuth policy binding: policy name is missing or malformed")
+                            continue
+                        policy_name = policy_obj["name"]
+                        order = binding.get("order")
+                        actual.append((policy_name, order))
+                        if (str(binding.get("target")) != expected_target or binding.get("enabled") is not True
+                                or binding.get("negate") is not False or binding.get("failure_result") is not False):
+                            bad.append("inference OAuth policy binding: target, enabled, negate or failure result differs from intent")
+                    if len(actual) != len(set(actual)) or set(actual) != expected:
+                        bad.append("inference OAuth policy bindings: policy names or evaluation order differ from intent")
+        if len(bad) == registration_errors:
+            print("OK   inference OAuth registration: public client, strict callback, and application binding")
+    elif app_rows or provider_rows:
+        bad.append("inference OAuth registration: expected no application or provider in %s state" % INFERENCE_STATE)
+    else:
+        print("OK   inference OAuth registration: absent as declared")
+
+# ── 6. The Dispatch Console's view-only directory token (console app enabled only) ──
 # The console app's blueprint (console-oidc.yaml) is in the set placed above, so once it is
 # "successful" the svc-console-directory account, its group and its token exist. The token is
 # read from the server env (never argv). Names and status codes only, never the token.

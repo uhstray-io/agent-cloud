@@ -48,13 +48,70 @@ configuration; this source-side verifier does not claim that field has landed.
 
 `deploy.sh` is container lifecycle only. Both files the container reads (`.env`,
 `config.yaml`) are rendered by `deploy-agentgateway.yml` from OpenBao + inventory and
-are gitignored. Operational reference: `../context/architecture.md`. When a deploy's render changes `config.yaml`, the file it replaced is kept
-beside it as `config.yaml.previous` (an unchanged render leaves that copy alone; never under
+are gitignored. Operational reference: `../context/architecture.md`. When a render changes
+`config.yaml`, the deploy keeps the old file if it contains neither raw keys nor JWT
+trust. It saves that file as `config.yaml.previous` (an unchanged render leaves that copy alone; never under
 local-dev's `agw_plaintext_keys`), which `rollback-inference-route.yml` gateway-config mode puts back. The
 rollback refuses, before any write, a kept copy that enrols an identity the live config does not
 (a rotated or revoked key) or `legacy-shared` past `legacy_shared_expires`, naming the identities
 only; and `manage-agentgateway-client-key.yml` removes the copy once its deploy succeeds, so a
 rotation or revocation leaves no rollback path to the old key.
+
+## Personal sign-in and shared model routing
+
+Both options default to off. Keep settings in private inventory. Activation and access
+grants need separate approval. Use the normal **Deploy agentgateway** Semaphore
+template for enrollment changes. **Clean Deploy agentgateway** removes state before
+the enrollment checks run.
+
+- For the [Authentik registration](../../../../plan/development/agw-team-oauth.md),
+  declare `authentik_inference_oauth` with `state: present` and a `usernames`
+  list of approved, active people. Run **Deploy Authentik** through Semaphore.
+  Managed changes require an already-running Authentik server, including in
+  check mode. The preflight refuses collisions before placing the blueprint.
+  An omitted declaration leaves a new site unmanaged. Once managed, keep the
+  declaration in inventory.
+- For [personal sign-in](../../../../plan/development/agw-team-identity.md), set
+  `agw_personal_sso.enabled` to `true`. Supply the exact issuer, audience, trusted
+  public signing keys and a `subjects` list. Map each signed Authentik subject to
+  one existing personal identity. Requests under `/v1/sso/` share its model grants
+  and hourly budget with direct key requests, including after token renewal.
+  Service keys and the operator UI keep their own authentication.
+- For [shared routing](../../../../plan/development/agw-team-access.md), enable
+  `agw_unified_provider_enabled`, set `agw_own_provider_name` and omit
+  `agw_image_provider_name`. The provider name grants no access. Image generation
+  and decisions keep their dedicated operations.
+
+To withdraw personal sign-in, remove the subject mapping and run normal
+**Deploy agentgateway**. Set `agw_personal_sso: {enabled: false}` for the last
+mapping. Confirm that the gateway denies the removed subject before removing
+the identity or revoking its direct key. Invalid or duplicate enrolled keys
+block key changes before any write. AC-1708 tracks recovery.
+
+If approved users remain, remove the username from
+`authentik_inference_oauth.usernames` and run **Deploy Authentik**. Changing
+this list alone may leave existing refresh tokens usable. Ending renewal for
+one person requires separately approved issuer-side revocation. This change
+provides no live per-person revocation workflow.
+
+To retire the client for everyone, disable gateway sign-in and deploy that
+change first. Follow the [retirement procedure](../../../../plan/development/agw-team-oauth.md#retirement-and-rollback).
+Keep `state: absent`, the application UUID `application_pk` and the positive
+integer `provider_pk` under `authentik_inference_oauth` in reviewed private
+inventory. Run **Deploy Authentik**. Issued access tokens may remain valid
+until they expire or the gateway rejects them.
+
+For rollback, redeploy the last approved source with current
+enrollment and keys. Never restore an older token policy or `.env`. A key hash
+cannot reveal a removed subject. The deploy excludes staged configurations with
+`jwtAuth` from `config.yaml.previous` but leaves pre-existing backups unchecked.
+
+AC-1695 tracks the exact expiry cutoff. The synthetic checks cover missing expiry
+and a token five minutes past expiry. Live sign-in, secure storage and Orca
+structured chat remain unverified. Use the [client setup guide](../context/skills/connecting-to-agentgateway/SKILL.md)
+in preview mode until enrollment, client support and secure storage are confirmed.
+For Codex CLI 0.177.4 the guide sets `credentials_store = "keyring"` under
+`gateway_oauth`. Strict configuration checks cannot prove keyring access.
 
 ## MCP and the declared admin list: variables
 
@@ -69,8 +126,8 @@ that adds, renames or removes one of these variables changes this table in the s
 | `platform_admins` | the shared default in `platform/playbooks/vars/platform-admins.yml` | The ONE declared admin list: each entry is `key`, `username`, `name`, `email` (not for a service account), optional `type` and `agw_identity`. An inventory that sets it replaces the default entirely. Authentik renders its admin accounts from it; the gateway derives one personal identity per entry |
 | `agw_admin_identities_enabled` | `false` | Gate for the derivation. Off, no admin identity is derived and the list is not read (`agw_group_members` is not gated). On, `platform_admins` must be declared for the gateway host (the default list is built from per-user variables that exist only on the Authentik host, so the deploy refuses the run) |
 | `platform_admins_exceptions` | empty | Names of `platform-admins` members deliberately outside the list; read by the Authentik drift guard only |
-| `platform_retired_accounts` | empty | Usernames Deploy Authentik deletes. Retiring an administrator: remove it from `platform_admins` in the same change, deploy Authentik, then revoke its gateway key with `Manage agentgateway Client Key` (`action=revoke`) |
-| `agw_group_members` | `[]` | One personal gateway identity per member of an Authentik group. Each entry is `username`, `group` (`platform-developers`, `platform-user` or `platform-business`), optional `agw_identity` (else the username) and optional `key`. The group sets the tier: `platform-developers` is `developer`; `platform-user` and `platform-business` are `business`. Members merge into `agw_identities` after the admin names; a malformed entry, or a name that is already another identity's key, is refused. Members are not on `/mcp` and reach Anthropic or OpenRouter only through those explicit lists. To retire a member: remove its entry, deploy, then `Manage agentgateway Client Key` with `action=revoke` |
+| `platform_retired_accounts` | empty | Usernames **Deploy Authentik** deletes. For an enrolled administrator, first follow the [personal sign-in withdrawal steps](#personal-sign-in-and-shared-model-routing). Remove the username from `platform_admins` in the same change that retires the account. Deploy Authentik and agentgateway, then revoke the gateway key with **Manage agentgateway Client Key** (`action=revoke`). |
+| `agw_group_members` | `[]` | One personal gateway identity per Authentik group member. Each entry has `username`, `group`, optional `agw_identity` (defaults to the username) and optional `key`. The group `platform-developers` sets tier `developer`. Both `platform-user` and `platform-business` set tier `business`. Members merge into `agw_identities` after the admin names. Malformed entries and names that are already another identity's key are refused. Members have no `/mcp` access and reach Anthropic or OpenRouter only through explicit lists. For an enrolled member, first follow the [personal sign-in withdrawal steps](#personal-sign-in-and-shared-model-routing). Remove the member's entry, run **Deploy agentgateway**, then run **Manage agentgateway Client Key** with `action=revoke`. |
 | `agw_mcp_enabled` | `false` | Serve the key-gated `/mcp` endpoint. False renders no `mcp` block and no loopback gateway, and the verify asserts `/mcp` is not served |
 | `agw_mcp_hostname` | none | The hostname Caddy fronts `/mcp` on. Declared for the record: no gateway playbook reads it, the Caddy block and `platform/infra/cloudflare` carry the name |
 | `agw_loopback_port` | `4002` | The loopback gateway's container port, never published; the MCP target calls `/v1` here |

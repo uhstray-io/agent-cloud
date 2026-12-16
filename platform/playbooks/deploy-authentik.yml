@@ -221,6 +221,187 @@
           {{ _retired_usernames | length }} retired username(s), none colliding
           with the {{ _active_usernames | length }} active one(s).
 
+    # Enrollment is inventory-only: launchers cannot opt people in with -e. These guards
+    # run after the existing account collision check but before placement or secret writes.
+    - name: "Refuse command-line Authentik inference OAuth enrollment"
+      ansible.builtin.assert:
+        that:
+          - "'authentik_inference_oauth' not in ('' | extra_var_names)"
+        fail_msg: "authentik_inference_oauth is inventory-only; command-line overrides are refused."
+        quiet: true
+
+    - name: "Resolve the declared human usernames eligible for team inference"
+      ansible.builtin.set_fact:
+        _inference_human_usernames: >-
+          {{ _active_usernames | difference(
+               _platform_admins
+               | selectattr('type', 'defined')
+               | selectattr('type', 'equalto', 'service_account')
+               | map(attribute='username') | map('string') | map('trim') | list) }}
+
+    - name: "Resolve and validate the inventory-only inference OAuth enrollment"
+      ansible.builtin.set_fact:
+        _inference_oauth_state: >-
+          {{ authentik_inference_oauth.state
+             if (authentik_inference_oauth is defined and authentik_inference_oauth is mapping
+                 and 'state' in authentik_inference_oauth)
+             else ('unmanaged' if authentik_inference_oauth is not defined else '') }}
+        _inference_oauth_usernames: >-
+          {{ authentik_inference_oauth.usernames
+             if (authentik_inference_oauth is defined and authentik_inference_oauth is mapping
+                 and 'usernames' in authentik_inference_oauth
+                 and authentik_inference_oauth.usernames is sequence
+                 and authentik_inference_oauth.usernames is not string
+                 and authentik_inference_oauth.usernames is not mapping
+                 and (authentik_inference_oauth.usernames | select('string') | list | length) == (authentik_inference_oauth.usernames | length))
+             else [] }}
+        _inference_oauth_application_pk: >-
+          {{ authentik_inference_oauth.application_pk
+             if (authentik_inference_oauth is defined and authentik_inference_oauth is mapping
+                 and 'application_pk' in authentik_inference_oauth)
+             else '' }}
+        _inference_oauth_provider_pk: >-
+          {{ authentik_inference_oauth.provider_pk
+             if (authentik_inference_oauth is defined and authentik_inference_oauth is mapping
+                 and 'provider_pk' in authentik_inference_oauth)
+             else 0 }}
+
+    - name: "Refuse malformed or unauthorized inference OAuth enrollment"
+      ansible.builtin.assert:
+        that:
+          - authentik_inference_oauth is not defined or authentik_inference_oauth is mapping
+          - authentik_inference_oauth is not defined or _inference_oauth_state in ['present', 'absent']
+          - authentik_inference_oauth is not defined or
+            (_inference_oauth_state == 'absent' and (authentik_inference_oauth.keys() | list | sort) == ['application_pk', 'provider_pk', 'state']) or
+            (_inference_oauth_state == 'present' and (authentik_inference_oauth.keys() | list | sort) == ['state', 'usernames'])
+          - _inference_oauth_state != 'absent' or
+            (authentik_inference_oauth.application_pk is string and
+             authentik_inference_oauth.application_pk is match('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\Z') and
+             authentik_inference_oauth.provider_pk is integer and authentik_inference_oauth.provider_pk is not boolean and
+             authentik_inference_oauth.provider_pk > 0)
+          - _inference_oauth_state != 'present' or
+            (_inference_oauth_usernames | length > 0 and
+             (_inference_oauth_usernames | select('string') | list | length) == (_inference_oauth_usernames | length) and
+             (_inference_oauth_usernames | map('trim') | list) == _inference_oauth_usernames and
+             (_inference_oauth_usernames | unique | list | length) == (_inference_oauth_usernames | length) and
+             (_inference_oauth_usernames | select('match', '^[A-Za-z0-9][A-Za-z0-9._@+-]{0,149}$') | list | length) == (_inference_oauth_usernames | length) and
+             (_inference_oauth_usernames | difference(_inference_human_usernames) | length) == 0)
+        fail_msg: "authentik_inference_oauth must be omitted or inventory must declare state: present with distinct safe existing human usernames, or state: absent with the exact application_pk and provider_pk identifiers."
+        quiet: true
+
+    # Omission never silently drops a previously managed file. The persistent absent
+    # declaration is the retirement record and remains in inventory after convergence.
+    - name: "Check whether an inference OAuth blueprint was previously managed"
+      ansible.builtin.stat:
+        path: "{{ _deploy_dir }}/blueprints-active/inference-oauth.yaml"
+      register: _inference_oauth_previous_file
+      when: _inference_oauth_state == 'unmanaged'
+
+    - name: "Refuse to silently unmanage inference OAuth"
+      ansible.builtin.assert:
+        that:
+          - not (_inference_oauth_previous_file.stat.exists | default(false))
+        fail_msg: "inference-oauth.yaml was previously managed; declare state: absent and deploy its retirement before removing the inventory declaration."
+        quiet: true
+      when: _inference_oauth_state == 'unmanaged'
+
+    - name: "Read the previous managed inference OAuth blueprint"
+      ansible.builtin.stat:
+        path: "{{ _deploy_dir }}/blueprints-active/inference-oauth.yaml"
+      register: _inference_oauth_previous_file
+      when: _inference_oauth_state in ['present', 'absent']
+
+    - name: "Preflight managed inference OAuth ownership and collisions"
+      ansible.builtin.command:
+        argv:
+          - "{{ container_engine | default('podman') }}"
+          - exec
+          - -i
+          - authentik-server
+          - ak
+          - shell
+          - -c
+          - "import sys; exec(sys.stdin.read())"
+        stdin: |
+          import sys
+          import django
+          django.setup()
+          from authentik.blueprints.models import BlueprintInstance
+          from authentik.core.models import Application, Provider
+          from authentik.providers.oauth2.models import OAuth2Provider
+          import hashlib
+          import os
+          import yaml
+
+          STATE = {{ _inference_oauth_state | to_json }}
+          APPLICATION_PK = {{ _inference_oauth_application_pk | string | to_json }}
+          PROVIDER_PK = {{ _inference_oauth_provider_pk | int | to_json }}
+          SOURCE_FILE_EXISTS = {{ 'True' if (_inference_oauth_previous_file.stat.exists | default(false)) else 'False' }}
+
+          apps = list(Application.objects.filter(slug="inference"))
+          base_named_providers = list(Provider.objects.filter(name="agentgateway-inference"))
+          named_providers = list(OAuth2Provider.objects.filter(name="agentgateway-inference"))
+          client_providers = list(OAuth2Provider.objects.filter(client_id="agentgateway-inference"))
+          providers = {row.pk: row for row in named_providers + client_providers}
+          base_providers = {row.pk: row for row in base_named_providers}
+          blueprint = BlueprintInstance.objects.filter(path="custom/inference-oauth.yaml").first()
+          previous_hash = ""
+          previous_is_present = False
+          if SOURCE_FILE_EXISTS and os.path.isfile("/blueprints/custom/inference-oauth.yaml"):
+              with open("/blueprints/custom/inference-oauth.yaml", "rb") as source:
+                  previous_bytes = source.read()
+              previous_hash = hashlib.sha512(previous_bytes).hexdigest()
+              previous_document = yaml.load(previous_bytes, Loader=yaml.BaseLoader) or {}
+              previous_entries = previous_document.get("entries") or []
+              previous_is_present = (
+                  not any(entry.get("state") == "absent" for entry in previous_entries)
+                  and any(entry.get("id") == "inference-app" for entry in previous_entries)
+                  and any(entry.get("id") == "provider-inference" for entry in previous_entries)
+              )
+          prior_active = bool(
+              previous_is_present and blueprint is not None
+              and blueprint.status == "successful"
+              and blueprint.last_applied_hash == previous_hash
+          )
+
+          def refuse(reason):
+              print("inference OAuth preflight refused: " + reason)
+              sys.exit(3)
+
+          if STATE == "present":
+              if prior_active:
+                  if len(apps) != 1 or len(named_providers) != 1 or len(client_providers) != 1:
+                      refuse("previously managed application or provider is missing or ambiguous")
+                  if apps[0].provider_id != named_providers[0].pk or named_providers[0].pk != client_providers[0].pk:
+                      refuse("previously managed application and provider no longer form the declared pair")
+              elif apps or base_named_providers or providers:
+                  refuse("an application or provider collision exists without prior active management")
+          elif STATE == "absent":
+              app_by_pk = list(Application.objects.filter(pk=APPLICATION_PK))
+              provider_by_pk = list(OAuth2Provider.objects.filter(pk=PROVIDER_PK))
+              all_provider_by_pk = list(Provider.objects.filter(pk=PROVIDER_PK))
+              if len(apps) > 1 or len(base_named_providers) > 1 or len(named_providers) > 1 or len(client_providers) > 1 or len(providers) > 1:
+                  refuse("retirement identifiers collide with ambiguous rows")
+              if not apps and not base_named_providers and not providers and not app_by_pk and not all_provider_by_pk:
+                  print("inference OAuth preflight: both declared rows already absent")
+              elif not prior_active:
+                  refuse("existing rows cannot be retired without prior active managed blueprint evidence")
+              elif len(apps) != 1 or len(base_named_providers) != 1 or len(named_providers) != 1 or len(client_providers) != 1:
+                  refuse("retirement is one-sided or has unrelated identifier collisions")
+              elif (len(app_by_pk) != 1 or len(provider_by_pk) != 1
+                    or apps[0].pk != app_by_pk[0].pk
+                    or all_provider_by_pk[0].pk != provider_by_pk[0].pk
+                    or providers[named_providers[0].pk].pk != provider_by_pk[0].pk
+                    or apps[0].provider_id != provider_by_pk[0].pk):
+                  refuse("retirement identifiers do not match the linked application and provider")
+              else:
+                  print("inference OAuth preflight: exact linked rows match retirement identifiers")
+      register: _inference_oauth_collision_preflight
+      changed_when: false
+      check_mode: false
+      timeout: 45
+      when: _inference_oauth_state in ['present', 'absent']
+
     - name: "Place the monorepo + ensure podman/compose"
       ansible.builtin.include_tasks: tasks/place-monorepo.yml
 
@@ -311,7 +492,8 @@
       ansible.builtin.set_fact:
         _active_blueprints: >-
           {{ _shared_blueprints
-             + (_enabled_apps | map('extract', authentik_app_catalog, 'file') | list) }}
+             + (_enabled_apps | map('extract', authentik_app_catalog, 'file') | list)
+             + (['inference-oauth.yaml'] if (_inference_oauth_state | default('unmanaged')) in ['present', 'absent'] else []) }}
 
     # RENDERED (not copied) so environment-specific values (OIDC redirect_uris,
     # meta_launch_url) bake into the file content from inventory. Authentik gates
@@ -325,7 +507,7 @@
     # on smtp_host. The one that needs a loop (the administrators) is a template under templates/.
     - name: "Assemble active blueprints (shared + enabled apps) — rendered from inventory"
       ansible.builtin.template:
-        src: "{{ _authentik_tpls }}/blueprints/{{ item }}"
+        src: "{{ _authentik_tpls }}/{{ 'templates/inference-oauth.yaml.j2' if item == 'inference-oauth.yaml' else 'blueprints/' ~ item }}"
         dest: "{{ _deploy_dir }}/blueprints-active/{{ item }}"
         mode: "0644"
       loop: "{{ _active_blueprints }}"
@@ -486,7 +668,7 @@
           from authentik.blueprints.models import BlueprintInstance
           from authentik.blueprints.v1.tasks import apply_blueprint
 
-          ORDER = {{ (['recovery-enrollment-flows.yaml'] + (_enabled_apps | map('extract', authentik_app_catalog, 'file') | list) + ['zz-sso-bindings.yaml']) | map('regex_replace', '^', 'custom/') | list | to_json }}
+          ORDER = {{ (['recovery-enrollment-flows.yaml'] + (_enabled_apps | map('extract', authentik_app_catalog, 'file') | list) + (['inference-oauth.yaml'] if (_inference_oauth_state | default('unmanaged')) in ['present', 'absent'] else []) + ['zz-sso-bindings.yaml']) | map('regex_replace', '^', 'custom/') | list | to_json }}
           # Every row must exist before any apply: a retry after a partial apply would
           # otherwise print only "ok" and the task would report no change.
           rows = []

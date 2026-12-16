@@ -1,0 +1,1335 @@
+"""Offline contract checks for the inventory-gated team-inference OAuth client."""
+
+import copy
+import http.client
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import forgeries
+import harness_sandbox
+import pytest
+import yaml
+from agw_local_podman import local_podman
+from ansible_python import needs_ansible
+from jinja2 import Environment, StrictUndefined
+
+REPO = Path(__file__).resolve().parents[2]
+TEMPLATE = REPO / "platform/services/authentik/deployment/templates/inference-oauth.yaml.j2"
+DEPLOY = REPO / "platform/playbooks/deploy-authentik.yml"
+CATALOG = REPO / "platform/services/authentik/deployment/app-catalog.yml"
+IMAGE = "ghcr.io/goauthentik/server:2024.12.3"
+POSTGRES_IMAGE = "docker.io/library/postgres:16-alpine"
+VALKEY_IMAGE = "docker.io/valkey/valkey:8-alpine"
+CALLBACK = "http://127.0.0.1:43127/callback"
+CLIENT_ID = "agentgateway-inference"
+APPLICATION_PK = "123e4567-e89b-42d3-a456-426614174000"
+PROVIDER_PK = 101
+PLAYBOOKS = REPO / "platform/playbooks"
+DEPLOYMENT = REPO / "platform/services/authentik/deployment"
+
+pytestmark = needs_ansible
+
+
+class BlueprintLoader(yaml.SafeLoader):
+    """Load Authentik's tagged references as values for structural assertions."""
+
+
+def _tag_value(loader, node):
+    if isinstance(node, yaml.ScalarNode):
+        return loader.construct_scalar(node)
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node)
+    return loader.construct_mapping(node)
+
+
+for _tag in ("!Find", "!KeyOf", "!Env", "!Context"):
+    BlueprintLoader.add_constructor(_tag, _tag_value)
+
+
+@pytest.fixture
+def rendered_blueprint():
+    template = Environment(undefined=StrictUndefined).from_string(TEMPLATE.read_text())
+    rendered = template.render(
+        _inference_oauth_state="present",
+        _inference_oauth_usernames=["offline-inference-proof"],
+    )
+    return rendered, yaml.load(rendered, Loader=BlueprintLoader)
+
+
+def _entries(document):
+    return {entry.get("id"): entry for entry in document["entries"] if entry.get("id")}
+
+
+def test_template_renders_a_public_client_with_a_fixed_redirect(rendered_blueprint):
+    rendered, document = rendered_blueprint
+    entries = _entries(document)
+    provider = entries["provider-inference"]
+    attrs = provider["attrs"]
+
+    assert document["version"] == 1
+    assert provider["model"] == "authentik_providers_oauth2.oauth2provider"
+    assert attrs["client_type"] == "public"
+    assert attrs["client_id"] == CLIENT_ID
+    assert "client_secret" not in attrs
+    assert attrs["redirect_uris"] == [{"matching_mode": "strict", "url": CALLBACK}]
+    assert attrs["authorization_flow"] == "inference-authorization"
+    assert attrs["sub_mode"] == "user_uuid"
+    assert attrs["issuer_mode"] == "per_provider"
+    assert attrs["signing_key"] == [
+        "authentik_crypto.certificatekeypair",
+        ["name", "authentik Self-signed Certificate"],
+    ]
+    assert "!Env" not in rendered
+
+
+def test_s256_policy_is_narrowly_bound_and_fails_closed(rendered_blueprint):
+    _, document = rendered_blueprint
+    entries = _entries(document)
+    policy = entries["inference-require-s256"]
+    bindings = [e for e in document["entries"] if e["model"] == "authentik_policies.policybinding"]
+
+    assert policy["model"] == "authentik_policies_expression.expressionpolicy"
+    expression = policy["attrs"]["expression"]
+    assert "params.response_type" in expression
+    assert "request.context.get('oauth_response_type')" in expression
+    assert "method == 'S256'" in expression
+    assert "bool(challenge)" in expression
+    s256_bindings = [b for b in bindings if b["identifiers"]["policy"] == "inference-require-s256"]
+    assert len(s256_bindings) == 2
+    assert {b["identifiers"]["target"] for b in s256_bindings} == {
+        "inference-authorization",
+        "inference-app",
+    }
+    app_binding = next(b for b in s256_bindings if b["identifiers"]["target"] == "inference-app")
+    assert app_binding["attrs"]["failure_result"] is False
+
+    authorization = next(e for e in document["entries"] if e.get("id") == "inference-authorized-users")
+    assert authorization["model"] == "authentik_policies_expression.expressionpolicy"
+    assert 'allowed_usernames = ["offline-inference-proof"]' in authorization["attrs"]["expression"]
+    assert "request.user.is_active" in authorization["attrs"]["expression"]
+    user_binding = next(b for b in bindings if b["identifiers"]["policy"] == "inference-authorized-users")
+    assert user_binding["identifiers"]["target"] == "inference-app"
+    assert user_binding["attrs"]["failure_result"] is False
+
+
+def test_provider_uses_only_explicit_inference_and_refresh_scopes(rendered_blueprint):
+    _, document = rendered_blueprint
+    entries = _entries(document)
+    provider = entries["provider-inference"]["attrs"]
+    scope = entries["inference-scope"]
+
+    assert scope["model"] == "authentik_providers_oauth2.scopemapping"
+    assert scope["identifiers"]["name"] == "agentgateway-inference-scope"
+    assert scope["attrs"]["scope_name"] == "inference"
+    assert scope["attrs"]["expression"].strip() == 'return {"scope": "inference"}'
+    assert provider["include_claims_in_id_token"] is True
+    assert provider["property_mappings"] == [
+        [
+            "authentik_providers_oauth2.scopemapping",
+            ["managed", "goauthentik.io/providers/oauth2/scope-openid"],
+        ],
+        [
+            "authentik_providers_oauth2.scopemapping",
+            ["managed", "goauthentik.io/providers/oauth2/scope-offline_access"],
+        ],
+        "inference-scope",
+    ]
+    assert entries["inference-app"]["attrs"]["policy_engine_mode"] == "all"
+
+
+def test_template_is_placed_only_by_the_inventory_opt_in():
+    rendered_path = "inference-oauth.yaml.j2"
+    catalog = yaml.safe_load(CATALOG.read_text())["authentik_app_catalog"]
+    assert all(entry["file"] != rendered_path for entry in catalog.values())
+    assert "inference" not in catalog
+    play = DEPLOY.read_text()
+    assert "authentik_inference_oauth" in play
+    assert "extra_var_names" in play
+    assert "inference-oauth.yaml" in play
+    assert "Refuse to silently unmanage inference OAuth" in play
+
+
+def _phase_one_tasks():
+    plays = yaml.safe_load(DEPLOY.read_text())
+    return next(play["tasks"] for play in plays if play.get("name") == "Phase 1: Place repo + manage authentik secrets")
+
+
+def _task_slice(first, last):
+    tasks = _phase_one_tasks()
+    names = [task.get("name", "") for task in tasks]
+    return tasks[names.index(first): names.index(last) + 1]
+
+
+def _ansible(tmp_path, play, extra=None, inventory=None, *, check=False):
+    playbooks = tmp_path / "playbooks"
+    playbooks.mkdir(exist_ok=True)
+    for link, target in (("vars", PLAYBOOKS / "vars"), ("tasks", PLAYBOOKS / "tasks")):
+        if not (playbooks / link).exists():
+            (playbooks / link).symlink_to(target)
+    if not (tmp_path / "services").exists():
+        (tmp_path / "services").symlink_to(REPO / "platform/services")
+    play_path = playbooks / "play.yml"
+    play_path.write_text(yaml.safe_dump([play]))
+    inventory_path = tmp_path / "inventory.yml"
+    inventory_path.write_text(yaml.safe_dump({"all": {"hosts": {"localhost": {}}, "vars": inventory or {}}}))
+    env = harness_sandbox.env_for(tmp_path)
+    env["ANSIBLE_FILTER_PLUGINS"] = str(PLAYBOOKS / "filter_plugins")
+    command = ["ansible-playbook", "-i", str(inventory_path), str(play_path)]
+    if extra:
+        command.extend(("-e", json.dumps(extra)))
+    if check:
+        command.append("--check")
+    return harness_sandbox.run(command, tmp_path, cwd=tmp_path, env=env)
+
+
+def _oauth_guard(tmp_path, declaration=None, *, include_declaration=True):
+    tasks = _task_slice(
+        "Read the username declarations out of env.j2",
+        "Refuse to silently unmanage inference OAuth",
+    )
+    facts = tmp_path / "facts.json"
+    tasks.append({
+        "ansible.builtin.copy": {
+            "dest": str(facts),
+            "content": "{{ {'state': _inference_oauth_state, 'usernames': _inference_oauth_usernames} | to_json }}",
+        }
+    })
+    play = {
+        "hosts": "localhost",
+        "connection": "local",
+        "gather_facts": False,
+        "vars_files": [
+            str(PLAYBOOKS / "vars/platform-admins.yml"),
+            str(PLAYBOOKS / "vars/secret-declarations/authentik.yml"),
+        ],
+        "vars": {"_deploy_dir": str(tmp_path / "deploy")},
+        "tasks": tasks,
+    }
+    inventory = {"andrew_username": "offline-inference-personal"}
+    if include_declaration:
+        inventory["authentik_inference_oauth"] = declaration
+    done = _ansible(tmp_path, play, inventory=inventory)
+    return done, (yaml.safe_load(facts.read_text()) if facts.exists() else None)
+
+
+def test_omitted_inventory_is_an_unmanaged_noop(tmp_path):
+    done, facts = _oauth_guard(tmp_path, include_declaration=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert facts == {"state": "unmanaged", "usernames": []}
+
+
+def test_valid_opt_in_accepts_an_exact_declared_active_human(tmp_path):
+    done, facts = _oauth_guard(
+        tmp_path,
+        {"state": "present", "usernames": ["offline-inference-personal"]},
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert facts == {"state": "present", "usernames": ["offline-inference-personal"]}
+
+
+def test_valid_retirement_requires_explicit_primary_key_identifiers(tmp_path):
+    done, facts = _oauth_guard(
+        tmp_path,
+        {"state": "absent", "application_pk": APPLICATION_PK, "provider_pk": PROVIDER_PK},
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert facts == {"state": "absent", "usernames": []}
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        [],
+        {"state": "enabled", "usernames": ["developer"]},
+        {"state": "present", "usernames": []},
+        {"state": "present", "usernames": [""]},
+        {"state": "present", "usernames": ["developer", "developer"]},
+        {"state": "present", "usernames": ["not-declared"]},
+        {"state": "present", "usernames": ["svc-automation"]},
+        {"state": "present", "usernames": ["developer' or True #"]},
+        {"state": "absent", "usernames": []},
+        {"state": "present", "usernames": ["developer"], "extra": True},
+        {"state": "absent", "application_pk": True, "provider_pk": PROVIDER_PK},
+        {"state": "absent", "application_pk": APPLICATION_PK, "provider_pk": True},
+        {"state": "absent", "application_pk": "not-a-uuid", "provider_pk": PROVIDER_PK},
+        {"state": "absent", "application_pk": APPLICATION_PK + "\n", "provider_pk": PROVIDER_PK},
+    ],
+    ids=[
+        "non-mapping", "unknown-state", "empty-list", "empty-name", "duplicate-name",
+        "unknown-user", "service-account", "unsafe-name", "absent-extra-field", "unknown-field",
+        "boolean-application-id", "boolean-provider-id", "malformed-application-id",
+        "newline-application-id",
+    ],
+)
+def test_invalid_enrollment_is_refused_before_any_following_write(tmp_path, declaration):
+    done, facts = _oauth_guard(tmp_path, declaration)
+    assert done.returncode != 0, done.stdout
+    assert "malformed or unauthorized inference OAuth enrollment" in done.stdout
+    assert facts is None
+
+
+@pytest.mark.parametrize(
+    "forge",
+    forgeries.templated_forgeries(
+        "authentik_inference_oauth",
+        {"state": "absent"},
+        {"state": "present", "usernames": ["developer"]},
+    ),
+)
+def test_inventory_declaration_is_refused_as_a_command_line_extra_var(tmp_path, forge):
+    tasks = _task_slice(
+        "Refuse command-line Authentik inference OAuth enrollment",
+        "Refuse command-line Authentik inference OAuth enrollment",
+    )
+    marker = tmp_path / "after-preflight"
+    tasks.append({"ansible.builtin.copy": {"dest": str(marker), "content": "unexpected"}})
+    play = {"hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": tasks}
+    done = _ansible(tmp_path, play, json.loads(forge(tmp_path)))
+    assert done.returncode != 0, done.stdout
+    assert "inventory-only" in done.stdout
+    assert not marker.exists()
+
+
+def _assembly(tmp_path, state, usernames=(), *, application_pk=APPLICATION_PK, provider_pk=PROVIDER_PK):
+    (tmp_path / "deploy").mkdir(exist_ok=True)
+    play = {
+        "hosts": "localhost",
+        "connection": "local",
+        "gather_facts": False,
+        "vars_files": [str(PLAYBOOKS / "vars/platform-admins.yml")],
+        "vars": {
+            "_deploy_dir": str(tmp_path / "deploy"),
+            "_authentik_tpls": str(DEPLOYMENT),
+            "_shared_blueprints": ["platform-groups.yaml"],
+            "_enabled_apps": [],
+            "authentik_app_catalog": {},
+            "_retired_blueprints": [],
+            "_platform_retired_accounts": [],
+            "_inference_oauth_state": state,
+            "_inference_oauth_usernames": list(usernames),
+            "_inference_oauth_application_pk": application_pk,
+            "_inference_oauth_provider_pk": provider_pk,
+        },
+        "tasks": _task_slice(
+            "Ensure the active-blueprints dir exists",
+            "Render platform-retired from the retired-account list",
+        ),
+    }
+    return _ansible(tmp_path, play)
+
+
+def test_opt_in_placement_is_idempotent_and_retirement_is_explicit(tmp_path):
+    assert _assembly(tmp_path, "unmanaged").returncode == 0
+    path = tmp_path / "deploy/blueprints-active/inference-oauth.yaml"
+    assert not path.exists()
+
+    present = _assembly(tmp_path, "present", ["developer"])
+    assert present.returncode == 0, present.stdout + present.stderr
+    document = yaml.load(path.read_text(), Loader=BlueprintLoader)
+    assert any(entry.get("id") == "inference-app" for entry in document["entries"])
+    repeated = _assembly(tmp_path, "present", ["developer"])
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert re.search(r"changed=0\b", repeated.stdout), repeated.stdout
+
+    retired = _assembly(tmp_path, "absent")
+    assert retired.returncode == 0, retired.stdout + retired.stderr
+    retired_entries = yaml.load(path.read_text(), Loader=BlueprintLoader)["entries"]
+    assert retired_entries == [
+        {
+            "model": "authentik_core.application",
+            "state": "absent",
+            "conditions": [[
+                "authentik_core.application",
+                ["pk", APPLICATION_PK],
+                ["slug", "inference"],
+                ["provider", PROVIDER_PK],
+            ]],
+            "identifiers": {"pk": APPLICATION_PK},
+        },
+        {
+            "model": "authentik_providers_oauth2.oauth2provider",
+            "state": "absent",
+            "conditions": [[
+                "authentik_providers_oauth2.oauth2provider",
+                ["pk", PROVIDER_PK],
+                ["name", "agentgateway-inference"],
+                ["client_id", "agentgateway-inference"],
+            ]],
+            "identifiers": {"pk": PROVIDER_PK},
+        },
+    ]
+    repeated = _assembly(tmp_path, "absent")
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert re.search(r"changed=0\b", repeated.stdout), repeated.stdout
+
+    forgotten, _ = _oauth_guard(tmp_path, include_declaration=False)
+    assert forgotten.returncode != 0, forgotten.stdout
+    assert "previously managed" in forgotten.stdout
+
+
+def _render_verify(tmp_path, state=None, *, check=False):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    vars = {
+        "_shared_blueprints": ["platform-groups.yaml"],
+        "_enabled_apps": [],
+        "authentik_app_catalog": {},
+        "_inference_oauth_state": state,
+        "_inference_oauth_usernames": ["developer"] if state == "present" else [],
+        "_active_usernames": ["developer"],
+        "_retired_usernames": [],
+        "_retired_blueprints": [],
+    }
+    destination = tmp_path / "verify-users.py"
+    play = {
+        "hosts": "localhost",
+        "connection": "local",
+        "gather_facts": False,
+        "vars": vars,
+        "tasks": [{
+            "name": "Render verifier",
+            "ansible.builtin.template": {
+                "src": str(DEPLOYMENT / "templates/verify-users.py.j2"),
+                "dest": str(destination),
+                "mode": "0644",
+            },
+            "check_mode": False,
+        }],
+    }
+    done = _ansible(tmp_path, play, check=check)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return destination.read_text()
+
+
+def _render_preflight(state, *, application_pk="", provider_pk=0, source_file_exists=False):
+    playbook = yaml.safe_load(DEPLOY.read_text())
+    phase = next(
+        play for play in playbook
+        if play.get("name") == "Phase 1: Place repo + manage authentik secrets"
+    )
+    task = next(
+        task for task in phase["tasks"]
+        if task.get("name") == "Preflight managed inference OAuth ownership and collisions"
+    )
+    source = task["ansible.builtin.command"]["stdin"]
+    env = Environment(undefined=StrictUndefined)
+    env.filters["to_json"] = json.dumps
+    return env.from_string(source).render(
+        _inference_oauth_state=state,
+        _inference_oauth_application_pk=application_pk,
+        _inference_oauth_provider_pk=provider_pk,
+        _inference_oauth_previous_file={"stat": {"exists": source_file_exists}},
+    )
+
+
+def test_managed_preflight_is_bounded_read_only_and_precedes_placement():
+    playbook = yaml.safe_load(DEPLOY.read_text())
+    phase = next(
+        play for play in playbook
+        if play.get("name") == "Phase 1: Place repo + manage authentik secrets"
+    )
+    tasks = phase["tasks"]
+    preflight = next(
+        task for task in tasks
+        if task.get("name") == "Preflight managed inference OAuth ownership and collisions"
+    )
+    names = [task.get("name") for task in tasks]
+
+    assert preflight["ansible.builtin.command"]["argv"][0] == "{{ container_engine | default('podman') }}"
+    assert preflight["check_mode"] is False
+    assert preflight["changed_when"] is False
+    assert preflight["timeout"] == 45
+    assert names.index(preflight["name"]) < names.index("Place the monorepo + ensure podman/compose")
+    compile(_render_preflight("present"), "authentik-preflight.py", "exec")
+    compile(_render_preflight("absent", application_pk=APPLICATION_PK, provider_pk=PROVIDER_PK),
+            "authentik-retirement-preflight.py", "exec")
+
+
+def test_managed_preflight_runs_in_check_mode_and_refuses_before_sentinel(tmp_path):
+    task = next(task for task in _phase_one_tasks()
+                if task.get("name") == "Preflight managed inference OAuth ownership and collisions")
+    invoked = tmp_path / "mock-engine-invoked"
+    engine = tmp_path / "mock-container-engine"
+    engine.write_text(f"#!/bin/sh\nprintf invoked > {invoked}\ncat >/dev/null\nexit 3\n")
+    engine.chmod(0o700)
+    sentinel = tmp_path / "must-not-run"
+    tasks = [copy.deepcopy(task), {
+        "name": "Synthetic sentinel after preflight",
+        "ansible.builtin.file": {"path": str(sentinel), "state": "touch"},
+        "check_mode": False,
+    }]
+    play = {
+        "hosts": "localhost",
+        "connection": "local",
+        "gather_facts": False,
+        "vars": {
+            "container_engine": str(engine),
+            "_inference_oauth_state": "present",
+            "_inference_oauth_application_pk": "",
+            "_inference_oauth_provider_pk": 0,
+            "_inference_oauth_previous_file": {"stat": {"exists": False}},
+        },
+        "tasks": tasks,
+    }
+    result = _ansible(tmp_path, play, check=True)
+
+    assert result.returncode != 0
+    assert invoked.exists(), result.stdout + result.stderr
+    assert invoked.read_text() == "invoked"
+    assert not sentinel.exists()
+
+
+def test_verify_tracks_only_managed_registration_and_skips_first_check_mode(tmp_path):
+    unmanaged = _render_verify(tmp_path / "unmanaged")
+    state = _render_verify(tmp_path / "present", "present")
+    check = _render_verify(tmp_path / "check", "present", check=True)
+    def state_value(source):
+        return json.loads(re.search(r"^INFERENCE_STATE = (.+)$", source, re.M).group(1))
+
+    assert state_value(unmanaged) == "unmanaged"
+    assert state_value(state) == "present"
+    assert state_value(check) == "skip"
+    assert '"custom/inference-oauth.yaml"' in state
+    assert '"custom/inference-oauth.yaml"' not in check
+    assert 'provider.get("client_type") != "public"' in state
+    assert '"matching_mode": "strict"' in state
+
+
+def _run_rendered_verifier(source, monkeypatch, capsys, mutation=None):
+    app_pk = "123e4567-e89b-42d3-a456-426614174001"
+    flow_pk = "123e4567-e89b-42d3-a456-426614174002"
+    app = {"pk": app_pk, "slug": "inference", "provider": "101", "policy_engine_mode": "all"}
+    provider = {
+        "pk": 101,
+        "name": "agentgateway-inference",
+        "client_id": "agentgateway-inference",
+        "client_type": "confidential" if mutation == "client-type" else "public",
+        "redirect_uris": [{"matching_mode": "strict", "url": CALLBACK + ("/other" if mutation == "callback" else "")}],
+        "authorization_flow": "123e4567-e89b-42d3-a456-426614174002",
+    }
+    flow = {
+        "pk": flow_pk,
+        "policybindingmodel_ptr_id": flow_pk,
+        "slug": "inference-authorization",
+    }
+    app_bindings = [
+        {"target": app_pk, "policy_obj": {"name": "agentgateway-inference-require-s256"},
+         "order": 0, "enabled": True, "negate": False, "failure_result": False},
+        {"target": app_pk, "policy_obj": {"name": "agentgateway-inference-authorized-users"},
+         "order": 1, "enabled": True, "negate": False, "failure_result": False},
+    ]
+    flow_bindings = [
+        {"target": flow_pk, "policy_obj": {"name": "agentgateway-inference-require-s256"},
+         "order": 0, "enabled": True, "negate": False, "failure_result": False},
+    ]
+    blueprints = [
+        {"path": path, "status": "successful"}
+        for path in ("custom/platform-groups.yaml", "custom/zz-sso-bindings.yaml",
+                     "custom/platform-admins.yaml", "custom/inference-oauth.yaml")
+    ]
+
+    def results(path):
+        parsed = urlsplit(path)
+        query = parse_qs(parsed.query)
+        if parsed.path == "/api/v3/managed/blueprints/":
+            return blueprints
+        if parsed.path == "/api/v3/core/users/":
+            return [{"username": "developer", "is_active": True,
+                     "groups_obj": [{"name": "platform-developers"}]}]
+        if parsed.path == "/api/v3/core/groups/":
+            return [{"name": "platform-admins", "users_obj": []}]
+        if parsed.path == "/api/v3/core/applications/":
+            return [app]
+        if parsed.path == "/api/v3/providers/oauth2/":
+            if "name" in query:
+                if mutation == "ambiguous-provider":
+                    return [provider, {**provider, "pk": 102}]
+                return [provider]
+            if mutation == "stale-provider":
+                return []
+            if mutation == "ambiguous-provider":
+                return [provider, {**provider, "pk": 102}]
+            return [provider]
+        if parsed.path == "/api/v3/flows/instances/":
+            return [flow]
+        if parsed.path == "/api/v3/policies/bindings/":
+            rows = app_bindings if query.get("target") == [app_pk] else flow_bindings
+            rows = [dict(row) for row in rows]
+            if mutation == "missing-binding" and query.get("target") == [app_pk]:
+                rows.pop()
+            if mutation == "disabled-binding" and rows:
+                rows[0]["enabled"] = False
+            if mutation == "wrong-binding" and rows:
+                rows[0]["target"] = flow_pk
+            return rows
+        return []
+
+    class Response:
+        status = 200
+
+        def __init__(self, rows):
+            self.body = json.dumps({"results": rows}).encode()
+
+        def read(self):
+            return self.body
+
+    class Connection:
+        def __init__(self, *_args, **_kwargs):
+            self.path = None
+
+        def request(self, _method, path, **_kwargs):
+            self.path = path
+
+        def getresponse(self):
+            return Response(results(self.path))
+
+    monkeypatch.setenv("AUTHENTIK_BOOTSTRAP_TOKEN", "synthetic-local-token")
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    try:
+        exec(compile(source, "verify-users.py", "exec"), {"__name__": "__main__"})
+        code = 0
+    except SystemExit as error:
+        code = error.code
+    return code, capsys.readouterr()
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "callback",
+        "client-type",
+        "stale-provider",
+        "ambiguous-provider",
+        "missing-binding",
+        "disabled-binding",
+        "wrong-binding",
+    ],
+)
+def test_rendered_verifier_refuses_provider_and_binding_drift(tmp_path, monkeypatch, capsys, mutation):
+    source = _render_verify(tmp_path / mutation, "present")
+    code, captured = _run_rendered_verifier(source, monkeypatch, capsys, mutation)
+
+    assert code == 2
+    assert "VERIFY FAILED" in captured.out
+
+
+def test_rendered_verifier_accepts_exact_registration_and_bindings(tmp_path, monkeypatch, capsys):
+    source = _render_verify(tmp_path / "valid", "present")
+    code, captured = _run_rendered_verifier(source, monkeypatch, capsys)
+
+    assert code == 0, captured.out
+    assert "VERIFY OK" in captured.out
+
+
+def test_local_podman_pins_host_engine_and_clears_foreign_connection_settings(monkeypatch):
+    inherited = {"PATH": "/local/bin", "CONTAINER_HOST": "tcp://foreign.invalid", "CONTAINER_CONNECTION": "foreign"}
+    linux = local_podman(system="Linux", which=lambda _name: "/local/bin/podman", env=inherited)
+    assert linux.prefix == ("--remote=false",)
+    assert "CONTAINER_HOST" not in linux.env and "CONTAINER_CONNECTION" not in linux.env
+
+    calls = []
+
+    class Result:
+        returncode = 0
+        stdout = '[{"State":"running","ConnectionInfo":{"PodmanSocket":{"Path":"/tmp/podman.sock"}}}]'
+
+    def inspect(args, **kwargs):
+        calls.append((args, kwargs))
+        return Result()
+
+    mac = local_podman(system="Darwin", which=lambda _name: "/local/bin/podman", run=inspect, env=inherited)
+    assert mac.prefix == ("--url", "unix:///tmp/podman.sock")
+    assert calls[0][0] == ["/local/bin/podman", "machine", "inspect"]
+    assert "CONTAINER_HOST" not in calls[0][1]["env"]
+    assert "CONTAINER_CONNECTION" not in calls[0][1]["env"]
+
+    assert local_podman(system="Linux", which=lambda _name: None) is None
+
+    class CacheFailure:
+        returncode = 125
+        stdout = ""
+        stderr = "synthetic diagnostic"
+
+    linux.run = lambda *_args, **_kwargs: CacheFailure()
+    with pytest.raises(RuntimeError, match="image-cache check failed"):
+        linux.image_exists("synthetic-image")
+
+
+def test_pinned_authentik_imports_and_enforces_the_public_client(rendered_blueprint):
+    podman = local_podman()
+    if podman is None:
+        pytest.skip("Podman is unavailable; local proof requires cached images")
+    podman.require_images((IMAGE, POSTGRES_IMAGE, VALKEY_IMAGE))
+
+    runtime_rendered = Environment(undefined=StrictUndefined).from_string(TEMPLATE.read_text()).render(
+        _inference_oauth_state="present",
+        _inference_oauth_usernames=["offline-inference-proof", "offline-inactive-proof"],
+    )
+    preflight_initial = _render_preflight("present")
+    preflight_active = _render_preflight("present", source_file_exists=True)
+    preflight_absent = _render_preflight(
+        "absent", application_pk=APPLICATION_PK, provider_pk=PROVIDER_PK, source_file_exists=True,
+    )
+    retired_rendered = Environment(undefined=StrictUndefined).from_string(TEMPLATE.read_text()).render(
+        _inference_oauth_state="absent",
+        _inference_oauth_usernames=[],
+        _inference_oauth_application_pk=APPLICATION_PK,
+        _inference_oauth_provider_pk=PROVIDER_PK,
+    )
+    suffix = uuid.uuid4().hex[:10]
+    network = f"ac1691-{suffix}"
+    postgres = f"ac1691-postgres-{suffix}"
+    redis = f"ac1691-redis-{suffix}"
+    server = f"ac1691-server-{suffix}"
+    worker = f"ac1691-worker-{suffix}"
+    password = secrets.token_urlsafe(32)
+    fixture_env = {
+        **os.environ,
+        "POSTGRES_DB": "authentik",
+        "POSTGRES_USER": "authentik",
+        "POSTGRES_PASSWORD": password,
+        "AUTHENTIK_SECRET_KEY": secrets.token_urlsafe(64),
+        "AUTHENTIK_POSTGRESQL__HOST": "postgresql",
+        "AUTHENTIK_POSTGRESQL__NAME": "authentik",
+        "AUTHENTIK_POSTGRESQL__USER": "authentik",
+        "AUTHENTIK_POSTGRESQL__PASSWORD": password,
+        "AUTHENTIK_REDIS__HOST": "redis",
+        "DJANGO_SETTINGS_MODULE": "authentik.root.settings",
+        "AUTHENTIK_ERROR_REPORTING__ENABLED": "false",
+        "AUTHENTIK_DISABLE_UPDATE_CHECK": "true",
+        "AUTHENTIK_LISTEN__HTTP": "0.0.0.0:9000",
+        "AUTHENTIK_LOG_LEVEL": "error",
+    }
+
+    def run(args, *, input_text=None, timeout=60, env=None):
+        return podman.run(args, input=input_text, timeout=timeout, env=env)
+
+    started = []
+
+    def start(name, image, *, options=(), command=()):
+        started.append(name)
+        result = run(
+            [
+                "run",
+                "--pull=never",
+                "--detach",
+                "--rm",
+                "--log-driver=none",
+                "--name",
+                name,
+                "--network",
+                network,
+                "--env",
+                "POSTGRES_DB",
+                "--env",
+                "POSTGRES_USER",
+                "--env",
+                "POSTGRES_PASSWORD",
+                "--env",
+                "AUTHENTIK_SECRET_KEY",
+                "--env",
+                "AUTHENTIK_POSTGRESQL__HOST",
+                "--env",
+                "AUTHENTIK_POSTGRESQL__NAME",
+                "--env",
+                "AUTHENTIK_POSTGRESQL__USER",
+                "--env",
+                "AUTHENTIK_POSTGRESQL__PASSWORD",
+                "--env",
+                "AUTHENTIK_REDIS__HOST",
+                "--env",
+                "DJANGO_SETTINGS_MODULE",
+                "--env",
+                "AUTHENTIK_ERROR_REPORTING__ENABLED",
+                "--env",
+                "AUTHENTIK_DISABLE_UPDATE_CHECK",
+                "--env",
+                "AUTHENTIK_LISTEN__HTTP",
+                "--env",
+                "AUTHENTIK_LOG_LEVEL",
+                *options,
+                image,
+                *command,
+            ],
+            env=fixture_env,
+        )
+        assert result.returncode == 0, "isolated Authentik fixture container did not start"
+
+    try:
+        created = run(["network", "create", "--internal", network])
+        assert created.returncode == 0, "isolated Authentik network did not start"
+        start(postgres, POSTGRES_IMAGE, options=("--network-alias", "postgresql"))
+        start(redis, VALKEY_IMAGE, options=("--network-alias", "redis"))
+        start(server, IMAGE, options=("--tmpfs", "/blueprints/custom:rw,mode=1777"), command=("server",))
+        start(worker, IMAGE, command=("worker",))
+
+        deadline = time.monotonic() + 180
+
+        def wait_for_readiness(args, probe_timeout):
+            while (remaining := deadline - time.monotonic()) > 0:
+                try:
+                    if run(args, timeout=min(probe_timeout, remaining)).returncode == 0:
+                        return True
+                except subprocess.TimeoutExpired:
+                    continue
+                time.sleep(min(2, max(0, deadline - time.monotonic())))
+            return False
+
+        assert wait_for_readiness(["exec", server, "ak", "healthcheck"], 10), (
+            "isolated Authentik server did not become ready"
+        )
+        assert wait_for_readiness(
+            [
+                "exec",
+                server,
+                "python3",
+                "-c",
+                (
+                    "import django; django.setup(); "
+                    "from authentik.flows.models import Flow; "
+                    "assert Flow.objects.filter(slug='default-provider-authorization-implicit-consent').exists()"
+                ),
+            ],
+            60,
+        ), "isolated Authentik default blueprint was not applied"
+
+        runtime = f'''import base64, hashlib, uuid
+import django
+import yaml
+import io
+from contextlib import redirect_stdout
+stage = "Django setup"
+try:
+    django.setup()
+    from django.test import Client, RequestFactory, override_settings
+    from django.urls import reverse
+    from authentik.blueprints.v1.importer import Importer
+    from authentik.blueprints.models import BlueprintInstance
+    from authentik.blueprints.v1.tasks import apply_blueprint
+    from authentik.core.models import User, Application
+    from authentik.events.signals import SESSION_LOGIN_EVENT, on_user_logged_in
+    from authentik.providers.oauth2.models import AuthorizationCode, OAuth2Provider, ScopeMapping
+    from authentik.providers.oauth2.models import RefreshToken
+    from authentik.policies.models import PolicyBinding
+    from authentik.policies.denied import AccessDeniedResponse
+    from authentik.policies.types import PolicyRequest
+    import jwt
+    from urllib.parse import parse_qs, urlencode, urlsplit
+
+    test_settings = override_settings(TEST=True)
+    test_settings.enable()
+
+    def run_preflight(source):
+        output = io.StringIO()
+        try:
+            with redirect_stdout(output):
+                exec(compile(source, "authentik-preflight.py", "exec"), {{"__name__": "__main__"}})
+        except SystemExit as result:
+            return result.code, output.getvalue()
+        return 0, output.getvalue()
+
+    stage = "first-use collision refusal"
+    unrelated = Application.objects.create(name="unrelated synthetic app", slug="inference")
+    collision_result, _ = run_preflight({preflight_initial!r})
+    assert collision_result == 3
+    assert Application.objects.filter(pk=unrelated.pk, slug="inference").exists()
+    unrelated.delete()
+    stage = "first-use empty preflight"
+    clean_result, _ = run_preflight({preflight_initial!r})
+    assert clean_result == 0
+
+    stage = "blueprint parsing"
+    importer = Importer.from_string({runtime_rendered!r})
+    stage = "blueprint validation"
+    valid_blueprint, _ = importer.validate()
+    assert valid_blueprint
+    stage = "blueprint apply"
+    from pathlib import Path
+    blueprint_path = Path("/blueprints/custom/inference-oauth.yaml")
+    blueprint_path.parent.mkdir(parents=True, exist_ok=True)
+    blueprint_path.write_text({runtime_rendered!r})
+    blueprint_instance, _ = BlueprintInstance.objects.get_or_create(
+        path="custom/inference-oauth.yaml",
+        defaults={{"name": "agent-cloud - team inference OAuth"}},
+    )
+    apply_blueprint(str(blueprint_instance.pk))
+    blueprint_instance.refresh_from_db()
+    assert blueprint_instance.status == "successful"
+    assert blueprint_instance.last_applied_hash == hashlib.sha512(blueprint_path.read_text().encode()).hexdigest()
+    stage = "managed repeat preflight"
+    active_preflight, _ = run_preflight({preflight_active!r})
+    assert active_preflight == 0
+    stage = "provider readback"
+    provider = OAuth2Provider.objects.get(client_id={CLIENT_ID!r})
+    flow = provider.authorization_flow
+    assert flow.slug == "inference-authorization"
+    stage = "application lookup"
+    app = Application.objects.get(slug="inference")
+    original_app_pk = app.pk
+    original_provider_pk = provider.pk
+    preflight_absent_actual = {preflight_absent!r}.replace(
+        'APPLICATION_PK = "123e4567-e89b-42d3-a456-426614174000"',
+        "APPLICATION_PK = %r" % str(app.pk),
+    ).replace("PROVIDER_PK = 101", "PROVIDER_PK = %r" % provider.pk)
+    stage = "exact retirement preflight"
+    exact_absent_preflight, _ = run_preflight(preflight_absent_actual)
+    assert exact_absent_preflight == 0
+    wrong_provider_preflight = preflight_absent_actual.replace(
+        "PROVIDER_PK = %r" % provider.pk, "PROVIDER_PK = %r" % (provider.pk + 1),
+    )
+    stage = "mismatched retirement identifier refusal"
+    assert run_preflight(wrong_provider_preflight)[0] == 3
+    from django.db import transaction
+    class RollbackSyntheticChange(Exception):
+        pass
+    stage = "one-sided retirement refusal"
+    try:
+        with transaction.atomic():
+            Application.objects.filter(pk=app.pk).delete()
+            assert run_preflight(preflight_absent_actual)[0] == 3
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    assert Application.objects.filter(pk=app.pk, slug="inference").exists()
+    stage = "application provider binding"
+    assert app.provider_id == provider.pk
+    assert isinstance(app.pk, uuid.UUID)
+    assert type(provider.pk) is int
+    assert provider.client_type == "public"
+    stage = "application policy engine mode readback"
+    assert app.policy_engine_mode == "all"
+    stage = "application policy fail-closed binding readback"
+    app_policy_binding = PolicyBinding.objects.get(
+        target=app,
+        policy__name="agentgateway-inference-require-s256",
+    )
+    assert app_policy_binding.failure_result is False
+    assert app_policy_binding.enabled is True and app_policy_binding.negate is False and app_policy_binding.order == 0
+    stage = "application active-human policy readback"
+    user_policy_binding = PolicyBinding.objects.get(
+        target=app,
+        policy__name="agentgateway-inference-authorized-users",
+    )
+    assert user_policy_binding.failure_result is False
+    assert (
+        user_policy_binding.enabled is True
+        and user_policy_binding.negate is False
+        and user_policy_binding.order == 1
+    )
+    flow_bindings = list(PolicyBinding.objects.filter(target=provider.authorization_flow))
+    assert [
+        (binding.policy.name, binding.order, binding.enabled, binding.negate, binding.failure_result)
+        for binding in flow_bindings
+    ] == [("agentgateway-inference-require-s256", 0, True, False, False)]
+    stage = "pinned Authentik API serializer fields"
+    api_client = Client()
+    api_client.force_login(User.objects.get(username="akadmin"))
+    stage = "pinned provider name and client-id queries"
+    named_provider_response = api_client.get("/api/v3/providers/oauth2/?name=agentgateway-inference&page_size=50")
+    client_provider_response = api_client.get("/api/v3/providers/oauth2/?client_id=agentgateway-inference&page_size=50")
+    assert named_provider_response.status_code == client_provider_response.status_code == 200
+    stage = "pinned provider name query result"
+    assert [row["pk"] for row in named_provider_response.json()["results"]] == [provider.pk]
+    stage = "pinned provider client-id query result"
+    assert [row["pk"] for row in client_provider_response.json()["results"]] == [provider.pk]
+    api_provider = named_provider_response.json()["results"][0]
+    stage = "pinned provider serializer fields"
+    assert api_provider["name"] == "agentgateway-inference"
+    assert api_provider["client_id"] == "agentgateway-inference"
+    stage = "pinned provider authorization-flow serializer field"
+    assert api_provider["authorization_flow"] == str(flow.pk)
+    stage = "pinned application policy binding target query"
+    app_binding_response = api_client.get("/api/v3/policies/bindings/?target=%s&page_size=100" % app.pk)
+    assert app_binding_response.status_code == 200, (
+        "application target query HTTP status " + str(app_binding_response.status_code)
+    )
+    flow_api_response = api_client.get("/api/v3/flows/instances/?slug=inference-authorization&page_size=50")
+    assert flow_api_response.status_code == 200
+    flow_api_rows = [
+        row for row in flow_api_response.json()["results"]
+        if row.get("slug") == "inference-authorization"
+    ]
+    assert len(flow_api_rows) == 1
+    flow_target_pk = flow_api_rows[0].get("policybindingmodel_ptr_id")
+    assert flow_api_rows[0].get("pk") == str(flow.pk) and flow_target_pk is not None
+    stage = "pinned flow policy binding target query"
+    flow_binding_response = api_client.get("/api/v3/policies/bindings/?target=%s&page_size=100" % flow_target_pk)
+    assert flow_binding_response.status_code == 200, (
+        "flow target query HTTP status " + str(flow_binding_response.status_code)
+    )
+    stage = "pinned application policy binding count"
+    app_api_bindings = app_binding_response.json()["results"]
+    flow_api_bindings = flow_binding_response.json()["results"]
+    assert len(app_api_bindings) == 2
+    stage = "pinned flow policy binding count"
+    assert len(flow_api_bindings) == 1
+    assert str(flow_api_bindings[0]["target"]) == str(flow.pk)
+    stage = "pinned policy binding serializer fields"
+    for binding in app_api_bindings + flow_api_bindings:
+        assert {{"target", "policy_obj", "enabled", "negate", "order", "failure_result"}} <= set(binding)
+        assert isinstance(binding["policy_obj"], dict) and binding["policy_obj"].get("name")
+    scopes = set(ScopeMapping.objects.filter(provider__in=[provider]).values_list("scope_name", flat=True))
+    stage = "openid scope readback"
+    assert "openid" in scopes
+    stage = "offline-access scope readback"
+    assert "offline_access" in scopes
+    stage = "inference scope readback"
+    assert scopes == {{"openid", "offline_access", "inference"}}
+    stage = "synthetic user session"
+    user = User.objects.create(username="offline-inference-proof", email="proof@example.invalid", is_active=True)
+    client = Client()
+    client.force_login(user)
+    host = "authentik.example.test"
+    callback = {CALLBACK!r}
+    if not client.session.get(SESSION_LOGIN_EVENT):
+        login_request = RequestFactory().get("/", secure=True, HTTP_HOST=host)
+        login_request.user = user
+        login_request.session = client.session
+        on_user_logged_in(sender=User, request=login_request, user=user)
+    assert client.session.get(SESSION_LOGIN_EVENT)
+    verifier = "proof-verifier-that-never-leaves-this-container"
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+
+    def auth_request(
+        response_type="code", method="S256", include_challenge=True, redirect_uri=callback, prompt=None
+    ):
+        params = {{
+            "client_id": {CLIENT_ID!r},
+            "redirect_uri": redirect_uri,
+            "response_type": response_type,
+            "scope": "openid inference offline_access",
+            "state": "synthetic-state",
+        }}
+        if prompt:
+            params["prompt"] = prompt
+        if include_challenge:
+            params["code_challenge"] = challenge
+            params["code_challenge_method"] = method
+        return client.get("/application/o/authorize/?" + urlencode(params), secure=True, HTTP_HOST=host)
+
+    stage = "valid S256 authorization request"
+    valid = auth_request(prompt="consent")
+    assert not isinstance(valid, AccessDeniedResponse)
+    stage = "valid S256 request user authenticated"
+    assert valid.wsgi_request.user.is_authenticated
+    stage = "valid S256 request login event present"
+    assert valid.wsgi_request.session.get(SESSION_LOGIN_EVENT)
+    stage = "valid S256 authorization request status"
+    assert valid.status_code == 302
+    location = urlsplit(valid["Location"])
+    expected_flow_path = reverse("authentik_core:if-flow", kwargs={{"flow_slug": "inference-authorization"}})
+    assert (location.scheme, location.netloc) in (("", ""), ("https", host))
+    assert location.path == expected_flow_path
+
+    stage = "unenrolled user refusal"
+    unenrolled_user = User.objects.create(
+        username="offline-unenrolled-proof", email="unenrolled@example.invalid", is_active=True
+    )
+    unenrolled_client = Client()
+    unenrolled_client.force_login(unenrolled_user)
+    if not unenrolled_client.session.get(SESSION_LOGIN_EVENT):
+        login_request = RequestFactory().get("/", secure=True, HTTP_HOST=host)
+        login_request.user = unenrolled_user
+        login_request.session = unenrolled_client.session
+        on_user_logged_in(sender=User, request=login_request, user=unenrolled_user)
+    denied = unenrolled_client.get(
+        "/application/o/authorize/?" + urlencode({{
+            "client_id": {CLIENT_ID!r},
+            "redirect_uri": callback,
+            "response_type": "code",
+            "scope": "openid inference offline_access",
+            "state": "synthetic-denied-state",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }}),
+        secure=True,
+        HTTP_HOST=host,
+    )
+    assert isinstance(denied, AccessDeniedResponse)
+    assert denied.policy_result is not None and not denied.policy_result.passing
+
+    stage = "inactive user refusal"
+    inactive_user = User.objects.create(
+        username="offline-inactive-proof", email="inactive@example.invalid", is_active=False
+    )
+    inactive_client = Client()
+    inactive_client.force_login(inactive_user)
+    inactive_request = RequestFactory().get("/", secure=True, HTTP_HOST=host)
+    inactive_request.user = inactive_user
+    inactive_request.session = inactive_client.session
+    on_user_logged_in(sender=User, request=inactive_request, user=inactive_user)
+    inactive_code_count = AuthorizationCode.objects.filter(provider=provider, user=inactive_user).count()
+    inactive = inactive_client.get(
+        "/application/o/authorize/?" + urlencode({{
+            "client_id": {CLIENT_ID!r},
+            "redirect_uri": callback,
+            "response_type": "code",
+            "scope": "openid inference offline_access",
+            "state": "synthetic-inactive-state",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }}),
+        secure=True,
+        HTTP_HOST=host,
+    )
+    if isinstance(inactive, AccessDeniedResponse):
+        assert inactive.policy_result is not None and not inactive.policy_result.passing
+    else:
+        active_human_policy = user_policy_binding.policy
+        inactive_result = active_human_policy.passes(PolicyRequest(inactive_user))
+        active_result = active_human_policy.passes(PolicyRequest(user))
+        assert inactive_result is not None and not inactive_result.passing
+        assert active_result is not None and active_result.passing
+    assert AuthorizationCode.objects.filter(provider=provider, user=inactive_user).count() == inactive_code_count
+    from authentik.stages.consent.stage import SESSION_KEY_CONSENT_TOKEN
+    executor_path = reverse("authentik_api:flow-executor", kwargs={{"flow_slug": "inference-authorization"}})
+    executor_url = executor_path + "?" + urlencode({{"query": location.query}})
+    stage = "authorization consent challenge"
+    consent = client.get(executor_url, secure=True, HTTP_HOST=host)
+    assert consent.status_code == 200
+    consent_challenge = consent.json()
+    assert consent_challenge["component"] == "ak-stage-consent"
+    assert consent_challenge["token"] == client.session[SESSION_KEY_CONSENT_TOKEN]
+    stage = "authorization consent and callback traversal"
+    result = client.post(
+        executor_url,
+        {{"component": "ak-stage-consent", "token": consent_challenge["token"]}},
+        content_type="application/json", secure=True, HTTP_HOST=host,
+    )
+    for _ in range(3):
+        assert result.status_code in (200, 302)
+        step = urlsplit(result["Location"] if result.status_code == 302 else result.json()["to"])
+        if (step.scheme, step.netloc, step.path) == ("http", "127.0.0.1:43127", "/callback"):
+            break
+        assert step.scheme in ("", "https")
+        assert step.netloc in ("", host)
+        assert step.path == executor_path
+        result = client.get(
+            step.path + ("?" + step.query if step.query else ""),
+            secure=True, HTTP_HOST=host,
+        )
+    else:
+        raise AssertionError("authorization flow did not reach the fixed callback within three steps")
+    callback_query = parse_qs(step.query)
+    assert callback_query.get("state") == ["synthetic-state"]
+    assert len(callback_query.get("code", [])) == 1
+    code = callback_query["code"][0]
+
+    # Native clients exchange and renew without the browser's authenticated cookies.
+    public_client = Client()
+    stage = "authorization-code exchange requires verifier"
+    missing_verifier = public_client.post(
+        "/application/o/token/",
+        {{
+            "grant_type": "authorization_code",
+            "client_id": "agentgateway-inference",
+            "redirect_uri": callback,
+            "code": code,
+        }},
+        secure=True,
+        HTTP_HOST=host,
+    )
+    assert missing_verifier.status_code == 400
+    stage = "authorization-code exchange"
+    token = public_client.post(
+        "/application/o/token/",
+        {{
+            "grant_type": "authorization_code",
+            "client_id": "agentgateway-inference",
+            "redirect_uri": callback,
+            "code": code,
+            "code_verifier": verifier,
+        }},
+        secure=True,
+        HTTP_HOST=host,
+    )
+    assert not token.wsgi_request.user.is_authenticated
+    assert token.status_code == 200
+    first = token.json()
+    assert first["token_type"].lower() == "bearer"
+    assert first.get("refresh_token")
+    issuer = provider.get_issuer(valid.wsgi_request)
+    key = provider.signing_key.public_key
+    access = jwt.decode(
+        first["access_token"], key, algorithms=["RS256"], audience="agentgateway-inference", issuer=issuer
+    )
+    identity = jwt.decode(
+        first["id_token"], key, algorithms=["RS256"], audience="agentgateway-inference", issuer=issuer
+    )
+    assert access["sub"] == str(user.uuid) == identity["sub"]
+    assert "exp" in access and "exp" in identity
+    assert issuer == "https://authentik.example.test/application/o/inference/"
+    assert access["azp"] == "agentgateway-inference" and access["uid"]
+    assert "azp" not in identity and "uid" not in identity
+    assert access["scope"] == "inference" == identity["scope"]
+    assert jwt.get_unverified_header(first["access_token"])["alg"] == "RS256"
+    assert jwt.get_unverified_header(first["id_token"])["alg"] == "RS256"
+
+    stage = "refresh-token renewal"
+    renewed = public_client.post(
+        "/application/o/token/",
+        {{
+            "grant_type": "refresh_token",
+            "client_id": "agentgateway-inference",
+            "refresh_token": first["refresh_token"],
+        }},
+        secure=True,
+        HTTP_HOST=host,
+    )
+    assert not renewed.wsgi_request.user.is_authenticated
+    assert renewed.status_code == 200
+    second = renewed.json()
+    access2 = jwt.decode(
+        second["access_token"], key, algorithms=["RS256"], audience="agentgateway-inference", issuer=issuer
+    )
+    assert access2["sub"] == access["sub"]
+    assert "exp" in access2
+    assert access2["scope"] == "inference"
+    assert access2["azp"] == "agentgateway-inference" and access2["uid"] and access2["uid"] != access["uid"]
+    assert second.get("id_token") and second.get("refresh_token")
+    assert second["refresh_token"] != first["refresh_token"]
+    identity2 = jwt.decode(
+        second["id_token"], key, algorithms=["RS256"], audience="agentgateway-inference", issuer=issuer
+    )
+    assert identity2["sub"] == access2["sub"]
+    assert "exp" in identity2
+    assert identity2["scope"] == "inference"
+    assert "azp" not in identity2 and "uid" not in identity2
+
+    stage = "public client refresh-token revocation response"
+    public_revoke = public_client.post(
+        "/application/o/revoke/",
+        {{"client_id": "agentgateway-inference", "token": second["refresh_token"]}},
+        secure=True, HTTP_HOST=host,
+    )
+    assert public_revoke.status_code == 401
+    assert public_revoke.json().get("error") == "invalid_client"
+    stage = "synthetic provider-side refresh-token revocation"
+    revoked_count = RefreshToken.objects.filter(provider=provider, token=second["refresh_token"]).update(revoked=True)
+    assert revoked_count == 1
+    stage = "revoked refresh-token renewal refusal"
+    revoked_renewal = public_client.post(
+        "/application/o/token/",
+        {{
+            "grant_type": "refresh_token",
+            "client_id": "agentgateway-inference",
+            "refresh_token": second["refresh_token"],
+        }},
+        secure=True,
+        HTTP_HOST=host,
+    )
+    assert revoked_renewal.status_code == 400
+    assert revoked_renewal.json().get("error") == "invalid_grant"
+
+    prior = AuthorizationCode.objects.filter(provider=provider, user=user).count()
+    stage = "plain PKCE refusal after warm cache"
+    plain = auth_request(method="plain")
+    assert isinstance(plain, AccessDeniedResponse)
+    assert plain.policy_result is not None and not plain.policy_result.passing
+    stage = "missing PKCE refusal after warm cache"
+    missing = auth_request(include_challenge=False)
+    assert isinstance(missing, AccessDeniedResponse)
+    assert missing.policy_result is not None and not missing.policy_result.passing
+    stage = "hybrid grant refusal"
+    hybrid = auth_request(response_type="code token")
+    assert isinstance(hybrid, AccessDeniedResponse)
+    assert hybrid.policy_result is not None and not hybrid.policy_result.passing
+    stage = "mismatched redirect refusal"
+    mismatch = auth_request(redirect_uri=callback + "/other")
+    assert mismatch.status_code == 400
+    stage = "negative authorization code count"
+    assert AuthorizationCode.objects.filter(provider=provider, user=user).count() == prior
+
+    stage = "managed registration retirement"
+    signing_key = provider.signing_key
+    retirement_contents = {retired_rendered!r}.replace(
+        "123e4567-e89b-42d3-a456-426614174000", str(app.pk),
+    ).replace("[pk, 101]", "[pk, %d]" % provider.pk).replace(
+        "[provider, 101]", "[provider, %d]" % provider.pk,
+    ).replace("pk: 101", "pk: %d" % provider.pk)
+    retirement = Importer.from_string(retirement_contents)
+    valid_retirement, _ = retirement.validate()
+    assert valid_retirement
+    blueprint_path.write_text(retirement_contents)
+    apply_blueprint(str(blueprint_instance.pk))
+    blueprint_instance.refresh_from_db()
+    assert blueprint_instance.status == "successful"
+    assert blueprint_instance.last_applied_hash == hashlib.sha512(retirement_contents.encode()).hexdigest()
+    assert not Application.objects.filter(slug="inference").exists()
+    assert not OAuth2Provider.objects.filter(client_id="agentgateway-inference").exists()
+    stage = "repeat retirement preflight"
+    absent_preflight, _ = run_preflight(preflight_absent_actual)
+    assert absent_preflight == 0
+    stage = "same-name replacement preservation"
+    replacement_importer = Importer.from_string({runtime_rendered!r})
+    valid_replacement, _ = replacement_importer.validate()
+    assert valid_replacement
+    assert replacement_importer.apply()
+    replacement_provider = OAuth2Provider.objects.get(client_id={CLIENT_ID!r})
+    replacement_app = Application.objects.get(slug="inference")
+    assert replacement_app.pk != original_app_pk
+    assert replacement_provider.pk != original_provider_pk
+    assert run_preflight(preflight_absent_actual)[0] == 3
+    assert blueprint_path.read_text() == retirement_contents
+    replay_contents = retirement_contents + "\\n# synthetic repeated retirement\\n"
+    blueprint_path.write_text(replay_contents)
+    apply_blueprint(str(blueprint_instance.pk))
+    replacement_app.refresh_from_db()
+    replacement_provider.refresh_from_db()
+    blueprint_instance.refresh_from_db()
+    assert blueprint_path.read_text() == replay_contents
+    assert blueprint_instance.status == "successful"
+    assert blueprint_instance.last_applied_hash == hashlib.sha512(replay_contents.encode()).hexdigest()
+    assert replacement_app.slug == "inference"
+    assert replacement_provider.name == "agentgateway-inference"
+    assert signing_key.pk is not None and signing_key.__class__.objects.filter(pk=signing_key.pk).exists()
+    assert User.objects.get(pk=user.pk).is_active
+
+    print("offline Authentik OAuth proof passed")
+except Exception as failure:
+    import traceback
+    print("FAIL_STAGE:" + stage)
+    print("FAIL_TYPE:" + type(failure).__name__)
+    frame = traceback.extract_tb(failure.__traceback__)[-1]
+    print("FAIL_LOCATION:%s:%d" % (frame.filename.rsplit("/", 1)[-1], frame.lineno))
+    raise SystemExit(1)
+'''
+        proof = run(
+            ["exec", "--interactive", server, "python3", "-c", "import sys; exec(sys.stdin.read())"],
+            input_text=runtime,
+            timeout=180,
+        )
+        # Pytest assertion rewriting would include unexpected provider output in failures.
+        if proof.returncode or proof.stdout.splitlines() != ["offline Authentik OAuth proof passed"]:
+            stages = re.findall(r'^ *stage = "([^"]+)"$', runtime, re.MULTILINE)
+            lines = proof.stdout.splitlines()
+            failed = next((name for name in stages if f"FAIL_STAGE:{name}" in lines), "unknown")
+            details = " ".join(line for line in lines if line.startswith((
+                "FAIL_TYPE:", "FAIL_LOCATION:"
+            )))
+            pytest.fail(f"Offline Authentik OAuth proof failed at {failed}. {details}", pytrace=False)
+    finally:
+        primary_error = sys.exc_info()[1]
+        cleanup_errors = []
+        for name in reversed(started):
+            try:
+                podman.remove_container(name)
+            except (RuntimeError, subprocess.TimeoutExpired):
+                cleanup_errors.append(name)
+        try:
+            podman.remove_network(network)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            cleanup_errors.append(network)
+        if cleanup_errors:
+            message = f"Isolated Authentik fixture cleanup failed for {cleanup_errors}"
+            if primary_error is not None and hasattr(primary_error, "add_note"):
+                primary_error.add_note(message)
+            else:
+                raise AssertionError(message)
