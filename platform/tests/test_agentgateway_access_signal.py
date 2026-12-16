@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from ansible.plugins.filter.urlsplit import FilterModule
 from jinja2 import Environment
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,6 +15,7 @@ CONFIG = ROOT / "platform/services/agentgateway/deployment/templates/config.yaml
 
 def _render(**overrides):
     environment = Environment(trim_blocks=True, lstrip_blocks=True)
+    environment.filters.update(FilterModule().filters())
     environment.filters.update(
         bool=bool,
         flatten=lambda values: [item for group in values for item in group],

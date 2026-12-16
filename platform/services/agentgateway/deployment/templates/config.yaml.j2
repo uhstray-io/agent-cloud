@@ -46,6 +46,18 @@
    "Custom" (seen on the pinned image, 2026-12-11 UTC). Pool relays, OpenRouter and Anthropic entries are not affected.
    Unset renders as before. #}
 {% set _own_provider = agw_own_provider_name | default('', true) %}
+{% set _unified = agw_unified_provider_enabled | default(false) %}
+{% if _unified is not boolean or (_unified and (_agw_unified_problems or not _agw_unified_keys_valid)) %}
+{{ undef() | mandatory('Invalid unified provider declaration or credentials') }}
+{% endif %}
+{% if _agw_personal_sso is not defined and agw_personal_sso is defined and agw_personal_sso != {'enabled': false} %}
+{{ undef() | mandatory('Invalid personal SSO declaration') }}
+{% endif %}
+{% set _sso = _agw_personal_sso | default({'enabled': false}) %}
+{% set _sso_enabled = _sso.enabled | default(false) %}
+{% if _sso_enabled is not boolean or (_sso_enabled and (_agw_personal_sso_problems | default(['missing personal SSO validation']) or not (_agw_personal_sso_keys_valid | default(false)))) %}
+{{ undef() | mandatory('Invalid personal SSO declaration or stored client keys') }}
+{% endif %}
 {# agw_listener_tls (default false; production-internal-ca task 5.2, gateway task 6.1): both
    listeners serve HTTPS from the step-ca-issued server leaf in the mounted /certs directory
    (`current/` is swapped by renewal; the image has no shell) and require a client certificate
@@ -319,6 +331,29 @@ gateways:
       rules:
         - require: 'source.address == "127.0.0.1"'
 {% endif %}
+{% if _unified %}
+  # Internal upstream hop for the unified first-party provider. Like the loopback listener, this binds on all
+  # container interfaces in v1.5.0, so only calls sourced from this gateway process are admitted. Never publish it.
+  private:
+    port: 4003
+    authorization:
+      rules:
+        - require: 'source.address == "127.0.0.1"'
+{% endif %}
+{% if _sso_enabled %}
+  # Private personal-access chain. These listeners bind on all container interfaces in v1.5.0;
+  # the source rule keeps each hop inside this gateway process. Compose never publishes them.
+  personal-selector:
+    port: 4004
+    authorization:
+      rules:
+        - require: 'source.address == "127.0.0.1"'
+  personal-inner:
+    port: 4005
+    authorization:
+      rules:
+        - require: 'source.address == "127.0.0.1"'
+{% endif %}
 {% if _ui %}
   ui:
     port: 4001
@@ -349,6 +384,10 @@ frontendPolicies:
   # bounded client identity without recording prompts or completions. The old
   # config.logging setting cannot coexist with this policy (v1.5.0).
   accessLog:
+{% if _sso_enabled %}
+    # The pinned gateway otherwise logs the signed subject even on denied requests.
+    remove: [jwt.sub]
+{% endif %}
     add:
       identity: apiKey.name
       # v1.5.0 emits built-in http.path (telemetry/log.rs:1516). Its same-name
@@ -374,6 +413,9 @@ frontendPolicies:
     otlp:
       host: {{ agw_otlp_host }}
       fields:
+{% if _sso_enabled %}
+        remove: [jwt.sub]
+{% endif %}
         add:
           service: '"agentgateway"'
           identity: apiKey.name
@@ -391,6 +433,9 @@ frontendPolicies:
     clientSampling: false
     resources:
       service.name: '"agentgateway"'
+{% if _sso_enabled %}
+    remove: [jwt.sub]
+{% endif %}
     # Spans filter same-name defaults, then append CEL attributes (trc.rs:288-294,
     # 318-332); v1.5.0 exposes these under TracingConfig.attributes
     # (types/agent.rs:2452-2460).
@@ -413,7 +458,9 @@ llm:
   # no second browser-reachable port. The OIDC policy above is scoped to the UI
   # routes: /v1 on :4001 is still apiKey-gated (401 without a key, verified
   # 2026-09-17), so the playground needs an enrolled client key pasted in.
-{% if _loopback %}
+{% if _sso_enabled %}
+  gateways: {{ '[default, ui, loopback, personal-inner]' if _ui and _loopback else '[default, ui, personal-inner]' if _ui else '[default, loopback, personal-inner]' if _loopback else '[default, personal-inner]' }}
+{% elif _loopback %}
   gateways: {{ '[default, ui, loopback]' if _ui else '[default, loopback]' }}
 {% else %}
   gateways: {{ '[default, ui]' if _ui else '[default]' }}
@@ -451,9 +498,14 @@ llm:
         - type: completions
         - type: responses
     params:
+{% if _unified %}
+      baseUrl: http://127.0.0.1:4003
+      apiKey: $AGW_UNIFIED_HOP_KEY
+{% else %}
       baseUrl: {{ agw_upstream_base_url }}
 {% if secrets.vllm_api_key | default('') %}
       apiKey: $VLLM_API_KEY
+{% endif %}
 {% endif %}
 {% endif %}
 {% if _img_named %}
@@ -487,6 +539,11 @@ llm:
       apiKey: ${{ 'AGW_POOL_KEY_' ~ (m.pool_identity | upper | replace('-', '_')) }}
     transformation:
       stream_options: 'has(llmRequest.messages) && has(llmRequest.stream) && llmRequest.stream == true ? (has(llmRequest.stream_options) && type(llmRequest.stream_options) == map ? llmRequest.stream_options : {}).merge({"include_usage": true}) : llmRequest.stream_options'
+{% if _unified and m.provider is not defined %}
+    authorization:
+      rules:
+      - require: 'request.method == "GET" && request.path == "/v1/models" || (request.method == "POST" && (request.path == "/v1/chat/completions" || request.path == "/v1/responses"))'
+{% endif %}
 {% endif %}
 {% set _mname = (_pool_prefix ~ m.name) if m.pool_identity is defined else m.name %}
 {% if (m.provider | default('')) == 'openrouter' %}
@@ -541,7 +598,13 @@ llm:
   # decision 7). Named mode references the shared provider above and sets no params (L-073). The name is
   # rendered with to_json: the name pattern accepts `:`, and a plain `z-image:` would not parse as YAML.
   - name: {{ m.name | to_json }}
-{% if _img_named %}
+{% if _unified %}
+    provider:
+      reference: {{ _own_provider | to_json }}
+    authorization:
+      rules:
+      - require: 'request.method == "GET" && request.path == "/v1/models" || (request.method == "POST" && request.path == "/v1/images/generations")'
+{% elif _img_named %}
     provider:
       reference: {{ _img_provider | to_json }}
 {% else %}
@@ -565,6 +628,11 @@ llm:
 {% if _served %}
     params:
       model: {{ m.upstream_model | default(m.name, true) }}
+{% endif %}
+{% if _unified %}
+    authorization:
+      rules:
+      - require: 'request.method == "GET" && request.path == "/v1/models" || (request.method == "POST" && (request.path == "/v1/chat/completions" || request.path == "/v1/responses"))'
 {% endif %}
 {% else %}
     provider:
@@ -621,6 +689,10 @@ llm:
   # Catalog entry only. v1.5.0 requires a format and baseUrl, so the reserved .invalid target is paired
   # with a model-level deny on every LLM operation. Only decision-route identities receive it in allowedModels.
   - name: elephant-1
+{% if _unified %}
+    provider:
+      reference: {{ _own_provider | to_json }}
+{% else %}
     provider:
       custom:
         formats:
@@ -628,6 +700,7 @@ llm:
         - type: responses
     params:
       baseUrl: http://elephant.invalid:1/v1
+{% endif %}
     authorization:
       rules:
       - require: 'request.method == "GET" && request.path == "/v1/models"'
@@ -675,6 +748,51 @@ mcp:
 {{ apikey_policy((_agw_admin_identities | default([]) | map(attribute='name') | list) | reject('in', _internal_ids) | list, false, false) | trim('\n') }}
 {% endif %}
 {% set _skynet = agw_skynet_route_enabled | default(false) | bool %}
+{% if _sso_enabled %}
+routes:
+# Public SSO admission is a narrow access-token surface. A selected enrolled key is injected only
+# on the loopback hop; the inner listener then applies the existing strict key grants and budgets.
+- name: personal-sso
+  gateways: [default]
+  matches:
+  - path: {pathPrefix: /v1/sso/}
+  policies:
+    jwtAuth:
+      mode: strict
+      issuer: {{ _sso.issuer | to_json }}
+      audiences: [{{ _sso.audience | to_json }}]
+      jwks: {{ _sso.jwks | to_json | to_json }}
+    authorization:
+      rules:
+      - require: '((request.method == "GET" && request.path == "/v1/sso/models") || (request.method == "POST" && (request.path == "/v1/sso/chat/completions" || request.path == "/v1/sso/responses" || request.path == "/v1/sso/images/generations"{% if _decision %} || request.path == "/v1/sso/decide"{% endif %}))) && has(jwt.exp) && has(jwt.uid) && type(jwt.uid) == string && jwt.uid != "" && jwt.azp == "agentgateway-inference" && jwt.aud == "agentgateway-inference" && jwt.scope == "inference" && jwt.sub in {{ _sso.subjects | map(attribute='sub') | list | to_json }}'
+    transformations:
+      request:
+        set:
+          x-agw-personal-subject: jwt.sub
+        remove: [authorization]
+    urlRewrite:
+      path:
+        prefix: /v1/
+  backends:
+  - host: 127.0.0.1:4004
+{% for row in _sso.subjects %}
+- name: personal-selector-{{ row.identity }}
+  gateways: [personal-selector]
+  matches:
+  - path: {pathPrefix: /v1/}
+    headers:
+    - name: x-agw-personal-subject
+      value: {exact: {{ row.sub | to_json }}}
+  policies:
+    transformations:
+      request:
+        remove: [x-agw-personal-subject]
+    backendAuth:
+      key: $AGW_SSO_KEY_{{ row.identity | upper | replace('-', '_') }}
+  backends:
+  - host: 127.0.0.1:4005
+{% endfor %}
+{% endif %}
 {% if _skynet %}
 # The skynet orchestration route (agentgateway task 3.3, render half): `/skynet/...` on the default gateway,
 # admitted only to the declared route identities. It has its own strict key policy, built by the same macro as
@@ -683,7 +801,9 @@ mcp:
 # caller's Authorization on the upstream call, so skynet sees only its own bearer and never the caller's key
 # (proven on the pinned v1.5.0 image 2026-10-19). No path rewrite: skynet serves under /skynet/ itself.
 # Disabled, there is no `routes:` key at all, so a disabled render is what it was before this route existed.
+{% if not _sso_enabled %}
 routes:
+{% endif %}
 - name: skynet
   # Pinned to the external listener: never the `ui` listener or the MCP self-call's `loopback` one
   # (`gateways` on a route is accepted by v1.5.0, validated 2026-10-19).
@@ -698,8 +818,38 @@ routes:
   - host: {{ agw_skynet_backend }}
 {% endif %}
 {% if _decision %}
-{% if not _skynet %}
+{% if not _sso_enabled and not _skynet %}
 routes:
+{% endif %}
+{% if _unified %}
+# backendAuth replaces the private hop key. Preserve the request path, including /v1, exactly once.
+{% for name, paths, url, key in [
+  ('private-chat', ['/v1/chat/completions', '/v1/responses'], agw_upstream_base_url, 'VLLM_API_KEY'),
+  ('private-image', ['/v1/images/generations'], agw_image_base_url, 'IMAGE_API_KEY')
+] %}
+- name: {{ name }}
+  gateways: [private]
+  matches:
+{% for path in paths %}
+  - method: POST
+    path: {exact: {{ path }}}
+{% endfor %}
+  policies:
+    apiKey:
+      mode: strict
+      location:
+        header:
+          name: authorization
+          prefix: 'Bearer '
+      keys:
+      - keyHash: sha256:{{ secrets.agw_unified_hop_key | hash('sha256') }}
+        metadata:
+          name: private-hop
+    backendAuth:
+      key: ${{ key }}
+  backends:
+  - host: {{ url | urlsplit('netloc') }}
+{% endfor %}
 {% endif %}
 # The decision route (U5): `/v1/decide` and `/v1/decide/info` on the default gateway reach the dgx-spark decision
 # server (elephant-1), admitted only to agw_decision_route_identities by its own strict key policy (the same macro,
@@ -707,7 +857,7 @@ routes:
 # decision server sees only its own key. No path rewrite: the server serves /v1/decide itself. It shares the
 # `routes:` key with the skynet route, which opens it when on; with both off there is no `routes:` key.
 - name: decision
-  gateways: [default]
+  gateways: {{ '[default, personal-inner]' if _sso_enabled else '[default]' }}
   matches:
   - path: {pathPrefix: /v1/decide}
   policies:

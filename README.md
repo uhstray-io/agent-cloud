@@ -97,6 +97,8 @@ The AI layer is skynet, the orchestration API ([`platform/services/skynet/deploy
 
 When the agentgateway decision route is enabled, its operator Models configuration includes `elephant-1`. `/v1/models` returns it only to the declared decision-route identities, and LLM completion requests for it are denied.
 
+Agentgateway can group first-party models under one provider and let enrolled people sign in through Authentik. Both options default to off. See the [operator guide](platform/services/agentgateway/deployment/README.md#personal-sign-in-and-shared-model-routing) and [client setup guide](platform/services/agentgateway/context/skills/connecting-to-agentgateway/SKILL.md).
+
 ## Platform Services
 
 For current service purposes, status, and owning records, see the

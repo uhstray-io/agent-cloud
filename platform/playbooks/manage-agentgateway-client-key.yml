@@ -65,10 +65,43 @@
     _declared: "{{ agw_identities }}"
 
   tasks:
+    - name: "Refuse agw_personal_sso as a command-line extra var"
+      ansible.builtin.assert:
+        that: "'agw_personal_sso' not in ('' | extra_var_names)"
+        fail_msg: "agw_personal_sso must be declared in inventory, not supplied as an extra var."
+        quiet: true
+
+    - name: "Refuse extra vars that can override enrolled personal SSO inputs"
+      ansible.builtin.assert:
+        that: >-
+          agw_personal_sso is not defined
+          or not (agw_personal_sso is mapping and agw_personal_sso.get('enabled') is sameas true)
+          or _agw_personal_sso_extra_names | length == 0
+        fail_msg: "Personal SSO enrollment, budget, model and key inputs must come from inventory and OpenBao."
+      vars:
+        _agw_personal_sso_extra_names: >-
+          {{ ('' | extra_var_names | select('match', '^agw_') | reject('equalto', 'agw_verify_allow_unproven') | list)
+             + (['bao_role_id', 'bao_secret_id', 'openbao_addr', 'platform_admins', 'secrets',
+                 'service_name', 'vault_secret_prefix', 'vllm_api_key'] | intersect('' | extra_var_names))
+             + ('' | extra_var_names | select('match', '^client_') | list) }}
+
     # The shared admin list, loaded only when admin identities are enabled
     # (tasks/load-platform-admins.yml); every play that reads agw_identities includes it.
     - name: "Load the shared platform admin list"
       ansible.builtin.include_tasks: tasks/load-platform-admins.yml
+
+    - name: "Refuse malformed personal SSO declaration before key rotation"
+      ansible.builtin.assert:
+        that: _agw_personal_sso_problems | length == 0
+        fail_msg: "The personal SSO declaration cannot be rendered."
+        quiet: true
+
+    - name: "Refuse a malformed unified provider declaration before key rotation"
+      ansible.builtin.assert:
+        that: _agw_unified_problems | length == 0
+        fail_msg: >-
+          The unified provider cannot be rendered: {{ _agw_unified_problems | join('; ') }}.
+        quiet: true
 
     # A malformed admin list would make the deploy this run ends with refuse, after the store had
     # already been written. Refuse it first.
@@ -135,6 +168,40 @@
       check_mode: false
       no_log: true
 
+    # A reload that refuses the stored keys would leave the old client key active.
+    - name: "Validate stored unified provider credentials before changing a client key"
+      when: (agw_unified_provider_enabled | default(false) is sameas true) or _agw_personal_sso.enabled
+      no_log: true
+      block:
+        - name: "Read the gateway credentials for the unified provider check"
+          ansible.builtin.uri:
+            url: "{{ _bao_url }}/v1/secret/data/services/{{ service_name }}"
+            method: GET
+            follow_redirects: none
+            unredirected_headers: [X-Vault-Token]
+            headers:
+              X-Vault-Token: "{{ _bao_auth.json.auth.client_token }}"
+            status_code: 200
+          register: _agw_stored
+          delegate_to: localhost
+          check_mode: false
+
+        - name: "Require the stored keys to pass the deploy guard"
+          ansible.builtin.assert:
+            that: _agw_unified_keys_valid
+            quiet: true
+          vars:
+            _existing: "{{ _agw_stored.json.data.data }}"
+          when: agw_unified_provider_enabled | default(false) is sameas true
+
+        - name: "Require enrolled personal keys before changing a client key"
+          ansible.builtin.assert:
+            that: _agw_personal_sso_keys_valid
+            quiet: true
+          vars:
+            _existing: "{{ _agw_stored.json.data.data }}"
+          when: _agw_personal_sso.enabled
+
     - name: "Rotate: draw the new value ONCE"
       # A lookup('password', /dev/null) templated inline re-evaluates on every
       # reference — the merge task wrote one value and verified against another
@@ -152,6 +219,10 @@
         _bm_path: "services/{{ service_name }}"
         _bm_data: "{{ {_field: _new_value} }}"
         _bm_on_missing: fail
+        _bm_guard_version: >-
+          {{ (_agw_stored.json.data.metadata.version | default(-1, true))
+             if ((agw_unified_provider_enabled | default(false) is sameas true) or _agw_personal_sso.enabled)
+             else none }}
         _bm_missing_msg: "secret/services/{{ service_name }} does not exist yet — run the deploy first; it mints every declared identity."
       when: _action == 'rotate'
 
@@ -163,6 +234,10 @@
         _bm_path: "services/{{ service_name }}"
         _bm_remove: ["{{ _field }}"]
         _bm_on_missing: fail
+        _bm_guard_version: >-
+          {{ (_agw_stored.json.data.metadata.version | default(-1, true))
+             if ((agw_unified_provider_enabled | default(false) is sameas true) or _agw_personal_sso.enabled)
+             else none }}
         _bm_missing_msg: "secret/services/{{ service_name }} does not exist — nothing to revoke."
       when: _action == 'revoke'
 

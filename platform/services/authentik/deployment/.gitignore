@@ -6,3 +6,5 @@
 # blueprint library lives in blueprints/; this is the active subset + rendered
 # zz-sso-bindings. Never committed.
 blueprints-active/
+.inference-oauth.last-applied
+.inference-oauth.pending

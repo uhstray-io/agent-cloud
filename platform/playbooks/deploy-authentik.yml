@@ -221,6 +221,244 @@
           {{ _retired_usernames | length }} retired username(s), none colliding
           with the {{ _active_usernames | length }} active one(s).
 
+    # Enrollment is inventory-only: launchers cannot opt people in with -e. These guards
+    # run after the existing account collision check but before placement or secret writes.
+    - name: "Refuse command-line Authentik inference OAuth enrollment"
+      ansible.builtin.assert:
+        that:
+          - "'authentik_inference_oauth' not in ('' | extra_var_names)"
+        fail_msg: "authentik_inference_oauth is inventory-only; command-line overrides are refused."
+        quiet: true
+
+    - name: "Resolve the declared human usernames eligible for team inference"
+      ansible.builtin.set_fact:
+        _inference_human_usernames: >-
+          {{ _active_usernames | difference(
+               _platform_admins
+               | selectattr('type', 'defined')
+               | selectattr('type', 'equalto', 'service_account')
+               | map(attribute='username') | map('string') | map('trim') | list) }}
+
+    - name: "Resolve and validate the inventory-only inference OAuth enrollment"
+      ansible.builtin.set_fact:
+        _inference_oauth_state: >-
+          {{ authentik_inference_oauth.state
+             if (authentik_inference_oauth is defined and authentik_inference_oauth is mapping
+                 and 'state' in authentik_inference_oauth)
+             else ('unmanaged' if authentik_inference_oauth is not defined else '') }}
+        _inference_oauth_usernames: >-
+          {{ authentik_inference_oauth.usernames
+             if (authentik_inference_oauth is defined and authentik_inference_oauth is mapping
+                 and 'usernames' in authentik_inference_oauth
+                 and authentik_inference_oauth.usernames is sequence
+                 and authentik_inference_oauth.usernames is not string
+                 and authentik_inference_oauth.usernames is not mapping
+                 and (authentik_inference_oauth.usernames | select('string') | list | length) == (authentik_inference_oauth.usernames | length))
+             else [] }}
+        _inference_oauth_application_pk: >-
+          {{ authentik_inference_oauth.application_pk
+             if (authentik_inference_oauth is defined and authentik_inference_oauth is mapping
+                 and 'application_pk' in authentik_inference_oauth)
+             else '' }}
+        _inference_oauth_provider_pk: >-
+          {{ authentik_inference_oauth.provider_pk
+             if (authentik_inference_oauth is defined and authentik_inference_oauth is mapping
+                 and 'provider_pk' in authentik_inference_oauth)
+             else 0 }}
+
+    - name: "Refuse malformed or unauthorized inference OAuth enrollment"
+      ansible.builtin.assert:
+        that:
+          - authentik_inference_oauth is not defined or authentik_inference_oauth is mapping
+          - authentik_inference_oauth is not defined or _inference_oauth_state in ['present', 'absent']
+          - authentik_inference_oauth is not defined or
+            (_inference_oauth_state == 'absent' and (authentik_inference_oauth.keys() | list | sort) == ['application_pk', 'provider_pk', 'state']) or
+            (_inference_oauth_state == 'present' and (authentik_inference_oauth.keys() | list | sort) == ['state', 'usernames'])
+          - _inference_oauth_state != 'absent' or
+            (authentik_inference_oauth.application_pk is string and
+             authentik_inference_oauth.application_pk is match('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\Z') and
+             authentik_inference_oauth.provider_pk is integer and authentik_inference_oauth.provider_pk is not boolean and
+             authentik_inference_oauth.provider_pk > 0)
+          - _inference_oauth_state != 'present' or
+            (_inference_oauth_usernames | length > 0 and
+             (_inference_oauth_usernames | select('string') | list | length) == (_inference_oauth_usernames | length) and
+             (_inference_oauth_usernames | map('trim') | list) == _inference_oauth_usernames and
+             (_inference_oauth_usernames | unique | list | length) == (_inference_oauth_usernames | length) and
+             (_inference_oauth_usernames | select('match', '^[A-Za-z0-9][A-Za-z0-9._@+-]{0,149}$') | list | length) == (_inference_oauth_usernames | length) and
+             (_inference_oauth_usernames | difference(_inference_human_usernames) | length) == 0)
+        fail_msg: "authentik_inference_oauth must be omitted or inventory must declare state: present with distinct safe existing human usernames, or state: absent with the exact application_pk and provider_pk identifiers."
+        quiet: true
+
+    # Omission never silently drops a previously managed file. The persistent absent
+    # declaration is the retirement record and remains in inventory after convergence.
+    - name: "Check whether an inference OAuth blueprint was previously managed"
+      ansible.builtin.stat:
+        path: "{{ _deploy_dir }}/blueprints-active/inference-oauth.yaml"
+      register: _inference_oauth_previous_file
+
+    - name: "Refuse to silently unmanage inference OAuth"
+      ansible.builtin.assert:
+        that:
+          - not (_inference_oauth_previous_file.stat.exists | default(false))
+        fail_msg: "inference-oauth.yaml was previously managed; declare state: absent for retirement and retain that declaration after deployment."
+        quiet: true
+      when: _inference_oauth_state == 'unmanaged'
+
+    # The watched file may already contain a pending update after an interrupted run.
+    # Read only a checksum outside that directory. The server independently reconstructs
+    # the expected record from its last successful blueprint and the exact linked rows.
+    - name: "Read the inference OAuth last-applied record checksum"
+      ansible.builtin.stat:
+        path: "{{ _deploy_dir }}/.inference-oauth.last-applied"
+        checksum_algorithm: sha512
+      register: _inference_oauth_record
+      when: _inference_oauth_state in ['present', 'absent']
+
+    - name: "Read the inference OAuth pending transition checksum"
+      ansible.builtin.stat:
+        path: "{{ _deploy_dir }}/.inference-oauth.pending"
+        checksum_algorithm: sha512
+      register: _inference_oauth_pending
+      when: _inference_oauth_state in ['present', 'absent']
+
+    - name: "Compute the exact intended inference OAuth blueprint hash"
+      ansible.builtin.set_fact:
+        _inference_oauth_proposed_hash: >-
+          {{ lookup('ansible.builtin.template', _authentik_tpls ~ '/templates/inference-oauth.yaml.j2') | hash('sha512') }}
+      when: _inference_oauth_state in ['present', 'absent']
+
+    - name: "Preflight managed inference OAuth ownership and collisions"
+      ansible.builtin.command: &inference_oauth_probe
+        argv:
+          - "{{ container_engine | default('podman') }}"
+          - exec
+          - -i
+          - authentik-server
+          - ak
+          - shell
+          - -c
+          - "import sys; exec(sys.stdin.read())"
+        stdin: |
+          import sys
+          import django
+          django.setup()
+          from authentik.blueprints.models import BlueprintInstance
+          from authentik.core.models import Application, Provider, PropertyMapping
+          from authentik.flows.models import Flow
+          from authentik.policies.models import Policy
+          from authentik.providers.oauth2.models import OAuth2Provider
+          import hashlib
+          import os
+          import yaml
+
+          STATE = {{ _inference_oauth_state | to_json }}
+          APPLICATION_PK = {{ _inference_oauth_application_pk | string | to_json }}
+          PROVIDER_PK = {{ _inference_oauth_provider_pk | int | to_json }}
+          CONFIRM = {{ 'True' if (_inference_oauth_confirm | default(false)) else 'False' }}
+          SOURCE_FILE_EXISTS = {{ 'True' if (_inference_oauth_previous_file.stat.exists | default(false)) else 'False' }}
+
+          RECORD_CHECKSUM = {{ _inference_oauth_record.stat.checksum | default('') | to_json }}
+          PENDING_CHECKSUM = {{ _inference_oauth_pending.stat.checksum | default('') | to_json }}
+          PROPOSED_HASH = {{ _inference_oauth_proposed_hash | to_json }}
+          apps = list(Application.objects.filter(slug="inference"))
+          base_named_providers = list(Provider.objects.filter(name="agentgateway-inference"))
+          named_providers = list(OAuth2Provider.objects.filter(name="agentgateway-inference"))
+          client_providers = list(OAuth2Provider.objects.filter(client_id="agentgateway-inference"))
+          providers = {row.pk: row for row in named_providers + client_providers}
+          helpers = [
+              Flow.objects.filter(slug="inference-authorization").first(),
+              Policy.objects.filter(name="agentgateway-inference-require-s256").first(),
+              Policy.objects.filter(name="agentgateway-inference-authorized-users").first(),
+              PropertyMapping.objects.filter(name="agentgateway-inference-scope").first(),
+          ]
+          blueprints = list(BlueprintInstance.objects.filter(path="custom/inference-oauth.yaml"))
+          blueprint = blueprints[0] if len(blueprints) == 1 else None
+          previous_hash = ""
+          previous_is_present = False
+          if (CONFIRM or SOURCE_FILE_EXISTS) and os.path.isfile("/blueprints/custom/inference-oauth.yaml"):
+              with open("/blueprints/custom/inference-oauth.yaml", "rb") as source:
+                  previous_bytes = source.read()
+              previous_hash = hashlib.sha512(previous_bytes).hexdigest()
+              previous_document = yaml.load(previous_bytes, Loader=yaml.BaseLoader) or {}
+              previous_entries = previous_document.get("entries") or []
+              previous_is_present = (
+                  not any(entry.get("state") == "absent" for entry in previous_entries)
+                  and any(entry.get("id") == "inference-app" for entry in previous_entries)
+                  and any(entry.get("id") == "provider-inference" for entry in previous_entries)
+              )
+          def refuse(reason):
+              print("inference OAuth preflight refused: " + reason)
+              sys.exit(3)
+
+          if len(blueprints) > 1:
+              refuse("multiple instances claim the inference blueprint")
+          # A failed apply retains the old successful hash but changes the status to error.
+          applied_hash = blueprint.last_applied_hash if blueprint else ""
+          successful = bool(applied_hash and blueprint.status == "successful")
+          paired = (len(apps) == len(base_named_providers) == len(named_providers) == len(client_providers) == 1
+                    and apps[0].provider_id == named_providers[0].pk == client_providers[0].pk)
+          has_registration = bool(apps or base_named_providers or providers)
+          if has_registration and not paired:
+              refuse("application or provider is one-sided, unrelated or ambiguous")
+          if paired and not all(helpers):
+              refuse("the managed authorization flow, policies or scope mapping are missing")
+          if paired and Provider.objects.filter(backchannel_application=apps[0]).exists():
+              refuse("a backchannel provider depends on the inference application")
+
+          # The previous receipt stays authoritative during a pending render. Bind both
+          # registration rows and every retained helper to the last successful application.
+          pair_ids = f"{apps[0].pk}:{apps[0].provider_id}" if paired else "absent"
+          helper_ids = ":".join(str(row.pk) if row else "-" for row in helpers)
+
+          def identity_record(content_hash, ids):
+              return f"inference-record:{blueprint.pk}:{content_hash}:{ids}:{helper_ids}"
+
+          def digest(value):
+              return hashlib.sha512(value.encode()).hexdigest()
+
+          record = identity_record(applied_hash, pair_ids) if applied_hash else ""
+          matched = bool(record and RECORD_CHECKSUM and digest(record) == RECORD_CHECKSUM)
+          # Pending evidence is valid only for a change staged by the last recorded
+          # owner and the exact applied outcome. Never use it for first placement.
+          staged = bool(RECORD_CHECKSUM and successful and previous_hash == applied_hash == PROPOSED_HASH
+                        and digest(f"inference-pending:{RECORD_CHECKSUM}:{record}") == PENDING_CHECKSUM)
+          if CONFIRM:
+              if not successful or previous_hash != applied_hash or applied_hash != PROPOSED_HASH or previous_is_present != (STATE == "present"):
+                  refuse("the requested blueprint has not been successfully applied")
+              if paired != (STATE == "present"):
+                  refuse("the registration presence does not match the applied declaration")
+          elif has_registration or any(helpers):
+              if not previous_hash or not (matched or staged):
+                  refuse("registration or helper collision without an exact last-applied ownership record")
+
+          if STATE == "absent":
+              app_by_pk = Application.objects.filter(pk=APPLICATION_PK).exists()
+              provider_by_pk = Provider.objects.filter(pk=PROVIDER_PK).exists()
+              if paired:
+                  if str(apps[0].pk) != APPLICATION_PK or named_providers[0].pk != PROVIDER_PK:
+                      refuse("retirement identifiers do not match the linked application and provider")
+              elif app_by_pk or provider_by_pk:
+                  refuse("a reviewed primary key still exists under an unrelated identifier")
+          if CONFIRM:
+              print(record)
+          elif paired and matched and applied_hash != PROPOSED_HASH:
+              expected = identity_record(PROPOSED_HASH, pair_ids if STATE == "present" else "absent")
+              print(f"inference-pending:{RECORD_CHECKSUM}:{expected}")
+      register: _inference_oauth_collision_preflight
+      changed_when: false
+      check_mode: false
+      timeout: 45
+      when: _inference_oauth_state in ['present', 'absent']
+
+    - name: "Stage the expected outcome for an already owned inference OAuth change"
+      ansible.builtin.copy:
+        dest: "{{ _deploy_dir }}/.inference-oauth.pending"
+        content: "{{ _inference_oauth_collision_preflight.stdout_lines | select('match', '^inference-pending:') | first }}"
+        mode: "0600"
+      when:
+        - _inference_oauth_state in ['present', 'absent']
+        - _inference_oauth_collision_preflight.stdout_lines | select('match', '^inference-pending:') | list | length == 1
+
     - name: "Place the monorepo + ensure podman/compose"
       ansible.builtin.include_tasks: tasks/place-monorepo.yml
 
@@ -311,7 +549,8 @@
       ansible.builtin.set_fact:
         _active_blueprints: >-
           {{ _shared_blueprints
-             + (_enabled_apps | map('extract', authentik_app_catalog, 'file') | list) }}
+             + (_enabled_apps | map('extract', authentik_app_catalog, 'file') | list)
+             + (['inference-oauth.yaml'] if (_inference_oauth_state | default('unmanaged')) in ['present', 'absent'] else []) }}
 
     # RENDERED (not copied) so environment-specific values (OIDC redirect_uris,
     # meta_launch_url) bake into the file content from inventory. Authentik gates
@@ -325,7 +564,7 @@
     # on smtp_host. The one that needs a loop (the administrators) is a template under templates/.
     - name: "Assemble active blueprints (shared + enabled apps) — rendered from inventory"
       ansible.builtin.template:
-        src: "{{ _authentik_tpls }}/blueprints/{{ item }}"
+        src: "{{ _authentik_tpls }}/{{ 'templates/inference-oauth.yaml.j2' if item == 'inference-oauth.yaml' else 'blueprints/' ~ item }}"
         dest: "{{ _deploy_dir }}/blueprints-active/{{ item }}"
         mode: "0644"
       loop: "{{ _active_blueprints }}"
@@ -486,7 +725,7 @@
           from authentik.blueprints.models import BlueprintInstance
           from authentik.blueprints.v1.tasks import apply_blueprint
 
-          ORDER = {{ (['recovery-enrollment-flows.yaml'] + (_enabled_apps | map('extract', authentik_app_catalog, 'file') | list) + ['zz-sso-bindings.yaml']) | map('regex_replace', '^', 'custom/') | list | to_json }}
+          ORDER = {{ (['recovery-enrollment-flows.yaml'] + (_enabled_apps | map('extract', authentik_app_catalog, 'file') | list) + (['inference-oauth.yaml'] if (_inference_oauth_state | default('unmanaged')) in ['present', 'absent'] else []) + ['zz-sso-bindings.yaml']) | map('regex_replace', '^', 'custom/') | list | to_json }}
           # Every row must exist before any apply: a retry after a partial apply would
           # otherwise print only "ok" and the task would report no change.
           rows = []
@@ -711,6 +950,31 @@
       # Judged below with the OIDC check, so the step result records the failure.
       failed_when: false
       check_mode: false
+
+    # Check immutable identifiers through the ORM because the application API
+    # looks up by slug. A renamed row must not pass a retirement check. Persist
+    # only verified identifiers, never a rendered declaration or credentials.
+    - name: "Confirm the applied inference OAuth objects and record their identities"
+      when:
+        - not ansible_check_mode
+        - _inference_oauth_state | default('unmanaged') in ['present', 'absent']
+        - _users_verify.rc == 0
+      block:
+        - name: "Check the successfully applied inference OAuth identifiers"
+          ansible.builtin.command: *inference_oauth_probe
+          vars:
+            _inference_oauth_confirm: true
+          changed_when: false
+          register: _inference_oauth_verified
+          timeout: 45
+
+        - name: "Save the verified inference OAuth record outside the watched directory"
+          ansible.builtin.copy:
+            dest: "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}/.inference-oauth.last-applied"
+            content: "{{ _inference_oauth_verified.stdout_lines | select('match', '^inference-record:') | first }}"
+            mode: "0600"
+          vars:
+            _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
 
     - name: "Blueprint verify: result"
       ansible.builtin.debug:
