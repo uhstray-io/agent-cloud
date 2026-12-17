@@ -70,7 +70,9 @@ the enrollment checks run.
   Managed changes require an already-running Authentik server, including in
   check mode. The preflight refuses collisions before placing the blueprint.
   An omitted declaration leaves a new site unmanaged. Once managed, keep the
-  declaration in inventory.
+  declaration in inventory. If a first placement failed after creating Authentik
+  objects but before saving its local ownership record, use the [Semaphore
+  first-record recovery runbook](../../../../platform/semaphore/README.md#recover-the-first-authentik-ownership-record).
 - For [personal sign-in](../../../../plan/development/agw-team-identity.md), set
   `agw_personal_sso.enabled` to `true`. Supply the exact issuer, audience, trusted
   public signing keys and a `subjects` list. Map each signed Authentik subject to

@@ -212,6 +212,61 @@ Without a token, the operator launches from the UI and the agent hands over the
 exact template name, survey values and verification commands. Do not fabricate
 access by reading the controller's own token out of OpenBao from a workstation.
 
+### Recover the first Authentik ownership record
+
+Use this only when the first managed Authentik placement created registration
+objects but stopped before saving its local ownership record. The retry safeguard
+refuses to adopt those objects, and the record must never be created by hand. Read
+the [registration lifecycle and recovery boundary](../../plan/development/agw-team-oauth.md)
+first.
+
+1. In Semaphore, run **Deploy Authentik (Dev)** in check mode with
+   `service_branch` set to `dev`. Do not use **Clean Deploy**. Check
+   mode follows the existing OpenBao authentication path for reads; it does not
+   write to Authentik or save the ownership receipt. Use only a successful task.
+2. From an operator workstation, run the read-only record command with the exact
+   project and task selectors, numeric inventory ID and full approved
+   agent-cloud source commit SHA.
+   Set the shell variables from the selected task and its template before running.
+
+   ```sh
+   python3 scripts/semaphore-authentik-record.py \
+     --url https://semaphore.example \
+     --project "$PROJECT" \
+     --task "$TASK_ID" \
+     --inventory "$INVENTORY_ID" \
+     --commit "$AGENT_CLOUD_SHA" \
+     < "$HOME/.config/semaphore/operator-token"
+   ```
+
+   Review the printed SHA-512 fingerprint, then independently confirm the task's
+   successful status, `params.dry_run` set to `true`, project and template,
+   source commit, `service_branch`, and inventory provenance. A task with no historical
+   inventory identifier does not prove which inventory was used. Compare the
+   task and current template binding with independent records before continuing.
+   Stop if the task is missing, failed, ambiguous or mismatched, or if its output
+   does not contain exactly one valid recovery record. The fingerprint confirms
+   only a content match. It does not approve deployment.
+3. Back up only when separately approved. First verify independently that the
+   target is the private `site-config` feature checkout; a Git remote name alone
+   does not prove privacy. Repeat the command with the same values, adding
+   `--site-config "$SITE_CONFIG"` for that checkout's root and
+   `--reviewed-sha512 "$REVIEWED_SHA512"` for the fingerprint from the first
+   invocation. The script fetches and validates the task again, then writes only
+   `records/inference-oauth-recovery-<sha512>.yml` outside `inventory/`, a
+   mode-`0600` YAML mapping containing only the non-secret
+   `authentik_inference_oauth_recovery_record`. It does not edit inventory, stage
+   the backup or launch a deployment.
+4. To use the recovered record, add
+   `authentik_inference_oauth_recovery_record` as a temporary sibling of
+   `authentik_inference_oauth` through a reviewed private inventory change. Set
+   its value to the exact issuer ownership record from the reviewed backup. Sync
+   that change only after its separate review, preview it, then separately
+   approve the ordinary real **Deploy Authentik (Dev)** run. That run revalidates
+   the record and persists the receipt through the existing confirmation path.
+   After verifying the receipt, remove the temporary inventory field through a
+   reviewed change and sync it. Retain the backup. Never hand-edit a receipt.
+
 ### Synchronize an existing inventory record
 
 Use `scripts/semaphore-sync-inventory.py` to preview the canonical inventory-sync
