@@ -32,6 +32,7 @@ POSTGRES_IMAGE = "docker.io/library/postgres:16-alpine"
 VALKEY_IMAGE = "docker.io/valkey/valkey:8-alpine"
 CALLBACK = "http://127.0.0.1:43127/callback"
 CLIENT_ID = "agentgateway-inference"
+APPLICATION_READBACK_PATH = "/api/v3/core/applications/?slug=inference&superuser_full_list=true&page_size=50"
 APPLICATION_PK = "123e4567-e89b-42d3-a456-426614174000"
 PROVIDER_PK = 101
 PLAYBOOKS = REPO / "platform/playbooks"
@@ -617,6 +618,12 @@ def _run_rendered_verifier(source, monkeypatch, capsys, mutation=None):
         if parsed.path == "/api/v3/core/groups/":
             return [{"name": "platform-admins", "users_obj": []}]
         if parsed.path == "/api/v3/core/applications/":
+            if path != APPLICATION_READBACK_PATH:
+                return []
+            if mutation == "missing-application":
+                return []
+            if mutation == "ambiguous-application":
+                return [app, {**app, "pk": "123e4567-e89b-42d3-a456-426614174099"}]
             return [app]
         if parsed.path == "/api/v3/providers/oauth2/":
             if "name" in query:
@@ -676,6 +683,8 @@ def _run_rendered_verifier(source, monkeypatch, capsys, mutation=None):
     [
         "callback",
         "client-type",
+        "missing-application",
+        "ambiguous-application",
         "stale-provider",
         "ambiguous-provider",
         "missing-binding",
@@ -1098,7 +1107,26 @@ try:
     ] == [("agentgateway-inference-require-s256", 0, True, False, False)]
     stage = "pinned Authentik API serializer fields"
     api_client = Client()
-    api_client.force_login(User.objects.get(username="akadmin"))
+    admin_user = User.objects.get(username="akadmin")
+    assert admin_user.is_superuser
+    api_client.force_login(admin_user)
+    stage = "ordinary application list remains user-filtered"
+    ordinary_app_response = api_client.get(
+        "/api/v3/core/applications/?slug=inference&page_size=50"
+    )
+    assert ordinary_app_response.status_code == 200
+    assert ordinary_app_response.json()["results"] == []
+    stage = "superuser administrative application list query"
+    admin_app_response = api_client.get({APPLICATION_READBACK_PATH!r})
+    assert admin_app_response.status_code == 200
+    admin_app_rows = admin_app_response.json()["results"]
+    admin_app_matches = [row for row in admin_app_rows if row.get("slug") == "inference"]
+    assert len(admin_app_matches) == 1
+    admin_app = admin_app_matches[0]
+    assert {{"pk", "slug", "provider", "policy_engine_mode"}} <= set(admin_app)
+    assert str(admin_app["pk"]) == str(app.pk)
+    assert str(admin_app["provider"]) == str(provider.pk)
+    assert admin_app["policy_engine_mode"] == "all"
     stage = "pinned provider name and client-id queries"
     named_provider_response = api_client.get("/api/v3/providers/oauth2/?name=agentgateway-inference&page_size=50")
     client_provider_response = api_client.get("/api/v3/providers/oauth2/?client_id=agentgateway-inference&page_size=50")

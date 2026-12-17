@@ -160,7 +160,7 @@ for name in EXPECT_ABSENT:
 # This registration is separate from the default-all app catalog. The unmanaged default does
 # not query Authentik; managed present/absent states are verified after their ordered apply.
 if INFERENCE_STATE in ("present", "absent"):
-    app_rows = [a for a in get("/api/v3/core/applications/?slug=inference&page_size=50")["results"]
+    app_rows = [a for a in get("/api/v3/core/applications/?slug=inference&superuser_full_list=true&page_size=50")["results"]
                 if a.get("slug") == "inference"]
     provider_name_rows = [p for p in get("/api/v3/providers/oauth2/?name=agentgateway-inference&page_size=50")["results"]
                           if p.get("name") == "agentgateway-inference"]
