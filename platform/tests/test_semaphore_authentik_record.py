@@ -254,6 +254,20 @@ def test_review_mismatch_does_not_write(monkeypatch, capsys, site_config):
     assert SYNTHETIC_CANARY not in out + err
 
 
+def test_reviewed_backup_without_a_fresh_candidate_refuses_without_writing_or_leaking(
+        monkeypatch, capsys, site_config):
+    api = FakeAPI(output=[output_row("ordinary output with no candidate"), output_row(SYNTHETIC_CANARY)])
+    status, out, err = invoke(
+        monkeypatch, capsys, api, "--site-config", str(site_config),
+        "--reviewed-sha512", hashlib.sha512(RECORD.encode()).hexdigest())
+
+    assert status == 1
+    assert "no backup was written" in err
+    assert not (site_config / "records").exists()
+    assert SYNTHETIC_CANARY not in out + err
+    assert "No matching recovery record found" not in out
+
+
 def test_backup_writes_exact_yaml_bytes_at_0600_and_reruns_without_overwrite(
         monkeypatch, capsys, site_config):
     digest = hashlib.sha512(RECORD.encode()).hexdigest()

@@ -275,6 +275,8 @@ def main():
         api = API(args.url, args.project, sys.stdin.read().strip())
         record = _task_record(api, args.project, args.task, args.inventory, args.commit)
         if record is None:
+            if args.site_config is not None:
+                raise Refusal("No matching recovery record remains in fresh task output; no backup was written")
             print("No matching recovery record found; no file written.")
             return 0
         digest = _digest(record)
