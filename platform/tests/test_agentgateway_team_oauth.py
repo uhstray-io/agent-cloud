@@ -759,7 +759,7 @@ def test_atomic_publisher_refuses_preexisting_receipts_even_when_identical(tmp_p
     code = _publisher_task()["ansible.builtin.command"]["argv"][2]
     result = subprocess.run(
         [sys.executable, "-c", code, str(destination)], input=record,
-        cwd=tmp_path, capture_output=True, check=False,
+        cwd=tmp_path, capture_output=True, check=False, timeout=30,
     )
 
     assert result.returncode != 0
