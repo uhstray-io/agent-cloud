@@ -227,6 +227,7 @@
       ansible.builtin.assert:
         that:
           - "'authentik_inference_oauth' not in ('' | extra_var_names)"
+          - "'authentik_inference_oauth_recovery_record' not in ('' | extra_var_names)"
         fail_msg: "authentik_inference_oauth is inventory-only; command-line overrides are refused."
         quiet: true
 
@@ -296,6 +297,24 @@
         path: "{{ _deploy_dir }}/blueprints-active/inference-oauth.yaml"
       register: _inference_oauth_previous_file
 
+    - name: "Resolve the separately reviewed inference OAuth recovery record"
+      ansible.builtin.set_fact:
+        _inference_oauth_recovery_record: >-
+          {{ authentik_inference_oauth_recovery_record
+             if (authentik_inference_oauth_recovery_record is defined
+                 and authentik_inference_oauth_recovery_record is string)
+             else '' }}
+      when: _inference_oauth_state in ['present', 'absent']
+
+    - name: "Refuse malformed or misplaced inference OAuth recovery records"
+      ansible.builtin.assert:
+        that:
+          - authentik_inference_oauth_recovery_record is not defined or authentik_inference_oauth_recovery_record is string
+          - authentik_inference_oauth_recovery_record is not defined or authentik_inference_oauth_recovery_record is match('^inference-record:[^\r\n]+\Z')
+          - authentik_inference_oauth_recovery_record is not defined or (_inference_oauth_state | default('unmanaged')) == 'present'
+        fail_msg: "The temporary inference OAuth recovery record must be a reviewed single-line record for a present enrollment."
+        quiet: true
+
     - name: "Refuse to silently unmanage inference OAuth"
       ansible.builtin.assert:
         that:
@@ -320,6 +339,17 @@
         checksum_algorithm: sha512
       register: _inference_oauth_pending
       when: _inference_oauth_state in ['present', 'absent']
+
+    - name: "Select the narrow read-only inference OAuth recovery discovery path"
+      ansible.builtin.set_fact:
+        _inference_oauth_recovery_discovery: >-
+          {{ (ansible_check_mode | bool)
+             and _inference_oauth_state == 'present'
+             and (_inference_oauth_previous_file.stat.exists | default(false))
+             and not (_inference_oauth_record.stat.exists | default(false))
+             and not (_inference_oauth_pending.stat.exists | default(false))
+             and authentik_inference_oauth_recovery_record is not defined }}
+      when: _inference_oauth_state == 'present'
 
     - name: "Compute the exact intended inference OAuth blueprint hash"
       ansible.builtin.set_fact:
@@ -346,7 +376,10 @@
           from authentik.core.models import Application, Provider, PropertyMapping
           from authentik.flows.models import Flow
           from authentik.policies.models import Policy
+          from authentik.policies.expression.models import ExpressionPolicy
+          from authentik.policies.models import PolicyBinding
           from authentik.providers.oauth2.models import OAuth2Provider
+          from authentik.providers.oauth2.models import ScopeMapping
           import hashlib
           import os
           import yaml
@@ -355,7 +388,11 @@
           APPLICATION_PK = {{ _inference_oauth_application_pk | string | to_json }}
           PROVIDER_PK = {{ _inference_oauth_provider_pk | int | to_json }}
           CONFIRM = {{ 'True' if (_inference_oauth_confirm | default(false)) else 'False' }}
+          RECOVERY_DISCOVERY = {{ 'True' if (_inference_oauth_recovery_discovery | default(false)) else 'False' }}
+          RECOVERY_RECORD = {{ _inference_oauth_recovery_record | default('') | to_json }}
           SOURCE_FILE_EXISTS = {{ 'True' if (_inference_oauth_previous_file.stat.exists | default(false)) else 'False' }}
+          RECORD_EXISTS = {{ 'True' if (_inference_oauth_record.stat.exists | default(false)) else 'False' }}
+          PENDING_EXISTS = {{ 'True' if (_inference_oauth_pending.stat.exists | default(false)) else 'False' }}
 
           RECORD_CHECKSUM = {{ _inference_oauth_record.stat.checksum | default('') | to_json }}
           PENDING_CHECKSUM = {{ _inference_oauth_pending.stat.checksum | default('') | to_json }}
@@ -375,6 +412,7 @@
           blueprint = blueprints[0] if len(blueprints) == 1 else None
           previous_hash = ""
           previous_is_present = False
+          previous_entries = []
           if (CONFIRM or SOURCE_FILE_EXISTS) and os.path.isfile("/blueprints/custom/inference-oauth.yaml"):
               with open("/blueprints/custom/inference-oauth.yaml", "rb") as source:
                   previous_bytes = source.read()
@@ -418,6 +456,104 @@
 
           record = identity_record(applied_hash, pair_ids) if applied_hash else ""
           matched = bool(record and RECORD_CHECKSUM and digest(record) == RECORD_CHECKSUM)
+          if RECOVERY_DISCOVERY and (not has_registration or not paired or not record):
+              refuse("read-only recovery discovery found no unique linked registration")
+
+          def require_exact_recovery_state():
+              if (not SOURCE_FILE_EXISTS or RECORD_EXISTS or PENDING_EXISTS or not successful
+                      or not previous_is_present or not previous_hash
+                      or previous_hash != applied_hash or applied_hash != PROPOSED_HASH
+                      or not paired or len(helpers) != 4 or not all(helpers)):
+                  refuse("the managed source, successful hash, linked registration or receipt state is not exact")
+              entries = {entry.get("id"): entry for entry in previous_entries if isinstance(entry, dict)}
+              expected_entry_ids = {"inference-authorization", "inference-require-s256",
+                                    "inference-authorized-users", "inference-scope", "provider-inference", "inference-app"}
+              if (not expected_entry_ids.issubset(entries)
+                      or any(sum(1 for entry in previous_entries if isinstance(entry, dict)
+                                 and entry.get("id") == name) != 1 for name in expected_entry_ids)):
+                  refuse("the managed source has missing or ambiguous registration entries")
+              try:
+                  expected_s256 = entries["inference-require-s256"]["attrs"]["expression"]
+                  expected_users = entries["inference-authorized-users"]["attrs"]["expression"]
+                  expected_scope = entries["inference-scope"]["attrs"]["expression"]
+                  expected_scope_name = entries["inference-scope"]["attrs"]["scope_name"]
+              except (KeyError, TypeError):
+                  refuse("the managed source does not contain the expected policy and scope definitions")
+              generic_helpers = [
+                  list(Flow.objects.filter(slug="inference-authorization")),
+                  list(Policy.objects.filter(name="agentgateway-inference-require-s256")),
+                  list(Policy.objects.filter(name="agentgateway-inference-authorized-users")),
+                  list(PropertyMapping.objects.filter(name="agentgateway-inference-scope")),
+              ]
+              flow_rows = list(Flow.objects.filter(slug="inference-authorization"))
+              invalidation_rows = list(Flow.objects.filter(slug="default-provider-invalidation-flow"))
+              s256_rows = list(ExpressionPolicy.objects.filter(name="agentgateway-inference-require-s256"))
+              users_rows = list(ExpressionPolicy.objects.filter(name="agentgateway-inference-authorized-users"))
+              scope_rows_by_name = list(ScopeMapping.objects.filter(name="agentgateway-inference-scope"))
+              openid_scope_rows = list(ScopeMapping.objects.filter(
+                  managed="goauthentik.io/providers/oauth2/scope-openid"))
+              offline_scope_rows = list(ScopeMapping.objects.filter(
+                  managed="goauthentik.io/providers/oauth2/scope-offline_access"))
+              if (any(len(rows) != 1 for rows in generic_helpers)
+                      or any(len(rows) != 1 for rows in (flow_rows, invalidation_rows, s256_rows,
+                                                         users_rows, scope_rows_by_name,
+                                                         openid_scope_rows, offline_scope_rows))):
+                  refuse("the linked policy or scope helper is missing or ambiguous")
+              flow, s256, users, scope = flow_rows[0], s256_rows[0], users_rows[0], scope_rows_by_name[0]
+              if [rows[0].pk for rows in generic_helpers] != [flow.pk, s256.pk, users.pk, scope.pk]:
+                  refuse("the generic helper names do not resolve to the exact typed recovery objects")
+              app = apps[0]
+              provider = named_providers[0]
+              signing_key = provider.signing_key
+              signing_key_rows = list(type(signing_key).objects.filter(name="authentik Self-signed Certificate")) if signing_key else []
+              bindings = list(PolicyBinding.objects.filter(target=app).select_related("policy"))
+              flow_bindings = list(PolicyBinding.objects.filter(target=flow).select_related("policy"))
+              binding_state = sorted((row.policy_id, row.policy.name, row.order, row.enabled, row.negate,
+                                      row.failure_result, str(row.target_id))
+                                     for row in bindings)
+              flow_binding_state = sorted((row.policy_id, row.policy.name, row.order, row.enabled, row.negate,
+                                           row.failure_result, str(row.target_id))
+                                          for row in flow_bindings)
+              expected_bindings = sorted([
+                  (s256.pk, "agentgateway-inference-require-s256", 0, True, False, False, str(app.pk)),
+                  (users.pk, "agentgateway-inference-authorized-users", 1, True, False, False, str(app.pk)),
+              ])
+              expected_flow_bindings = [(s256.pk, "agentgateway-inference-require-s256", 0, True, False, False,
+                                         str(flow.policybindingmodel_ptr_id))]
+              scopes = list(ScopeMapping.objects.filter(provider__in=[provider]))
+              scope_ids = {row.scope_name: row.pk for row in scopes}
+              provider_mapping_ids = set(provider.property_mappings.values_list("pk", flat=True))
+              expected_scope_ids = {
+                  "openid": openid_scope_rows[0].pk,
+                  "offline_access": offline_scope_rows[0].pk,
+                  "inference": scope.pk,
+              }
+              checks = [
+                  ("application policy mode", app.policy_engine_mode == "all"),
+                  ("public provider identity and callback", provider.client_type == "public"
+                   and provider.client_id == "agentgateway-inference" and provider.name == "agentgateway-inference"
+                   and [(redirect.matching_mode, redirect.url) for redirect in provider.redirect_uris]
+                   == [("strict", "http://127.0.0.1:43127/callback")]),
+                  ("provider authorization and token flags", provider.authorization_flow_id == flow.pk
+                   and provider.include_claims_in_id_token is True and provider.sub_mode == "user_uuid"
+                   and provider.issuer_mode == "per_provider"
+                   and provider.invalidation_flow_id == invalidation_rows[0].pk),
+                  ("signing certificate selector", len(signing_key_rows) == 1
+                   and signing_key.pk == signing_key_rows[0].pk),
+                  ("scope mapping source and identifier", scope.scope_name == expected_scope_name
+                   and scope.scope_name == "inference" and scope.expression.strip() == expected_scope.strip()),
+                  ("provider scope membership", scope_ids == expected_scope_ids
+                   and len(scope_ids) == len(scopes) and scope_ids.get("inference") == scope.pk
+                   and provider_mapping_ids == set(expected_scope_ids.values())),
+                  ("S256 policy expression", s256.expression.strip() == expected_s256.strip()),
+                  ("allowed-user policy expression", users.expression.strip() == expected_users.strip()),
+                  ("application policy bindings", binding_state == expected_bindings),
+                  ("authorization-flow policy bindings", flow_binding_state == expected_flow_bindings),
+              ]
+              if not all(ok for _name, ok in checks):
+                  refuse("the managed registration failed checks for: "
+                         + ", ".join(name for name, ok in checks if not ok))
+
           # Pending evidence is valid only for a change staged by the last recorded
           # owner and the exact applied outcome. Never use it for first placement.
           staged = bool(RECORD_CHECKSUM and successful and previous_hash == applied_hash == PROPOSED_HASH
@@ -427,9 +563,22 @@
                   refuse("the requested blueprint has not been successfully applied")
               if paired != (STATE == "present"):
                   refuse("the registration presence does not match the applied declaration")
+              if RECOVERY_RECORD:
+                  require_exact_recovery_state()
+                  if RECOVERY_RECORD != record:
+                      refuse("the separately reviewed recovery record no longer matches the verified registration")
           elif has_registration or any(helpers):
-              if not previous_hash or not (matched or staged):
+              if RECOVERY_DISCOVERY:
+                  require_exact_recovery_state()
+                  print("inference-recovery-candidate:" + record)
+              elif RECOVERY_RECORD:
+                  require_exact_recovery_state()
+                  if RECOVERY_RECORD != record:
+                      refuse("the separately reviewed recovery record does not match the verified registration")
+              elif not previous_hash or not (matched or staged):
                   refuse("registration or helper collision without an exact last-applied ownership record")
+          elif RECOVERY_RECORD:
+              refuse("the separately reviewed recovery record has no linked registration to recover")
 
           if STATE == "absent":
               app_by_pk = Application.objects.filter(pk=APPLICATION_PK).exists()
@@ -449,6 +598,17 @@
       check_mode: false
       timeout: 45
       when: _inference_oauth_state in ['present', 'absent']
+
+    - name: "Retain the read-only inference OAuth recovery candidate for the managed verifier"
+      ansible.builtin.set_fact:
+        _inference_oauth_recovery_candidate: >-
+          {{ _inference_oauth_collision_preflight.stdout_lines
+             | select('match', '^inference-recovery-candidate:inference-record:') | first
+             | regex_replace('^inference-recovery-candidate:', '') }}
+      when:
+        - _inference_oauth_recovery_discovery | default(false) | bool
+        - _inference_oauth_collision_preflight.rc == 0
+        - _inference_oauth_collision_preflight.stdout_lines | select('match', '^inference-recovery-candidate:inference-record:') | list | length == 1
 
     - name: "Stage the expected outcome for an already owned inference OAuth change"
       ansible.builtin.copy:
@@ -979,6 +1139,26 @@
     - name: "Blueprint verify: result"
       ansible.builtin.debug:
         var: _users_verify.stdout_lines
+      when: not (_inference_oauth_recovery_discovery | default(false) | bool)
+
+    - name: "Require one successful inference OAuth recovery candidate"
+      ansible.builtin.assert:
+        that:
+          - _users_verify.rc == 0
+          - _inference_oauth_recovery_candidate is defined
+          - _inference_oauth_recovery_candidate is match('^inference-record:[^\r\n]+\Z')
+        fail_msg: "Read-only inference OAuth recovery did not produce one verified candidate."
+        quiet: true
+      when: _inference_oauth_recovery_discovery | default(false) | bool
+
+    - name: "Report the verified read-only inference OAuth recovery candidate"
+      ansible.builtin.debug:
+        msg: "inference-recovery-candidate:{{ _inference_oauth_recovery_candidate }}"
+      when:
+        - _inference_oauth_recovery_discovery | default(false) | bool
+        - _users_verify.rc == 0
+        - _inference_oauth_recovery_candidate is defined
+        - _inference_oauth_recovery_candidate is match('^inference-record:[^\r\n]+\Z')
 
     - name: "OIDC configuration: decide this host's verdict"
       ansible.builtin.set_fact:
