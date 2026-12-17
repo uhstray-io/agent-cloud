@@ -23,12 +23,15 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "platform/workflows/service-onboarding/lib"))
+import step_results  # noqa: E402
 from semaphore_seed import API, Refusal  # noqa: E402
 
 TEMPLATE_NAME = "Deploy Authentik (Dev)"
 PLAYBOOK = "platform/playbooks/deploy-authentik.yml"
 RECORD_KEY = "authentik_inference_oauth_recovery_record"
-MARKER = "inference-recovery-candidate:"
+CANDIDATE_KEY = "inference_oauth_recovery_candidate"
+LEGACY_MARKER = "inference-recovery-candidate:"
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 RECORD_PATTERN = re.compile(
     r"inference-record:"
@@ -42,12 +45,6 @@ RECORD_PATTERN = re.compile(
     rf"({UUID})"
 )
 SHA512_PATTERN = re.compile(r"[0-9a-f]{128}\Z")
-ANSI_PATTERN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-JSON_MSG = re.compile(r'^\s*"msg"\s*:\s*("(?:\\.|[^"\\])*")\s*,?\s*$')
-JSON_OBJECT_MSG = re.compile(r'^\s*\{\s*"msg"\s*:\s*("(?:\\.|[^"\\])*")\s*\}\s*$')
-YAML_MSG = re.compile(r"^\s*msg\s*:\s*(.*?)\s*$")
-
-
 def _positive_id(value, label):
     if not value.isdecimal() or int(value) <= 0:
         raise argparse.ArgumentTypeError(f"{label} must be a positive decimal integer")
@@ -155,50 +152,68 @@ def _task_record(api, project, task_id, inventory_id, commit):
     return _parse_output(rows, task_id)
 
 
-def _message_value(line):
-    line = ANSI_PATTERN.sub("", line)
-    match = JSON_OBJECT_MSG.fullmatch(line) or JSON_MSG.fullmatch(line)
-    if match:
-        try:
-            return json.loads(match.group(1))
-        except ValueError:
-            return None
-    match = YAML_MSG.fullmatch(line)
-    if not match:
-        return None
-    value = match.group(1)
-    if value.startswith('"') and value.endswith('"'):
-        try:
-            return json.loads(value)
-        except ValueError:
-            return None
-    if value.startswith("'") and value.endswith("'"):
-        return value[1:-1].replace("''", "'")
-    return value
-
-
 def _parse_output(rows, task_id):
-    records = []
-    marker_count = 0
+    lines = []
     for row in rows:
         if (not isinstance(row, dict) or type(row.get("task_id")) is not int
                 or row["task_id"] != task_id or not isinstance(row.get("output"), str)):
             raise Refusal("Selected task output metadata is malformed")
-        output = ANSI_PATTERN.sub("", row["output"])
-        marker_count += output.count(MARKER)
-        for line in output.splitlines():
-            value = _message_value(line)
-            if isinstance(value, str) and MARKER in value:
-                record = value[len(MARKER):] if value.startswith(MARKER) else ""
-                match = RECORD_PATTERN.fullmatch(record)
-                if not match:
-                    raise Refusal("Selected task contains a malformed recovery record")
-                records.append(record)
-    if marker_count != len(records):
-        raise Refusal("Selected task contains an unanchored or malformed recovery record")
-    if len(records) > 1:
+        output_lines = step_results.ANSI.sub("", row["output"]).splitlines()
+        if any(LEGACY_MARKER in line for line in output_lines):
+            raise Refusal("Selected task contains obsolete debug recovery evidence")
+        for line in output_lines:
+            match = step_results.RUN.match(line)
+            if not match:
+                continue
+            try:
+                stats = json.loads(match.group(1))
+            except ValueError:
+                raise Refusal("Selected task step result stats are malformed") from None
+            if not isinstance(stats, dict):
+                raise Refusal("Selected task step result stats are malformed")
+            plural = stats.get("step_results")
+            singular = stats.get("step_result")
+            if isinstance(plural, list):
+                if not plural:
+                    raise Refusal("Selected task step result list is empty")
+                if any(not isinstance(result, dict) for result in plural):
+                    raise Refusal("Selected task step result list is malformed")
+                if "step_result" in stats and not isinstance(singular, dict):
+                    raise Refusal("Selected task step result mirror is malformed")
+                if "step_result" in stats and singular != plural[-1]:
+                    raise Refusal("Selected task step result mirrors conflict")
+            elif ("step_results" in stats and not isinstance(plural, list)
+                  or "step_result" in stats and not isinstance(singular, dict)):
+                raise Refusal("Selected task step result mirror is malformed")
+        lines.extend(output_lines)
+
+    results = step_results.results_in(lines)
+    candidates = []
+    oidc_steps = [result for result in results
+                  if result.get("service") == "authentik" and result.get("step") == "oidc-config"]
+    for result in results:
+        evidence = result.get("evidence")
+        if not isinstance(evidence, dict):
+            if result.get("service") == "authentik" and result.get("step") == "oidc-config":
+                raise Refusal("Selected task OIDC step evidence is malformed")
+            continue
+        if CANDIDATE_KEY not in evidence:
+            continue
+        if (result.get("schema") != "agentcloud/step-result/v1"
+                or result.get("service") != "authentik"
+                or result.get("step") != "oidc-config"
+                or result.get("status") != "pass"
+                or result.get("check_mode") is not True):
+            raise Refusal("Selected task recovery evidence is unrelated or did not pass in check mode")
+        record = evidence[CANDIDATE_KEY]
+        if not isinstance(record, str) or RECORD_PATTERN.fullmatch(record) is None:
+            raise Refusal("Selected task recovery evidence is malformed")
+        candidates.append(record)
+    if candidates and len(oidc_steps) != 1:
+        raise Refusal("Selected task contains ambiguous Authentik OIDC step records")
+    if len(candidates) > 1:
         raise Refusal("Selected task contains ambiguous recovery records")
-    return records[0] if records else None
+    return candidates[0] if candidates else None
 
 
 def _digest(record):

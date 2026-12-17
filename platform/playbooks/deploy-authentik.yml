@@ -510,6 +510,8 @@
               signing_key_rows = list(type(signing_key).objects.filter(name="authentik Self-signed Certificate")) if signing_key else []
               bindings = list(PolicyBinding.objects.filter(target=app).select_related("policy"))
               flow_bindings = list(PolicyBinding.objects.filter(target=flow).select_related("policy"))
+              if any(row.policy_id is None for row in bindings + flow_bindings):
+                  refuse("a policy binding is missing its policy")
               binding_state = sorted((row.policy_id, row.policy.name, row.order, row.enabled, row.negate,
                                       row.failure_result, str(row.target_id))
                                      for row in bindings)
@@ -1230,15 +1232,6 @@
         quiet: true
       when: _inference_oauth_recovery_discovery | default(false) | bool
 
-    - name: "Report the verified read-only inference OAuth recovery candidate"
-      ansible.builtin.debug:
-        msg: "inference-recovery-candidate:{{ _inference_oauth_recovery_candidate }}"
-      when:
-        - _inference_oauth_recovery_discovery | default(false) | bool
-        - _users_verify.rc == 0
-        - _inference_oauth_recovery_candidate is defined
-        - _inference_oauth_recovery_candidate is match('^inference-record:[^\r\n]+\Z')
-
     - name: "OIDC configuration: decide this host's verdict"
       ansible.builtin.set_fact:
         _oidc_blueprint_status: "{{ 'successful' if _users_verify.rc == 0 else 'failed' }}"
@@ -1433,7 +1426,22 @@
         step_result_status: >-
           {{ 'skip' if (ansible_play_hosts_all | map('extract', hostvars, '_oidc_redirect_verified')
                         | select('equalto', 'not-checked') | list | length > 0) else 'pass' }}
-        step_result_evidence:
-          # per host: one result covers the group
-          blueprint_status: "{%- set out = {} -%}{%- for h in ansible_play_hosts_all -%}{%- set _ = out.update({h: hostvars[h]._oidc_blueprint_status | default(none)}) -%}{%- endfor -%}{{ out }}"
-          redirect_verified: "{%- set out = {} -%}{%- for h in ansible_play_hosts_all -%}{%- set _ = out.update({h: hostvars[h]._oidc_redirect_verified | default(none)}) -%}{%- endfor -%}{{ out }}"
+        step_result_evidence: >-
+          {%- set blueprint_status = {} -%}
+          {%- set redirect_verified = {} -%}
+          {%- for h in ansible_play_hosts_all -%}
+          {%- set _ = blueprint_status.update({h: hostvars[h]._oidc_blueprint_status | default(none)}) -%}
+          {%- set _ = redirect_verified.update({h: hostvars[h]._oidc_redirect_verified | default(none)}) -%}
+          {%- endfor -%}
+          {{ {
+            'blueprint_status': blueprint_status,
+            'redirect_verified': redirect_verified
+          } | combine(
+            {'inference_oauth_recovery_candidate': hostvars[ansible_play_hosts_all[0]]._inference_oauth_recovery_candidate}
+            if (ansible_check_mode | bool
+                and ansible_play_hosts_all | length == 1
+                and hostvars[ansible_play_hosts_all[0]]._inference_oauth_recovery_discovery | default(false) | bool
+                and hostvars[ansible_play_hosts_all[0]]._users_verify.rc | default(1) == 0
+                and hostvars[ansible_play_hosts_all[0]]._oidc_redirect_verified | default('not-checked') != 'not-checked')
+            else {}
+          ) }}

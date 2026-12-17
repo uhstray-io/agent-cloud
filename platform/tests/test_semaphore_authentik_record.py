@@ -4,13 +4,18 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import harness_sandbox
 import pytest
+import yaml
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/semaphore-authentik-record.py"
+REPO = SCRIPT.parents[1]
+DEPLOY = REPO / "platform/playbooks/deploy-authentik.yml"
 SPEC = importlib.util.spec_from_file_location("semaphore_authentik_record", SCRIPT)
 record_cli = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(record_cli)
@@ -34,6 +39,30 @@ def output_row(value, task_id=TASK_ID):
     return {"task_id": task_id, "output": value}
 
 
+def structured_result(record=RECORD, *, service="authentik", step="oidc-config", status="pass",
+                      check_mode=True, evidence=True):
+    return {
+        "schema": "agentcloud/step-result/v1",
+        "workflow_id": "",
+        "service": service,
+        "step": step,
+        "status": status,
+        "check_mode": check_mode,
+        "evidence": ({"inference_oauth_recovery_candidate": record} if evidence else {}),
+        "error": None,
+        "undo": "none",
+    }
+
+
+def stats_output(results, *, singular=None):
+    if singular is None and results:
+        singular = results[-1]
+    stats = {"step_results": results}
+    if singular is not None:
+        stats["step_result"] = singular
+    return "CUSTOM STATS: **************************************************\n\tRUN: " + json.dumps(stats)
+
+
 class FakeAPI:
     def __init__(self, *, task=None, template=None, output=None):
         self.task = task or {
@@ -55,9 +84,8 @@ class FakeAPI:
             "limit": None,
             "arguments": [],
         }
-        self.output = output if output is not None else [
-            output_row(f'\x1b[32mok\x1b[0m: [localhost] => {{\n  "msg": "inference-recovery-candidate:{RECORD}"\n}}')
-        ]
+        result = structured_result()
+        self.output = output if output is not None else [output_row(stats_output([result]))]
         self.calls = []
 
     def __call__(self, path):
@@ -97,6 +125,107 @@ def invoke(monkeypatch, capsys, api, *extra):
     status = record_cli.main()
     captured = capsys.readouterr()
     return status, captured.out, captured.err
+
+
+def _real_oidc_step_output(tmp_path, *, discovery, check=True, verify_rc=0, redirect="verified",
+                           host_names=("localhost",)):
+    tasks = [task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])]
+    result_task = next(task for task in tasks if task.get("name") == "Record the step result")
+    playbook_dir = tmp_path / "playbooks"
+    playbook_dir.mkdir(exist_ok=True)
+    task_dir = playbook_dir / "tasks"
+    if not task_dir.exists():
+        task_dir.symlink_to(REPO / "platform/playbooks/tasks")
+    host_vars = {
+        "_oidc_blueprint_status": "successful",
+        "_oidc_redirect_verified": redirect,
+        "_inference_oauth_recovery_discovery": discovery,
+        "_users_verify": {"rc": verify_rc},
+        "_inference_oauth_recovery_candidate": RECORD,
+    }
+    inventory = tmp_path / "inventory.yml"
+    hosts = dict.fromkeys(host_names, host_vars)
+    inventory_data = ({"all": {"hosts": hosts}} if host_names == ("localhost",) else
+                      {"all": {"children": {"synthetic": {"hosts": hosts}}}})
+    inventory.write_text(yaml.safe_dump(inventory_data))
+    play = {
+        "name": "Emit the real Authentik OIDC step result",
+        "hosts": "localhost" if host_names == ("localhost",) else "synthetic",
+        "connection": "local",
+        "gather_facts": False,
+        "vars": {"service_name": "authentik"},
+        "tasks": [result_task],
+    }
+    path = playbook_dir / "play.yml"
+    path.write_text(yaml.safe_dump([play]))
+    return harness_sandbox.run_playbook(
+        path, tmp_path, "-i", inventory, *(["--check"] if check else []), timeout=90)
+
+
+@pytest.mark.skipif(shutil.which("ansible-playbook") is None, reason="ansible-playbook not installed")
+def test_real_check_mode_emitter_round_trips_structured_recovery_evidence(monkeypatch, capsys, tmp_path):
+    emitted = _real_oidc_step_output(tmp_path, discovery=True)
+    assert emitted.returncode == 0, emitted.stdout + emitted.stderr
+    assert record_cli.LEGACY_MARKER not in emitted.stdout
+    results = record_cli.step_results.results_in(emitted.stdout.splitlines())
+    assert len(results) == 1
+    assert results[0]["schema"] == "agentcloud/step-result/v1"
+    assert results[0]["service"] == "authentik"
+    assert results[0]["step"] == "oidc-config"
+    assert results[0]["status"] == "pass"
+    assert results[0]["check_mode"] is True
+    assert results[0]["evidence"]["blueprint_status"] == {"localhost": "successful"}
+    assert results[0]["evidence"]["redirect_verified"] == {"localhost": "verified"}
+    assert results[0]["evidence"]["inference_oauth_recovery_candidate"] == RECORD
+
+    status, out, err = invoke(monkeypatch, capsys, FakeAPI(output=[output_row(emitted.stdout)]))
+    assert status == 0
+    assert out == f"Record SHA512: {hashlib.sha512(RECORD.encode()).hexdigest()}\n"
+    assert RECORD not in out + err
+    assert not err
+
+
+@pytest.mark.skipif(shutil.which("ansible-playbook") is None, reason="ansible-playbook not installed")
+@pytest.mark.parametrize(("discovery", "verify_rc", "redirect"), [
+    (False, 0, "verified"),
+    (True, 2, "verified"),
+    (True, 0, "not-checked"),
+])
+def test_real_emitter_omits_recovery_evidence_outside_passing_discovery(
+        monkeypatch, capsys, tmp_path, discovery, verify_rc, redirect):
+    emitted = _real_oidc_step_output(
+        tmp_path, discovery=discovery, verify_rc=verify_rc, redirect=redirect)
+    assert emitted.returncode == 0, emitted.stdout + emitted.stderr
+    results = record_cli.step_results.results_in(emitted.stdout.splitlines())
+    assert len(results) == 1
+    assert results[0]["evidence"]["blueprint_status"] == {"localhost": "successful"}
+    assert results[0]["evidence"]["redirect_verified"] == {"localhost": redirect}
+    assert "inference_oauth_recovery_candidate" not in results[0]["evidence"]
+    status, out, err = invoke(monkeypatch, capsys, FakeAPI(output=[output_row(emitted.stdout)]))
+    assert status == 0
+    assert out == "No matching recovery record found; no file written.\n"
+    assert not err
+
+
+@pytest.mark.skipif(shutil.which("ansible-playbook") is None, reason="ansible-playbook not installed")
+def test_real_multi_host_emitter_omits_candidate_and_preserves_per_host_evidence(
+        monkeypatch, capsys, tmp_path):
+    emitted = _real_oidc_step_output(
+        tmp_path, discovery=True, host_names=("synthetic-a", "synthetic-b"))
+    assert emitted.returncode == 0, emitted.stdout + emitted.stderr
+    results = record_cli.step_results.results_in(emitted.stdout.splitlines())
+    assert len(results) == 1
+    assert results[0]["evidence"]["blueprint_status"] == {
+        "synthetic-a": "successful", "synthetic-b": "successful",
+    }
+    assert results[0]["evidence"]["redirect_verified"] == {
+        "synthetic-a": "verified", "synthetic-b": "verified",
+    }
+    assert "inference_oauth_recovery_candidate" not in results[0]["evidence"]
+    status, out, err = invoke(monkeypatch, capsys, FakeAPI(output=[output_row(emitted.stdout)]))
+    assert status == 0
+    assert out == "No matching recovery record found; no file written.\n"
+    assert not err
 
 
 def test_default_is_read_only_and_prints_only_the_canonical_record_digest(monkeypatch, capsys):
@@ -198,29 +327,30 @@ def test_any_nonempty_runtime_override_refuses(monkeypatch, capsys, source, fiel
 
 @pytest.mark.parametrize("output", [
     [output_row("ordinary output with no candidate")],
-    [output_row(f'msg: "inference-recovery-candidate:{RECORD}"')],
-    [output_row(f'msg: inference-recovery-candidate:{RECORD}')],
+    [output_row(stats_output([structured_result(evidence=False)]))],
 ])
-def test_no_candidate_or_yaml_msg_wrapper_does_not_export(monkeypatch, capsys, output):
+def test_no_structured_candidate_is_a_read_only_noop(monkeypatch, capsys, output):
     api = FakeAPI(output=output)
     status, out, err = invoke(monkeypatch, capsys, api)
-    if output[0]["output"].startswith("ordinary"):
-        assert status == 0
-        assert out == "No matching recovery record found; no file written.\n"
-        assert not err
-    else:
-        assert status == 0
-        assert out == f"Record SHA512: {hashlib.sha512(RECORD.encode()).hexdigest()}\n"
-        assert not err
+    assert status == 0
+    assert out == "No matching recovery record found; no file written.\n"
+    assert not err
 
 
-@pytest.mark.parametrize("output", [
-    f"prefix inference-recovery-candidate:{RECORD}",
-    '"msg": "inference-recovery-candidate:inference-record:malformed"',
-    f'"msg": "inference-recovery-candidate:{RECORD[:-1]}Z"',
-])
-def test_malformed_or_unanchored_candidate_refuses_without_output_leak(monkeypatch, capsys, output):
-    api = FakeAPI(output=[output_row(output), output_row(SYNTHETIC_CANARY)])
+def test_legacy_debug_candidate_spoof_is_refused(monkeypatch, capsys):
+    api = FakeAPI(output=[output_row(f'msg: "{record_cli.LEGACY_MARKER}{RECORD}"'),
+                          output_row(SYNTHETIC_CANARY)])
+    status, out, err = invoke(monkeypatch, capsys, api)
+    assert status == 1
+    assert SYNTHETIC_CANARY not in out + err
+    assert "Record SHA512:" not in out
+    assert "obsolete debug" in err
+
+
+@pytest.mark.parametrize("candidate", [None, "inference-record:malformed", RECORD + "suffix"])
+def test_malformed_structured_candidate_refuses_without_output_leak(monkeypatch, capsys, candidate):
+    result = structured_result(record=candidate)
+    api = FakeAPI(output=[output_row(stats_output([result])), output_row(SYNTHETIC_CANARY)])
     status, out, err = invoke(monkeypatch, capsys, api)
     assert status == 1
     assert SYNTHETIC_CANARY not in out + err
@@ -228,20 +358,72 @@ def test_malformed_or_unanchored_candidate_refuses_without_output_leak(monkeypat
 
 
 def test_multiple_candidates_refuse(monkeypatch, capsys):
-    pair = f'"msg": "inference-recovery-candidate:{RECORD}"'
-    api = FakeAPI(output=[output_row(pair + "\n" + pair)])
+    api = FakeAPI(output=[output_row(stats_output([structured_result(), structured_result()]))])
     status, out, err = invoke(monkeypatch, capsys, api)
     assert status == 1
     assert "ambiguous" in err
     assert "Record SHA512:" not in out
 
 
+def test_duplicate_oidc_step_with_one_candidate_refuses(monkeypatch, capsys):
+    api = FakeAPI(output=[output_row(stats_output([structured_result(), structured_result(evidence=False)]))])
+    status, out, err = invoke(monkeypatch, capsys, api)
+    assert status == 1
+    assert not out
+    assert "ambiguous" in err
+
+
 def test_output_from_another_task_refuses(monkeypatch, capsys):
-    api = FakeAPI(output=[output_row(f'"msg": "inference-recovery-candidate:{RECORD}"', TASK_ID + 1)])
+    api = FakeAPI(output=[output_row(stats_output([structured_result()]), TASK_ID + 1)])
     status, out, err = invoke(monkeypatch, capsys, api)
     assert status == 1
     assert not out
     assert "output metadata" in err
+
+
+@pytest.mark.parametrize("field,value", [
+    ("service", "netbox"),
+    ("step", "provision-vm"),
+    ("status", "skip"),
+    ("check_mode", False),
+    ("schema", "other/v1"),
+])
+def test_candidate_on_an_unrelated_or_unverified_step_refuses(monkeypatch, capsys, field, value):
+    result = structured_result()
+    result[field] = value
+    status, out, err = invoke(monkeypatch, capsys, FakeAPI(output=[output_row(stats_output([result]))]))
+    assert status == 1
+    assert not out
+    assert "unrelated or did not pass" in err
+
+
+def test_conflicting_step_result_mirror_refuses(monkeypatch, capsys):
+    plural = structured_result()
+    singular = structured_result(record=RECORD[:-1] + "7")
+    status, out, err = invoke(
+        monkeypatch, capsys, FakeAPI(output=[output_row(stats_output([plural], singular=singular))]))
+    assert status == 1
+    assert not out
+    assert "mirrors conflict" in err
+
+
+def test_malformed_run_stats_refuses(monkeypatch, capsys):
+    api = FakeAPI(output=[output_row("RUN: {bad json}")])
+    status, out, err = invoke(monkeypatch, capsys, api)
+    assert status == 1
+    assert not out
+    assert "stats are malformed" in err
+
+
+@pytest.mark.parametrize("plural", [[], {"malformed": True}])
+def test_empty_or_malformed_step_results_cannot_fall_back_to_a_candidate_mirror(
+        monkeypatch, capsys, plural):
+    stats = {"step_results": plural, "step_result": structured_result()}
+    api = FakeAPI(output=[output_row("RUN: " + json.dumps(stats))])
+    status, out, err = invoke(monkeypatch, capsys, api)
+    assert status == 1
+    assert not out
+    assert "step result" in err
 
 
 def test_review_mismatch_does_not_write(monkeypatch, capsys, site_config):

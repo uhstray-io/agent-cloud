@@ -515,19 +515,30 @@ def test_recovery_discovery_is_gated_by_absent_receipts_and_successful_readback(
     assert "not (_inference_oauth_record.stat.exists | default(false))" in discovery_predicate
     assert "not (_inference_oauth_pending.stat.exists | default(false))" in discovery_predicate
 
-    report = next(
-        task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
-        if task.get("name") == "Report the verified read-only inference OAuth recovery candidate"
-    )
-    assert report["ansible.builtin.debug"]["msg"] == (
-        "inference-recovery-candidate:{{ _inference_oauth_recovery_candidate }}"
-    )
-    assert "_users_verify.rc == 0" in report["when"]
-    assert "_inference_oauth_recovery_discovery" in report["when"][0]
+    all_tasks = [task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])]
+    assert not any(task.get("name") == "Report the verified read-only inference OAuth recovery candidate"
+                   for task in all_tasks)
     assert "print(\"inference-recovery-candidate:\" + record)" in probe["ansible.builtin.command"]["stdin"]
     assert 'flow.designation == expected_flow_designation' in probe["ansible.builtin.command"]["stdin"]
     assert 'flow.authentication == expected_flow_authentication' in probe["ansible.builtin.command"]["stdin"]
     assert "CONFIRM = True" not in _render_preflight("present", check_mode=True)
+    result = next(task for task in all_tasks if task.get("name") == "Record the step result")
+    evidence = result["vars"]["step_result_evidence"]
+    failed_result = next(task for task in all_tasks
+                         if task.get("name") == "Record the step result (verify failed)")
+    assert "inference_oauth_recovery_candidate" not in str(
+        failed_result["vars"]["step_result_evidence"]
+    )
+    assert "combine(" in evidence
+    assert "inference_oauth_recovery_candidate" in evidence
+    assert "ansible_check_mode | bool" in evidence
+    assert "ansible_play_hosts_all | length == 1" in evidence
+    assert "_inference_oauth_recovery_discovery" in evidence
+    assert "_users_verify.rc | default(1) == 0" in evidence
+    assert "_oidc_redirect_verified" in evidence
+    probe_source = probe["ansible.builtin.command"]["stdin"]
+    binding_guard = probe_source.index("if any(row.policy_id is None for row in bindings + flow_bindings):")
+    assert binding_guard < probe_source.index("row.policy.name", binding_guard)
 
 
 def test_reviewed_confirmation_rechecks_and_verifies_the_private_receipt():
@@ -571,25 +582,25 @@ def test_reviewed_confirmation_rechecks_and_verifies_the_private_receipt():
 
 @pytest.mark.parametrize(("verify_rc", "reported"), [(0, True), (2, False)])
 def test_recovery_candidate_is_reported_only_after_managed_verifier_success(tmp_path, verify_rc, reported):
-    report = next(
-        task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
-        if task.get("name") == "Report the verified read-only inference OAuth recovery candidate"
-    )
+    report = next(task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+                  if task.get("name") == "Require one successful inference OAuth recovery candidate")
     candidate = "inference-record:synthetic-reviewed-shape"
     play = {
         "hosts": "localhost", "connection": "local", "gather_facts": False,
         "vars": {
             "_inference_oauth_recovery_discovery": True,
-            "_inference_oauth_recovery_candidate": candidate,
+        **({"_inference_oauth_recovery_candidate": candidate} if reported else {}),
             "_users_verify": {"rc": verify_rc},
         },
         "tasks": [report],
     }
     done = _ansible(tmp_path, play, check=True)
 
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert (candidate in done.stdout) is reported
-    assert done.stdout.count("inference-recovery-candidate:") == int(reported)
+    if reported:
+        assert done.returncode == 0, done.stdout + done.stderr
+    else:
+        assert done.returncode != 0
+    assert "inference-recovery-candidate:" not in done.stdout
 
 
 @pytest.mark.parametrize(
@@ -607,8 +618,7 @@ def test_recovery_candidate_assert_refuses_zero_or_multiple_records(tmp_path, ca
     play = {
         "hosts": "localhost", "connection": "local", "gather_facts": False,
         "vars": vars,
-        "tasks": [tasks["Require one successful inference OAuth recovery candidate"],
-                  tasks["Report the verified read-only inference OAuth recovery candidate"]],
+        "tasks": [tasks["Require one successful inference OAuth recovery candidate"]],
     }
     done = _ansible(tmp_path, play, check=True)
 
@@ -1229,7 +1239,7 @@ try:
     from authentik.blueprints.v1.importer import Importer
     from authentik.blueprints.models import BlueprintInstance
     from authentik.blueprints.v1.tasks import apply_blueprint
-    from authentik.core.models import User, Application
+    from authentik.core.models import User, Group, Application
     from authentik.events.signals import SESSION_LOGIN_EVENT, on_user_logged_in
     from authentik.providers.oauth2.models import AuthorizationCode, OAuth2Provider, ScopeMapping
     from authentik.providers.oauth2.models import RefreshToken
@@ -1474,6 +1484,45 @@ try:
         pass
     s256_binding.refresh_from_db()
     assert s256_binding.enabled is original_enabled
+    stage = "direct user application binding refusal"
+    direct_user_binding = PolicyBinding.objects.get(
+        target=Application.objects.get(slug="inference"),
+        policy__name="agentgateway-inference-require-s256",
+    )
+    direct_user = User.objects.order_by("pk").first()
+    assert direct_user is not None, "the pinned image has no user to bind directly"
+    try:
+        with transaction.atomic():
+            direct_user_binding.policy = None
+            direct_user_binding.user = direct_user
+            direct_user_binding.save()
+            direct_user_result, direct_user_output = run_preflight(reviewed_real_source)
+            assert direct_user_result == 3 and "a policy binding is missing its policy" in direct_user_output
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    direct_user_binding.refresh_from_db()
+    assert direct_user_binding.policy_id is not None and direct_user_binding.user_id is None
+    stage = "direct group flow binding refusal"
+    direct_group_binding = PolicyBinding.objects.get(
+        target=managed_flow,
+        policy__name="agentgateway-inference-require-s256",
+    )
+    direct_group = Group.objects.order_by("pk").first()
+    if direct_group is None:
+        direct_group = Group.objects.create(name="synthetic-direct-binding-group")
+    try:
+        with transaction.atomic():
+            direct_group_binding.policy = None
+            direct_group_binding.group = direct_group
+            direct_group_binding.save()
+            direct_group_result, direct_group_output = run_preflight(reviewed_real_source)
+            assert direct_group_result == 3 and "a policy binding is missing its policy" in direct_group_output
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    direct_group_binding.refresh_from_db()
+    assert direct_group_binding.policy_id is not None and direct_group_binding.group_id is None
     stage = "reviewed confirmation matches candidate"
     reviewed_confirm_source = reviewed_real_source.replace("CONFIRM = False", "CONFIRM = True")
     confirm_code, confirm_output = run_preflight(reviewed_confirm_source)
