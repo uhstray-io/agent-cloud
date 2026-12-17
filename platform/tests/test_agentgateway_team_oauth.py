@@ -529,13 +529,18 @@ def test_recovery_discovery_is_gated_by_absent_receipts_and_successful_readback(
     assert "inference_oauth_recovery_candidate" not in str(
         failed_result["vars"]["step_result_evidence"]
     )
-    assert "combine(" in evidence
-    assert "inference_oauth_recovery_candidate" in evidence
-    assert "ansible_check_mode | bool" in evidence
-    assert "ansible_play_hosts_all | length == 1" in evidence
-    assert "_inference_oauth_recovery_discovery" in evidence
-    assert "_users_verify.rc | default(1) == 0" in evidence
-    assert "_oidc_redirect_verified" in evidence
+    assert isinstance(evidence, dict)
+    assert set(evidence) == {
+        "blueprint_status", "redirect_verified", "inference_oauth_recovery_candidate"
+    }
+    candidate = evidence["inference_oauth_recovery_candidate"]
+    assert isinstance(candidate, str)
+    assert "else omit" in candidate
+    assert "ansible_check_mode | bool" in candidate
+    assert "ansible_play_hosts_all | length == 1" in candidate
+    assert "_inference_oauth_recovery_discovery" in candidate
+    assert "_users_verify.rc | default(1) == 0" in candidate
+    assert "_oidc_redirect_verified | default('not-checked') != 'not-checked'" in candidate
     probe_source = probe["ansible.builtin.command"]["stdin"]
     binding_guard = probe_source.index("if any(row.policy_id is None for row in bindings + flow_bindings):")
     assert binding_guard < probe_source.index("row.policy.name", binding_guard)

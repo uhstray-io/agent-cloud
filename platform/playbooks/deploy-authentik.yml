@@ -1426,22 +1426,8 @@
         step_result_status: >-
           {{ 'skip' if (ansible_play_hosts_all | map('extract', hostvars, '_oidc_redirect_verified')
                         | select('equalto', 'not-checked') | list | length > 0) else 'pass' }}
-        step_result_evidence: >-
-          {%- set blueprint_status = {} -%}
-          {%- set redirect_verified = {} -%}
-          {%- for h in ansible_play_hosts_all -%}
-          {%- set _ = blueprint_status.update({h: hostvars[h]._oidc_blueprint_status | default(none)}) -%}
-          {%- set _ = redirect_verified.update({h: hostvars[h]._oidc_redirect_verified | default(none)}) -%}
-          {%- endfor -%}
-          {{ {
-            'blueprint_status': blueprint_status,
-            'redirect_verified': redirect_verified
-          } | combine(
-            {'inference_oauth_recovery_candidate': hostvars[ansible_play_hosts_all[0]]._inference_oauth_recovery_candidate}
-            if (ansible_check_mode | bool
-                and ansible_play_hosts_all | length == 1
-                and hostvars[ansible_play_hosts_all[0]]._inference_oauth_recovery_discovery | default(false) | bool
-                and hostvars[ansible_play_hosts_all[0]]._users_verify.rc | default(1) == 0
-                and hostvars[ansible_play_hosts_all[0]]._oidc_redirect_verified | default('not-checked') != 'not-checked')
-            else {}
-          ) }}
+        step_result_evidence:
+          # per host: one result covers the group
+          blueprint_status: "{%- set out = {} -%}{%- for h in ansible_play_hosts_all -%}{%- set _ = out.update({h: hostvars[h]._oidc_blueprint_status | default(none)}) -%}{%- endfor -%}{{ out }}"
+          redirect_verified: "{%- set out = {} -%}{%- for h in ansible_play_hosts_all -%}{%- set _ = out.update({h: hostvars[h]._oidc_redirect_verified | default(none)}) -%}{%- endfor -%}{{ out }}"
+          inference_oauth_recovery_candidate: "{{ hostvars[ansible_play_hosts_all[0]]._inference_oauth_recovery_candidate if (ansible_check_mode | bool and ansible_play_hosts_all | length == 1 and hostvars[ansible_play_hosts_all[0]]._inference_oauth_recovery_discovery | default(false) | bool and hostvars[ansible_play_hosts_all[0]]._users_verify.rc | default(1) == 0 and hostvars[ansible_play_hosts_all[0]]._oidc_redirect_verified | default('not-checked') != 'not-checked') else omit }}"
