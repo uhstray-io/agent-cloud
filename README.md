@@ -99,6 +99,8 @@ When the agentgateway decision route is enabled, its operator Models configurati
 
 Agentgateway can group first-party models under one provider and let enrolled people sign in through Authentik. Both options default to off. See the [operator guide](platform/services/agentgateway/deployment/README.md#personal-sign-in-and-shared-model-routing) and [client setup guide](platform/services/agentgateway/context/skills/connecting-to-agentgateway/SKILL.md).
 
+For a failed first Authentik placement that left registration objects without the local ownership record, follow the [Semaphore first-record recovery runbook](platform/semaphore/README.md#recover-the-first-authentik-ownership-record).
+
 ## Platform Services
 
 For current service purposes, status, and owning records, see the
