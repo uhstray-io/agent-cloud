@@ -222,8 +222,10 @@ first.
 
 1. In Semaphore, run **Deploy Authentik (Dev)** in check mode with
    `service_branch` set to `dev`. Do not use **Clean Deploy**. Check
-   mode follows the existing OpenBao authentication path for reads; it does not
+   mode follows the existing OpenBao authentication path for reads. It does not
    write to Authentik or save the ownership receipt. Use only a successful task.
+   Discovery and reviewed recovery previews keep Console directory reads but
+   omit the Console write probe. Ordinary deployments keep that probe.
 2. From an operator workstation, run the read-only record command with the exact
    project and task selectors, numeric inventory ID and full approved
    agent-cloud source commit SHA.
@@ -248,7 +250,7 @@ first.
    does not contain exactly one valid recovery record. The fingerprint confirms
    only a content match. It does not approve deployment.
 3. Back up only when separately approved. First verify independently that the
-   target is the private `site-config` feature checkout; a Git remote name alone
+   target is the private `site-config` feature checkout. A Git remote name alone
    does not prove privacy. Repeat the command with the same values, adding
    `--site-config "$SITE_CONFIG"` for that checkout's root and
    `--reviewed-sha512 "$REVIEWED_SHA512"` for the fingerprint from the first
@@ -256,7 +258,8 @@ first.
    `records/inference-oauth-recovery-<sha512>.yml` outside `inventory/`, a
    mode-`0600` YAML mapping containing only the non-secret
    `authentik_inference_oauth_recovery_record`. It does not edit inventory, stage
-   the backup or launch a deployment.
+   the backup or launch a deployment. If the fresh read has no candidate, the
+   explicitly requested backup fails without writing a file.
 4. To use the recovered record, add
    `authentik_inference_oauth_recovery_record` as a temporary sibling of
    `authentik_inference_oauth` through a reviewed private inventory change. Set
@@ -264,6 +267,8 @@ first.
    that change only after its separate review, preview it, then separately
    approve the ordinary real **Deploy Authentik (Dev)** run. That run revalidates
    the record and persists the receipt through the existing confirmation path.
+   Before final confirmation, recovery checks for a pending file or an existing
+   local receipt. If either exists, the run halts so you can recheck the state.
    After verifying the receipt, remove the temporary inventory field through a
    reviewed change and sync it. Retain the backup. Never hand-edit a receipt.
 
