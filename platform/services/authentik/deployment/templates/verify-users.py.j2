@@ -19,6 +19,10 @@
 # Prints usernames, group NAMES and blueprint statuses. Never a credential.
 import http.client, json, os, sys, time, urllib.parse
 
+{% set inference_recovery_preview = (ansible_check_mode | default(false) | bool)
+                                    and ((_inference_oauth_recovery_discovery | default(false) | bool)
+                                         or authentik_inference_oauth_recovery_record is defined) %}
+
 # Effective usernames, resolved in Phase 1 against the inventory AND the env.j2
 # defaults (the same lists the create/delete collision guard compared).
 EXPECT_PRESENT = {{ (_active_usernames | default([])) | to_json }}
@@ -43,12 +47,12 @@ CUSTOM_PREFIX = "custom/"
 EXPECT_BLUEPRINTS = {{ ((_shared_blueprints | default([]))
                         + ((_enabled_apps | default([])) | map('extract', authentik_app_catalog | default({}), 'file') | list)
                         + ['zz-sso-bindings.yaml', 'platform-admins.yaml']
-                        + (['inference-oauth.yaml'] if ((_inference_oauth_state | default('unmanaged', true)) in ['present', 'absent'] and not (ansible_check_mode | default(false))) or (_inference_oauth_recovery_discovery | default(false) | bool) or ((ansible_check_mode | default(false)) and authentik_inference_oauth_recovery_record is defined) else [])
+                        + (['inference-oauth.yaml'] if (((_inference_oauth_state | default('unmanaged', true)) in ['present', 'absent'] and not (ansible_check_mode | default(false))) or inference_recovery_preview) else [])
                         + (_retired_blueprints | default([]))) | map('regex_replace', '^', 'custom/') | list | to_json }}
 SETTLE_SECONDS = {{ authentik_blueprint_settle_seconds | default(120) | int }}
 # A first --check of an opt-in cannot expect the registration to exist yet: the template and
 # apply tasks are simulated/skipped. The unmanaged default remains verifiable during --check.
-INFERENCE_STATE = {{ ('recovery' if ((ansible_check_mode | default(false)) and ((_inference_oauth_recovery_discovery | default(false) | bool) or (authentik_inference_oauth_recovery_record is defined))) else ('skip' if ((ansible_check_mode | default(false)) and (_inference_oauth_state | default('unmanaged', true)) != 'unmanaged') else (_inference_oauth_state | default('unmanaged', true)))) | to_json }}
+INFERENCE_STATE = {{ ('recovery' if inference_recovery_preview else ('skip' if ((ansible_check_mode | default(false)) and (_inference_oauth_state | default('unmanaged', true)) != 'unmanaged') else (_inference_oauth_state | default('unmanaged', true)))) | to_json }}
 INFERENCE_RECOVERY = INFERENCE_STATE == "recovery"
 EXPECT_INFERENCE_USERS = {{ (_inference_oauth_usernames | default([])) | to_json }}
 
@@ -296,6 +300,7 @@ else:
             print("OK   console directory token: GET %s -> 200" % resource)
         else:
             bad.append("console directory token: GET %s -> %s (the directory read must be 200)" % (resource, status))
+{% if not inference_recovery_preview %}
     # The write must be refused. 403 is the permission check turning the POST away before it
     # validates anything. Any other status means the token reached the write path.
     status, raw = call("POST", "/api/v3/core/groups/", console_tok, {"name": CONSOLE_WRITE_PROBE})
@@ -312,6 +317,7 @@ else:
                 dstat, _ = call("DELETE", "/api/v3/core/groups/%s/" % pk, tok)
                 if dstat not in (200, 204):
                     bad.append("console directory token: the write probe created group %s and its removal returned %s — remove it" % (CONSOLE_WRITE_PROBE, dstat))
+{% endif %}
 
 # The account itself: exactly one, not a superuser, not in platform-admins. Section 3 already
 # refuses an undeclared platform-admins member; this states the rule for this account directly.
@@ -328,7 +334,7 @@ else:
     if ADMIN_GROUP in dgroups:
         bad.append("user %s: a member of %s; the directory reader must not hold the admin tier" % (CONSOLE_DIRECTORY_USER, ADMIN_GROUP))
     # The OK line states "superuser=false", so it is printed only when neither refusal above fired.
-    if len(bad) == refused:
+    if len(bad) == refused and not INFERENCE_RECOVERY:
         print("OK   user      %-40s superuser=false, groups=%s" % (CONSOLE_DIRECTORY_USER, dgroups))
 {% endif %}
 

@@ -477,6 +477,8 @@
                   expected_users = entries["inference-authorized-users"]["attrs"]["expression"]
                   expected_scope = entries["inference-scope"]["attrs"]["expression"]
                   expected_scope_name = entries["inference-scope"]["attrs"]["scope_name"]
+                  expected_flow_designation = entries["inference-authorization"]["attrs"]["designation"]
+                  expected_flow_authentication = entries["inference-authorization"]["attrs"]["authentication"]
               except (KeyError, TypeError):
                   refuse("the managed source does not contain the expected policy and scope definitions")
               generic_helpers = [
@@ -538,6 +540,11 @@
                    and provider.include_claims_in_id_token is True and provider.sub_mode == "user_uuid"
                    and provider.issuer_mode == "per_provider"
                    and provider.invalidation_flow_id == invalidation_rows[0].pk),
+                  ("authorization flow designation and authentication",
+                   expected_flow_designation == "authorization"
+                   and expected_flow_authentication == "require_authenticated"
+                   and flow.designation == expected_flow_designation
+                   and flow.authentication == expected_flow_authentication),
                   ("signing certificate selector", len(signing_key_rows) == 1
                    and signing_key.pk == signing_key_rows[0].pk),
                   ("scope mapping source and identifier", scope.scope_name == expected_scope_name
@@ -1119,7 +1126,33 @@
         - not ansible_check_mode
         - _inference_oauth_state | default('unmanaged') in ['present', 'absent']
         - _users_verify.rc == 0
+      vars:
+        _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
+        _deploy_dir: "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}"
       block:
+        - name: "Recheck inference OAuth recovery receipt before confirmation"
+          ansible.builtin.stat:
+            path: "{{ _deploy_dir }}/.inference-oauth.last-applied"
+            checksum_algorithm: sha512
+          register: _inference_oauth_recovery_final_record
+          when: authentik_inference_oauth_recovery_record is defined
+
+        - name: "Recheck inference OAuth pending transition before confirmation"
+          ansible.builtin.stat:
+            path: "{{ _deploy_dir }}/.inference-oauth.pending"
+            checksum_algorithm: sha512
+          register: _inference_oauth_recovery_final_pending
+          when: authentik_inference_oauth_recovery_record is defined
+
+        - name: "Refuse inference OAuth recovery if a receipt or pending transition appeared"
+          ansible.builtin.assert:
+            that:
+              - not (_inference_oauth_recovery_final_record.stat.exists | default(false))
+              - not (_inference_oauth_recovery_final_pending.stat.exists | default(false))
+            fail_msg: "An inference OAuth receipt or pending transition appeared before recovery confirmation."
+            quiet: true
+          when: authentik_inference_oauth_recovery_record is defined
+
         - name: "Check the successfully applied inference OAuth identifiers"
           ansible.builtin.command: *inference_oauth_probe
           vars:
@@ -1130,11 +1163,28 @@
 
         - name: "Save the verified inference OAuth record outside the watched directory"
           ansible.builtin.copy:
-            dest: "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}/.inference-oauth.last-applied"
+            dest: "{{ _deploy_dir }}/.inference-oauth.last-applied"
             content: "{{ _inference_oauth_verified.stdout_lines | select('match', '^inference-record:') | first }}"
             mode: "0600"
-          vars:
-            _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
+            force: "{{ authentik_inference_oauth_recovery_record is not defined }}"
+
+        - name: "Read back the saved inference OAuth recovery receipt checksum"
+          ansible.builtin.stat:
+            path: "{{ _deploy_dir }}/.inference-oauth.last-applied"
+            checksum_algorithm: sha512
+          register: _inference_oauth_recovery_saved_record
+          when: authentik_inference_oauth_recovery_record is defined
+
+        - name: "Require the saved inference OAuth recovery receipt to match confirmation"
+          ansible.builtin.assert:
+            that:
+              - _inference_oauth_recovery_saved_record.stat.exists
+              - _inference_oauth_recovery_saved_record.stat.isreg
+              - _inference_oauth_recovery_saved_record.stat.mode == '0600'
+              - _inference_oauth_recovery_saved_record.stat.checksum == ((_inference_oauth_verified.stdout_lines | select('match', '^inference-record:') | first) | hash('sha512'))
+            fail_msg: "The saved inference OAuth recovery receipt does not match the confirmed record."
+            quiet: true
+          when: authentik_inference_oauth_recovery_record is defined
 
     - name: "Blueprint verify: result"
       ansible.builtin.debug:

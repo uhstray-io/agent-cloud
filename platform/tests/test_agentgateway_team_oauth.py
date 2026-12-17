@@ -524,7 +524,36 @@ def test_recovery_discovery_is_gated_by_absent_receipts_and_successful_readback(
     assert "_users_verify.rc == 0" in report["when"]
     assert "_inference_oauth_recovery_discovery" in report["when"][0]
     assert "print(\"inference-recovery-candidate:\" + record)" in probe["ansible.builtin.command"]["stdin"]
+    assert 'flow.designation == expected_flow_designation' in probe["ansible.builtin.command"]["stdin"]
+    assert 'flow.authentication == expected_flow_authentication' in probe["ansible.builtin.command"]["stdin"]
     assert "CONFIRM = True" not in _render_preflight("present", check_mode=True)
+
+
+def test_reviewed_confirmation_rechecks_and_verifies_the_private_receipt():
+    confirm = next(
+        task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+        if task.get("name") == "Confirm the applied inference OAuth objects and record their identities"
+    )
+    block = confirm["block"]
+    names = [task.get("name") for task in block]
+    probe_index = names.index("Check the successfully applied inference OAuth identifiers")
+    receipt_check = block[names.index("Refuse inference OAuth recovery if a receipt or pending transition appeared")]
+    save = block[names.index("Save the verified inference OAuth record outside the watched directory")]
+    saved_stat = block[names.index("Read back the saved inference OAuth recovery receipt checksum")]
+    saved_assert = block[names.index("Require the saved inference OAuth recovery receipt to match confirmation")]
+
+    assert names.index("Recheck inference OAuth recovery receipt before confirmation") < probe_index
+    assert names.index("Recheck inference OAuth pending transition before confirmation") < probe_index
+    assert len(receipt_check["ansible.builtin.assert"]["that"]) == 2
+    assert save["ansible.builtin.copy"]["force"] == (
+        "{{ authentik_inference_oauth_recovery_record is not defined }}"
+    )
+    assert saved_stat["ansible.builtin.stat"]["checksum_algorithm"] == "sha512"
+    readback_checks = saved_assert["ansible.builtin.assert"]["that"]
+    assert "_inference_oauth_recovery_saved_record.stat.isreg" in readback_checks
+    assert "_inference_oauth_recovery_saved_record.stat.mode == '0600'" in readback_checks
+    assert any("stat.checksum ==" in check for check in readback_checks)
+    assert confirm["vars"]["_deploy_dir"] == "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}"
 
 
 @pytest.mark.parametrize(("verify_rc", "reported"), [(0, True), (2, False)])
@@ -584,7 +613,9 @@ def test_ownership_record_requires_successful_readback_and_survives_repeated_run
                  if task.get("name") == "Confirm the applied inference OAuth objects and record their identities")
     preflight = next(task for task in _phase_one_tasks()
                      if task.get("name") == "Preflight managed inference OAuth ownership and collisions")
-    assert check["block"][0]["ansible.builtin.command"] == preflight["ansible.builtin.command"]
+    confirmation_probe = next(task for task in check["block"]
+                              if task.get("name") == "Check the successfully applied inference OAuth identifiers")
+    assert confirmation_probe["ansible.builtin.command"] == preflight["ansible.builtin.command"]
     engine = tmp_path / "fake engine"
     engine.write_text(f"#!/bin/sh\ngrep -q '^CONFIRM = True' || exit 3\nprintf '%s' {shlex.quote(record)}\n")
     engine.chmod(0o700)
@@ -615,6 +646,121 @@ def test_ownership_record_requires_successful_readback_and_survives_repeated_run
     engine.write_text("#!/bin/sh\nexit 1\n")
     invoke(status=2)
     assert record_file.read_text() == record
+
+
+@pytest.mark.parametrize("existing_path", [".inference-oauth.last-applied", ".inference-oauth.pending"])
+def test_reviewed_recovery_refuses_new_local_receipt_or_pending_before_confirmation(tmp_path, existing_path):
+    directory = tmp_path / "deploy"
+    directory.mkdir()
+    sentinel = b"preserve the interrupted recovery state\n"
+    (directory / existing_path).write_bytes(sentinel)
+    tasks = next(
+        task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+        if task.get("name") == "Confirm the applied inference OAuth objects and record their identities"
+    )
+    block = tasks["block"]
+    marker = tmp_path / "probe-ran"
+    engine = tmp_path / "fake engine"
+    engine.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\ngrep -q '^CONFIRM = True' || exit 3\n")
+    engine.chmod(0o700)
+    play = {
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": {
+            "container_engine": str(engine), "local_monorepo_dir": str(tmp_path),
+            "monorepo_deploy_path": "deploy", "_inference_oauth_state": "present",
+            "_inference_oauth_application_pk": "", "_inference_oauth_provider_pk": 0,
+            "_inference_oauth_record": {"stat": {}}, "_inference_oauth_pending": {"stat": {}},
+            "_inference_oauth_proposed_hash": "", "_inference_oauth_previous_file": {"stat": {"exists": True}},
+            "_users_verify": {"rc": 0},
+            "authentik_inference_oauth_recovery_record": "inference-record:synthetic-reviewed-value",
+        },
+        "tasks": [{**tasks, "when": [], "block": block}],
+    }
+    done = _ansible(tmp_path, play)
+
+    assert done.returncode != 0, done.stdout
+    assert "appeared before recovery confirmation" in done.stdout
+    assert not marker.exists(), "confirmation probe ran despite an appeared local record"
+    assert (directory / existing_path).read_bytes() == sentinel
+
+
+@pytest.mark.parametrize(("receipt_mode", "expected_success"), [("0600", True), ("0644", False)])
+def test_reviewed_recovery_saves_and_checks_the_exact_private_record(tmp_path, receipt_mode, expected_success):
+    directory = tmp_path / "deploy"
+    directory.mkdir()
+    record_file = directory / ".inference-oauth.last-applied"
+    record = "inference-record:synthetic-reviewed-value"
+    tasks = next(
+        task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+        if task.get("name") == "Confirm the applied inference OAuth objects and record their identities"
+    )
+    block = tasks["block"]
+    save = next(task for task in block
+                if task.get("name") == "Save the verified inference OAuth record outside the watched directory")
+    save["ansible.builtin.copy"]["mode"] = receipt_mode
+    engine = tmp_path / "fake engine"
+    engine.write_text(f"#!/bin/sh\ngrep -q '^CONFIRM = True' || exit 3\nprintf '%s' {shlex.quote(record)}\n")
+    engine.chmod(0o700)
+    play = {
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": {
+            "container_engine": str(engine), "local_monorepo_dir": str(tmp_path),
+            "monorepo_deploy_path": "deploy", "_inference_oauth_state": "present",
+            "_inference_oauth_application_pk": "", "_inference_oauth_provider_pk": 0,
+            "_inference_oauth_record": {"stat": {}}, "_inference_oauth_pending": {"stat": {}},
+            "_inference_oauth_proposed_hash": "", "_inference_oauth_previous_file": {"stat": {"exists": True}},
+            "_users_verify": {"rc": 0},
+            "authentik_inference_oauth_recovery_record": record,
+        },
+        "tasks": [{**tasks, "when": [], "block": block}],
+    }
+    done = _ansible(tmp_path, play)
+
+    if expected_success:
+        assert done.returncode == 0, done.stdout + done.stderr
+    else:
+        assert done.returncode != 0, done.stdout
+        assert "does not match the confirmed record" in done.stdout
+    assert record_file.read_text() == record
+    assert record_file.stat().st_mode & 0o777 == int(receipt_mode, 8)
+    assert hashlib.sha512(record_file.read_bytes()).hexdigest() == hashlib.sha512(record.encode()).hexdigest()
+
+
+def test_reviewed_recovery_does_not_overwrite_receipt_created_during_confirmation(tmp_path):
+    directory = tmp_path / "deploy"
+    directory.mkdir()
+    record_file = directory / ".inference-oauth.last-applied"
+    sentinel = b"concurrent receipt must be preserved\n"
+    record = "inference-record:synthetic-reviewed-value"
+    tasks = next(
+        task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+        if task.get("name") == "Confirm the applied inference OAuth objects and record their identities"
+    )
+    engine = tmp_path / "fake engine"
+    engine.write_text(
+        f"#!/bin/sh\nprintf '%s' {shlex.quote(sentinel.decode())} > {shlex.quote(str(record_file))}\n"
+        f"chmod 600 {shlex.quote(str(record_file))}\n"
+        f"grep -q '^CONFIRM = True' || exit 3\nprintf '%s' {shlex.quote(record)}\n"
+    )
+    engine.chmod(0o700)
+    play = {
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": {
+            "container_engine": str(engine), "local_monorepo_dir": str(tmp_path),
+            "monorepo_deploy_path": "deploy", "_inference_oauth_state": "present",
+            "_inference_oauth_application_pk": "", "_inference_oauth_provider_pk": 0,
+            "_inference_oauth_record": {"stat": {}}, "_inference_oauth_pending": {"stat": {}},
+            "_inference_oauth_proposed_hash": "", "_inference_oauth_previous_file": {"stat": {"exists": True}},
+            "_users_verify": {"rc": 0},
+            "authentik_inference_oauth_recovery_record": record,
+        },
+        "tasks": [{**tasks, "when": [], "block": tasks["block"]}],
+    }
+    done = _ansible(tmp_path, play)
+
+    assert done.returncode != 0, done.stdout
+    assert "does not match the confirmed record" in done.stdout + done.stderr
+    assert record_file.read_bytes() == sentinel
 
 
 def test_pending_change_uses_actual_rendered_hash_and_never_writes_in_check_mode(tmp_path):
@@ -1211,6 +1357,31 @@ try:
         pass
     managed_app.refresh_from_db()
     assert managed_app.provider_id == managed_provider.pk, "synthetic linkage mutation did not roll back"
+    stage = "changed authorization flow designation refusal"
+    managed_flow = Flow.objects.get(slug="inference-authorization")
+    original_designation = managed_flow.designation
+    try:
+        with transaction.atomic():
+            managed_flow.designation = "authentication"
+            managed_flow.save()
+            assert run_preflight(reviewed_real_source)[0] == 3
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    managed_flow.refresh_from_db()
+    assert managed_flow.designation == original_designation
+    stage = "changed authorization flow authentication refusal"
+    original_authentication = managed_flow.authentication
+    try:
+        with transaction.atomic():
+            managed_flow.authentication = "none"
+            managed_flow.save()
+            assert run_preflight(reviewed_real_source)[0] == 3
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    managed_flow.refresh_from_db()
+    assert managed_flow.authentication == original_authentication
     stage = "changed managed scope identifier refusal"
     openid_scope = ScopeMapping.objects.get(managed="goauthentik.io/providers/oauth2/scope-openid")
     original_managed_scope = openid_scope.managed
