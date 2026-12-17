@@ -432,6 +432,8 @@ def test_recovery_previews_keep_console_gets_and_suppress_write_probe(
     assert done.returncode == 0, done.stdout + done.stderr
     assert sc["calls"]
     assert all(method == "GET" for method, _path, _who in sc["calls"]), sc["calls"]
+    assert ("GET", "/api/v3/core/users/", "directory") in sc["calls"]
+    assert ("GET", "/api/v3/core/groups/", "directory") in sc["calls"]
     assert sc["deleted"] == []
     assert "svc-console-directory" not in done.stdout
     assert "stray" not in done.stdout

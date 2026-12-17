@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
@@ -539,15 +540,27 @@ def test_reviewed_confirmation_rechecks_and_verifies_the_private_receipt():
     probe_index = names.index("Check the successfully applied inference OAuth identifiers")
     receipt_check = block[names.index("Refuse inference OAuth recovery if a receipt or pending transition appeared")]
     save = block[names.index("Save the verified inference OAuth record outside the watched directory")]
+    publish = block[names.index("Publish the reviewed inference OAuth receipt without replacement")]
     saved_stat = block[names.index("Read back the saved inference OAuth recovery receipt checksum")]
     saved_assert = block[names.index("Require the saved inference OAuth recovery receipt to match confirmation")]
 
     assert names.index("Recheck inference OAuth recovery receipt before confirmation") < probe_index
     assert names.index("Recheck inference OAuth pending transition before confirmation") < probe_index
     assert len(receipt_check["ansible.builtin.assert"]["that"]) == 2
-    assert save["ansible.builtin.copy"]["force"] == (
-        "{{ authentik_inference_oauth_recovery_record is not defined }}"
+    assert "authentik_inference_oauth_recovery_record is not defined" in save["when"]
+    assert publish["ansible.builtin.command"]["argv"][:2] == ["python3", "-c"]
+    assert len(publish["ansible.builtin.command"]["argv"]) == 4
+    assert "tempfile.NamedTemporaryFile" in publish["ansible.builtin.command"]["argv"][2]
+    assert "dir=directory" in publish["ansible.builtin.command"]["argv"][2]
+    assert "delete=True" in publish["ansible.builtin.command"]["argv"][2]
+    assert "os.fchmod(temporary.fileno(), 0o600)" in publish["ansible.builtin.command"]["argv"][2]
+    assert "os.fsync(temporary.fileno())" in publish["ansible.builtin.command"]["argv"][2]
+    assert "os.link(temporary.name, destination)" in publish["ansible.builtin.command"]["argv"][2]
+    assert publish["ansible.builtin.command"]["stdin_add_newline"] is False
+    assert publish["ansible.builtin.command"]["argv"][3] == (
+        "{{ _deploy_dir }}/.inference-oauth.last-applied"
     )
+    assert "inference-record:" not in " ".join(publish["ansible.builtin.command"]["argv"])
     assert saved_stat["ansible.builtin.stat"]["checksum_algorithm"] == "sha512"
     readback_checks = saved_assert["ansible.builtin.assert"]["that"]
     assert "_inference_oauth_recovery_saved_record.stat.isreg" in readback_checks
@@ -695,9 +708,12 @@ def test_reviewed_recovery_saves_and_checks_the_exact_private_record(tmp_path, r
         if task.get("name") == "Confirm the applied inference OAuth objects and record their identities"
     )
     block = tasks["block"]
-    save = next(task for task in block
-                if task.get("name") == "Save the verified inference OAuth record outside the watched directory")
-    save["ansible.builtin.copy"]["mode"] = receipt_mode
+    publisher = next(task for task in block
+                     if task.get("name") == "Publish the reviewed inference OAuth receipt without replacement")
+    if receipt_mode != "0600":
+        publisher["ansible.builtin.command"]["argv"][2] = publisher["ansible.builtin.command"]["argv"][2].replace(
+            "os.fchmod(temporary.fileno(), 0o600)", "os.fchmod(temporary.fileno(), 0o644)",
+        )
     engine = tmp_path / "fake engine"
     engine.write_text(f"#!/bin/sh\ngrep -q '^CONFIRM = True' || exit 3\nprintf '%s' {shlex.quote(record)}\n")
     engine.chmod(0o700)
@@ -724,43 +740,51 @@ def test_reviewed_recovery_saves_and_checks_the_exact_private_record(tmp_path, r
     assert record_file.read_text() == record
     assert record_file.stat().st_mode & 0o777 == int(receipt_mode, 8)
     assert hashlib.sha512(record_file.read_bytes()).hexdigest() == hashlib.sha512(record.encode()).hexdigest()
+    assert [path.name for path in directory.iterdir()] == [record_file.name]
 
 
-def test_reviewed_recovery_does_not_overwrite_receipt_created_during_confirmation(tmp_path):
-    directory = tmp_path / "deploy"
-    directory.mkdir()
-    record_file = directory / ".inference-oauth.last-applied"
-    sentinel = b"concurrent receipt must be preserved\n"
-    record = "inference-record:synthetic-reviewed-value"
-    tasks = next(
-        task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
-        if task.get("name") == "Confirm the applied inference OAuth objects and record their identities"
+def _publisher_task():
+    tasks = [task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])]
+    confirm = next(task for task in tasks
+                   if task.get("name") == "Confirm the applied inference OAuth objects and record their identities")
+    return next(task for task in confirm["block"]
+                if task.get("name") == "Publish the reviewed inference OAuth receipt without replacement")
+
+
+@pytest.mark.parametrize("existing_content", [b"different receipt", b"inference-record:synthetic-reviewed-value"])
+def test_atomic_publisher_refuses_preexisting_receipts_even_when_identical(tmp_path, existing_content):
+    destination = tmp_path / ".inference-oauth.last-applied"
+    destination.write_bytes(existing_content)
+    record = b"inference-record:synthetic-reviewed-value"
+    code = _publisher_task()["ansible.builtin.command"]["argv"][2]
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(destination)], input=record,
+        cwd=tmp_path, capture_output=True, check=False,
     )
-    engine = tmp_path / "fake engine"
-    engine.write_text(
-        f"#!/bin/sh\nprintf '%s' {shlex.quote(sentinel.decode())} > {shlex.quote(str(record_file))}\n"
-        f"chmod 600 {shlex.quote(str(record_file))}\n"
-        f"grep -q '^CONFIRM = True' || exit 3\nprintf '%s' {shlex.quote(record)}\n"
-    )
-    engine.chmod(0o700)
-    play = {
-        "hosts": "localhost", "connection": "local", "gather_facts": False,
-        "vars": {
-            "container_engine": str(engine), "local_monorepo_dir": str(tmp_path),
-            "monorepo_deploy_path": "deploy", "_inference_oauth_state": "present",
-            "_inference_oauth_application_pk": "", "_inference_oauth_provider_pk": 0,
-            "_inference_oauth_record": {"stat": {}}, "_inference_oauth_pending": {"stat": {}},
-            "_inference_oauth_proposed_hash": "", "_inference_oauth_previous_file": {"stat": {"exists": True}},
-            "_users_verify": {"rc": 0},
-            "authentik_inference_oauth_recovery_record": record,
-        },
-        "tasks": [{**tasks, "when": [], "block": tasks["block"]}],
-    }
-    done = _ansible(tmp_path, play)
 
-    assert done.returncode != 0, done.stdout
-    assert "does not match the confirmed record" in done.stdout + done.stderr
-    assert record_file.read_bytes() == sentinel
+    assert result.returncode != 0
+    assert destination.read_bytes() == existing_content
+    assert sorted(path.name for path in tmp_path.iterdir()) == [destination.name]
+
+
+def test_atomic_publisher_refuses_identical_receipt_created_at_link_time(tmp_path, monkeypatch):
+    destination = tmp_path / ".inference-oauth.last-applied"
+    record = b"inference-record:synthetic-reviewed-value"
+    code = _publisher_task()["ansible.builtin.command"]["argv"][2]
+    original_link = os.link
+
+    def compete_with_publication(source, target):
+        Path(target).write_bytes(record)
+        return original_link(source, target)
+
+    monkeypatch.setattr(os, "link", compete_with_publication)
+    monkeypatch.setattr(sys, "argv", ["-c", str(destination)])
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(record)))
+    with pytest.raises(FileExistsError):
+        exec(compile(code, "inference-oauth-publisher.py", "exec"), {"__name__": "__main__"})
+
+    assert destination.read_bytes() == record
+    assert sorted(path.name for path in tmp_path.iterdir()) == [destination.name]
 
 
 def test_pending_change_uses_actual_rendered_hash_and_never_writes_in_check_mode(tmp_path):
@@ -1209,6 +1233,7 @@ try:
     from authentik.events.signals import SESSION_LOGIN_EVENT, on_user_logged_in
     from authentik.providers.oauth2.models import AuthorizationCode, OAuth2Provider, ScopeMapping
     from authentik.providers.oauth2.models import RefreshToken
+    from authentik.flows.models import FlowStageBinding
     from authentik.policies.expression.models import ExpressionPolicy
     from authentik.policies.models import PolicyBinding
     from django.db import transaction
@@ -1382,6 +1407,31 @@ try:
         pass
     managed_flow.refresh_from_db()
     assert managed_flow.authentication == original_authentication
+    stage = "disabled inference OAuth blueprint refusal"
+    original_blueprint_enabled = blueprint_instance.enabled
+    try:
+        with transaction.atomic():
+            blueprint_instance.enabled = False
+            blueprint_instance.save()
+            assert run_preflight(reviewed_real_source)[0] == 3
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    blueprint_instance.refresh_from_db()
+    assert blueprint_instance.enabled is original_blueprint_enabled
+    stage = "unexpected inference authorization flow stage refusal"
+    existing_stage_binding = FlowStageBinding.objects.exclude(target=managed_flow).first()
+    assert existing_stage_binding is not None, "the pinned image has no synthetic stage binding to reuse"
+    try:
+        with transaction.atomic():
+            FlowStageBinding.objects.create(
+                target=managed_flow, stage=existing_stage_binding.stage, order=0,
+            )
+            assert run_preflight(reviewed_real_source)[0] == 3
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    assert not FlowStageBinding.objects.filter(target=managed_flow).exists()
     stage = "changed managed scope identifier refusal"
     openid_scope = ScopeMapping.objects.get(managed="goauthentik.io/providers/oauth2/scope-openid")
     original_managed_scope = openid_scope.managed

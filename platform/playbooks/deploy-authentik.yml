@@ -374,7 +374,7 @@
           django.setup()
           from authentik.blueprints.models import BlueprintInstance
           from authentik.core.models import Application, Provider, PropertyMapping
-          from authentik.flows.models import Flow
+          from authentik.flows.models import Flow, FlowStageBinding
           from authentik.policies.models import Policy
           from authentik.policies.expression.models import ExpressionPolicy
           from authentik.policies.models import PolicyBinding
@@ -531,6 +531,7 @@
                   "inference": scope.pk,
               }
               checks = [
+                  ("enabled inference OAuth blueprint", blueprint.enabled is True),
                   ("application policy mode", app.policy_engine_mode == "all"),
                   ("public provider identity and callback", provider.client_type == "public"
                    and provider.client_id == "agentgateway-inference" and provider.name == "agentgateway-inference"
@@ -545,6 +546,8 @@
                    and expected_flow_authentication == "require_authenticated"
                    and flow.designation == expected_flow_designation
                    and flow.authentication == expected_flow_authentication),
+                  ("authorization flow has no persisted stages",
+                   not FlowStageBinding.objects.filter(target=flow).exists()),
                   ("signing certificate selector", len(signing_key_rows) == 1
                    and signing_key.pk == signing_key_rows[0].pk),
                   ("scope mapping source and identifier", scope.scope_name == expected_scope_name
@@ -1166,7 +1169,33 @@
             dest: "{{ _deploy_dir }}/.inference-oauth.last-applied"
             content: "{{ _inference_oauth_verified.stdout_lines | select('match', '^inference-record:') | first }}"
             mode: "0600"
-            force: "{{ authentik_inference_oauth_recovery_record is not defined }}"
+          when: authentik_inference_oauth_recovery_record is not defined
+
+        - name: "Publish the reviewed inference OAuth receipt without replacement"
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import os
+                import sys
+                import tempfile
+
+                destination = os.path.abspath(sys.argv[1])
+                directory = os.path.dirname(destination)
+                with tempfile.NamedTemporaryFile(
+                    mode="wb", dir=directory, prefix=".inference-oauth-recovery-", delete=True
+                ) as temporary:
+                    os.fchmod(temporary.fileno(), 0o600)
+                    temporary.write(sys.stdin.buffer.read())
+                    temporary.flush()
+                    os.fsync(temporary.fileno())
+                    os.link(temporary.name, destination)
+              - "{{ _deploy_dir }}/.inference-oauth.last-applied"
+            stdin: "{{ _inference_oauth_verified.stdout_lines | select('match', '^inference-record:') | first }}"
+            stdin_add_newline: false
+          changed_when: true
+          when: authentik_inference_oauth_recovery_record is defined
 
         - name: "Read back the saved inference OAuth recovery receipt checksum"
           ansible.builtin.stat:
