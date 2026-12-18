@@ -396,16 +396,36 @@ def test_legacy_marker_in_counted_checkout_diff_is_ignored_with_structured_stats
     assert not err
 
 
-def test_run_stats_in_checkout_source_hunk_cannot_supply_recovery_candidate(monkeypatch, capsys):
+@pytest.mark.parametrize("mode", ["100644", "100648"])
+def test_run_stats_in_checkout_source_hunk_cannot_supply_recovery_candidate(monkeypatch, capsys, mode):
     source_stats = " RUN: " + json.dumps({"step_results": [structured_result()]})
+    expected_record = RECORD[:-1] + "7"
+    actual_stats = " RUN: " + json.dumps({"step_results": [structured_result(record=expected_record)]})
+    diff = checkout_task_diff("@@ -1 +1 @@").replace("100644", mode)
     api = FakeAPI(output=[output_row(
-        checkout_task_diff("@@ -1 +1 @@") + source_stats)])
+        diff + source_stats + "\nCUSTOM STATS: ************************\n" + actual_stats)])
 
     status, out, err = invoke(monkeypatch, capsys, api)
 
     assert status == 0
-    assert out == "No matching recovery record found; no file written.\n"
+    assert out == f"Record SHA512: {hashlib.sha512(expected_record.encode()).hexdigest()}\n"
     assert not err
+
+
+def test_checkout_source_diff_after_stats_boundary_cannot_hide_legacy_marker(monkeypatch, capsys):
+    output = (checkout_task_diff("@@ -1 +1 @@") + " context source line\n"
+              + stats_output([structured_result(evidence=False)]) + "\n"
+              + checkout_diff("@@ -0,0 +1 @@", path="scripts/later.py", new_file=True)
+              + "+inference-recovery-candidate: source literal\n")
+    lines = output.splitlines()
+    marker_index = lines.index("+inference-recovery-candidate: source literal")
+    assert all(start > marker_index or end <= marker_index
+               for start, end in record_cli._checkout_source_ranges(lines))
+    status, out, err = invoke(monkeypatch, capsys, FakeAPI(output=[output_row(output)]))
+
+    assert status == 1
+    assert not out
+    assert "obsolete debug" in err
 
 
 @pytest.mark.parametrize("prior_complete_hunk", [False, True])

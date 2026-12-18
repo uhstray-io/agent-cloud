@@ -168,8 +168,6 @@ def _checkout_source_ranges(lines):
     hunk_start = None
     for index, line in enumerate(lines):
         if line.startswith("TASK [") and "]" in line:
-            if hunk_remaining is not None and hunk_start < index:
-                ranges.append((hunk_start, index, False))
             checkout_task = line[6:line.index("]")] == CHECKOUT_TASK
             diff_phase = None
             diff_paths = None
@@ -177,9 +175,12 @@ def _checkout_source_ranges(lines):
             file_operation = None
             hunk_remaining = None
             hunk_start = None
+        elif checkout_task and line.startswith("CUSTOM STATS:"):
+            checkout_task = False
+            diff_phase = None
+            hunk_remaining = None
+            hunk_start = None
         elif checkout_task and (diff_match := GIT_DIFF.fullmatch(line)):
-            if hunk_remaining is not None and hunk_start < index:
-                ranges.append((hunk_start, index, False))
             diff_phase = "index"
             diff_paths = diff_match.groups()
             diff_hashes = None
@@ -245,17 +246,13 @@ def _checkout_source_ranges(lines):
             elif line.startswith("+") and hunk_remaining[1]:
                 hunk_remaining[1] -= 1
             else:
-                if hunk_start < index:
-                    ranges.append((hunk_start, index, False))
                 diff_phase = None
                 hunk_remaining = None
                 hunk_start = None
             if hunk_remaining == [0, 0]:
-                ranges.append((hunk_start, index + 1, True))
+                ranges.append((hunk_start, index + 1))
                 hunk_remaining = None
                 hunk_start = None
-    if hunk_remaining is not None and hunk_start < len(lines):
-        ranges.append((hunk_start, len(lines), False))
     return ranges
 
 
@@ -270,19 +267,22 @@ def _parse_output(rows, task_id):
 
     source_ranges = _checkout_source_ranges(lines)
     source_range_index = 0
+    checkout_task = False
     evidence_lines = []
     for index, line in enumerate(lines):
         while source_range_index < len(source_ranges) and source_ranges[source_range_index][1] <= index:
             source_range_index += 1
         in_diff_range = (source_range_index < len(source_ranges)
                          and source_ranges[source_range_index][0] <= index)
-        source_line = in_diff_range and source_ranges[source_range_index][2]
-        incomplete_line = in_diff_range and not source_ranges[source_range_index][2]
-        if source_line:
+        if line.startswith("TASK [") and "]" in line:
+            checkout_task = line[6:line.index("]")] == CHECKOUT_TASK
+        elif checkout_task and line.startswith("CUSTOM STATS:"):
+            checkout_task = False
+        if in_diff_range:
             continue
         if LEGACY_MARKER in line:
             raise Refusal("Selected task contains obsolete debug recovery evidence")
-        if incomplete_line:
+        if checkout_task and line.startswith(" "):
             continue
         evidence_lines.append(line)
         match = step_results.RUN.match(line)
