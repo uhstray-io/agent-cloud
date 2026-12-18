@@ -32,6 +32,7 @@ PLAYBOOK = "platform/playbooks/deploy-authentik.yml"
 RECORD_KEY = "authentik_inference_oauth_recovery_record"
 CANDIDATE_KEY = "inference_oauth_recovery_candidate"
 LEGACY_MARKER = "inference-recovery-candidate:"
+CHECKOUT_TASK = "Clone or update agent-cloud monorepo"
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 RECORD_PATTERN = re.compile(
     r"inference-record:"
@@ -45,6 +46,10 @@ RECORD_PATTERN = re.compile(
     rf"({UUID})"
 )
 SHA512_PATTERN = re.compile(r"[0-9a-f]{128}\Z")
+GIT_DIFF = re.compile(r"diff --git a/(\S+) b/(\S+)\Z")
+GIT_FILE_MODE = re.compile(r"(new file mode|deleted file mode) [0-7]{6}\Z")
+GIT_INDEX = re.compile(r"index ([0-9a-f]+)\.\.([0-9a-f]+)(?: [0-7]{6})?\Z")
+GIT_HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?\Z")
 def _positive_id(value, label):
     if not value.isdecimal() or int(value) <= 0:
         raise argparse.ArgumentTypeError(f"{label} must be a positive decimal integer")
@@ -152,6 +157,105 @@ def _task_record(api, project, task_id, inventory_id, commit):
     return _parse_output(rows, task_id)
 
 
+def _checkout_source_ranges(lines):
+    ranges = []
+    checkout_task = False
+    diff_phase = None
+    diff_paths = None
+    diff_hashes = None
+    file_operation = None
+    hunk_remaining = None
+    hunk_start = None
+    for index, line in enumerate(lines):
+        if line.startswith("TASK [") and "]" in line:
+            checkout_task = line[6:line.index("]")] == CHECKOUT_TASK
+            diff_phase = None
+            diff_paths = None
+            diff_hashes = None
+            file_operation = None
+            hunk_remaining = None
+            hunk_start = None
+        elif checkout_task and line.startswith("CUSTOM STATS:"):
+            checkout_task = False
+            diff_phase = None
+            hunk_remaining = None
+            hunk_start = None
+        elif checkout_task and (diff_match := GIT_DIFF.fullmatch(line)):
+            diff_phase = "index"
+            diff_paths = diff_match.groups()
+            diff_hashes = None
+            file_operation = None
+            hunk_remaining = None
+            hunk_start = None
+        elif checkout_task and diff_phase == "index":
+            if line.startswith(("new file mode", "deleted file mode")):
+                mode_match = GIT_FILE_MODE.fullmatch(line)
+                if mode_match is None or file_operation is not None:
+                    diff_phase = None
+                else:
+                    file_operation = "new" if mode_match.group(1) == "new file mode" else "deleted"
+                continue
+            index_match = GIT_INDEX.fullmatch(line)
+            if index_match:
+                diff_hashes = index_match.groups()
+                diff_phase = "old"
+            else:
+                diff_phase = None
+        elif checkout_task and diff_phase == "old":
+            old_hash, new_hash = diff_hashes
+            zero_old = not old_hash.strip("0")
+            zero_new = not new_hash.strip("0")
+            if ((line == "--- /dev/null" and file_operation == "new" and zero_old and not zero_new)
+                    or (line == f"--- a/{diff_paths[0]}" and file_operation != "new" and not zero_old)):
+                diff_phase = "new"
+            else:
+                diff_phase = None
+        elif checkout_task and diff_phase == "new":
+            old_hash, new_hash = diff_hashes
+            zero_new = not new_hash.strip("0")
+            if ((line == "+++ /dev/null" and file_operation == "deleted" and zero_new)
+                    or (line == f"+++ b/{diff_paths[1]}" and file_operation != "deleted" and not zero_new)):
+                diff_phase = "hunks"
+            else:
+                diff_phase = None
+        elif checkout_task and diff_phase == "hunks" and hunk_remaining is None:
+            match = GIT_HUNK.fullmatch(line)
+            if match:
+                old_start, new_start = int(match.group(1)), int(match.group(3))
+                old_count = int(match.group(2)) if match.group(2) is not None else 1
+                new_count = int(match.group(4)) if match.group(4) is not None else 1
+                if ((file_operation == "new" and (old_start != 0 or old_count != 0))
+                        or (file_operation == "deleted" and (new_start != 0 or new_count != 0))):
+                    diff_phase = None
+                else:
+                    hunk_remaining = [old_count, new_count]
+                    hunk_start = index + 1
+                    if hunk_remaining == [0, 0]:
+                        hunk_remaining = None
+                        hunk_start = None
+            else:
+                diff_phase = None
+        elif checkout_task and diff_phase == "hunks" and hunk_remaining is not None:
+            if line == r"\ No newline at end of file":
+                continue
+            if line.startswith(" ") and hunk_remaining[0] and hunk_remaining[1]:
+                hunk_remaining[0] -= 1
+                hunk_remaining[1] -= 1
+            elif line.startswith("-") and hunk_remaining[0]:
+                hunk_remaining[0] -= 1
+            elif line.startswith("+") and hunk_remaining[1]:
+                hunk_remaining[1] -= 1
+            else:
+                diff_phase = None
+                hunk_remaining = None
+                hunk_start = None
+            if hunk_remaining == [0, 0]:
+                ranges.append((hunk_start, index + 1))
+                hunk_remaining = None
+                hunk_start = None
+    return ranges
+
+
 def _parse_output(rows, task_id):
     lines = []
     for row in rows:
@@ -159,35 +263,52 @@ def _parse_output(rows, task_id):
                 or row["task_id"] != task_id or not isinstance(row.get("output"), str)):
             raise Refusal("Selected task output metadata is malformed")
         output_lines = step_results.ANSI.sub("", row["output"]).splitlines()
-        if any(LEGACY_MARKER in line for line in output_lines):
-            raise Refusal("Selected task contains obsolete debug recovery evidence")
-        for line in output_lines:
-            match = step_results.RUN.match(line)
-            if not match:
-                continue
-            try:
-                stats = json.loads(match.group(1))
-            except ValueError:
-                raise Refusal("Selected task step result stats are malformed") from None
-            if not isinstance(stats, dict):
-                raise Refusal("Selected task step result stats are malformed")
-            plural = stats.get("step_results")
-            singular = stats.get("step_result")
-            if isinstance(plural, list):
-                if not plural:
-                    raise Refusal("Selected task step result list is empty")
-                if any(not isinstance(result, dict) for result in plural):
-                    raise Refusal("Selected task step result list is malformed")
-                if "step_result" in stats and not isinstance(singular, dict):
-                    raise Refusal("Selected task step result mirror is malformed")
-                if "step_result" in stats and singular != plural[-1]:
-                    raise Refusal("Selected task step result mirrors conflict")
-            elif ("step_results" in stats and not isinstance(plural, list)
-                  or "step_result" in stats and not isinstance(singular, dict)):
-                raise Refusal("Selected task step result mirror is malformed")
         lines.extend(output_lines)
 
-    results = step_results.results_in(lines)
+    source_ranges = _checkout_source_ranges(lines)
+    source_range_index = 0
+    checkout_task = False
+    evidence_lines = []
+    for index, line in enumerate(lines):
+        while source_range_index < len(source_ranges) and source_ranges[source_range_index][1] <= index:
+            source_range_index += 1
+        in_diff_range = (source_range_index < len(source_ranges)
+                         and source_ranges[source_range_index][0] <= index)
+        if line.startswith("TASK [") and "]" in line:
+            checkout_task = line[6:line.index("]")] == CHECKOUT_TASK
+        elif checkout_task and line.startswith("CUSTOM STATS:"):
+            checkout_task = False
+        if in_diff_range:
+            continue
+        if LEGACY_MARKER in line:
+            raise Refusal("Selected task contains obsolete debug recovery evidence")
+        if checkout_task and line.startswith(" "):
+            continue
+        evidence_lines.append(line)
+        match = step_results.RUN.match(line)
+        if not match:
+            continue
+        try:
+            stats = json.loads(match.group(1))
+        except ValueError:
+            raise Refusal("Selected task step result stats are malformed") from None
+        if not isinstance(stats, dict):
+            raise Refusal("Selected task step result stats are malformed")
+        plural = stats.get("step_results")
+        singular = stats.get("step_result")
+        if isinstance(plural, list):
+            if not plural:
+                raise Refusal("Selected task step result list is empty")
+            if any(not isinstance(result, dict) for result in plural):
+                raise Refusal("Selected task step result list is malformed")
+            if "step_result" in stats and not isinstance(singular, dict):
+                raise Refusal("Selected task step result mirror is malformed")
+            if "step_result" in stats and singular != plural[-1]:
+                raise Refusal("Selected task step result mirrors conflict")
+        elif ("step_results" in stats and not isinstance(plural, list)
+              or "step_result" in stats and not isinstance(singular, dict)):
+            raise Refusal("Selected task step result mirror is malformed")
+    results = step_results.results_in(evidence_lines)
     candidates = []
     oidc_steps = [result for result in results
                   if result.get("service") == "authentik" and result.get("step") == "oidc-config"]

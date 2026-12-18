@@ -126,6 +126,7 @@ and why.
 | 2.46 | Widened a guard's pattern to accept a script's arguments and tested only that input; it also dropped a second `playbook_dir` path that the base refused (widens 2.43) | Regression | 1 | Test (`chain_files_refuses_a_second_playbook_dir_path_in_a_script_cmd`); class Convention |
 | 2.47 | A rewrite replaced a pinned refusal message with a check that a message is printed, and called every reworded message equivalent; an empty message, which prints no reason, passed (widens 2.43, 2.44) — **x17** (2026-11-29, recorded late, twice on #1264, and 2026-12-07 on #1264's `.env` samples: `.gitignore` and host-guard pins rewritten as `git check-ignore` and playbook runs passed narrowed and widened rules; three base bodies restored; 2026-11-29 on #1265: a commit-lane entry matched per line, a ratchet pattern tested on invented names, an unbalanced brace and a redirect in a flag passed; four base bodies restored; twice on #1261: a recreate count, a whitespace-stripped comparison and an unpinned register passed; three base bodies restored; twice on #1306, occurrences 8 and 9; three times on #1303, occurrences 10 to 12; twice on #1304, occurrences 13 and 14; 2026-12-07 three times on #1305: parts of a Jinja line, mutant values that crash or do not extend the old one, and a whole-line regex whose dots matched any character) | False-green coverage claim | 17 | Test (`platform/tests/suite/authentik_outpost_perms.rs::script_refuses_without_the_grant_and_rereads_after_the_repair`; the restored base bodies, each named under **Enforced by**: #1264's three; #1265's four; #1261's three; #1306's two; #1303's two); class guard proposed: AC-1546, with mutants derived from the base pin: AC-1542 |
 | 2.48 | The verifier fixture hid Authentik's end-user list filtering; the pilot failed before saving its ownership record (widens 2.22) | False-green fixture | 1 | Test (`test_rendered_verifier_accepts_exact_registration_and_bindings` plus the pinned application-list query) |
+| 2.49 | The recovery parser treated checked-out source literals as legacy debug evidence | Parser false refusal | 1 | Test (`platform/tests/test_semaphore_authentik_record.py`) |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -4043,6 +4044,18 @@ a target's own `cluster` and `environment` overriding the inventory's in the mis
 **The rule.** An administrative application read uses Authentik's supported `superuser_full_list=true` option on the exact slug-filtered request, and fails unless one exact application row is returned. Keep this read in the existing superuser bootstrap context. Do not change application policies, grant visibility, or permissions to make verification pass.
 
 **Enforced by.** `platform/tests/test_agentgateway_team_oauth.py` requires the rendered verifier mock to use the exact administrative query, refuses missing and ambiguous rows, and exercises both the ordinary and superuser application list in the pinned Authentik fixture.
+
+### 2.49 The recovery parser treated checked-out source literals as legacy debug evidence
+
+**Occurrences: 1** — 2026-12-17
+
+**What happened.** The read-only recovery helper searched each Semaphore output line for the legacy candidate marker before reading the structured Authentik step result. The checkout task also emitted a Git diff containing source lines with that marker, so valid structured recovery evidence was refused.
+
+**Root cause.** The marker check treated source text in a checkout diff as runtime debug output and did not track task or hunk boundaries. The diff parser also accepted malformed file-mode text, so a patch with an invalid mode could hide a real marker.
+
+**The rule.** Ignore a legacy marker only when it is a counted source line in a Git diff hunk emitted by the exact checkout task. Require file modes in file-operation and optional index headers to be exactly six octal digits. Continue refusing markers in ordinary output, outside a hunk, in malformed diffs, and in later tasks. The structured step result remains the only recovery evidence.
+
+**Enforced by.** `platform/tests/test_semaphore_authentik_record.py` covers changed and context source lines, valid and malformed file modes, new and deleted files, ANSI output across rows, and real marker refusals outside hunks and after a later task.
 
 ## 3. Acting on live state
 
