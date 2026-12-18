@@ -156,28 +156,35 @@ def test_env_j2_renders_the_directory_token_beside_the_service_account_token(tmp
 
 
 # ── the deploy's live proof (verify-users.py.j2, section 5) ────────────────────
-def _render(tmp: Path, src: Path, variables: dict) -> str:
+def _render(tmp: Path, src: Path, variables: dict, *, check: bool = False) -> str:
+    tmp.mkdir(parents=True, exist_ok=True)
     dest = tmp / "rendered.out"
     play = [{
         "hosts": "localhost",
         "connection": "local",
         "gather_facts": False,
         "vars": variables,
-        "tasks": [{"ansible.builtin.template": {"src": str(src), "dest": str(dest), "mode": "0644"}}],
+        "tasks": [{"ansible.builtin.template": {"src": str(src), "dest": str(dest), "mode": "0644"},
+                   "check_mode": False}],
     }]
     playbook = tmp / "render.yml"
     playbook.write_text(yaml.safe_dump(play), encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if k != "ANSIBLE_CONFIG"}
     env["ANSIBLE_NOCOLOR"] = "1"
-    done = subprocess.run(["ansible-playbook", "-i", "localhost,", str(playbook)],
+    command = ["ansible-playbook", "-i", "localhost,", str(playbook)]
+    if check:
+        command.append("--check")
+    done = subprocess.run(command,
                           cwd=tmp, env=env, text=True, capture_output=True, check=False,
                           timeout=harness_sandbox.DEFAULT_TIMEOUT_SECONDS)
     assert done.returncode == 0, done.stdout + done.stderr
     return dest.read_text(encoding="utf-8")
 
 
-def _verify_vars(enabled_apps: list, settle: int = 0) -> dict:
-    return {
+def _verify_vars(
+    enabled_apps: list, settle: int = 0, *, recovery_discovery: bool = False, recovery_record=None,
+) -> dict:
+    variables = {
         "_shared_blueprints": ["platform-groups.yaml"],
         "_enabled_apps": enabled_apps,
         "authentik_app_catalog": {"console": {"file": "console-oidc.yaml", "type": "oidc"}},
@@ -187,7 +194,14 @@ def _verify_vars(enabled_apps: list, settle: int = 0) -> dict:
         "_platform_admins": [{"username": "stray"}],
         "_platform_admins_exceptions": [],
         "authentik_blueprint_settle_seconds": settle,
+        "_inference_oauth_recovery_discovery": recovery_discovery,
     }
+    if recovery_discovery or recovery_record is not None:
+        variables["_inference_oauth_state"] = "present"
+        variables["_inference_oauth_usernames"] = []
+    if recovery_record is not None:
+        variables["authentik_inference_oauth_recovery_record"] = recovery_record
+    return variables
 
 
 @pytest.fixture(scope="module")
@@ -224,6 +238,21 @@ def _scenario(**over) -> dict:
              "groups_obj": [{"name": "console-directory-readers"}]},
         ],
         "groups": [{"name": "platform-admins", "users_obj": [{"username": "stray"}]}],
+        "inference_app": {
+            "pk": "123e4567-e89b-42d3-a456-426614174001", "slug": "inference",
+            "provider": "101", "policy_engine_mode": "all",
+        },
+        "inference_provider": {
+            "pk": 101, "name": "agentgateway-inference", "client_id": "agentgateway-inference",
+            "client_type": "public", "redirect_uris": [{
+                "matching_mode": "strict", "url": "http://127.0.0.1:43127/callback",
+            }], "authorization_flow": "123e4567-e89b-42d3-a456-426614174002",
+        },
+        "inference_flow": {
+            "pk": "123e4567-e89b-42d3-a456-426614174002",
+            "policybindingmodel_ptr_id": "123e4567-e89b-42d3-a456-426614174003",
+            "slug": "inference-authorization",
+        },
         "dir_reads": [],       # statuses handed to successive directory reads before the default 200
         "write_status": 403,   # what POST /api/v3/core/groups/ answers the directory token
         "calls": [],           # (method, path, who) for every request the script makes
@@ -280,6 +309,36 @@ def _handler(sc: dict):
                 if "name" in query:
                     return self._reply(200, {"results": [g for g in sc["groups"] if g["name"] in query["name"]]})
                 return self._directory_read(who, sc["groups"][:1])
+            if method == "GET" and url.path == "/api/v3/core/applications/":
+                rows = [sc["inference_app"]] if query.get("slug") == ["inference"] else []
+                return self._reply(200, {"results": rows})
+            if method == "GET" and url.path == "/api/v3/providers/oauth2/":
+                provider = sc["inference_provider"]
+                if (query.get("name") == ["agentgateway-inference"]
+                        or query.get("client_id") == ["agentgateway-inference"]):
+                    return self._reply(200, {"results": [provider]})
+                return self._reply(200, {"results": []})
+            if method == "GET" and url.path == "/api/v3/flows/instances/":
+                return self._reply(200, {"results": [sc["inference_flow"]]})
+            if method == "GET" and url.path == "/api/v3/policies/bindings/":
+                target = query.get("target", [""])[0]
+                app = sc["inference_app"]["pk"]
+                flow_target = sc["inference_flow"]["policybindingmodel_ptr_id"]
+                rows = []
+                if target == app:
+                    rows = [
+                        {"target": app, "policy_obj": {"name": "agentgateway-inference-require-s256"},
+                         "order": 0, "enabled": True, "negate": False, "failure_result": False},
+                        {"target": app, "policy_obj": {"name": "agentgateway-inference-authorized-users"},
+                         "order": 1, "enabled": True, "negate": False, "failure_result": False},
+                    ]
+                elif target == flow_target:
+                    rows = [{
+                        "target": sc["inference_flow"]["pk"],
+                        "policy_obj": {"name": "agentgateway-inference-require-s256"},
+                        "order": 0, "enabled": True, "negate": False, "failure_result": False,
+                    }]
+                return self._reply(200, {"results": rows})
             if method == "POST" and url.path == "/api/v3/core/groups/":
                 if who == "directory" and sc["write_status"] == 201:
                     return self._reply(201, {"pk": PROBE_PK, "name": "console-directory-write-probe"})
@@ -350,6 +409,35 @@ def test_the_console_verify_passes_read_200_write_403_and_no_probe_is_left(tmp_p
     # The write was attempted with the directory token, and nothing was created or removed.
     assert ("POST", "/api/v3/core/groups/", "directory") in sc["calls"]
     assert sc["deleted"] == []
+
+
+@pytest.mark.parametrize(
+    ("recovery_discovery", "recovery_record"),
+    [(True, None), (False, "inference-record:synthetic-reviewed-value")],
+    ids=["discovery", "reviewed-revalidation"],
+)
+@needs_ansible
+def test_recovery_previews_keep_console_gets_and_suppress_write_probe(
+    tmp_path, fake_api, recovery_discovery, recovery_record,
+):
+    variables = _verify_vars(
+        ["console"], recovery_discovery=recovery_discovery, recovery_record=recovery_record,
+    )
+    rendered = _render(tmp_path / "render", VERIFY, variables, check=True)
+    assert 'INFERENCE_STATE = "recovery"' in rendered
+    sc = _scenario()
+    sc["blueprints"].append({"path": "custom/inference-oauth.yaml", "status": "successful"})
+    done = _run(tmp_path, rendered, fake_api(sc))
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert sc["calls"]
+    assert all(method == "GET" for method, _path, _who in sc["calls"]), sc["calls"]
+    assert ("GET", "/api/v3/core/users/", "directory") in sc["calls"]
+    assert ("GET", "/api/v3/core/groups/", "directory") in sc["calls"]
+    assert sc["deleted"] == []
+    assert "svc-console-directory" not in done.stdout
+    assert "stray" not in done.stdout
+    assert "VERIFY OK: inference OAuth recovery state" in done.stdout
 
 
 def test_a_token_that_can_write_fails_the_deploy_and_its_probe_group_is_removed(tmp_path, rendered_console, fake_api):

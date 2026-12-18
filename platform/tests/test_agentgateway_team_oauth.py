@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
@@ -32,6 +33,7 @@ POSTGRES_IMAGE = "docker.io/library/postgres:16-alpine"
 VALKEY_IMAGE = "docker.io/valkey/valkey:8-alpine"
 CALLBACK = "http://127.0.0.1:43127/callback"
 CLIENT_ID = "agentgateway-inference"
+APPLICATION_READBACK_PATH = "/api/v3/core/applications/?slug=inference&superuser_full_list=true&page_size=50"
 APPLICATION_PK = "123e4567-e89b-42d3-a456-426614174000"
 PROVIDER_PK = 101
 PLAYBOOKS = REPO / "platform/playbooks"
@@ -187,7 +189,7 @@ def _ansible(tmp_path, play, extra=None, inventory=None, *, check=False):
     return harness_sandbox.run(command, tmp_path, cwd=tmp_path, env=env)
 
 
-def _oauth_guard(tmp_path, declaration=None, *, include_declaration=True):
+def _oauth_guard(tmp_path, declaration=None, *, include_declaration=True, recovery_record=None, check=False):
     tasks = _task_slice(
         "Read the username declarations out of env.j2",
         "Refuse to silently unmanage inference OAuth",
@@ -213,7 +215,9 @@ def _oauth_guard(tmp_path, declaration=None, *, include_declaration=True):
     inventory = {"andrew_username": "offline-inference-personal"}
     if include_declaration:
         inventory["authentik_inference_oauth"] = declaration
-    done = _ansible(tmp_path, play, inventory=inventory)
+    if recovery_record is not None:
+        inventory["authentik_inference_oauth_recovery_record"] = recovery_record
+    done = _ansible(tmp_path, play, inventory=inventory, check=check)
     return done, (yaml.safe_load(facts.read_text()) if facts.exists() else None)
 
 
@@ -239,6 +243,53 @@ def test_valid_retirement_requires_explicit_primary_key_identifiers(tmp_path):
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert facts == {"state": "absent", "usernames": []}
+
+
+@pytest.mark.parametrize(
+    ("declaration", "record"),
+    [
+        (None, "inference-record:synthetic-record"),
+        ({"state": "present", "usernames": ["offline-inference-personal"]}, "bad-record"),
+        ({"state": "absent", "application_pk": APPLICATION_PK, "provider_pk": PROVIDER_PK},
+         "inference-record:synthetic-record"),
+    ],
+    ids=["omitted-enrollment", "malformed-record", "wrong-state"],
+)
+def test_recovery_record_is_refused_when_malformed_or_enrollment_is_not_present(tmp_path, declaration, record):
+    done, facts = _oauth_guard(
+        tmp_path, declaration, include_declaration=declaration is not None,
+        recovery_record=record,
+    )
+
+    assert done.returncode != 0, done.stdout
+    assert "malformed or misplaced inference OAuth recovery records" in done.stdout
+    assert facts is None
+
+
+def test_exact_reviewed_record_can_be_revalidated_in_check_mode(tmp_path):
+    done, facts = _oauth_guard(
+        tmp_path,
+        {"state": "present", "usernames": ["offline-inference-personal"]},
+        recovery_record="inference-record:synthetic-reviewed-record",
+        check=True,
+    )
+
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_recovery_record_is_inventory_only(tmp_path):
+    tasks = _task_slice(
+        "Refuse command-line Authentik inference OAuth enrollment",
+        "Refuse command-line Authentik inference OAuth enrollment",
+    )
+    marker = tmp_path / "after-preflight"
+    tasks.append({"ansible.builtin.copy": {"dest": str(marker), "content": "unexpected"}})
+    play = {"hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": tasks}
+    done = _ansible(tmp_path, play, extra={"authentik_inference_oauth_recovery_record": "inference-record:synthetic"})
+
+    assert done.returncode != 0, done.stdout
+    assert "inventory-only" in done.stdout
+    assert not marker.exists()
 
 
 @pytest.mark.parametrize(
@@ -374,7 +425,7 @@ def test_opt_in_placement_is_idempotent_and_retirement_is_explicit(tmp_path):
     assert "previously managed" in forgotten.stdout
 
 
-def _render_verify(tmp_path, state=None, *, check=False):
+def _render_verify(tmp_path, state=None, *, check=False, recovery_discovery=False, recovery_record=None):
     tmp_path.mkdir(parents=True, exist_ok=True)
     vars = {
         "_shared_blueprints": ["platform-groups.yaml"],
@@ -382,10 +433,13 @@ def _render_verify(tmp_path, state=None, *, check=False):
         "authentik_app_catalog": {},
         "_inference_oauth_state": state,
         "_inference_oauth_usernames": ["developer"] if state == "present" else [],
+        "_inference_oauth_recovery_discovery": recovery_discovery,
         "_active_usernames": ["developer"],
         "_retired_usernames": [],
         "_retired_blueprints": [],
     }
+    if recovery_record is not None:
+        vars["authentik_inference_oauth_recovery_record"] = recovery_record
     destination = tmp_path / "verify-users.py"
     play = {
         "hosts": "localhost",
@@ -407,7 +461,10 @@ def _render_verify(tmp_path, state=None, *, check=False):
     return destination.read_text()
 
 
-def _render_preflight(state, *, application_pk="", provider_pk=0, source_file_exists=False):
+def _render_preflight(
+    state, *, application_pk="", provider_pk=0, source_file_exists=False,
+    recovery_discovery=False, recovery_record="", check_mode=False,
+):
     task = next(
         task for task in _phase_one_tasks()
         if task.get("name") == "Preflight managed inference OAuth ownership and collisions"
@@ -420,8 +477,11 @@ def _render_preflight(state, *, application_pk="", provider_pk=0, source_file_ex
         _inference_oauth_application_pk=application_pk,
         _inference_oauth_provider_pk=provider_pk,
         _inference_oauth_previous_file={"stat": {"exists": source_file_exists}},
-        _inference_oauth_record={"stat": {}},
-        _inference_oauth_pending={"stat": {}}, _inference_oauth_proposed_hash="",
+        _inference_oauth_recovery_discovery=recovery_discovery,
+        _inference_oauth_recovery_record=recovery_record,
+        _inference_oauth_record={"stat": {"exists": False}},
+        _inference_oauth_pending={"stat": {"exists": False}},
+        _inference_oauth_proposed_hash="", ansible_check_mode=check_mode,
     )
 
 
@@ -443,6 +503,135 @@ def test_managed_preflight_is_bounded_read_only_and_precedes_placement():
             "authentik-retirement-preflight.py", "exec")
 
 
+def test_recovery_discovery_is_gated_by_absent_receipts_and_successful_readback():
+    tasks = _phase_one_tasks()
+    names = [task.get("name") for task in tasks]
+    discovery = tasks[names.index("Select the narrow read-only inference OAuth recovery discovery path")]
+    probe = tasks[names.index("Preflight managed inference OAuth ownership and collisions")]
+    assert names.index("Read the inference OAuth last-applied record checksum") < names.index(discovery["name"])
+    assert names.index("Read the inference OAuth pending transition checksum") < names.index(discovery["name"])
+    assert names.index(discovery["name"]) < names.index(probe["name"])
+    discovery_predicate = discovery["ansible.builtin.set_fact"]["_inference_oauth_recovery_discovery"]
+    assert "not (_inference_oauth_record.stat.exists | default(false))" in discovery_predicate
+    assert "not (_inference_oauth_pending.stat.exists | default(false))" in discovery_predicate
+
+    all_tasks = [task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])]
+    assert not any(task.get("name") == "Report the verified read-only inference OAuth recovery candidate"
+                   for task in all_tasks)
+    assert "print(\"inference-recovery-candidate:\" + record)" in probe["ansible.builtin.command"]["stdin"]
+    assert 'flow.designation == expected_flow_designation' in probe["ansible.builtin.command"]["stdin"]
+    assert 'flow.authentication == expected_flow_authentication' in probe["ansible.builtin.command"]["stdin"]
+    assert "CONFIRM = True" not in _render_preflight("present", check_mode=True)
+    result = next(task for task in all_tasks if task.get("name") == "Record the step result")
+    evidence = result["vars"]["step_result_evidence"]
+    failed_result = next(task for task in all_tasks
+                         if task.get("name") == "Record the step result (verify failed)")
+    assert "inference_oauth_recovery_candidate" not in str(
+        failed_result["vars"]["step_result_evidence"]
+    )
+    assert isinstance(evidence, dict)
+    assert set(evidence) == {
+        "blueprint_status", "redirect_verified", "inference_oauth_recovery_candidate"
+    }
+    candidate = evidence["inference_oauth_recovery_candidate"]
+    assert isinstance(candidate, str)
+    assert "else omit" in candidate
+    assert "ansible_check_mode | bool" in candidate
+    assert "ansible_play_hosts_all | length == 1" in candidate
+    assert "_inference_oauth_recovery_discovery" in candidate
+    assert "_users_verify.rc | default(1) == 0" in candidate
+    assert "_oidc_redirect_verified | default('not-checked') != 'not-checked'" in candidate
+    probe_source = probe["ansible.builtin.command"]["stdin"]
+    binding_guard = probe_source.index("if any(row.policy_id is None for row in bindings + flow_bindings):")
+    assert binding_guard < probe_source.index("row.policy.name", binding_guard)
+
+
+def test_reviewed_confirmation_rechecks_and_verifies_the_private_receipt():
+    confirm = next(
+        task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+        if task.get("name") == "Confirm the applied inference OAuth objects and record their identities"
+    )
+    block = confirm["block"]
+    names = [task.get("name") for task in block]
+    probe_index = names.index("Check the successfully applied inference OAuth identifiers")
+    receipt_check = block[names.index("Refuse inference OAuth recovery if a receipt or pending transition appeared")]
+    save = block[names.index("Save the verified inference OAuth record outside the watched directory")]
+    publish = block[names.index("Publish the reviewed inference OAuth receipt without replacement")]
+    saved_stat = block[names.index("Read back the saved inference OAuth recovery receipt checksum")]
+    saved_assert = block[names.index("Require the saved inference OAuth recovery receipt to match confirmation")]
+
+    assert names.index("Recheck inference OAuth recovery receipt before confirmation") < probe_index
+    assert names.index("Recheck inference OAuth pending transition before confirmation") < probe_index
+    assert len(receipt_check["ansible.builtin.assert"]["that"]) == 2
+    assert "authentik_inference_oauth_recovery_record is not defined" in save["when"]
+    assert publish["ansible.builtin.command"]["argv"][:2] == ["python3", "-c"]
+    assert len(publish["ansible.builtin.command"]["argv"]) == 4
+    assert "tempfile.NamedTemporaryFile" in publish["ansible.builtin.command"]["argv"][2]
+    assert "dir=directory" in publish["ansible.builtin.command"]["argv"][2]
+    assert "delete=True" in publish["ansible.builtin.command"]["argv"][2]
+    assert "os.fchmod(temporary.fileno(), 0o600)" in publish["ansible.builtin.command"]["argv"][2]
+    assert "os.fsync(temporary.fileno())" in publish["ansible.builtin.command"]["argv"][2]
+    assert "os.link(temporary.name, destination)" in publish["ansible.builtin.command"]["argv"][2]
+    assert publish["ansible.builtin.command"]["stdin_add_newline"] is False
+    assert publish["ansible.builtin.command"]["argv"][3] == (
+        "{{ _deploy_dir }}/.inference-oauth.last-applied"
+    )
+    assert "inference-record:" not in " ".join(publish["ansible.builtin.command"]["argv"])
+    assert saved_stat["ansible.builtin.stat"]["checksum_algorithm"] == "sha512"
+    readback_checks = saved_assert["ansible.builtin.assert"]["that"]
+    assert "_inference_oauth_recovery_saved_record.stat.isreg" in readback_checks
+    assert "_inference_oauth_recovery_saved_record.stat.mode == '0600'" in readback_checks
+    assert any("stat.checksum ==" in check for check in readback_checks)
+    assert confirm["vars"]["_deploy_dir"] == "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}"
+
+
+@pytest.mark.parametrize(("verify_rc", "reported"), [(0, True), (2, False)])
+def test_recovery_candidate_is_reported_only_after_managed_verifier_success(tmp_path, verify_rc, reported):
+    report = next(task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+                  if task.get("name") == "Require one successful inference OAuth recovery candidate")
+    candidate = "inference-record:synthetic-reviewed-shape"
+    play = {
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": {
+            "_inference_oauth_recovery_discovery": True,
+        **({"_inference_oauth_recovery_candidate": candidate} if reported else {}),
+            "_users_verify": {"rc": verify_rc},
+        },
+        "tasks": [report],
+    }
+    done = _ansible(tmp_path, play, check=True)
+
+    if reported:
+        assert done.returncode == 0, done.stdout + done.stderr
+    else:
+        assert done.returncode != 0
+    assert "inference-recovery-candidate:" not in done.stdout
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [None, "not-an-inference-record", "inference-record:first\ninference-record:second"],
+)
+def test_recovery_candidate_assert_refuses_zero_or_multiple_records(tmp_path, candidate):
+    tasks = {
+        task.get("name"): task
+        for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+    }
+    vars = {"_users_verify": {"rc": 0}, "_inference_oauth_recovery_discovery": True}
+    if candidate is not None:
+        vars["_inference_oauth_recovery_candidate"] = candidate
+    play = {
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": vars,
+        "tasks": [tasks["Require one successful inference OAuth recovery candidate"]],
+    }
+    done = _ansible(tmp_path, play, check=True)
+
+    assert done.returncode != 0, done.stdout
+    assert "did not produce one verified candidate" in done.stdout
+    assert "inference-recovery-candidate:" not in done.stdout
+
+
 def test_ownership_record_requires_successful_readback_and_survives_repeated_runs(tmp_path):
     directory = tmp_path / "deploy"
     directory.mkdir()
@@ -452,7 +641,9 @@ def test_ownership_record_requires_successful_readback_and_survives_repeated_run
                  if task.get("name") == "Confirm the applied inference OAuth objects and record their identities")
     preflight = next(task for task in _phase_one_tasks()
                      if task.get("name") == "Preflight managed inference OAuth ownership and collisions")
-    assert check["block"][0]["ansible.builtin.command"] == preflight["ansible.builtin.command"]
+    confirmation_probe = next(task for task in check["block"]
+                              if task.get("name") == "Check the successfully applied inference OAuth identifiers")
+    assert confirmation_probe["ansible.builtin.command"] == preflight["ansible.builtin.command"]
     engine = tmp_path / "fake engine"
     engine.write_text(f"#!/bin/sh\ngrep -q '^CONFIRM = True' || exit 3\nprintf '%s' {shlex.quote(record)}\n")
     engine.chmod(0o700)
@@ -483,6 +674,132 @@ def test_ownership_record_requires_successful_readback_and_survives_repeated_run
     engine.write_text("#!/bin/sh\nexit 1\n")
     invoke(status=2)
     assert record_file.read_text() == record
+
+
+@pytest.mark.parametrize("existing_path", [".inference-oauth.last-applied", ".inference-oauth.pending"])
+def test_reviewed_recovery_refuses_new_local_receipt_or_pending_before_confirmation(tmp_path, existing_path):
+    directory = tmp_path / "deploy"
+    directory.mkdir()
+    sentinel = b"preserve the interrupted recovery state\n"
+    (directory / existing_path).write_bytes(sentinel)
+    tasks = next(
+        task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+        if task.get("name") == "Confirm the applied inference OAuth objects and record their identities"
+    )
+    block = tasks["block"]
+    marker = tmp_path / "probe-ran"
+    engine = tmp_path / "fake engine"
+    engine.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\ngrep -q '^CONFIRM = True' || exit 3\n")
+    engine.chmod(0o700)
+    play = {
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": {
+            "container_engine": str(engine), "local_monorepo_dir": str(tmp_path),
+            "monorepo_deploy_path": "deploy", "_inference_oauth_state": "present",
+            "_inference_oauth_application_pk": "", "_inference_oauth_provider_pk": 0,
+            "_inference_oauth_record": {"stat": {}}, "_inference_oauth_pending": {"stat": {}},
+            "_inference_oauth_proposed_hash": "", "_inference_oauth_previous_file": {"stat": {"exists": True}},
+            "_users_verify": {"rc": 0},
+            "authentik_inference_oauth_recovery_record": "inference-record:synthetic-reviewed-value",
+        },
+        "tasks": [{**tasks, "when": [], "block": block}],
+    }
+    done = _ansible(tmp_path, play)
+
+    assert done.returncode != 0, done.stdout
+    assert "appeared before recovery confirmation" in done.stdout
+    assert not marker.exists(), "confirmation probe ran despite an appeared local record"
+    assert (directory / existing_path).read_bytes() == sentinel
+
+
+@pytest.mark.parametrize(("receipt_mode", "expected_success"), [("0600", True), ("0644", False)])
+def test_reviewed_recovery_saves_and_checks_the_exact_private_record(tmp_path, receipt_mode, expected_success):
+    directory = tmp_path / "deploy"
+    directory.mkdir()
+    record_file = directory / ".inference-oauth.last-applied"
+    record = "inference-record:synthetic-reviewed-value"
+    tasks = next(
+        task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+        if task.get("name") == "Confirm the applied inference OAuth objects and record their identities"
+    )
+    block = tasks["block"]
+    publisher = next(task for task in block
+                     if task.get("name") == "Publish the reviewed inference OAuth receipt without replacement")
+    if receipt_mode != "0600":
+        publisher["ansible.builtin.command"]["argv"][2] = publisher["ansible.builtin.command"]["argv"][2].replace(
+            "os.fchmod(temporary.fileno(), 0o600)", "os.fchmod(temporary.fileno(), 0o644)",
+        )
+    engine = tmp_path / "fake engine"
+    engine.write_text(f"#!/bin/sh\ngrep -q '^CONFIRM = True' || exit 3\nprintf '%s' {shlex.quote(record)}\n")
+    engine.chmod(0o700)
+    play = {
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": {
+            "container_engine": str(engine), "local_monorepo_dir": str(tmp_path),
+            "monorepo_deploy_path": "deploy", "_inference_oauth_state": "present",
+            "_inference_oauth_application_pk": "", "_inference_oauth_provider_pk": 0,
+            "_inference_oauth_record": {"stat": {}}, "_inference_oauth_pending": {"stat": {}},
+            "_inference_oauth_proposed_hash": "", "_inference_oauth_previous_file": {"stat": {"exists": True}},
+            "_users_verify": {"rc": 0},
+            "authentik_inference_oauth_recovery_record": record,
+        },
+        "tasks": [{**tasks, "when": [], "block": block}],
+    }
+    done = _ansible(tmp_path, play)
+
+    if expected_success:
+        assert done.returncode == 0, done.stdout + done.stderr
+    else:
+        assert done.returncode != 0, done.stdout
+        assert "does not match the confirmed record" in done.stdout
+    assert record_file.read_text() == record
+    assert record_file.stat().st_mode & 0o777 == int(receipt_mode, 8)
+    assert hashlib.sha512(record_file.read_bytes()).hexdigest() == hashlib.sha512(record.encode()).hexdigest()
+    assert [path.name for path in directory.iterdir()] == [record_file.name]
+
+
+def _publisher_task():
+    tasks = [task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])]
+    confirm = next(task for task in tasks
+                   if task.get("name") == "Confirm the applied inference OAuth objects and record their identities")
+    return next(task for task in confirm["block"]
+                if task.get("name") == "Publish the reviewed inference OAuth receipt without replacement")
+
+
+@pytest.mark.parametrize("existing_content", [b"different receipt", b"inference-record:synthetic-reviewed-value"])
+def test_atomic_publisher_refuses_preexisting_receipts_even_when_identical(tmp_path, existing_content):
+    destination = tmp_path / ".inference-oauth.last-applied"
+    destination.write_bytes(existing_content)
+    record = b"inference-record:synthetic-reviewed-value"
+    code = _publisher_task()["ansible.builtin.command"]["argv"][2]
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(destination)], input=record,
+        cwd=tmp_path, capture_output=True, check=False, timeout=30,
+    )
+
+    assert result.returncode != 0
+    assert destination.read_bytes() == existing_content
+    assert sorted(path.name for path in tmp_path.iterdir()) == [destination.name]
+
+
+def test_atomic_publisher_refuses_identical_receipt_created_at_link_time(tmp_path, monkeypatch):
+    destination = tmp_path / ".inference-oauth.last-applied"
+    record = b"inference-record:synthetic-reviewed-value"
+    code = _publisher_task()["ansible.builtin.command"]["argv"][2]
+    original_link = os.link
+
+    def compete_with_publication(source, target):
+        Path(target).write_bytes(record)
+        return original_link(source, target)
+
+    monkeypatch.setattr(os, "link", compete_with_publication)
+    monkeypatch.setattr(sys, "argv", ["-c", str(destination)])
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(record)))
+    with pytest.raises(FileExistsError):
+        exec(compile(code, "inference-oauth-publisher.py", "exec"), {"__name__": "__main__"})
+
+    assert destination.read_bytes() == record
+    assert sorted(path.name for path in tmp_path.iterdir()) == [destination.name]
 
 
 def test_pending_change_uses_actual_rendered_hash_and_never_writes_in_check_mode(tmp_path):
@@ -561,16 +878,33 @@ def test_verify_tracks_only_managed_registration_and_skips_first_check_mode(tmp_
     unmanaged = _render_verify(tmp_path / "unmanaged")
     state = _render_verify(tmp_path / "present", "present")
     check = _render_verify(tmp_path / "check", "present", check=True)
+    discovery = _render_verify(tmp_path / "discovery", "present", check=True, recovery_discovery=True)
+    reviewed = _render_verify(
+        tmp_path / "reviewed", "present", check=True,
+        recovery_record="inference-record:synthetic-reviewed-value",
+    )
     def state_value(source):
         return json.loads(re.search(r"^INFERENCE_STATE = (.+)$", source, re.M).group(1))
 
     assert state_value(unmanaged) == "unmanaged"
     assert state_value(state) == "present"
     assert state_value(check) == "skip"
+    assert state_value(discovery) == state_value(reviewed) == "recovery"
     assert '"custom/inference-oauth.yaml"' in state
     assert '"custom/inference-oauth.yaml"' not in check
+    assert '"custom/inference-oauth.yaml"' in discovery and '"custom/inference-oauth.yaml"' in reviewed
     assert 'provider.get("client_type") != "public"' in state
     assert '"matching_mode": "strict"' in state
+
+
+def test_recovery_verifier_suppresses_account_and_policy_details(tmp_path, monkeypatch, capsys):
+    source = _render_verify(tmp_path / "recovery", "present", check=True, recovery_discovery=True)
+    code, captured = _run_rendered_verifier(source, monkeypatch, capsys, mutation="missing-binding")
+
+    assert code == 2
+    assert "VERIFY FAILED (inference OAuth recovery readback did not match)" in captured.out
+    assert "developer" not in captured.out
+    assert "agentgateway-inference" not in captured.out
 
 
 def _run_rendered_verifier(source, monkeypatch, capsys, mutation=None):
@@ -612,11 +946,17 @@ def _run_rendered_verifier(source, monkeypatch, capsys, mutation=None):
         if parsed.path == "/api/v3/managed/blueprints/":
             return blueprints
         if parsed.path == "/api/v3/core/users/":
-            return [{"username": "developer", "is_active": True,
+            return [{"username": "developer", "is_active": mutation != "inactive-user",
                      "groups_obj": [{"name": "platform-developers"}]}]
         if parsed.path == "/api/v3/core/groups/":
             return [{"name": "platform-admins", "users_obj": []}]
         if parsed.path == "/api/v3/core/applications/":
+            if path != APPLICATION_READBACK_PATH:
+                return []
+            if mutation == "missing-application":
+                return []
+            if mutation == "ambiguous-application":
+                return [app, {**app, "pk": "123e4567-e89b-42d3-a456-426614174099"}]
             return [app]
         if parsed.path == "/api/v3/providers/oauth2/":
             if "name" in query:
@@ -676,11 +1016,14 @@ def _run_rendered_verifier(source, monkeypatch, capsys, mutation=None):
     [
         "callback",
         "client-type",
+        "missing-application",
+        "ambiguous-application",
         "stale-provider",
         "ambiguous-provider",
         "missing-binding",
         "disabled-binding",
         "wrong-binding",
+        "inactive-user",
     ],
 )
 def test_rendered_verifier_refuses_provider_and_binding_drift(tmp_path, monkeypatch, capsys, mutation):
@@ -759,6 +1102,9 @@ def test_pinned_authentik_imports_and_enforces_the_public_client(rendered_bluepr
     )
     preflight_initial = _render_preflight("present")
     preflight_active = _render_preflight("present", source_file_exists=True)
+    preflight_discovery = _render_preflight(
+        "present", source_file_exists=True, recovery_discovery=True, check_mode=True,
+    )
     preflight_absent = _render_preflight(
         "absent", application_pk=APPLICATION_PK, provider_pk=PROVIDER_PK, source_file_exists=True,
     )
@@ -898,11 +1244,14 @@ try:
     from authentik.blueprints.v1.importer import Importer
     from authentik.blueprints.models import BlueprintInstance
     from authentik.blueprints.v1.tasks import apply_blueprint
-    from authentik.core.models import User, Application
+    from authentik.core.models import User, Group, Application
     from authentik.events.signals import SESSION_LOGIN_EVENT, on_user_logged_in
     from authentik.providers.oauth2.models import AuthorizationCode, OAuth2Provider, ScopeMapping
     from authentik.providers.oauth2.models import RefreshToken
+    from authentik.flows.models import FlowStageBinding
+    from authentik.policies.expression.models import ExpressionPolicy
     from authentik.policies.models import PolicyBinding
+    from django.db import transaction
     from authentik.policies.denied import AccessDeniedResponse
     from authentik.policies.types import PolicyRequest
     import jwt
@@ -919,6 +1268,9 @@ try:
         except SystemExit as result:
             return result.code, output.getvalue()
         return 0, output.getvalue()
+
+    class RollbackSyntheticChange(Exception):
+        pass
 
     stage = "first-use collision refusal"
     unrelated = Application.objects.create(name="unrelated synthetic app", slug="inference")
@@ -963,6 +1315,18 @@ try:
     blueprint_instance.refresh_from_db()
     assert blueprint_instance.status == "successful"
     assert blueprint_instance.last_applied_hash == hashlib.sha512(blueprint_path.read_text().encode()).hexdigest()
+    stage = "read-only recovery discovery"
+    proposed_hash = hashlib.sha512(blueprint_path.read_bytes()).hexdigest()
+    discovery_source = {preflight_discovery!r}.replace('PROPOSED_HASH = ""', 'PROPOSED_HASH = %r' % proposed_hash)
+    discovery_code, discovery_output = run_preflight(discovery_source)
+    assert discovery_code == 0, discovery_output
+    candidate_lines = [line for line in discovery_output.splitlines()
+                       if line.startswith("inference-recovery-candidate:inference-record:")]
+    assert len(candidate_lines) == 1, discovery_output
+    candidate_record = candidate_lines[0].removeprefix("inference-recovery-candidate:")
+    assert candidate_record.startswith("inference-record:")
+    assert not Path("/blueprints/custom/.inference-oauth.last-applied").exists()
+    assert not Path("/blueprints/custom/.inference-oauth.pending").exists()
     stage = "managed repeat preflight"
     def confirm(source):
         target = hashlib.sha512(blueprint_path.read_bytes()).hexdigest()
@@ -975,7 +1339,199 @@ try:
     assert active_preflight == 0
     record = active_output.strip()
     assert record.startswith("inference-record:")
+    assert candidate_record == record
     checksum = hashlib.sha512(record.encode()).hexdigest()
+
+    stage = "unapproved real recovery refusal"
+    assert run_preflight(discovery_source.replace("RECOVERY_DISCOVERY = True", "RECOVERY_DISCOVERY = False"))[0] == 3
+
+    def reviewed_source(reviewed_record, *, proposed=proposed_hash, discovery=False):
+        return {preflight_discovery!r}.replace(
+            "RECOVERY_DISCOVERY = True", "RECOVERY_DISCOVERY = %s" % discovery,
+        ).replace(
+            'RECOVERY_RECORD = ""', 'RECOVERY_RECORD = %r' % reviewed_record,
+        ).replace('PROPOSED_HASH = ""', 'PROPOSED_HASH = %r' % proposed)
+
+    stage = "separately reviewed check-mode revalidation"
+    reviewed_check_source = reviewed_source(candidate_record)
+    reviewed_check_code, reviewed_check_output = run_preflight(reviewed_check_source)
+    assert reviewed_check_code == 0 and "inference-recovery-candidate:" not in reviewed_check_output
+    stage = "separately reviewed real-mode preflight"
+    reviewed_real_source = reviewed_source(candidate_record)
+    assert run_preflight(reviewed_real_source)[0] == 0
+    assert run_preflight(reviewed_source(candidate_record + "stale"))[0] == 3
+    assert run_preflight(reviewed_source(candidate_record, proposed="0" * 128))[0] == 3
+    assert run_preflight(
+        reviewed_source(candidate_record).replace("SOURCE_FILE_EXISTS = True", "SOURCE_FILE_EXISTS = False")
+    )[0] == 3
+    assert run_preflight(
+        reviewed_source(candidate_record).replace("RECORD_EXISTS = False", "RECORD_EXISTS = True")
+    )[0] == 3
+    assert run_preflight(
+        reviewed_source(candidate_record).replace("PENDING_EXISTS = False", "PENDING_EXISTS = True")
+    )[0] == 3
+    stage = "ambiguous registration lookup refusal"
+    from unittest.mock import patch
+    original_filter = Application.objects.__class__.filter
+    def duplicate_inference_application(manager, *args, **kwargs):
+        rows = original_filter(manager, *args, **kwargs)
+        return list(rows) + list(rows) if manager.model is Application and kwargs == {{"slug": "inference"}} else rows
+    with patch.object(Application.objects.__class__, "filter", duplicate_inference_application):
+        assert run_preflight(reviewed_real_source)[0] == 3
+    stage = "changed application-provider linkage refusal"
+    managed_app = Application.objects.get(slug="inference")
+    managed_provider = OAuth2Provider.objects.get(client_id={CLIENT_ID!r})
+    try:
+        with transaction.atomic():
+            alternate_provider = OAuth2Provider.objects.get(pk=managed_provider.pk)
+            alternate_provider.pk = None
+            alternate_provider.name = "synthetic alternate inference provider"
+            alternate_provider.client_id = "synthetic-alternate-inference"
+            alternate_provider.save()
+            managed_app.provider = alternate_provider
+            managed_app.save()
+            linkage_code, linkage_output = run_preflight(reviewed_real_source)
+            assert linkage_code == 3, linkage_output
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    managed_app.refresh_from_db()
+    assert managed_app.provider_id == managed_provider.pk, "synthetic linkage mutation did not roll back"
+    stage = "changed authorization flow designation refusal"
+    managed_flow = Flow.objects.get(slug="inference-authorization")
+    original_designation = managed_flow.designation
+    try:
+        with transaction.atomic():
+            managed_flow.designation = "authentication"
+            managed_flow.save()
+            assert run_preflight(reviewed_real_source)[0] == 3
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    managed_flow.refresh_from_db()
+    assert managed_flow.designation == original_designation
+    stage = "changed authorization flow authentication refusal"
+    original_authentication = managed_flow.authentication
+    try:
+        with transaction.atomic():
+            managed_flow.authentication = "none"
+            managed_flow.save()
+            assert run_preflight(reviewed_real_source)[0] == 3
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    managed_flow.refresh_from_db()
+    assert managed_flow.authentication == original_authentication
+    stage = "disabled inference OAuth blueprint refusal"
+    original_blueprint_enabled = blueprint_instance.enabled
+    try:
+        with transaction.atomic():
+            blueprint_instance.enabled = False
+            blueprint_instance.save()
+            assert run_preflight(reviewed_real_source)[0] == 3
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    blueprint_instance.refresh_from_db()
+    assert blueprint_instance.enabled is original_blueprint_enabled
+    stage = "unexpected inference authorization flow stage refusal"
+    existing_stage_binding = FlowStageBinding.objects.exclude(target=managed_flow).first()
+    assert existing_stage_binding is not None, "the pinned image has no synthetic stage binding to reuse"
+    try:
+        with transaction.atomic():
+            FlowStageBinding.objects.create(
+                target=managed_flow, stage=existing_stage_binding.stage, order=0,
+            )
+            assert run_preflight(reviewed_real_source)[0] == 3
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    assert not FlowStageBinding.objects.filter(target=managed_flow).exists()
+    stage = "changed managed scope identifier refusal"
+    openid_scope = ScopeMapping.objects.get(managed="goauthentik.io/providers/oauth2/scope-openid")
+    original_managed_scope = openid_scope.managed
+    try:
+        with transaction.atomic():
+            openid_scope.managed = "synthetic-scope-with-the-same-name"
+            openid_scope.save()
+            assert run_preflight(reviewed_real_source)[0] == 3
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    openid_scope.refresh_from_db()
+    assert openid_scope.managed == original_managed_scope
+    stage = "changed policy expression refusal"
+    s256_policy = ExpressionPolicy.objects.get(name="agentgateway-inference-require-s256")
+    original_expression = s256_policy.expression
+    try:
+        with transaction.atomic():
+            s256_policy.expression = original_expression.replace("method == 'S256'", "method == 'plain'")
+            s256_policy.save()
+            assert run_preflight(reviewed_real_source)[0] == 3
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    s256_policy.refresh_from_db()
+    assert s256_policy.expression == original_expression
+    stage = "changed policy binding refusal"
+    s256_binding = PolicyBinding.objects.get(
+        target=Application.objects.get(slug="inference"),
+        policy__name="agentgateway-inference-require-s256",
+    )
+    original_enabled = s256_binding.enabled
+    try:
+        with transaction.atomic():
+            s256_binding.enabled = False
+            s256_binding.save()
+            assert run_preflight(reviewed_real_source)[0] == 3
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    s256_binding.refresh_from_db()
+    assert s256_binding.enabled is original_enabled
+    stage = "direct user application binding refusal"
+    direct_user_binding = PolicyBinding.objects.get(
+        target=Application.objects.get(slug="inference"),
+        policy__name="agentgateway-inference-require-s256",
+    )
+    direct_user = User.objects.order_by("pk").first()
+    assert direct_user is not None, "the pinned image has no user to bind directly"
+    try:
+        with transaction.atomic():
+            direct_user_binding.policy = None
+            direct_user_binding.user = direct_user
+            direct_user_binding.save()
+            direct_user_result, direct_user_output = run_preflight(reviewed_real_source)
+            assert direct_user_result == 3 and "a policy binding is missing its policy" in direct_user_output
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    direct_user_binding.refresh_from_db()
+    assert direct_user_binding.policy_id is not None and direct_user_binding.user_id is None
+    stage = "direct group flow binding refusal"
+    direct_group_binding = PolicyBinding.objects.get(
+        target=managed_flow,
+        policy__name="agentgateway-inference-require-s256",
+    )
+    direct_group = Group.objects.order_by("pk").first()
+    if direct_group is None:
+        direct_group = Group.objects.create(name="synthetic-direct-binding-group")
+    try:
+        with transaction.atomic():
+            direct_group_binding.policy = None
+            direct_group_binding.group = direct_group
+            direct_group_binding.save()
+            direct_group_result, direct_group_output = run_preflight(reviewed_real_source)
+            assert direct_group_result == 3 and "a policy binding is missing its policy" in direct_group_output
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    direct_group_binding.refresh_from_db()
+    assert direct_group_binding.policy_id is not None and direct_group_binding.group_id is None
+    stage = "reviewed confirmation matches candidate"
+    reviewed_confirm_source = reviewed_real_source.replace("CONFIRM = False", "CONFIRM = True")
+    confirm_code, confirm_output = run_preflight(reviewed_confirm_source)
+    assert confirm_code == 0 and confirm_output.strip() == candidate_record
 
     def retry_preflight(source, checksum=checksum, pending="", target=None):
         expected = hashlib.sha512((target.encode() if target else blueprint_path.read_bytes())).hexdigest()
@@ -1004,9 +1560,6 @@ try:
     )
     stage = "mismatched retirement identifier refusal"
     assert retry_preflight(wrong_provider_preflight)[0] == 3
-    from django.db import transaction
-    class RollbackSyntheticChange(Exception):
-        pass
     stage = "interrupted active update"
     original_contents = blueprint_path.read_text()
     blueprint_path.write_text(original_contents.replace("offline-inactive-proof", "different-enrollment"))
@@ -1098,7 +1651,26 @@ try:
     ] == [("agentgateway-inference-require-s256", 0, True, False, False)]
     stage = "pinned Authentik API serializer fields"
     api_client = Client()
-    api_client.force_login(User.objects.get(username="akadmin"))
+    admin_user = User.objects.get(username="akadmin")
+    assert admin_user.is_superuser
+    api_client.force_login(admin_user)
+    stage = "ordinary application list remains user-filtered"
+    ordinary_app_response = api_client.get(
+        "/api/v3/core/applications/?slug=inference&page_size=50"
+    )
+    assert ordinary_app_response.status_code == 200
+    assert ordinary_app_response.json()["results"] == []
+    stage = "superuser administrative application list query"
+    admin_app_response = api_client.get({APPLICATION_READBACK_PATH!r})
+    assert admin_app_response.status_code == 200
+    admin_app_rows = admin_app_response.json()["results"]
+    admin_app_matches = [row for row in admin_app_rows if row.get("slug") == "inference"]
+    assert len(admin_app_matches) == 1
+    admin_app = admin_app_matches[0]
+    assert {{"pk", "slug", "provider", "policy_engine_mode"}} <= set(admin_app)
+    assert str(admin_app["pk"]) == str(app.pk)
+    assert str(admin_app["provider"]) == str(provider.pk)
+    assert admin_app["policy_engine_mode"] == "all"
     stage = "pinned provider name and client-id queries"
     named_provider_response = api_client.get("/api/v3/providers/oauth2/?name=agentgateway-inference&page_size=50")
     client_provider_response = api_client.get("/api/v3/providers/oauth2/?client_id=agentgateway-inference&page_size=50")
@@ -1520,6 +2092,8 @@ except Exception as failure:
     import traceback
     print("FAIL_STAGE:" + stage)
     print("FAIL_TYPE:" + type(failure).__name__)
+    if stage in ("read-only recovery discovery", "changed application-provider linkage refusal"):
+        print("FAIL_REASON:" + str(failure))
     frame = traceback.extract_tb(failure.__traceback__)[-1]
     print("FAIL_LOCATION:%s:%d" % (frame.filename.rsplit("/", 1)[-1], frame.lineno))
     raise SystemExit(1)
@@ -1535,7 +2109,7 @@ except Exception as failure:
             lines = proof.stdout.splitlines()
             failed = next((name for name in stages if f"FAIL_STAGE:{name}" in lines), "unknown")
             details = " ".join(line for line in lines if line.startswith((
-                "FAIL_TYPE:", "FAIL_LOCATION:"
+                "FAIL_TYPE:", "FAIL_LOCATION:", "FAIL_REASON:"
             )))
             pytest.fail(f"Offline Authentik OAuth proof failed at {failed}. {details}", pytrace=False)
     finally:
