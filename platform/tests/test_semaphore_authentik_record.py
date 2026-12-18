@@ -70,16 +70,23 @@ def checkout_task_diff(hunk, *, ansi=False):
     return task + "\n" + checkout_diff(hunk)
 
 
-def checkout_diff(hunk, *, path="platform/playbooks/deploy-authentik.yml", new_file=False):
-    index = "000000000..89abcde 100755" if new_file else "1234567..89abcde 100644"
-    mode = "new file mode 100755\n" if new_file else ""
-    old_path = "/dev/null" if new_file else f"a/{path}"
+def checkout_diff(hunk, *, path="platform/playbooks/deploy-authentik.yml", new_file=False,
+                  deleted_file=False):
+    if new_file:
+        index, mode, old_path, new_path = (
+            "000000000..89abcde 100755", "new file mode 100755\n", "/dev/null", f"b/{path}")
+    elif deleted_file:
+        index, mode, old_path, new_path = (
+            "89abcde..000000000 100644", "deleted file mode 100644\n", f"a/{path}", "/dev/null")
+    else:
+        index, mode, old_path, new_path = (
+            "1234567..89abcde 100644", "", f"a/{path}", f"b/{path}")
     return (
         f"diff --git a/{path} b/{path}\n"
         f"{mode}"
         f"index {index}\n"
         f"--- {old_path}\n"
-        f"+++ b/{path}\n"
+        f"+++ {new_path}\n"
         f"{hunk}\n"
     )
 
@@ -418,6 +425,19 @@ def test_truncated_checkout_hunk_run_stats_cannot_supply_recovery_candidate(
     assert not err
 
 
+def test_invalid_run_stats_at_truncated_hunk_end_are_validated_before_later_stats(
+        monkeypatch, capsys):
+    output = (checkout_task_diff("@@ -1,2 +1,2 @@")
+              + " context source line\n"
+              + "\tRUN: {\"step_results\": []}\n"
+              + stats_output([structured_result()]))
+    status, out, err = invoke(monkeypatch, capsys, FakeAPI(output=[output_row(output)]))
+
+    assert status == 1
+    assert not out
+    assert "step result list is empty" in err
+
+
 def test_marker_outside_counted_hunk_is_refused_even_with_valid_stats(monkeypatch, capsys):
     api = FakeAPI(output=[
         output_row(checkout_task_diff("@@ -584,1 +584,1 @@") +
@@ -480,6 +500,36 @@ def test_malformed_diff_headers_cannot_exempt_legacy_marker_and_valid_stats(
     assert status == 1
     assert not out
     assert "obsolete debug" in err
+
+
+@pytest.mark.parametrize(("new_file", "deleted_file", "hunk"), [
+    (True, False, "@@ -1 +1 @@"),
+    (False, True, "@@ -1 +1 @@"),
+])
+def test_file_creation_and_deletion_require_empty_absent_hunk_side(
+        monkeypatch, capsys, new_file, deleted_file, hunk):
+    diff = checkout_diff(hunk, path="scripts/fixture.py", new_file=new_file,
+                         deleted_file=deleted_file)
+    marker = " inference-recovery-candidate: source literal\n"
+    output = ("TASK [Clone or update agent-cloud monorepo] ************************\n"
+              + diff + marker + stats_output([structured_result()]))
+    status, out, err = invoke(monkeypatch, capsys, FakeAPI(output=[output_row(output)]))
+
+    assert status == 1
+    assert not out
+    assert "obsolete debug" in err
+
+
+def test_legacy_marker_in_deleted_file_diff_with_empty_new_side_is_ignored(monkeypatch, capsys):
+    diff = checkout_diff("@@ -1 +0,0 @@", path="scripts/retired.py", deleted_file=True)
+    output = ("TASK [Clone or update agent-cloud monorepo] ************************\n"
+              + diff + "-inference-recovery-candidate: source literal\n"
+              + "changed: [localhost]\n" + stats_output([structured_result()]))
+    status, out, err = invoke(monkeypatch, capsys, FakeAPI(output=[output_row(output)]))
+
+    assert status == 0
+    assert out == f"Record SHA512: {hashlib.sha512(RECORD.encode()).hexdigest()}\n"
+    assert not err
 
 
 def test_legacy_marker_after_malformed_diff_hunk_is_refused(monkeypatch, capsys):

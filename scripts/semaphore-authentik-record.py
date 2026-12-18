@@ -219,14 +219,18 @@ def _checkout_source_ranges(lines):
         elif checkout_task and diff_phase == "hunks" and hunk_remaining is None:
             match = GIT_HUNK.fullmatch(line)
             if match:
-                hunk_remaining = [
-                    int(match.group(2)) if match.group(2) is not None else 1,
-                    int(match.group(4)) if match.group(4) is not None else 1,
-                ]
-                hunk_start = index + 1
-                if hunk_remaining == [0, 0]:
-                    hunk_remaining = None
-                    hunk_start = None
+                old_start, new_start = int(match.group(1)), int(match.group(3))
+                old_count = int(match.group(2)) if match.group(2) is not None else 1
+                new_count = int(match.group(4)) if match.group(4) is not None else 1
+                if ((file_operation == "new" and (old_start != 0 or old_count != 0))
+                        or (file_operation == "deleted" and (new_start != 0 or new_count != 0))):
+                    diff_phase = None
+                else:
+                    hunk_remaining = [old_count, new_count]
+                    hunk_start = index + 1
+                    if hunk_remaining == [0, 0]:
+                        hunk_remaining = None
+                        hunk_start = None
             else:
                 diff_phase = None
         elif checkout_task and diff_phase == "hunks" and hunk_remaining is not None:
@@ -240,7 +244,8 @@ def _checkout_source_ranges(lines):
             elif line.startswith("+") and hunk_remaining[1]:
                 hunk_remaining[1] -= 1
             else:
-                ranges.append((hunk_start, index + 1, False))
+                if hunk_start < index:
+                    ranges.append((hunk_start, index, False))
                 diff_phase = None
                 hunk_remaining = None
                 hunk_start = None
