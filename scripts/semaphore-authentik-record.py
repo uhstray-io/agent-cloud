@@ -46,8 +46,8 @@ RECORD_PATTERN = re.compile(
     rf"({UUID})"
 )
 SHA512_PATTERN = re.compile(r"[0-9a-f]{128}\Z")
-GIT_DIFF = re.compile(r"diff --git a/\S+ b/\S+\Z")
-GIT_INDEX = re.compile(r"index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?\Z")
+GIT_DIFF = re.compile(r"diff --git a/(\S+) b/(\S+)\Z")
+GIT_INDEX = re.compile(r"index ([0-9a-f]+)\.\.([0-9a-f]+)(?: \d+)?\Z")
 GIT_HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?\Z")
 def _positive_id(value, label):
     if not value.isdecimal() or int(value) <= 0:
@@ -157,29 +157,65 @@ def _task_record(api, project, task_id, inventory_id, commit):
 
 
 def _checkout_source_ranges(lines):
-    source_ranges = []
+    ranges = []
     checkout_task = False
     diff_phase = None
+    diff_paths = None
+    diff_hashes = None
+    file_operation = None
     hunk_remaining = None
     hunk_start = None
     for index, line in enumerate(lines):
         if line.startswith("TASK [") and "]" in line:
+            if hunk_remaining is not None and hunk_start < index:
+                ranges.append((hunk_start, index, False))
             checkout_task = line[6:line.index("]")] == CHECKOUT_TASK
             diff_phase = None
+            diff_paths = None
+            diff_hashes = None
+            file_operation = None
             hunk_remaining = None
             hunk_start = None
-        elif checkout_task and GIT_DIFF.fullmatch(line):
+        elif checkout_task and (diff_match := GIT_DIFF.fullmatch(line)):
+            if hunk_remaining is not None and hunk_start < index:
+                ranges.append((hunk_start, index, False))
             diff_phase = "index"
+            diff_paths = diff_match.groups()
+            diff_hashes = None
+            file_operation = None
             hunk_remaining = None
             hunk_start = None
         elif checkout_task and diff_phase == "index":
             if line.startswith(("new file mode ", "deleted file mode ")):
+                operation = "new" if line.startswith("new file mode ") else "deleted"
+                if file_operation is not None:
+                    diff_phase = None
+                else:
+                    file_operation = operation
                 continue
-            diff_phase = "old" if GIT_INDEX.fullmatch(line) else None
+            index_match = GIT_INDEX.fullmatch(line)
+            if index_match:
+                diff_hashes = index_match.groups()
+                diff_phase = "old"
+            else:
+                diff_phase = None
         elif checkout_task and diff_phase == "old":
-            diff_phase = "new" if line == "--- /dev/null" or line.startswith("--- a/") else None
+            old_hash, new_hash = diff_hashes
+            zero_old = not old_hash.strip("0")
+            zero_new = not new_hash.strip("0")
+            if ((line == "--- /dev/null" and file_operation == "new" and zero_old and not zero_new)
+                    or (line == f"--- a/{diff_paths[0]}" and file_operation != "new" and not zero_old)):
+                diff_phase = "new"
+            else:
+                diff_phase = None
         elif checkout_task and diff_phase == "new":
-            diff_phase = "hunks" if line == "+++ /dev/null" or line.startswith("+++ b/") else None
+            old_hash, new_hash = diff_hashes
+            zero_new = not new_hash.strip("0")
+            if ((line == "+++ /dev/null" and file_operation == "deleted" and zero_new)
+                    or (line == f"+++ b/{diff_paths[1]}" and file_operation != "deleted" and not zero_new)):
+                diff_phase = "hunks"
+            else:
+                diff_phase = None
         elif checkout_task and diff_phase == "hunks" and hunk_remaining is None:
             match = GIT_HUNK.fullmatch(line)
             if match:
@@ -204,14 +240,17 @@ def _checkout_source_ranges(lines):
             elif line.startswith("+") and hunk_remaining[1]:
                 hunk_remaining[1] -= 1
             else:
+                ranges.append((hunk_start, index + 1, False))
                 diff_phase = None
                 hunk_remaining = None
                 hunk_start = None
             if hunk_remaining == [0, 0]:
-                source_ranges.append((hunk_start, index + 1))
+                ranges.append((hunk_start, index + 1, True))
                 hunk_remaining = None
                 hunk_start = None
-    return source_ranges
+    if hunk_remaining is not None and hunk_start < len(lines):
+        ranges.append((hunk_start, len(lines), False))
+    return ranges
 
 
 def _parse_output(rows, task_id):
@@ -229,13 +268,17 @@ def _parse_output(rows, task_id):
     for index, line in enumerate(lines):
         while source_range_index < len(source_ranges) and source_ranges[source_range_index][1] <= index:
             source_range_index += 1
-        source_line = (source_range_index < len(source_ranges)
-                       and source_ranges[source_range_index][0] <= index)
+        in_diff_range = (source_range_index < len(source_ranges)
+                         and source_ranges[source_range_index][0] <= index)
+        source_line = in_diff_range and source_ranges[source_range_index][2]
+        incomplete_line = in_diff_range and not source_ranges[source_range_index][2]
         if source_line:
             continue
-        evidence_lines.append(line)
         if LEGACY_MARKER in line:
             raise Refusal("Selected task contains obsolete debug recovery evidence")
+        if incomplete_line:
+            continue
+        evidence_lines.append(line)
         match = step_results.RUN.match(line)
         if not match:
             continue
