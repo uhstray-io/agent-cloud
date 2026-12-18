@@ -47,7 +47,8 @@ RECORD_PATTERN = re.compile(
 )
 SHA512_PATTERN = re.compile(r"[0-9a-f]{128}\Z")
 GIT_DIFF = re.compile(r"diff --git a/(\S+) b/(\S+)\Z")
-GIT_INDEX = re.compile(r"index ([0-9a-f]+)\.\.([0-9a-f]+)(?: \d+)?\Z")
+GIT_FILE_MODE = re.compile(r"(new file mode|deleted file mode) [0-7]{6}\Z")
+GIT_INDEX = re.compile(r"index ([0-9a-f]+)\.\.([0-9a-f]+)(?: [0-7]{6})?\Z")
 GIT_HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?\Z")
 def _positive_id(value, label):
     if not value.isdecimal() or int(value) <= 0:
@@ -186,12 +187,12 @@ def _checkout_source_ranges(lines):
             hunk_remaining = None
             hunk_start = None
         elif checkout_task and diff_phase == "index":
-            if line.startswith(("new file mode ", "deleted file mode ")):
-                operation = "new" if line.startswith("new file mode ") else "deleted"
-                if file_operation is not None:
+            if line.startswith(("new file mode", "deleted file mode")):
+                mode_match = GIT_FILE_MODE.fullmatch(line)
+                if mode_match is None or file_operation is not None:
                     diff_phase = None
                 else:
-                    file_operation = operation
+                    file_operation = "new" if mode_match.group(1) == "new file mode" else "deleted"
                 continue
             index_match = GIT_INDEX.fullmatch(line)
             if index_match:

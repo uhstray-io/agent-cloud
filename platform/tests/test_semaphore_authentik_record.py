@@ -532,6 +532,54 @@ def test_legacy_marker_in_deleted_file_diff_with_empty_new_side_is_ignored(monke
     assert not err
 
 
+@pytest.mark.parametrize("is_new", [True, False])
+@pytest.mark.parametrize("mode", ["invalid", "100648", "10064", "100755 trailing"])
+def test_malformed_file_operation_mode_cannot_exempt_legacy_marker_and_valid_stats(
+        monkeypatch, capsys, is_new, mode):
+    path = "scripts/fixture.py"
+    if is_new:
+        diff = checkout_diff("@@ -0,0 +1 @@", path=path, new_file=True)
+        mode_line = "new file mode 100755"
+        marker = "+ inference-recovery-candidate: source literal\n"
+    else:
+        diff = checkout_diff("@@ -1 +0,0 @@", path=path, deleted_file=True)
+        mode_line = "deleted file mode 100644"
+        marker = "-inference-recovery-candidate: source literal\n"
+    diff = diff.replace(mode_line, f"{mode_line.rsplit(' ', 1)[0]} {mode}")
+    output = ("TASK [Clone or update agent-cloud monorepo] ************************\n"
+              + diff + marker
+              + stats_output([structured_result()]))
+    status, out, err = invoke(monkeypatch, capsys, FakeAPI(output=[output_row(output)]))
+
+    assert status == 1
+    assert not out
+    assert "obsolete debug" in err
+
+
+@pytest.mark.parametrize("is_new", [True, False])
+@pytest.mark.parametrize("mode", ["100648", "10064", "100755 trailing"])
+def test_malformed_index_mode_cannot_exempt_legacy_marker_and_valid_stats(
+        monkeypatch, capsys, is_new, mode):
+    path = "scripts/fixture.py"
+    if is_new:
+        diff = checkout_diff("@@ -0,0 +1 @@", path=path, new_file=True)
+        index_line = "index 000000000..89abcde 100755"
+        marker = "+ inference-recovery-candidate: source literal\n"
+    else:
+        diff = checkout_diff("@@ -1 +0,0 @@", path=path, deleted_file=True)
+        index_line = "index 89abcde..000000000 100644"
+        marker = "-inference-recovery-candidate: source literal\n"
+    diff = diff.replace(index_line, f"{index_line.rsplit(' ', 1)[0]} {mode}")
+    output = ("TASK [Clone or update agent-cloud monorepo] ************************\n"
+              + diff + marker
+              + stats_output([structured_result()]))
+    status, out, err = invoke(monkeypatch, capsys, FakeAPI(output=[output_row(output)]))
+
+    assert status == 1
+    assert not out
+    assert "obsolete debug" in err
+
+
 def test_legacy_marker_after_malformed_diff_hunk_is_refused(monkeypatch, capsys):
     api = FakeAPI(output=[output_row(
         checkout_task_diff("@@ invalid hunk @@") +

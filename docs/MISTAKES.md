@@ -4051,11 +4051,11 @@ a target's own `cluster` and `environment` overriding the inventory's in the mis
 
 **What happened.** The read-only recovery helper searched each Semaphore output line for the legacy candidate marker before reading the structured Authentik step result. The checkout task also emitted a Git diff containing source lines with that marker, so valid structured recovery evidence was refused.
 
-**Root cause.** The marker check treated source text in a checkout diff as runtime debug output and did not track task or hunk boundaries.
+**Root cause.** The marker check treated source text in a checkout diff as runtime debug output and did not track task or hunk boundaries. The diff parser also accepted malformed file-mode text, so a patch with an invalid mode could hide a real marker.
 
-**The rule.** Ignore a legacy marker only when it is a counted source line in a Git diff hunk emitted by the exact checkout task. Continue refusing markers in ordinary output, outside a hunk, in malformed diffs, and in later tasks. The structured step result remains the only recovery evidence.
+**The rule.** Ignore a legacy marker only when it is a counted source line in a Git diff hunk emitted by the exact checkout task. Require file modes in file-operation and optional index headers to be exactly six octal digits. Continue refusing markers in ordinary output, outside a hunk, in malformed diffs, and in later tasks. The structured step result remains the only recovery evidence.
 
-**Enforced by.** `platform/tests/test_semaphore_authentik_record.py` covers changed and context source lines, a new file, ANSI output across rows, and real marker refusals outside hunks and after a later task.
+**Enforced by.** `platform/tests/test_semaphore_authentik_record.py` covers changed and context source lines, valid and malformed file modes, new and deleted files, ANSI output across rows, and real marker refusals outside hunks and after a later task.
 
 ## 3. Acting on live state
 
