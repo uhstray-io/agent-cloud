@@ -63,6 +63,27 @@ def stats_output(results, *, singular=None):
     return "CUSTOM STATS: **************************************************\n\tRUN: " + json.dumps(stats)
 
 
+def checkout_task_diff(hunk, *, ansi=False):
+    task = "TASK [Clone or update agent-cloud monorepo] ************************"
+    if ansi:
+        task = f"\x1b[36m{task}\x1b[0m"
+    return task + "\n" + checkout_diff(hunk)
+
+
+def checkout_diff(hunk, *, path="platform/playbooks/deploy-authentik.yml", new_file=False):
+    index = "000000000..89abcde 100755" if new_file else "1234567..89abcde 100644"
+    mode = "new file mode 100755\n" if new_file else ""
+    old_path = "/dev/null" if new_file else f"a/{path}"
+    return (
+        f"diff --git a/{path} b/{path}\n"
+        f"{mode}"
+        f"index {index}\n"
+        f"--- {old_path}\n"
+        f"+++ b/{path}\n"
+        f"{hunk}\n"
+    )
+
+
 class FakeAPI:
     def __init__(self, *, task=None, template=None, output=None):
         self.task = task or {
@@ -344,6 +365,97 @@ def test_legacy_debug_candidate_spoof_is_refused(monkeypatch, capsys):
     assert status == 1
     assert SYNTHETIC_CANARY not in out + err
     assert "Record SHA512:" not in out
+    assert "obsolete debug" in err
+
+
+def test_legacy_marker_in_counted_checkout_diff_is_ignored_with_structured_stats(
+        monkeypatch, capsys):
+    api = FakeAPI(output=[
+        output_row(checkout_task_diff("@@ -584,2 +584,2 @@", ansi=True)),
+        output_row(
+            " \x1b[90m                  print(\"inference-recovery-candidate:\" + record)\x1b[0m\n"
+            "-                  print(\"inference-recovery-candidate:\" + record)\n"
+            "+                  print(\"inference-recovery-candidate:\" + record)\n"
+            + checkout_diff("@@ -0,0 +1 @@", path="scripts/semaphore-authentik-record.py",
+                            new_file=True)),
+        output_row('+LEGACY_MARKER = "inference-recovery-candidate:"\n'
+                   "changed: [localhost]\n" + stats_output([structured_result()])),
+    ])
+
+    status, out, err = invoke(monkeypatch, capsys, api)
+
+    assert status == 0
+    assert out == f"Record SHA512: {hashlib.sha512(RECORD.encode()).hexdigest()}\n"
+    assert not err
+
+
+def test_run_stats_in_checkout_source_hunk_cannot_supply_recovery_candidate(monkeypatch, capsys):
+    source_stats = " RUN: " + json.dumps({"step_results": [structured_result()]})
+    api = FakeAPI(output=[output_row(
+        checkout_task_diff("@@ -1 +1 @@") + source_stats)])
+
+    status, out, err = invoke(monkeypatch, capsys, api)
+
+    assert status == 0
+    assert out == "No matching recovery record found; no file written.\n"
+    assert not err
+
+
+def test_marker_outside_counted_hunk_is_refused_even_with_valid_stats(monkeypatch, capsys):
+    api = FakeAPI(output=[
+        output_row(checkout_task_diff("@@ -584,1 +584,1 @@") +
+            "-                  print(\"inference-recovery-candidate:\" + record)\n"
+            "+                  print(\"inference-recovery-candidate:\" + record)\n"
+            "changed: [localhost]\n"
+            "+ inference-recovery-candidate:" + RECORD),
+        output_row(stats_output([structured_result()])),
+    ])
+
+    status, out, err = invoke(monkeypatch, capsys, api)
+
+    assert status == 1
+    assert not out
+    assert "obsolete debug" in err
+
+
+def test_legacy_marker_after_later_task_is_refused_after_valid_stats(monkeypatch, capsys):
+    api = FakeAPI(output=[
+        output_row(checkout_task_diff("@@ -584,1 +584,1 @@") +
+            "-                  print(\"inference-recovery-candidate:\" + record)\n"
+            "+                  print(\"inference-recovery-candidate:\" + record)\n"
+            "changed: [localhost]\n" + stats_output([structured_result()]) + "\n"
+            "TASK [Read Authentik state] ****************************************\n"
+            "msg: inference-recovery-candidate:" + RECORD),
+    ])
+
+    status, out, err = invoke(monkeypatch, capsys, api)
+
+    assert status == 1
+    assert not out
+    assert "obsolete debug" in err
+
+
+def test_legacy_marker_after_malformed_diff_hunk_is_refused(monkeypatch, capsys):
+    api = FakeAPI(output=[output_row(
+        checkout_task_diff("@@ invalid hunk @@") +
+        "+ inference-recovery-candidate:" + RECORD)])
+
+    status, out, err = invoke(monkeypatch, capsys, api)
+
+    assert status == 1
+    assert not out
+    assert "obsolete debug" in err
+
+
+def test_legacy_marker_in_truncated_diff_hunk_is_refused(monkeypatch, capsys):
+    api = FakeAPI(output=[output_row(
+        checkout_task_diff("@@ -584,1 +584,2 @@")
+        + "-                  print(\"inference-recovery-candidate:\" + record)\n")])
+
+    status, out, err = invoke(monkeypatch, capsys, api)
+
+    assert status == 1
+    assert not out
     assert "obsolete debug" in err
 
 
