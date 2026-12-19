@@ -87,9 +87,12 @@ Reverting a rack host's pin and launching a deploy instead is refused: a deploy 
 than the release the host was last started on (`deploy.release` in the state directory), because
 that release has migrated the catalog and only a restore takes it back.
 
-A deploy or a rollback holds its host's lock from before it fetches anything for the stop until it
-ends, so a second launch against the same host is refused, naming the run that holds it. If the run
-holding it is killed, the lock lapses after `weft_host_lock_minutes` (default 120).
+A deploy holds its host's lock from before it places the monorepo until it ends, and a rollback from
+before it reads the host, so a second launch against the same host is refused, naming the run that
+holds it. The lock is a lease the run renews before each write; if the run holding it is killed, it
+lapses `weft_host_lock_minutes` (default 120) after its last renewal, and a run that finds its lease
+lapsed stops before its next write. A `--check` run takes no lock, and still refuses a rack pin older
+than the release the host was last started on.
 
 ## Files
 
@@ -167,7 +170,7 @@ The front door's own variables are in its README; the shared ones are here.
 | `weft_builder_memory`, `weft_builder_cpus`, `weft_builder_processes` | `4g`, `2`, `512` | `[builders.limits]` |
 | `weft_orchestrator_command`, `weft_sessions_every_seconds`, `weft_sessions_idle_minutes` | `["claude-agent-acp"]`, `30`, `10` | `[sessions]` |
 | `weft_health_minutes`, `weft_watch_minutes` | `5`, `15` | the deploy's health window and watch |
-| `weft_host_lock_minutes` | `120` | how long a host's lock outlives a run killed while holding it; must exceed the two above together |
+| `weft_host_lock_minutes` | `120` | how long a host's lock outlives its last renewal by a run killed while holding it; must exceed the two above together |
 | `weft_root`, `weft_state_root` | `/srv/weft`, `/srv/weft-state` | the workspace directory's parent and the root-owned state directory; the state root may not be inside a mounted directory |
 | `weft_registry`, `weft_github_repository`, `weft_signer_identity`, `weft_oras_image` | `platform/playbooks/vars/weft.yml` | where weft's images live and who must have signed them |
 

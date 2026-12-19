@@ -1,37 +1,47 @@
 ---
-# weft-host-lock.yml — take or release the one lock every deploy and rollback of a weft host holds
-# from before it touches the host until it is done (OpenSpec add-weft-service, task 5.8).
+# weft-host-lock.yml — take, renew or release the one lock every deploy and rollback of a weft host
+# holds from before it touches the host until it is done (OpenSpec add-weft-service, task 5.8).
 #
 # Six launchers reach a weft host (Deploy weft Front Door, Deploy weft Workspace, Roll Out weft
 # Release, Deploy weft Staging, Stand Up weft Workspace and Roll Back weft Host), and Semaphore runs
-# two of them at once if a person launches both. Their stop, backup, start and deploy.state writes
-# would then interleave, and one run could mark a host healthy at state the other wrote. So the five
-# deploys (through tasks/weft-deploy.yml) and the rollback take this lock first, and the second run
-# is refused before it changes anything, naming the run that holds it.
+# two of them at once if a person launches both. Their checkout updates, stop, backup, start and
+# deploy.state writes would then interleave, and one run could mark a host healthy at state the
+# other wrote. So the plays that deploy (weft-workspace.yml, weft-door.yml) take this lock before
+# they place the monorepo, the rollback takes it before it reads the host, and the second run is
+# refused before it changes anything, naming the run that holds it.
 #
 # The lock is a kernel flock, the platform's practice (tasks/issue-internal-leaf.yml): non-blocking,
 # and released by the kernel when the process holding it exits. An Ansible run is many short
-# processes, so the holder is one small process left on the host: it takes the lock, detaches, and
-# sleeps until the release below stops it. The lock file is root's, 0600, in the role's state
-# directory, which no container mounts, so neither the deploy user nor a container acting as it can
-# open the file to hold it or to take it first.
+# processes, so the holder is one small process left on the host: it takes the lock, detaches, says
+# it is ready, and sleeps until the release below stops it. The lock file is root's, 0600, in the
+# role's state directory, which no container mounts, so neither the deploy user nor a container
+# acting as it can open the file to hold it or to take it first.
 #
-# The cost accepted: if the controller dies mid-deploy (a Semaphore task killed, the controller
-# rebooted), nothing runs the release, and the holder keeps the lock until weft_host_lock_minutes after
-# it was taken. Every launch inside that time is refused with the holder's start time and its
-# deadline. The default outlasts a deploy's health window and watch with room for the backup and
-# the pulls; the play refuses a value that does not.
+# The holder is a lease: it lets go by itself weft_host_lock_minutes after it was taken or last
+# renewed, so a run whose controller died (a Semaphore task killed, the controller rebooted) does not
+# keep the host locked for good. Every launch inside that time is refused with the holder's start
+# time and its deadline. A live run renews the lease before each step that writes to the host, and
+# a renewal that finds the lease lapsed or held by another run fails, so a run that lost the lock
+# stops before its next write instead of writing over the run that took it. The longest stretch
+# between two renewals is the watch, so the play refuses a lease no longer than the health window
+# and the watch together.
+#
+# The holder is named by its pid and a token it chose, both recorded in the lock file. A renewal or
+# a release acts only on the process whose pid and token the file names while the lock is held, so
+# a pid reused after the holder lapsed is left alone. No /proc is read.
 #
 # Caller passes:
-#   _weft_lock_action   take | release
-#   _weft_state_dir     the role's state directory (root's; vars/weft.yml)
+#   _weft_lock_action   take | renew | release
+#   _weft_state_dir     the role's state directory (root's; vars/weft.yml), which must exist
 #   _weft_label         how the messages name this host
-# with vars/weft.yml loaded. `take` sets _weft_lock_holder, which `release` reads.
+# with vars/weft.yml loaded. `take` sets _weft_lock_holder ("<pid> <token>"), which `renew` and
+# `release` read; a failed `renew` sets _weft_lock_lost, so a rescue does not touch a host it no
+# longer holds.
 
 - name: "Take the host's lock"
   when: _weft_lock_action == 'take'
   block:
-    - name: "Refuse a lock that would lapse inside a deploy's health window and watch"
+    - name: "Refuse a lease that would lapse inside a deploy's health window and watch"
       ansible.builtin.assert:
         that:
           - (_weft_host_lock_minutes | int) > (_weft_health_minutes | int) + (_weft_watch_minutes | int)
@@ -50,10 +60,12 @@
           - "{{ (_weft_host_lock_minutes | int) * 60 }}"
           - "{{ ansible_play_name }}"
       vars:
-        # The parent prints the holder's pid only once the lock is held, so a pid on stdout is the
-        # evidence. The child closes the module's pipes, or the command module would wait for it.
+        # Exit 75 means another run holds the lock; any other failure is the taker's own. The parent
+        # prints "<pid> <token>" only once the detached holder has said it is ready, so that line on
+        # stdout is the evidence the lock is held. The holder closes the module's pipes, or the
+        # command module would wait for it.
         _weft_lock_taker: |
-          import datetime, fcntl, os, sys, time
+          import datetime, fcntl, os, signal, sys, time
           path, ttl, who = sys.argv[1], int(sys.argv[2]), sys.argv[3]
           # O_NOFOLLOW: a link planted at the name must not be opened through.
           fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -61,83 +73,173 @@
               fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
           except BlockingIOError:
               held = os.pread(fd, 512, 0).decode(errors="replace").strip() or "a run that recorded nothing"
-              sys.exit("held by " + held)
+              sys.stderr.write("held by " + held + "\n")
+              sys.exit(75)
           # Read the clock through time.time: the playbook check for non-deterministic Jinja lookups
           # in a vars entry matches the method name textually, though this runs as Python on the host.
-          now = datetime.datetime.fromtimestamp(time.time(), datetime.timezone.utc)
-          until = now + datetime.timedelta(seconds=ttl)
+          def stamp(t):
+              return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          token = os.urandom(8).hex()
+          since = time.time()
           r, w = os.pipe()
           pid = os.fork()
           if pid == 0:
-              os.setsid()
-              null = os.open(os.devnull, os.O_RDWR)
-              for n in (0, 1, 2):
-                  os.dup2(null, n)
-              os.close(r)
-              os.close(w)
-              time.sleep(ttl)
-              os._exit(0)
-          os.close(r)
+              try:
+                  os.close(r)
+                  os.setsid()
+                  null = os.open(os.devnull, os.O_RDWR)
+                  for n in (0, 1, 2):
+                      os.dup2(null, n)
+                  me, lease = os.getpid(), {"until": since + ttl, "renewed": 0}
+                  def record():
+                      os.ftruncate(fd, 0)
+                      os.pwrite(fd, ("'%s' since %s, until %s at the latest, renewed %d times (pid %d, token %s)\n" % (
+                          who, stamp(since), stamp(lease["until"]), lease["renewed"], me, token)).encode(), 0)
+                  def renew(signum, frame):
+                      lease["until"], lease["renewed"] = time.time() + ttl, lease["renewed"] + 1
+                      record()
+                  signal.signal(signal.SIGUSR1, renew)
+                  signal.signal(signal.SIGTERM, lambda signum, frame: os._exit(0))
+                  record()
+                  os.write(w, b"ready")
+                  os.close(w)
+              except BaseException:
+                  os._exit(1)
+              # A renewal moves the deadline while this sleeps; it is read again at least every 10 s.
+              while True:
+                  left = lease["until"] - time.time()
+                  if left <= 0:
+                      os._exit(0)
+                  time.sleep(min(left, 10))
           os.close(w)
-          os.ftruncate(fd, 0)
-          os.pwrite(fd, ("'%s' since %s, until %s at the latest (pid %d)\n" % (
-              who, now.strftime("%Y-%m-%dT%H:%M:%SZ"), until.strftime("%Y-%m-%dT%H:%M:%SZ"), pid)).encode(), 0)
-          print(pid)
+          ready = os.read(r, 16)
+          os.close(r)
+          # End of file without the word: the holder died before it was set up, and nothing holds the
+          # lock once this process exits.
+          if ready != b"ready":
+              sys.exit("the lock's holder exited before it was ready; nothing holds the lock")
+          print(pid, token)
       register: _weft_lock_taken
       become: true
       changed_when: true
       failed_when: false
-      # Every caller has ended the host before this under --check; the guard keeps it so.
+      # Every caller is in check mode only before it would write; the guard keeps the lock out of it.
       when: not ansible_check_mode
 
     - name: "Refuse: another run holds the host: {{ _weft_label }}"
       ansible.builtin.fail:
         msg: >-
           {{ _weft_label }} is locked by another deploy or rollback:
-          {{ (_weft_lock_taken.stderr | default('') | trim) or (_weft_lock_taken.msg | default('no answer')) }}.
+          {{ _weft_lock_taken.stderr | default('') | trim }}.
           Nothing was changed. Wait for that run to finish or, if it was killed, for the time it names.
       when:
         - not ansible_check_mode
-        - _weft_lock_taken.rc != 0 or not (_weft_lock_taken.stdout | trim is match('^[0-9]+$'))
+        - _weft_lock_taken.rc == 75
 
-    - name: "Keep the holder's pid for the release"
+    - name: "Refuse: the lock could not be taken: {{ _weft_label }}"
+      ansible.builtin.fail:
+        msg: >-
+          {{ _weft_label }}: the host's lock could not be taken (exit {{ _weft_lock_taken.rc | default('none') }}):
+          {{ (_weft_lock_taken.stderr | default('') | trim) or (_weft_lock_taken.msg | default('no answer')) }}.
+          Nothing was changed. Check that {{ _weft_state_dir }} exists, is root's and holds no link
+          at deploy.lock.
+      when:
+        - not ansible_check_mode
+        - _weft_lock_taken.rc != 75
+        - _weft_lock_taken.rc != 0 or not (_weft_lock_taken.stdout | trim is match('^[0-9]+ [0-9a-f]{16}$'))
+
+    - name: "Keep the holder's pid and token for the renewals and the release"
       ansible.builtin.set_fact:
         _weft_lock_holder: "{{ _weft_lock_taken.stdout | trim }}"
+        _weft_lock_lost: false
       when: not ansible_check_mode
 
-- name: "Release the host's lock: {{ _weft_label }}"
+# Renew and release share one script: it acts only while the lock is held AND the file names this
+# run's holder by pid and token. Exit 3 is "this run does not hold the lock", with the reason.
+- name: "Renew or release the host's lock: {{ _weft_label }}"
   ansible.builtin.command:
     argv:
       - python3
       - -c
-      - "{{ _weft_lock_releaser }}"
-      - "{{ _weft_lock_holder }}"
+      - "{{ _weft_lock_keeper }}"
+      - "{{ _weft_lock_action }}"
+      - "{{ _weft_lock_holder | default('') }}"
       - "{{ _weft_state_dir }}/deploy.lock"
   vars:
-    # Only a process that is this lock's holder is stopped: its command line names the taker's
-    # script and this lock file. A pid reused after the holder lapsed is left alone.
-    _weft_lock_releaser: |
-      import os, signal, sys, time
-      pid, path = int(sys.argv[1]), sys.argv[2]
-      try:
-          with open("/proc/%d/cmdline" % pid, "rb") as f:
-              argv = f.read().split(b"\0")
-      except FileNotFoundError:
-          print("lapsed"); sys.exit(0)
-      if path.encode() not in argv or b"fcntl.flock" not in b" ".join(argv):
-          print("lapsed"); sys.exit(0)
-      os.kill(pid, signal.SIGTERM)
-      for _ in range(100):
+    _weft_lock_keeper: |
+      import fcntl, os, signal, sys, time
+      action, holder, path = sys.argv[1], sys.argv[2].split(), sys.argv[3]
+      def lost(why):
+          sys.stderr.write(why + "\n")
+          sys.exit(3)
+      def free(fd):
           try:
-              os.kill(pid, 0)
-          except ProcessLookupError:
-              break
-          time.sleep(0.1)
-      print("released")
-  register: _weft_lock_released
+              fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+          except BlockingIOError:
+              return False
+          fcntl.flock(fd, fcntl.LOCK_UN)
+          return True
+      if len(holder) != 2:
+          lost("this run took no lock")
+      pid, mine = int(holder[0]), "(pid %s, token %s)" % (holder[0], holder[1])
+      try:
+          fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+      except FileNotFoundError:
+          lost("the lock file is gone")
+      if free(fd):
+          lost("the lease lapsed and nothing holds the lock")
+      before = os.pread(fd, 512, 0).decode(errors="replace").strip()
+      if mine not in before:
+          lost("another run holds it: " + before)
+      if action == "renew":
+          os.kill(pid, signal.SIGUSR1)
+          for _ in range(100):
+              time.sleep(0.05)
+              now_held = os.pread(fd, 512, 0).decode(errors="replace").strip()
+              if now_held != before and mine in now_held:
+                  print("renewed: " + now_held)
+                  sys.exit(0)
+          lost("the holder did not answer the renewal")
+      os.kill(pid, signal.SIGTERM)
+      for _ in range(200):
+          if free(fd):
+              print("released")
+              sys.exit(0)
+          time.sleep(0.05)
+      sys.exit("the holder (pid %d) did not let go of the lock" % pid)
+  register: _weft_lock_kept
   become: true
-  changed_when: "'released' in _weft_lock_released.stdout"
+  changed_when: _weft_lock_kept.rc == 0
+  # A release that finds the lock already gone is done; a renewal that finds it is the run's loss.
+  failed_when: _weft_lock_kept.rc not in [0, 3]
+  when:
+    - _weft_lock_action in ['renew', 'release']
+    - not ansible_check_mode
+    - _weft_lock_action == 'renew' or (_weft_lock_holder | default('') | length > 0)
+
+- name: "Note that this run no longer holds the host"
+  ansible.builtin.set_fact:
+    _weft_lock_lost: true
+  when:
+    - _weft_lock_action == 'renew'
+    - not ansible_check_mode
+    - _weft_lock_kept.rc | default(0) == 3
+
+- name: "Stop: this run no longer holds {{ _weft_label }}"
+  ansible.builtin.fail:
+    msg: >-
+      {{ _weft_label }}: this run no longer holds the host's lock
+      ({{ _weft_lock_kept.stderr | default('') | trim }}), so it stops before its next write.
+      Whatever runs the host now is another run's; look at Semaphore's running tasks before
+      launching anything against it.
+  when:
+    - _weft_lock_action == 'renew'
+    - not ansible_check_mode
+    - _weft_lock_kept.rc | default(0) == 3
+
+- name: "Forget the released holder"
+  ansible.builtin.set_fact:
+    _weft_lock_holder: ""
   when:
     - _weft_lock_action == 'release'
     - not ansible_check_mode
-    - _weft_lock_holder | default('') | length > 0

@@ -24,7 +24,9 @@ import ipaddress
 import json
 import os
 import shutil
+import signal
 import subprocess
+import sys
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -56,12 +58,28 @@ def _release(commit: str, digit: str, registry: str = REGISTRY, version: str | N
             "images": {name: f"{registry}/{name}@sha256:{digit * 64}" for name in WORKSPACE_IMAGES}}
 
 
+# Run by the fake engine at a read and at the first stop: the host's lock must be held by then, so
+# the probe must find it taken. A free lock is logged, and the tests refuse that line.
+LOCK_PROBE = """import fcntl, os, sys
+if not os.path.exists(sys.argv[1]):
+    print("LOCK-FREE-AT-" + sys.argv[2]); sys.exit(0)
+f = open(sys.argv[1])
+try:
+    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(0)
+print("LOCK-FREE-AT-" + sys.argv[2])
+"""
+
 FAKE_PODMAN = """#!/bin/bash
 echo "$*" >> "{log}"
 case "$1" in
+  compose)
+    if [[ "$*" == *" stop "* ]]; then python3 "{probe}" "{lock}" STOP >> "{log}"; fi ;;
   inspect)
     case "$*" in
       *ImageName*)
+        python3 "{probe}" "{lock}" READ >> "{log}"
         # What the host runs: the image in {running}, or nothing.
         if [ -s "{running}" ]; then echo "$(cat "{running}") true"; else exit 1; fi ;;
       *Health*) echo healthy ;;
@@ -72,8 +90,13 @@ case "$1" in
     if [ -s "{fail}" ] && [[ "$*" == *"$(cat "{fail}")"* ]] && [[ "$*" == *" health"* ]]; then
       exit 1
     fi
-    # A backup one-off prints its set's path, as the binary does.
-    if [[ "$*" == *" backup "* ]]; then echo "/srv/weft/ws1/deploys/set-1"; fi ;;
+    # A backup one-off runs {on_backup} if a test made one, fails if {backup_fails} exists, and
+    # otherwise prints its set's path, as the binary does.
+    if [[ "$*" == *" backup "* ]]; then
+      if [ -x "{on_backup}" ]; then "{on_backup}"; fi
+      if [ -e "{backup_fails}" ]; then exit 1; fi
+      echo "/srv/weft/ws1/deploys/set-1"
+    fi ;;
 esac
 exit 0
 """
@@ -115,8 +138,11 @@ def host(tmp_path):
     (clone / "lib").symlink_to(REPO / "platform/lib")
     bindir = tmp_path / "bin"
     bindir.mkdir()
+    (tmp_path / "lock_probe.py").write_text(LOCK_PROBE)
     (bindir / "podman").write_text(FAKE_PODMAN.format(
-        log=tmp_path / "engine.log", fail=tmp_path / "unhealthy", running=tmp_path / "running"))
+        log=tmp_path / "engine.log", fail=tmp_path / "unhealthy", running=tmp_path / "running",
+        probe=tmp_path / "lock_probe.py", lock=_state(tmp_path) / "deploy.lock",
+        on_backup=tmp_path / "on-backup", backup_fails=tmp_path / "backup-fails"))
     (bindir / "podman").chmod(0o755)
     return tmp_path
 
@@ -130,7 +156,7 @@ def _with_model(tmp_path: Path, release: dict) -> dict:
         "url": model.as_uri(), "file": "model.bin", "sha256": hashlib.sha256(model.read_bytes()).hexdigest()}}}}
 
 
-def _deploy(tmp_path: Path, release: dict, extra: dict | None = None):
+def _deploy(tmp_path: Path, release: dict, extra: dict | None = None, check: bool = False):
     srv = tmp_path / "srv"
     release = _with_model(tmp_path, release)
     play = [{
@@ -158,16 +184,26 @@ def _deploy(tmp_path: Path, release: dict, extra: dict | None = None):
                                      "budget": 1, "models": {"standard": "m"}}},
             "_shared": {"public_key": "0" * 64},
         },
+        # As weft-workspace.yml does it: the lock taken before anything else is written, the deploy
+        # under it, the release in `always`.
         "tasks": [
             {"name": "The directories weft-workspace.yml makes", "ansible.builtin.file": {
                 "path": "{{ item }}", "state": "directory", "mode": "0755"},
              "loop": ["{{ _weft_workspace_dir }}", "{{ _weft_state_dir }}"]},
-            {"name": "One deploy", "ansible.builtin.include_tasks": "tasks/weft-deploy.yml"},
-            # What Deploy weft Staging does after a deploy that passed: record it on GitHub. A
-            # failed deploy ends the host's run, so this must never be reached after one.
-            {"name": "Stand-in for the staging GitHub record", "ansible.builtin.copy": {
-                "content": "recorded\n", "dest": str(tmp_path / "github-record"), "mode": "0644"}},
+            {"name": "Take the host's lock", "ansible.builtin.include_tasks": "tasks/weft-host-lock.yml",
+             "vars": {"_weft_lock_action": "take"}},
+            {"name": "Under the host's lock",
+             "block": [{"name": "One deploy", "ansible.builtin.include_tasks": "tasks/weft-deploy.yml"}],
+             "always": [{"name": "Release the host's lock", "ansible.builtin.include_tasks": "tasks/weft-host-lock.yml",
+                         "vars": {"_weft_lock_action": "release"}}]},
         ],
+    }, {
+        # What Deploy weft Staging does after a deploy that passed, in its own play as the launcher
+        # has it: record it on GitHub. A host that failed is out of every later play, so this must
+        # never be reached after a failed or refused deploy.
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "tasks": [{"name": "Stand-in for the staging GitHub record", "ansible.builtin.copy": {
+            "content": "recorded\n", "dest": str(tmp_path / "github-record"), "mode": "0644"}}],
     }]
     playbook = tmp_path / "pb/run.yml"
     playbook.write_text(yaml.safe_dump(play, width=10**6))
@@ -177,7 +213,8 @@ def _deploy(tmp_path: Path, release: dict, extra: dict | None = None):
     # as extra vars by refuse-internal-extra-vars.yml, or connection variables).
     me = {"_weft_state_owner": os.environ.get("USER") or str(os.getuid()),
           "_weft_state_group": grp.getgrgid(os.getgid()).gr_name, "ansible_become": False, **(extra or {})}
-    proc = run_playbook(playbook, tmp_path, "-e", json.dumps(me), env=env, timeout=180)
+    args = ["-e", json.dumps(me), *(["--check"] if check else [])]
+    proc = run_playbook(playbook, tmp_path, *args, env=env, timeout=180)
     log = tmp_path / "engine.log"
     return proc, (log.read_text() if log.exists() else "")
 
@@ -935,7 +972,8 @@ def test_a_host_already_on_its_pin_is_left_alone(host):
 
 def test_a_host_on_its_pin_is_redeployed_when_asked(host):
     release = _release(NEW, "a")
-    _deploy(host, release)
+    proc, _ = _deploy(host, release)
+    assert proc.returncode == 0, proc.stdout[-4000:]
     (host / "running").write_text(release["images"]["weft-workspace"])
     (host / "engine.log").unlink()
 
@@ -949,7 +987,8 @@ def test_a_redeploy_stops_the_orchestrator_before_capture_and_the_board(host):
     # The orchestrator ends its agent sessions first, so nothing is still writing when capture and
     # then the board people are reading go away. Not the reverse of the start order (board first).
     release = _release(NEW, "a")
-    _deploy(host, release)
+    proc, _ = _deploy(host, release)
+    assert proc.returncode == 0, proc.stdout[-4000:]
     (host / "running").write_text(release["images"]["weft-workspace"])
     (host / "engine.log").unlink()
 
@@ -958,6 +997,9 @@ def test_a_redeploy_stops_the_orchestrator_before_capture_and_the_board(host):
     assert proc.returncode == 0, proc.stdout[-4000:]
     stopped = [line.rsplit(" ", 1)[-1] for line in _stops(log)]
     assert stopped == ["orchestrator", "capture", "board"], log
+    # The fake engine tries the host's lock at each stop and at each read of what runs: the real
+    # holder must have it every time (a holder that died after the taker returned would not).
+    assert "LOCK-FREE-AT-" not in log, "the host was read or stopped while its lock was free:\n" + log
 
 
 def test_a_failed_health_check_fails_the_run_and_rolls_nothing_back(host):
@@ -1003,7 +1045,8 @@ def test_a_host_that_failed_its_deploy_is_deployed_again_on_relaunch(host):
 
 def test_a_host_marked_healthy_at_another_digest_is_deployed(host):
     release = _release(NEW, "a")
-    _deploy(host, release)
+    proc, _ = _deploy(host, release)
+    assert proc.returncode == 0, proc.stdout[-4000:]
     (host / "running").write_text(release["images"]["weft-workspace"])
     (_state(host) / "deploy.state").write_text(f"healthy sha256:{'e' * 64}\n")
     (host / "engine.log").unlink()
@@ -1061,6 +1104,194 @@ def test_a_deploy_releases_the_host_s_lock_however_it_ends(host, healthy):
     assert _lock_is_free(host), "the deploy ended and left its host locked:\n" + proc.stdout[-4000:]
 
 
+def _lock_scripts() -> dict:
+    """The taker and the keeper (renew and release) as weft-host-lock.yml holds them."""
+    scripts = {}
+    for task in _tasks(yaml.safe_load((PLAYBOOKS / "tasks/weft-host-lock.yml").read_text())):
+        for name in ("_weft_lock_taker", "_weft_lock_keeper"):
+            if name in (task.get("vars") or {}):
+                scripts[name] = task["vars"][name]
+    assert set(scripts) == {"_weft_lock_taker", "_weft_lock_keeper"}, scripts
+    return scripts
+
+
+def _run_lock_script(tmp_path: Path, name: str, *args: str, prelude: str = "") -> subprocess.CompletedProcess:
+    script = tmp_path / f"{name}.py"
+    script.write_text(_lock_scripts()[name])
+    runner = f"import os, sys\n{prelude}\nsrc = sys.argv.pop(1)\nexec(compile(open(src).read(), src, 'exec'))"
+    return subprocess.run([sys.executable, "-c", runner, str(script), *args],
+                          capture_output=True, text=True, timeout=30, check=False)
+
+
+def test_the_lock_is_reported_taken_only_once_its_holder_is_ready(tmp_path):
+    # The taker returns the holder's pid, and the run goes on to stop the host on that evidence. A
+    # holder that died while it was being set up holds nothing once the taker exits, so the taker
+    # must fail without printing a pid, and the lock must be free.
+    _state(tmp_path).mkdir(parents=True)
+    proc = _run_lock_script(tmp_path, "_weft_lock_taker", str(_lock_file(tmp_path)), "60", "a drill",
+                            prelude="os.devnull = '/nonexistent/devnull'")
+    assert proc.returncode not in (0, 75), (proc.returncode, proc.stdout, proc.stderr)
+    assert not proc.stdout.strip(), "a taker whose holder died reported a holder: " + proc.stdout
+    assert "before it was ready" in proc.stderr, proc.stderr
+    assert _lock_is_free(tmp_path)
+
+
+def test_a_renewal_or_release_acts_only_on_this_run_s_holder(tmp_path):
+    # The holder is named by pid and token. A run that holds a stale name (its lease lapsed and
+    # another run took the host) must neither renew nor stop the holder that is not its own.
+    _state(tmp_path).mkdir(parents=True)
+    lock = str(_lock_file(tmp_path))
+    taken = _run_lock_script(tmp_path, "_weft_lock_taker", lock, "60", "a drill")
+    assert taken.returncode == 0, taken.stderr
+    pid, token = taken.stdout.split()
+    try:
+        assert not _lock_is_free(tmp_path)
+        stale = _run_lock_script(tmp_path, "_weft_lock_keeper", "release", f"{pid} {'0' * 16}", lock)
+        assert stale.returncode == 3 and "another run holds it" in stale.stderr, (stale.returncode, stale.stderr)
+        assert not _lock_is_free(tmp_path), "a stale name released another run's lock"
+
+        renewed = _run_lock_script(tmp_path, "_weft_lock_keeper", "renew", f"{pid} {token}", lock)
+        assert renewed.returncode == 0, renewed.stderr
+        assert "renewed 1 times" in _lock_file(tmp_path).read_text()
+
+        released = _run_lock_script(tmp_path, "_weft_lock_keeper", "release", f"{pid} {token}", lock)
+        assert released.returncode == 0 and "released" in released.stdout, released.stderr
+        assert _lock_is_free(tmp_path)
+
+        lapsed = _run_lock_script(tmp_path, "_weft_lock_keeper", "renew", f"{pid} {token}", lock)
+        assert lapsed.returncode == 3 and "lapsed" in lapsed.stderr, (lapsed.returncode, lapsed.stderr)
+    finally:
+        try:
+            os.kill(int(pid), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def test_a_lock_that_cannot_be_taken_is_not_reported_as_held_by_another_run(tmp_path):
+    # A missing state directory (or a link planted at the lock's name) is not a run to wait for.
+    play = [{
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars_files": [str(PLAYBOOKS / "vars/weft.yml")],
+        "vars": {"_weft_state_dir": str(tmp_path / "missing"), "_weft_label": "workspace ws1",
+                 "weft_health_minutes": 0, "weft_watch_minutes": 0, "weft_host_lock_minutes": 1},
+        "tasks": [{"ansible.builtin.include_tasks": str(PLAYBOOKS / "tasks/weft-host-lock.yml"),
+                   "vars": {"_weft_lock_action": "take"}}],
+    }]
+    playbook = tmp_path / "take.yml"
+    playbook.write_text(yaml.safe_dump(play, width=10**6))
+    proc = run_playbook(playbook, tmp_path, "-e", json.dumps({"ansible_become": False}), env={"ANSIBLE_NOCOLOR": "1"})
+    assert proc.returncode != 0, proc.stdout[-3000:]
+    assert "lock could not be taken" in proc.stdout and "exists, is root's" in proc.stdout, proc.stdout[-3000:]
+    assert "locked by another deploy or rollback" not in proc.stdout, proc.stdout[-3000:]
+
+
+def test_a_run_that_lost_its_lock_writes_nothing_more(host):
+    # The lease lapses if a run outlives it, and another run may then hold the host. The first run
+    # must find that out at its next write and stop, not render, start or mark the host.
+    proc, _ = _deploy(host, _release(OLD, "b"))
+    assert proc.returncode == 0, proc.stdout[-4000:]
+    (_workspace(host) / "weft.db").write_bytes(b"catalog")
+    (host / "engine.log").unlink()
+    # During the backup, the holder goes away as a lapsed lease does.
+    hook = host / "on-backup"
+    hook.write_text("#!/bin/sh\nexec python3 -c 'import os, re, signal, sys; "
+                    "held = open(sys.argv[1]).read(); "
+                    "os.kill(int(re.search(r\"[(]pid ([0-9]+),\", held).group(1)), signal.SIGKILL)' "
+                    f"'{_lock_file(host)}'\n")
+    hook.chmod(0o755)
+
+    proc, log = _deploy(host, _release(NEW, "a"))
+
+    assert proc.returncode != 0, proc.stdout[-4000:]
+    assert "no longer holds the host's lock" in proc.stdout, proc.stdout[-4000:]
+    assert not _ups(log), "a run that lost its lock started the host:\n" + log
+    assert f"WEFT_RELEASE={OLD}" in _env(host), "a run that lost its lock rendered .env"
+    assert (_state(host) / "deploy.release").read_text() == f"{OLD}\n"
+    assert (_state(host) / "deploy.state").read_text() == f"deploying {DIGEST}\n"
+
+
+def test_the_workspace_play_takes_the_lock_before_it_places_the_monorepo(tmp_path):
+    # Every run on a host executes deploy.sh from one checkout, and placing the monorepo updates it
+    # with force. A second run that placed it before trying the lock could swap the scripts under
+    # the run holding the host, even though it is then refused. So the real play, launched while
+    # another run holds the host, must stop before placement.
+    srv = tmp_path / "srv"
+    state = srv / "weft-state/workspaces/ws1"
+    state.mkdir(parents=True)
+    clone = tmp_path / "clone-never-placed"
+    host_vars = {
+        "ansible_connection": "local", "ansible_python_interpreter": "{{ ansible_playbook_python }}",
+        "weft_release": f"v1.0.0@{DIGEST}", "weft_workspace_id": "ws1", "weft_workspace_name": "acme",
+        "weft_domain": "weft.example.test", "weft_environment": "rack",
+        "weft_providers": {"p": {"name": "p", "endpoint": "https://p.example.test", "wire": "openai",
+                                 "budget": 1, "models": {"standard": "m"}}},
+        "weft_default_provider": "p", "weft_daily_tokens": 1000, "weft_tracker_bot_login": "bot",
+        "weft_root": str(srv / "weft"), "weft_state_root": str(srv / "weft-state"),
+        "openbao_addr": "http://127.0.0.1:9", "local_monorepo_dir": str(clone),
+    }
+    inventory = tmp_path / "inventory.yml"
+    groups = {"weft_workspaces": {"hosts": {"localhost": host_vars}}}
+    inventory.write_text(yaml.safe_dump({"all": {"children": groups}}))
+    launch = {"weft_workspace_hosts": "weft_workspaces", "ansible_become": False,
+              "_weft_state_owner": os.environ.get("USER") or str(os.getuid()),
+              "_weft_state_group": grp.getgrgid(os.getgid()).gr_name}
+    # The real play and task library, but for the sudo password lookup, which needs OpenBao.
+    pb = tmp_path / "pb"
+    (pb / "tasks").mkdir(parents=True)
+    shutil.copy(PLAYBOOKS / "weft-workspace.yml", pb / "weft-workspace.yml")
+    for name in ("vars", "filter_plugins"):
+        (pb / name).symlink_to(PLAYBOOKS / name)
+    for task in (PLAYBOOKS / "tasks").iterdir():
+        (pb / "tasks" / task.name).symlink_to(task)
+    (pb / "tasks/resolve-become-password.yml").unlink()
+    (pb / "tasks/resolve-become-password.yml").write_text(yaml.safe_dump([{"ansible.builtin.meta": "noop"}]))
+    with open(state / "deploy.lock", "w") as held:
+        held.write("'Roll back one weft host by hand' since 2026-12-02T10:00:00Z\n")
+        held.flush()
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        proc = run_playbook(pb / "weft-workspace.yml", tmp_path, "-e", json.dumps(launch),
+                            inventory=inventory, env={"ANSIBLE_NOCOLOR": "1"})
+
+    assert proc.returncode != 0, proc.stdout[-4000:]
+    assert "locked by another deploy or rollback" in proc.stdout, proc.stdout[-4000:]
+    assert "Place the monorepo" not in proc.stdout, "the checkout was placed before the lock:\n" + proc.stdout[-4000:]
+    assert not clone.exists()
+
+
+STAGING = {"weft_environment": "staging"}
+
+
+def test_a_staging_host_on_its_pin_is_not_skipped_while_another_run_holds_it(host):
+    # A rollback holds the host while it fetches its model, with the old healthy marker and image
+    # still in place. A staging deploy that took that for "already on its pin" would record staging
+    # healthy on GitHub while the rollback stops the workspace. So the lock comes first: refused and
+    # nothing recorded while it is held, skipped and recorded once it is free.
+    release = _release(NEW, "a")
+    proc, _ = _deploy(host, release, STAGING)
+    assert proc.returncode == 0, proc.stdout[-4000:]
+    (host / "running").write_text(release["images"]["weft-workspace"])
+    (host / "github-record").unlink()
+    (host / "engine.log").unlink()
+
+    with open(_lock_file(host), "w") as held:
+        held.write("'Roll back one weft host by hand' since 2026-12-02T10:00:00Z\n")
+        held.flush()
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        proc, log = _deploy(host, release, STAGING)
+
+    assert proc.returncode != 0, proc.stdout[-4000:]
+    assert "locked by another deploy or rollback" in proc.stdout, proc.stdout[-4000:]
+    assert "already runs" not in proc.stdout, proc.stdout[-4000:]
+    assert not (host / "github-record").exists(), "staging was recorded while another run held the host"
+
+    proc, log = _deploy(host, release, STAGING)
+
+    assert proc.returncode == 0, proc.stdout[-4000:]
+    assert "already runs" in proc.stdout and not _stops(log), proc.stdout[-4000:]
+    assert (host / "github-record").exists()
+    assert _lock_is_free(host), "a skipped host was left locked"
+
+
 RACK = {"weft_environment": "rack"}
 
 
@@ -1091,6 +1322,60 @@ def test_a_rack_pin_at_or_after_the_release_the_host_last_started_deploys(host, 
     assert proc.returncode == 0, proc.stdout[-4000:]
     assert len(_ups(log)) == 1, log
     assert (_state(host) / "deploy.release").read_text() == f"{pin}\n"
+
+
+def test_a_rack_host_with_no_record_is_held_to_the_release_its_env_names(host):
+    # A host started before deploy.release existed, or whose state directory came back without it,
+    # still names what it last ran in its rendered .env.
+    _state(host).mkdir(parents=True)
+    (host / "clone/platform/services/weft-workspace/deployment/.env").write_text("WEFT_RELEASE=v1.2.0\n")
+
+    proc, log = _deploy(host, _release(OLD, "b", version="v1.1.0"), RACK)
+
+    assert proc.returncode != 0, proc.stdout[-4000:]
+    assert "last started on v1.2.0" in proc.stdout and "Roll Back weft Host" in proc.stdout, proc.stdout[-4000:]
+    assert not _stops(log) and not _ups(log), "a downgrade touched the host:\n" + log
+
+
+def test_check_mode_refuses_the_rack_downgrade_the_real_run_would(host):
+    # A dry run that says "would be deployed" for a pin the real run refuses tells the operator
+    # nothing about the Roll Back weft Host they need. The comparison reads only, so it runs.
+    _state(host).mkdir(parents=True)
+    (_state(host) / "deploy.release").write_text("v1.2.0\n")
+
+    proc, log = _deploy(host, _release(OLD, "b", version="v1.1.0"), RACK, check=True)
+
+    assert proc.returncode != 0, proc.stdout[-4000:]
+    assert "Roll Back weft Host" in proc.stdout, proc.stdout[-4000:]
+    assert "would be deployed" not in proc.stdout, proc.stdout[-4000:]
+    assert not _stops(log) and not _ups(log), log
+    assert not _lock_file(host).exists(), "a dry run took the host's lock"
+    assert not (_state(host) / "deploy.state").exists()
+    assert (_state(host) / "deploy.release").read_text() == "v1.2.0\n"
+
+
+@pytest.mark.parametrize("env_release, restarted", [("v1.1.0", False), ("v1.2.0", True)],
+                         ids=["env-left-older-by-a-failed-rollback", "env-names-what-last-ran"])
+def test_a_failed_backup_starts_the_old_release_again_only_if_it_is_what_last_ran(host, env_release, restarted):
+    # A rollback to v1.1.0 whose restore failed leaves v1.1.0's .env beside v1.2.0's catalog and
+    # record. Re-pinned to v1.2.0, a deploy whose backup then fails must not start v1.1.0 against
+    # that catalog: the host is left stopped and the run says how to recover.
+    proc, _ = _deploy(host, _release(NEW, "a", version="v1.2.0"), RACK)
+    assert proc.returncode == 0, proc.stdout[-4000:]
+    env = host / "clone/platform/services/weft-workspace/deployment/.env"
+    env.write_text(env.read_text().replace("WEFT_RELEASE=v1.2.0", f"WEFT_RELEASE={env_release}"))
+    (_state(host) / "deploy.state").write_text(f"deploying {DIGEST}\n")
+    (_workspace(host) / "weft.db").write_bytes(b"catalog")
+    (host / "backup-fails").touch()
+    (host / "engine.log").unlink()
+
+    proc, log = _deploy(host, _release(NEW, "a", version="v1.2.0"), RACK)
+
+    assert proc.returncode != 0, proc.stdout[-4000:]
+    assert len(_ups(log)) == (1 if restarted else 0), log
+    if not restarted:
+        assert "left STOPPED" in proc.stdout, proc.stdout[-4000:]
+    assert (_state(host) / "deploy.release").read_text() == "v1.2.0\n"
 
 
 def test_staging_deploys_whatever_commit_it_is_given(host):

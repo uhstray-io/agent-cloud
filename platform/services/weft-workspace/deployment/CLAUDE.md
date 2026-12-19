@@ -44,7 +44,12 @@ those images too, so a session is never the first thing to find one missing.
   set.
 - **One run at a time per host.** Every deploy and rollback holds the host's lock
   (`tasks/weft-host-lock.yml`, a kernel flock on the root-owned `deploy.lock` in the state
-  directory) from before it fetches anything for the stop until it ends; a second launch is refused.
+  directory); a second launch is refused. A deploy takes it before it places the monorepo (the
+  checkout every run executes `deploy.sh` from) and a rollback before it reads the host, and both
+  renew the lease before each write, so a run whose lease lapsed writes nothing more.
+- **A backup that fails restarts the old release only if it is what last ran.** When the rendered
+  `.env` names a release other than `deploy.release` (a rollback that failed after rendering), the
+  deploy leaves the host stopped rather than start an older binary against a migrated catalog.
 - **A deploy moves a rack host forward only.** A pin older than `deploy.release` (the release the
   host was last started on, root's) is refused; going back is Roll Back weft Host, which restores.
 - **Only the three workspace containers mount the workspace directory** (weft's D537), and only

@@ -19,10 +19,13 @@
 # A host already running its pin is left alone, so re-launching a rollout continues it where it
 # stopped. weft_force_redeploy deploys it again anyway.
 #
-# On the rack, a pin older than the release the host was last started on is refused: going back
-# is Roll Back weft Host, because the newer release has migrated the catalog. Everything from the
-# backup's reads to the end runs under the host's lock (tasks/weft-host-lock.yml), so a second
-# deploy or a rollback of the same host is refused rather than interleaved with this one.
+# On the rack, a pin older than the release the host was last started on is refused, under --check
+# as well: going back is Roll Back weft Host, because the newer release has migrated the catalog.
+#
+# The caller holds the host's lock (tasks/weft-host-lock.yml) from before it places the monorepo
+# until after this ends, and releases it in its own `always`; this file renews the lease before it
+# reads the host and before each write, so a second deploy or a rollback of the same host is
+# refused rather than interleaved with this one, and a run that lost the lock writes nothing more.
 #
 # Caller passes (and loads vars/weft.yml):
 #   weft_release          the host's pin (tasks/weft-release.yml)
@@ -31,18 +34,18 @@
 #   _weft_deploy_dir      the role's service directory in the monorepo clone on the VM
 #   _weft_label           how the messages name this host ("workspace <id>" / "front door")
 #   _weft_health_argv     the role's health command, run from _weft_deploy_dir
+#   _weft_lock_holder     set by tasks/weft-host-lock.yml's take (not under --check)
 
 - name: "Preflight: release.json, signatures and images"
   ansible.builtin.include_tasks: weft-release.yml
 
-- name: "Check mode: report and stop here"
-  ansible.builtin.debug:
-    msg: "check mode: {{ _weft_label }} would be deployed to {{ weft_release }}; nothing was stopped, backed up or started."
-  when: ansible_check_mode
-
-- name: "Check mode: end this host"
-  ansible.builtin.meta: end_host
-  when: ansible_check_mode
+# The caller took the host's lock before it placed the monorepo (weft-workspace.yml, weft-door.yml),
+# so everything read below is read while no other deploy or rollback can change it. Renewing the
+# lease here also proves the lock is this run's.
+- name: "Confirm this run holds the host's lock: {{ _weft_label }}"
+  ansible.builtin.include_tasks: weft-host-lock.yml
+  vars:
+    _weft_lock_action: renew
 
 # What runs now, as the containers report it. Used only to leave a host on its pin alone, and to
 # name the backup set: neither chooses an image, so a forged answer can at worst skip a deploy,
@@ -77,18 +80,6 @@
   failed_when: false
   check_mode: false
 
-- name: "Name the two versions"
-  ansible.builtin.set_fact:
-    _weft_to: "{{ _weft_release_name }}"
-    _weft_from: "{{ (_weft_env_release.stdout | default('') | trim) or 'none' }}"
-    # Healthy at the pinned digest, by the deploy's own record, AND every container running the
-    # release's image (deploy.sh images prints one "<image> <running>" line per container).
-    _weft_on_pin: >-
-      {{ (_weft_marker.stdout | default('') | trim) == ('healthy ' ~ _weft_release_digest)
-         and _weft_running.rc == 0
-         and (_weft_running.stdout_lines | length) > 0
-         and (_weft_running.stdout_lines | reject('equalto', _weft_images[_weft_images_by_role[_weft_role][0]] ~ ' true') | list | length) == 0 }}
-
 # The release this host was last started on, recorded by the deploy (below) and by a rollback in
 # the state directory, root's: the deploy user cannot write it, so the orchestrator cannot forge it
 # to let a downgrade through.
@@ -100,13 +91,31 @@
   failed_when: false
   check_mode: false
 
+# Under --check the release is not fetched, so the pin's own name stands for it.
+- name: "Name the two versions"
+  ansible.builtin.set_fact:
+    _weft_to: "{{ _weft_release_name if _weft_release_name is defined else _weft_pinned_name }}"
+    _weft_from: "{{ (_weft_env_release.stdout | default('') | trim) or 'none' }}"
+    _weft_recorded: "{{ _weft_last_release.stdout | default('') | trim }}"
+
+# A host started before deploy.release existed, or whose state directory came back without it,
+# has no record: the release its rendered .env names is the one it last started on.
+- name: "Name the release this host was last started on"
+  ansible.builtin.set_fact:
+    _weft_last: "{{ _weft_recorded or (_weft_from if _weft_from != 'none' else '') }}"
+    # What was running may be started again after a backup that failed only when the .env still
+    # names the release the host was last started on. A rollback that failed after rendering an
+    # older release's .env leaves the two apart, and that older binary cannot open the catalog the
+    # newer one migrated.
+    _weft_restartable: "{{ _weft_from != 'none' and (_weft_recorded | length == 0 or _weft_recorded == _weft_from) }}"
+
 # A release's first start migrates the catalog, and an older binary cannot open a newer catalog. So a
 # pin moved back is not a deploy: going back restores the backup taken before the newer release, a
 # person's step through Roll Back weft Host, which does not pass here. The rack only: its pins are
-# versions, which have an order; staging's commits have none.
+# versions, which have an order; staging's commits have none. Run under --check too, so the
+# preview refuses what the real run would.
 - name: "Refuse a rack pin older than the release this host was last started on"
   vars:
-    _weft_last: "{{ _weft_last_release.stdout | default('') | trim }}"
     _weft_semver: '^v[0-9]+\.[0-9]+\.[0-9]+$'
   ansible.builtin.assert:
     that:
@@ -119,28 +128,34 @@
       Roll Back weft Host with this host and the backup set taken before {{ _weft_last }}.
   when: weft_environment | default('') == 'rack'
 
+- name: "Check mode: report and stop here"
+  ansible.builtin.debug:
+    msg: "check mode: {{ _weft_label }} would be deployed to {{ weft_release }}; nothing was stopped, backed up or started."
+  when: ansible_check_mode
+
+- name: "Check mode: end this host"
+  ansible.builtin.meta: end_host
+  when: ansible_check_mode
+
+- name: "Decide whether the host is already on its pin"
+  ansible.builtin.set_fact:
+    # Healthy at the pinned digest, by the deploy's own record, AND every container running the
+    # release's image (deploy.sh images prints one "<image> <running>" line per container).
+    _weft_on_pin: >-
+      {{ (_weft_marker.stdout | default('') | trim) == ('healthy ' ~ _weft_release_digest)
+         and _weft_running.rc == 0
+         and (_weft_running.stdout_lines | length) > 0
+         and (_weft_running.stdout_lines | reject('equalto', _weft_images[_weft_images_by_role[_weft_role][0]] ~ ' true') | list | length) == 0
+         and not (weft_force_redeploy | default(false) | bool) }}
+
+# Not end_host: the caller's `always` releases the host's lock, and end_host would skip it.
 - name: "Leave alone a host already on its pin"
   ansible.builtin.debug:
     msg: "{{ _weft_label }} already runs {{ _weft_to }} (release.json {{ _weft_release_digest }}); weft_force_redeploy deploys it again."
-  when:
-    - _weft_on_pin | bool
-    - not (weft_force_redeploy | default(false) | bool)
+  when: _weft_on_pin | bool
 
-- name: "End this host: already on its pin"
-  ansible.builtin.meta: end_host
-  when:
-    - _weft_on_pin | bool
-    - not (weft_force_redeploy | default(false) | bool)
-
-# Before anything is read for the backup, fetched into the workspace or stopped: a second deploy
-# or a rollback of this host is refused here while this one runs, and the lock is released however
-# this one ends (tasks/weft-host-lock.yml).
-- name: "Take the host's lock: {{ _weft_label }}"
-  ansible.builtin.include_tasks: weft-host-lock.yml
-  vars:
-    _weft_lock_action: take
-
-- name: "Under the host's lock"
+- name: "Deploy {{ _weft_label }}"
+  when: not (_weft_on_pin | bool)
   block:
     - name: "Find the data a backup must copy"
       ansible.builtin.stat:
@@ -172,11 +187,26 @@
           {{ _weft_data.stat.size | default(0) }}-byte database: not enough for the backup copy.
           Nothing was stopped.
 
+    - name: "Say that a backup that fails will leave the host stopped"
+      ansible.builtin.debug:
+        msg: >-
+          {{ _weft_label }}: its .env names {{ _weft_from }} but it was last started on
+          {{ _weft_recorded }} (a rollback that did not finish?). If the backup below fails, nothing
+          is started again: {{ _weft_from }} may not open a catalog {{ _weft_recorded }} migrated.
+      when:
+        - _weft_from != 'none'
+        - not (_weft_restartable | bool)
+
     # Fetched and checked against the signed sum before anything stops: a model that cannot be had
     # leaves the running release alone.
     - name: "Workspace: the release's whisper model, before the stop"
       ansible.builtin.include_tasks: weft-whisper-model.yml
       when: _weft_role == 'workspace'
+
+    - name: "Renew the host's lock before the stop"
+      ansible.builtin.include_tasks: weft-host-lock.yml
+      vars:
+        _weft_lock_action: renew
 
     - name: "Mark this host deploying {{ _weft_release_digest }}"
       ansible.builtin.copy:
@@ -224,14 +254,21 @@
           environment: "{{ _weft_deploy_env }}"
           changed_when: true
           when:
-            - _weft_from != 'none'
+            - _weft_restartable | bool
+            - not (_weft_lock_lost | default(false) | bool)
             - not ansible_check_mode
 
         - name: "Fail: the backup did not verify"
           ansible.builtin.fail:
             msg: >-
               {{ _weft_label }} was not deployed to {{ _weft_to }}: '{{ ansible_failed_task.name | default('unknown step') }}'
-              failed before anything changed. It is still on {{ _weft_from }}.
+              failed before anything changed.
+              {{ ('It is still on ' ~ _weft_from ~ '.') if (_weft_restartable | bool) else
+                 ('It is left STOPPED: its .env names ' ~ _weft_from ~ ', but it was last started on '
+                  ~ _weft_recorded ~ ', whose catalog ' ~ _weft_from ~ ' may not open, so nothing was started.
+                  Find why the backup failed, then deploy ' ~ _weft_recorded ~ ' again, or launch Roll Back
+                  weft Host with a backup set you trust.') if _weft_from != 'none' else
+                 'Nothing was running before it.' }}
 
     - name: "Note when the deploy started (health counts passes after this)"
       ansible.builtin.command: date -u +%Y-%m-%dT%H:%M:%SZ
@@ -241,6 +278,11 @@
 
     - name: "Deploy, check and watch"
       block:
+        - name: "Renew the host's lock before the start"
+          ansible.builtin.include_tasks: weft-host-lock.yml
+          vars:
+            _weft_lock_action: renew
+
         - name: "Render .env for {{ _weft_to }}"
           ansible.builtin.template:
             src: "{{ playbook_dir }}/../services/weft-{{ _weft_role }}/deployment/templates/{{ _weft_role }}.env.j2"
@@ -298,6 +340,13 @@
           check_mode: false
           when: _weft_role == 'door'
 
+        # The watch is the longest stretch without a write, so the lease is renewed just before it
+        # and again before the healthy mark: a run that lost the lock meanwhile writes nothing more.
+        - name: "Renew the host's lock before the watch"
+          ansible.builtin.include_tasks: weft-host-lock.yml
+          vars:
+            _weft_lock_action: renew
+
         - name: "Restart counts at the start of the watch"
           ansible.builtin.command:
             argv: [bash, deploy.sh, restarts]
@@ -334,6 +383,11 @@
           changed_when: false
           check_mode: false
 
+        - name: "Renew the host's lock before the healthy mark"
+          ansible.builtin.include_tasks: weft-host-lock.yml
+          vars:
+            _weft_lock_action: renew
+
         # Only here: the one state in which a re-launch may leave this host alone.
         - name: "Mark this host healthy at {{ _weft_release_digest }}"
           ansible.builtin.copy:
@@ -361,9 +415,3 @@
               {{ ('The backup taken before it is ' ~ _weft_backup_set ~ '. ') if (_weft_backup_set | default('') | length > 0) else '' }}To
               go back to {{ _weft_from }}: revert this host's weft_release in site-config, sync the
               inventory, then launch Roll Back weft Host with this host and that backup set.
-
-  always:
-    - name: "Release the host's lock: {{ _weft_label }}"
-      ansible.builtin.include_tasks: weft-host-lock.yml
-      vars:
-        _weft_lock_action: release

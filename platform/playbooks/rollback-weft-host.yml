@@ -23,9 +23,9 @@
 # `restore` refuses while anything has the database open, refuses a copy that does not verify, and
 # refuses one newer than the release's binary, each before anything moves.
 #
-# The rollback holds the host's lock (tasks/weft-host-lock.yml) from before the whisper model is
-# fetched until it ends, so a deploy of the same host launched meanwhile is refused, and so is this
-# rollback while a deploy runs.
+# The rollback holds the host's lock (tasks/weft-host-lock.yml) from before it reads the host until
+# it ends, renewing it before the stop and before the healthy mark, so a deploy of the same host
+# launched meanwhile is refused, and so is this rollback while a deploy runs.
 
 # An extra var outranks every value this playbook computes, so refuse any that sets an
 # internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
@@ -156,29 +156,8 @@
       ansible.builtin.meta: end_host
       when: ansible_check_mode
 
-    - name: "Read the release the rendered .env names (it labels the set-aside database)"
-      ansible.builtin.command:
-        argv: [sed, -n, 's/^WEFT_RELEASE=//p', "{{ _weft_deploy_dir }}/.env"]
-      register: _weft_env_release
-      changed_when: false
-      failed_when: false
-      check_mode: false
-
-    - name: "Name both sides"
-      ansible.builtin.set_fact:
-        _weft_leaving: "{{ (_weft_env_release.stdout | default('') | trim) or 'unknown' }}"
-        _weft_to: "{{ _weft_release_name }}"
-
-    - name: "Report the rollback"
-      ansible.builtin.debug:
-        msg: "{{ _weft_label }}: from {{ _weft_leaving }} back to {{ _weft_to }}, restoring {{ weft_restore_from }}: {{ weft_rollback_reason }}"
-
-    - name: "Note when the rollback started"
-      ansible.builtin.command: date -u +%Y-%m-%dT%H:%M:%SZ
-      register: _weft_started
-      changed_when: false
-      check_mode: false
-
+    # Before anything is read from the host for the rollback: a deploy of the same host launched
+    # meanwhile is refused, and so is this rollback while a deploy runs (tasks/weft-host-lock.yml).
     - name: "Take the host's lock: {{ _weft_label }}"
       ansible.builtin.include_tasks: tasks/weft-host-lock.yml
       vars:
@@ -186,12 +165,32 @@
 
     - name: "Under the host's lock"
       block:
-        - name: "Workspace: the release's whisper model, before the stop"
-          ansible.builtin.include_tasks: tasks/weft-whisper-model.yml
-          when: _weft_role == 'workspace'
+        - name: "Read the release the rendered .env names (it labels the set-aside database)"
+          ansible.builtin.command:
+            argv: [sed, -n, 's/^WEFT_RELEASE=//p', "{{ _weft_deploy_dir }}/.env"]
+          register: _weft_env_release
+          changed_when: false
+          failed_when: false
+          check_mode: false
 
-        # The deploy's record (tasks/weft-deploy.yml): until this rollback comes back healthy, a
-        # re-launched deploy must not take the host for one already on its pin.
+        - name: "Name both sides"
+          ansible.builtin.set_fact:
+            _weft_leaving: "{{ (_weft_env_release.stdout | default('') | trim) or 'unknown' }}"
+            _weft_to: "{{ _weft_release_name }}"
+
+        - name: "Report the rollback"
+          ansible.builtin.debug:
+            msg: "{{ _weft_label }}: from {{ _weft_leaving }} back to {{ _weft_to }}, restoring {{ weft_restore_from }}: {{ weft_rollback_reason }}"
+
+        - name: "Note when the rollback started"
+          ansible.builtin.command: date -u +%Y-%m-%dT%H:%M:%SZ
+          register: _weft_started
+          changed_when: false
+          check_mode: false
+
+        # The deploy's record (tasks/weft-deploy.yml), first of all: until this rollback comes back
+        # healthy, nothing may take the host for one already on its pin, not even while the model
+        # is fetched.
         - name: "Mark this host deploying {{ _weft_release_digest }}"
           ansible.builtin.copy:
             content: "deploying {{ _weft_release_digest }}\n"
@@ -201,6 +200,15 @@
             mode: "0644"
           become: true
           when: not ansible_check_mode
+
+        - name: "Workspace: the release's whisper model, before the stop"
+          ansible.builtin.include_tasks: tasks/weft-whisper-model.yml
+          when: _weft_role == 'workspace'
+
+        - name: "Renew the host's lock before the stop"
+          ansible.builtin.include_tasks: tasks/weft-host-lock.yml
+          vars:
+            _weft_lock_action: renew
 
         - name: "Restore and start {{ _weft_to }}"
           block:
@@ -262,6 +270,11 @@
               delay: 10
               until: _weft_rollback_health.rc == 0
 
+            - name: "Renew the host's lock before the healthy mark"
+              ansible.builtin.include_tasks: tasks/weft-host-lock.yml
+              vars:
+                _weft_lock_action: renew
+
             - name: "Mark this host healthy at {{ _weft_release_digest }}"
               ansible.builtin.copy:
                 content: "healthy {{ _weft_release_digest }}\n"
@@ -286,7 +299,10 @@
               environment: "{{ _weft_deploy_env }}"
               changed_when: true
               failed_when: false
-              when: not ansible_check_mode
+              # A run that lost the lock leaves the host to the run that holds it now.
+              when:
+                - not ansible_check_mode
+                - not (_weft_lock_lost | default(false) | bool)
 
             - name: "Fail: the rollback did not come back healthy"
               ansible.builtin.fail:

@@ -17,9 +17,12 @@ Every step is launched by a person; no weft template has a schedule.
 - **Deploy weft Staging** (`deploy-weft-staging.yml`): staging's front door, then staging's workspace.
 - **Roll Back weft Host** (`rollback-weft-host.yml`): a front door is one of the hosts it takes.
 
-A deploy or a rollback holds its host's lock from before it fetches anything for the stop until it
-ends, so a second launch against the same host is refused, naming the run that holds it. If the run
-holding it is killed, the lock lapses after `weft_host_lock_minutes` (default 120).
+A deploy holds its host's lock from before it places the monorepo until it ends, and a rollback from
+before it reads the host, so a second launch against the same host is refused, naming the run that
+holds it. The lock is a lease the run renews before each write; if the run holding it is killed, it
+lapses `weft_host_lock_minutes` (default 120) after its last renewal, and a run that finds its lease
+lapsed stops before its next write. A `--check` run takes no lock, and still refuses a rack pin older
+than the release the host was last started on.
 
 Each runs `weft-door.yml`:
 
