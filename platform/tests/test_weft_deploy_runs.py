@@ -27,6 +27,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -1256,6 +1257,43 @@ def test_the_workspace_play_takes_the_lock_before_it_places_the_monorepo(tmp_pat
     assert "locked by another deploy or rollback" in proc.stdout, proc.stdout[-4000:]
     assert "Place the monorepo" not in proc.stdout, "the checkout was placed before the lock:\n" + proc.stdout[-4000:]
     assert not clone.exists()
+
+
+def test_a_lease_not_renewed_in_time_lets_the_lock_go_and_cannot_be_renewed(tmp_path):
+    _state(tmp_path).mkdir(parents=True)
+    lock = str(_lock_file(tmp_path))
+    taken = _run_lock_script(tmp_path, "_weft_lock_taker", lock, "1", "a drill")
+    assert taken.returncode == 0, taken.stderr
+    holder = taken.stdout.strip()
+    for _ in range(50):
+        if _lock_is_free(tmp_path):
+            break
+        time.sleep(0.1)
+    assert _lock_is_free(tmp_path), "the holder outlived its lease"
+    late = _run_lock_script(tmp_path, "_weft_lock_keeper", "renew", holder, lock)
+    assert late.returncode == 3, (late.returncode, late.stderr)
+
+
+def test_a_failed_backup_starts_nothing_once_the_lock_is_lost(host):
+    # The stop and the backup can outlast the lease, and another run may hold the host by the time
+    # the backup fails. The rescue checks the lock afresh and starts nothing without it.
+    proc, _ = _deploy(host, _release(OLD, "b"))
+    assert proc.returncode == 0, proc.stdout[-4000:]
+    (_workspace(host) / "weft.db").write_bytes(b"catalog")
+    (host / "backup-fails").touch()
+    (host / "engine.log").unlink()
+    hook = host / "on-backup"
+    hook.write_text("#!/bin/sh\nexec python3 -c 'import os, re, signal, sys; "
+                    "held = open(sys.argv[1]).read(); "
+                    "os.kill(int(re.search(r\"[(]pid ([0-9]+),\", held).group(1)), signal.SIGKILL)' "
+                    f"'{_lock_file(host)}'\n")
+    hook.chmod(0o755)
+
+    proc, log = _deploy(host, _release(NEW, "a"))
+
+    assert proc.returncode != 0, proc.stdout[-4000:]
+    assert not _ups(log), "a run that lost its lock started the old release again:\n" + log
+    assert "started nothing and left the host to" in proc.stdout, proc.stdout[-4000:]
 
 
 STAGING = {"weft_environment": "staging"}

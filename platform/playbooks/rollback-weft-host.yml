@@ -230,6 +230,12 @@
               ansible.builtin.include_tasks: tasks/weft-workspace-files.yml
               when: _weft_role == 'workspace'
 
+            # Renewed right before the restore, which may run long: it gets the whole lease.
+            - name: "Renew the host's lock before the restore"
+              ansible.builtin.include_tasks: tasks/weft-host-lock.yml
+              vars:
+                _weft_lock_action: renew
+
             - name: "Restore the named backup, setting the current database aside"
               ansible.builtin.command:
                 argv: [bash, deploy.sh, restore, --from, "{{ weft_restore_from }}", --label, "failed-{{ _weft_leaving }}"]
@@ -237,6 +243,11 @@
               environment: "{{ _weft_deploy_env }}"
               changed_when: true
               when: not ansible_check_mode
+
+            - name: "Renew the host's lock before the record and the start"
+              ansible.builtin.include_tasks: tasks/weft-host-lock.yml
+              vars:
+                _weft_lock_action: renew
 
             # The release whose first start opens the restored catalog. A later deploy reads it to
             # refuse a pin older than this (tasks/weft-deploy.yml).
@@ -303,6 +314,16 @@
               when:
                 - not ansible_check_mode
                 - not (_weft_lock_lost | default(false) | bool)
+
+            - name: "Fail: the rollback lost the host's lock"
+              ansible.builtin.fail:
+                msg: >-
+                  {{ _weft_label }}: going back to {{ _weft_to }} stopped at
+                  '{{ ansible_failed_task.name | default('unknown step') }}' because this run no longer
+                  holds the host's lock. It did not stop the containers: the host is left to the run
+                  that holds the lock now. No file was deleted. Look at Semaphore's running tasks
+                  before launching anything against this host.
+              when: _weft_lock_lost | default(false) | bool
 
             - name: "Fail: the rollback did not come back healthy"
               ansible.builtin.fail:

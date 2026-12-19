@@ -32,6 +32,8 @@
 #
 # Caller passes:
 #   _weft_lock_action   take | renew | release
+#   _weft_lock_fail_on_loss   renew only, default true; false records the loss in _weft_lock_lost
+#                       without failing, for a rescue that must still report its own failure
 #   _weft_state_dir     the role's state directory (root's; vars/weft.yml), which must exist
 #   _weft_label         how the messages name this host
 # with vars/weft.yml loaded. `take` sets _weft_lock_holder ("<pid> <token>"), which `renew` and
@@ -90,13 +92,20 @@
                   null = os.open(os.devnull, os.O_RDWR)
                   for n in (0, 1, 2):
                       os.dup2(null, n)
-                  me, lease = os.getpid(), {"until": since + ttl, "renewed": 0}
+                  # The lease runs on the monotonic clock, so a wall-clock step neither ends it early nor
+                  # stretches it; the wall clock only stamps the record people read.
+                  me, lease = os.getpid(), {"until": time.monotonic() + ttl, "wall": since + ttl, "renewed": 0}
                   def record():
                       os.ftruncate(fd, 0)
                       os.pwrite(fd, ("'%s' since %s, until %s at the latest, renewed %d times (pid %d, token %s)\n" % (
-                          who, stamp(since), stamp(lease["until"]), lease["renewed"], me, token)).encode(), 0)
+                          who, stamp(since), stamp(lease["wall"]), lease["renewed"], me, token)).encode(), 0)
                   def renew(signum, frame):
-                      lease["until"], lease["renewed"] = time.time() + ttl, lease["renewed"] + 1
+                      # A lease already over stays over: the record is left as it is, so the keeper
+                      # sees no answer and the run stops, rather than renewing a lock about to be let go.
+                      if time.monotonic() >= lease["until"]:
+                          return
+                      lease["until"], lease["wall"] = time.monotonic() + ttl, time.time() + ttl
+                      lease["renewed"] += 1
                       record()
                   signal.signal(signal.SIGUSR1, renew)
                   signal.signal(signal.SIGTERM, lambda signum, frame: os._exit(0))
@@ -107,7 +116,7 @@
                   os._exit(1)
               # A renewal moves the deadline while this sleeps; it is read again at least every 10 s.
               while True:
-                  left = lease["until"] - time.time()
+                  left = lease["until"] - time.monotonic()
                   if left <= 0:
                       os._exit(0)
                   time.sleep(min(left, 10))
@@ -226,16 +235,17 @@
     - _weft_lock_kept.rc | default(0) == 3
 
 - name: "Stop: this run no longer holds {{ _weft_label }}"
+  when:
+    - _weft_lock_action == 'renew'
+    - not ansible_check_mode
+    - _weft_lock_kept.rc | default(0) == 3
+    - _weft_lock_fail_on_loss | default(true) | bool
   ansible.builtin.fail:
     msg: >-
       {{ _weft_label }}: this run no longer holds the host's lock
       ({{ _weft_lock_kept.stderr | default('') | trim }}), so it stops before its next write.
       Whatever runs the host now is another run's; look at Semaphore's running tasks before
       launching anything against it.
-  when:
-    - _weft_lock_action == 'renew'
-    - not ansible_check_mode
-    - _weft_lock_kept.rc | default(0) == 3
 
 - name: "Forget the released holder"
   ansible.builtin.set_fact:

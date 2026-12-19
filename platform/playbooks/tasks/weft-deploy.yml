@@ -108,6 +108,9 @@
     # older release's .env leaves the two apart, and that older binary cannot open the catalog the
     # newer one migrated.
     _weft_restartable: "{{ _weft_from != 'none' and (_weft_recorded | length == 0 or _weft_recorded == _weft_from) }}"
+    # The release whose catalog the backup copies, and so the one a rollback goes back to: the
+    # record when there is one, since the .env can name an older release a rollback rendered.
+    _weft_base: "{{ _weft_recorded or _weft_from }}"
 
 # A release's first start migrates the catalog, and an older binary cannot open a newer catalog. So a
 # pin moved back is not a deploy: going back restores the backup taken before the newer release, a
@@ -232,7 +235,7 @@
 
         - name: "Back up before deploying {{ _weft_to }}"
           ansible.builtin.command:
-            argv: [bash, deploy.sh, backup, --from, "{{ _weft_from }}", --to, "{{ _weft_to }}"]
+            argv: [bash, deploy.sh, backup, --from, "{{ _weft_base }}", --to, "{{ _weft_to }}"]
             chdir: "{{ _weft_deploy_dir }}"
           environment: "{{ _weft_deploy_env }}"
           register: _weft_backup
@@ -247,6 +250,19 @@
           when: _weft_data.stat.exists
 
       rescue:
+        - name: "Keep the step that failed"
+          ansible.builtin.set_fact:
+            _weft_backup_failed_step: "{{ ansible_failed_task.name | default('unknown step') }}"
+
+        # The stop and the backup may have outlasted the lease: before anything is started again,
+        # the lock must still be this run's. A lost lock is recorded, not raised, so the failure
+        # below is still the one reported.
+        - name: "Confirm the lock is still this run's before starting anything"
+          ansible.builtin.include_tasks: weft-host-lock.yml
+          vars:
+            _weft_lock_action: renew
+            _weft_lock_fail_on_loss: false
+
         - name: "Start what was running again"
           ansible.builtin.command:
             argv: [bash, deploy.sh, up]
@@ -261,9 +277,11 @@
         - name: "Fail: the backup did not verify"
           ansible.builtin.fail:
             msg: >-
-              {{ _weft_label }} was not deployed to {{ _weft_to }}: '{{ ansible_failed_task.name | default('unknown step') }}'
+              {{ _weft_label }} was not deployed to {{ _weft_to }}: '{{ _weft_backup_failed_step }}'
               failed before anything changed.
-              {{ ('It is still on ' ~ _weft_from ~ '.') if (_weft_restartable | bool) else
+              {{ ('This run no longer holds the host\'s lock, so it started nothing and left the host to
+                 the run that holds it now.') if (_weft_lock_lost | default(false) | bool) else
+                 ('It is still on ' ~ _weft_from ~ '.') if (_weft_restartable | bool) else
                  ('It is left STOPPED: its .env names ' ~ _weft_from ~ ', but it was last started on '
                   ~ _weft_recorded ~ ', whose catalog ' ~ _weft_from ~ ' may not open, so nothing was started.
                   Find why the backup failed, then deploy ' ~ _weft_recorded ~ ' again, or launch Roll Back
@@ -413,5 +431,5 @@
               {{ _weft_label }}: {{ _weft_to }} failed '{{ ansible_failed_task.name | default('unknown step') }}'
               and is left as it is; nothing was rolled back and nothing was deleted.
               {{ ('The backup taken before it is ' ~ _weft_backup_set ~ '. ') if (_weft_backup_set | default('') | length > 0) else '' }}To
-              go back to {{ _weft_from }}: revert this host's weft_release in site-config, sync the
+              go back to {{ _weft_base }}: revert this host's weft_release in site-config, sync the
               inventory, then launch Roll Back weft Host with this host and that backup set.
