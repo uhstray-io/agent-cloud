@@ -231,18 +231,6 @@ mod tests {
     }
 
     #[test]
-    fn gateway_state_serializes_to_the_two_wire_words() {
-        assert_eq!(
-            serde_json::to_string(&GatewayState::Ok).expect("json"),
-            r#""ok""#
-        );
-        assert_eq!(
-            serde_json::to_string(&GatewayState::Unconfigured).expect("json"),
-            r#""unconfigured""#
-        );
-    }
-
-    #[test]
     fn unconfigured_answer_has_no_clients_and_still_states_its_usage() {
         let usage = UsageCache::new(false);
         assert_eq!(

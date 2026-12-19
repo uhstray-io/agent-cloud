@@ -19,10 +19,32 @@
 #   mail_captured_retries     optional, default 10
 #   mail_captured_delay       optional, default 3 (seconds between reads)
 #
-# Why a per-run marker or a since-time. A message an earlier run left in the catcher would satisfy a check that
-# matched only the recipient and the subject. So the caller puts a per-run marker in mail_captured_subject, or
-# sets mail_captured_since to the time its run began, and only this run's message counts (plan 29, S2).
+# Why a per-run marker. The catcher is shared, so a message an earlier run or another sender left in it would satisfy a
+# check that matched only a fixed recipient and subject. The caller therefore makes a value unique to its run and has the
+# message carry it: a recipient made for the run in mail_captured_recipient (the catcher accepts any recipient), or a
+# marker in mail_captured_subject when the sender lets the caller choose the subject. mail_captured_since is only a
+# second condition: it is precise to the second, so on its own it lets through a matching message stored earlier in the
+# same second (docs/MISTAKES.md 5.55). The Authentik proof in deploy-authentik.yml sends to a recipient made for the run;
 # platform/playbooks/tasks/o11y-alert-probe.yml matches its Discord delivery on a per-run marker the same way.
+#
+# Refusal. The first task refuses a run that sets one of the four catcher inputs (mail_captured_api_url,
+# mail_captured_recipient, mail_captured_subject and mail_captured_since) as an extra var (-e), and it refuses by NAME: it
+# reads the names of the extra vars (filter_plugins/extra_var_names.py) and never their values, so a templated extra var
+# cannot slip past it. An extra var outranks the caller's include vars, so a forged since-time or subject could let an
+# older or another message pass. A caller passes the inputs as include vars or play vars, never as extra vars.
+# mail_captured_limit, mail_captured_retries and mail_captured_delay are not refused: a forged value can only make the
+# read miss a real message (a false failure), because a match still needs the recipient, the subject and the since-time.
+
+- name: Refuse a catcher input given on the command line
+  ansible.builtin.assert:
+    that:
+      - (['mail_captured_api_url', 'mail_captured_recipient', 'mail_captured_subject', 'mail_captured_since'] | intersect('' | extra_var_names)) | length == 0
+    fail_msg: >-
+      Refusing: set on the command line, not as an include var:
+      {{ (['mail_captured_api_url', 'mail_captured_recipient', 'mail_captured_subject', 'mail_captured_since'] | intersect('' | extra_var_names)) | join(', ') }}.
+      An extra var outranks the caller's include vars, so a forged since-time, recipient, subject or URL could pass the check on an older or forged message.
+      Set the value as an include var or a play var instead. Nothing was read.
+    quiet: true
 
 - name: Require an http or https API URL for the mail catcher
   ansible.builtin.assert:

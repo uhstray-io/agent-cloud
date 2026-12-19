@@ -160,7 +160,7 @@ PY
   # starts what was running again when the backup does not verify). Both sit inside the block that
   # holds the host's lock, whose `always` releases it; that is not the rescue, so it is cut off.
   local rescue
-  rescue=$(tac "$PB/tasks/weft-deploy.yml" | sed '/^      rescue:$/q' | tac | sed '/^  always:$/,$d')
+  rescue=$(awk '/^      rescue:$/{buf=""} /^  always:$/{exit} {buf=buf $0 "\n"} END{printf "%s", buf}' "$PB/tasks/weft-deploy.yml")
   assert_grep -qE '^      rescue:$' <<<"$rescue"
   assert_grep -qF 'ansible.builtin.fail:' <<<"$rescue"
   refute_grep -qE 'deploy\.sh, (restore|up)|include_tasks' <<<"$rescue"

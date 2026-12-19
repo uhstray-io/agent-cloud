@@ -222,7 +222,7 @@ PY
   grep -qF 'PLANE_OIDC_CLIENT_SECRET={{ secrets.plane_oidc_client_secret }}' "$ak/templates/env.j2"
   # Plane shared-reads it (never stores a copy) and converges its instance settings with it.
   # Read only when OIDC is configured, so a host without it never depends on Deploy Authentik.
-  grep -qF "if plane_authentik_base is defined else [] }}" "$PLAYBOOK"
+  grep -qF "if plane_authentik_base is defined else [])" "$PLAYBOOK"
   # Unset is the kill switch: OIDC is switched off, not left as it was.
   grep -qF "{'IS_OIDC_ENABLED': '0'} if plane_authentik_base is not defined" "$PLAYBOOK"
   grep -qF "'OIDC_CLIENT_SECRET': _shared.plane_oidc_client_secret" "$PLAYBOOK"

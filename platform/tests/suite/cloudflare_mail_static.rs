@@ -4,11 +4,12 @@
 //! mail.tf must keep `proxied = false`, `prevent_destroy = true` and an empty default, and hold no
 //! address, record id or site name. The generated `mail-imports.tf` is ignored by its exact name and
 //! never tracked. The playbook refuses the record map as an extra var, removes a stale generated file
-//! only in a real run, keeps the bearer-token lookup and the guard hidden, and applies only after the
-//! mail guard's assert.
+//! in a real run, and keeps the bearer-token lookup and the guard hidden. The run tier
+//! `cloudflare_mail_tofu_run_playbook` checks the dry-run refusal of a stale file and that a refused
+//! mail guard stops apply.
 
 use agent_cloud_tests::repo;
-use agent_cloud_tests::text::read;
+use agent_cloud_tests::text::{any_line, read};
 use agent_cloud_tests::yaml::Node;
 use regex::Regex;
 
@@ -26,13 +27,6 @@ fn named<'a>(tasks: &'a [Node], name: &str) -> &'a Node {
     let found: Vec<&Node> = tasks.iter().filter(|t| name_of(t) == Some(name)).collect();
     assert_eq!(found.len(), 1, "exactly one task named {name:?}");
     found[0]
-}
-
-fn position_of(tasks: &[Node], name: &str) -> usize {
-    tasks
-        .iter()
-        .position(|t| name_of(t) == Some(name))
-        .unwrap_or_else(|| panic!("no task named {name:?}"))
 }
 
 fn str_at<'a>(task: &'a Node, module: &str, key: &str) -> Option<&'a str> {
@@ -60,8 +54,11 @@ fn ignores_exactly(text: &str, line: &str) -> bool {
 #[test]
 fn mail_tf_keeps_its_protections_and_holds_no_instance_value() {
     let text = read(MAIL_TF);
-    for needle in ["proxied         = false", "prevent_destroy = true"] {
-        assert!(text.contains(needle), "{MAIL_TF}: no {needle:?}");
+    for pattern in [
+        r"^[[:space:]]*proxied[[:space:]]*=[[:space:]]*false[[:space:]]*$",
+        r"^[[:space:]]*prevent_destroy[[:space:]]*=[[:space:]]*true[[:space:]]*$",
+    ] {
+        assert!(any_line(&text, pattern), "{MAIL_TF}: no {pattern:?}");
     }
     let variable = text
         .split("variable \"mail_dns_records\" {")
@@ -117,7 +114,7 @@ fn the_record_map_is_refused_as_an_extra_var() {
 }
 
 #[test]
-fn a_stale_imports_file_is_removed_only_in_a_real_run_and_refused_in_a_dry_run() {
+fn a_stale_imports_file_is_removed_only_in_a_real_run() {
     let tasks = repo::tasks(PLAYBOOK);
     let remove = named(&tasks, "Remove a stale generated mail imports file");
     assert_eq!(
@@ -129,15 +126,6 @@ fn a_stale_imports_file_is_removed_only_in_a_real_run_and_refused_in_a_dry_run()
         Some("absent")
     );
     assert_eq!(when_items(remove), ["not ansible_check_mode"]);
-    let refuse = named(
-        &tasks,
-        "Dry run: refuse a stale generated mail imports file",
-    );
-    assert_eq!(
-        str_at(refuse, "ansible.builtin.assert", "that"),
-        Some("not _mail_imports_stale.stat.exists")
-    );
-    assert_eq!(when_items(refuse), ["ansible_check_mode"]);
 }
 
 #[test]
@@ -193,19 +181,10 @@ fn no_visible_task_loops_over_or_prints_a_mail_register() {
 }
 
 #[test]
-fn the_mail_guard_is_hidden_and_apply_comes_after_its_assert() {
+fn the_mail_guard_tasks_are_hidden() {
     let tasks = repo::tasks(PLAYBOOK);
     let guard = named(&tasks, "Check the saved mail records plan");
     assert_eq!(guard.get("no_log"), Some(&Node::Bool(true)));
     let verify = named(&tasks, "Check the post-apply mail records plan");
     assert_eq!(verify.get("no_log"), Some(&Node::Bool(true)));
-    let assert_i = position_of(
-        &tasks,
-        "Require the saved mail records plan to change nothing",
-    );
-    let apply_i = position_of(&tasks, "OpenTofu apply");
-    assert!(
-        assert_i < apply_i,
-        "the mail guard assert must come before apply"
-    );
 }

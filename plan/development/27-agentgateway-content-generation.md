@@ -114,7 +114,7 @@ How the budget is charged is the inference-gateway-agentgateway requirement "Eve
 - No image route is defined in the gateway's template, its deploy playbook or its secret declaration. Whether v1.5.0 proxies the OpenAI images API is **UNVERIFIED**. Task 3.1 (AC-786) checks it. If it does not, the pin moves (every pin site in Verified facts), and the move is verified at that point.
 - The image route's shape, its format type and its upstream configuration keys are open. Tasks 3.1 and 3.2 decide them.
 - A second upstream needs a template branch, a wider validator (`secret-declarations/agentgateway.yml:309-310` refuses any provider value other than `openrouter` today), a new `existing` secret seeded with `Seed OpenBao Key` and never generated, and tests. The pattern to follow is the `agentgateway-openrouter` change and `platform/tests/test_agw_openrouter.py`.
-- An output safety filter for the chosen image model is tracked in dgx-spark (DGXSPARK-16). Whatever it finds, a person approves each item before it is published (AC-795, AC-801).
+- Image output filtering is owned by agent-cloud's social-flow guardrail (AC-800), before a generated image is shown for brand approval or attached to a post. The DGX Spark image server applies no filter (DGXSPARK-16 D3/D9, outcome 2026-11-20). DGXSPARK-16 receives aggregate clean/withheld and false-positive/false-negative counts, with denominators and no sensitive samples. Withhold sexual content and graphic violence. Hold third-party marks for human review before brand approval. Filter-model selection remains open. The selected model's own license must explicitly permit commercial use without a usage or revenue threshold. A passing filter verdict does not replace the separate human approval required before publication (AC-795, AC-801).
 
 ### Limits
 
@@ -177,14 +177,14 @@ Phase 2 acceptance: gate 3.6 passes.
 - **No paid models.** The identity is not in `agw_openrouter_identities` (D2).
 - **Sidecar.** If it is needed, it sits on an internal network only, and it holds only the leaf and the CA bundle.
 - **Public edge.** Unchanged (D1).
-- **Published images.** An output safety filter for the chosen model is tracked in DGXSPARK-16. A person approves each item before it is published (AC-795, AC-801).
+- **Image exposure.** AC-800 must issue a passing verdict bound to the exact image bytes before brand approval or attachment; unsafe results and unavailable or mismatched verdicts are withheld. Withhold sexual content and graphic violence. Hold third-party marks for human review before brand approval. Filter-model selection remains open. Commercial-use permission must be verified in the selected model's own license. DGXSPARK-16 receives aggregate evaluation counts only, without sensitive samples. Human approval remains a separate publication gate (AC-795, AC-801).
 
 ## Open Questions and Unverified Items
 
 - **UNVERIFIED: the images API in v1.5.0.** Task 3.1 (AC-786).
 - **UNVERIFIED: whether an Activepieces piece can present a client certificate, and whether the holder of the leaf opens the leaf files on each call (D8).** Task 2.1 (AC-826).
 - **UNVERIFIED: a per-key request limit in any gateway release.** Tasks 3.1 and 3.3 (AC-786, AC-788).
-- **Open: the image model's output safety filter.** DGXSPARK-16.
+- **Open filter model selection.** The category policy was decided on 2026-12-13 (DGXSPARK-16 Q2). Agent-cloud AC-800 owns the pre-display filter and must verify commercial-use permission in the selected model's own license; DGXSPARK-16 receives only aggregate evaluation evidence without sensitive samples.
 - **Undeclared: the post cadence.** The budget figure rests on the assumptions in "Identity and budget". Gate 2.4 re-measures it (AC-791).
 - **Open: which image model passes the fit test.** Z-Image-Turbo first (AC-870, DGXSPARK-13).
 - **Open: a studio identity.** AC-810.

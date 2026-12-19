@@ -19,7 +19,8 @@
    side effects) and `timeout.requestTimeout` / `backendRequestTimeout` (streams
    run past any fixed value; the upstream keep-alive owns idle).
    The key loop reads `agw_identities`: inventory agw_clients plus one personal identity per
-   declared platform_admins entry (vars/secret-declarations/agentgateway.yml). The fallback to
+   declared platform_admins entry (with agw_admin_identities_enabled on) and per agw_group_members
+   entry (vars/secret-declarations/agentgateway.yml). The fallback to
    agw_clients is for a caller that renders this file without that vars file; the deploy checks
    the render against agw_identities (deploy-agentgateway.yml).
    Do NOT edit by hand — re-run the playbook. #}
@@ -35,6 +36,28 @@
    the external listener or at /mcp (a target pointing back at /mcp recurses without a bound, spike 1.5). #}
 {% set _mcp = agw_mcp_enabled | default(false) | bool %}
 {% set _lb_port = agw_loopback_port | default(4002) %}
+{% set _decision = agw_decision_route_enabled | default(false) | bool %}
+{# agw_own_provider_name (optional; unset, empty or null = off): renders ONE shared llm.providers entry of that name
+   holding the vLLM `custom` block, and every plain vLLM model references it by name (`provider: {reference: <name>}`),
+   so the gateway's admin UI shows that name for those models (agentgateway v1.5.0 ui/src/pages/Models.tsx:1772-1789,
+   ModelProviderBadge). v1.5.0 lets a referencing model set only params.model
+   (crates/agentgateway/src/types/local.rs:951-990), so baseUrl and apiKey move into the provider entry; model-level
+   transformation still applies. A bare custom provider's providerOverride changes only telemetry: the UI shows
+   "Custom" (seen on the pinned image, 2026-12-11 UTC). Pool relays, OpenRouter and Anthropic entries are not affected.
+   Unset renders as before. #}
+{% set _own_provider = agw_own_provider_name | default('', true) %}
+{% set _unified = agw_unified_provider_enabled | default(false) %}
+{% if _unified is not boolean or (_unified and (_agw_unified_problems or not _agw_unified_keys_valid)) %}
+{{ undef() | mandatory('Invalid unified provider declaration or credentials') }}
+{% endif %}
+{% if _agw_personal_sso is not defined and agw_personal_sso is defined and agw_personal_sso != {'enabled': false} %}
+{{ undef() | mandatory('Invalid personal SSO declaration') }}
+{% endif %}
+{% set _sso = _agw_personal_sso | default({'enabled': false}) %}
+{% set _sso_enabled = _sso.enabled | default(false) %}
+{% if _sso_enabled is not boolean or (_sso_enabled and (_agw_personal_sso_problems | default(['missing personal SSO validation']) or not (_agw_personal_sso_keys_valid | default(false)))) %}
+{{ undef() | mandatory('Invalid personal SSO declaration or stored client keys') }}
+{% endif %}
 {# agw_listener_tls (default false; production-internal-ca task 5.2, gateway task 6.1): both
    listeners serve HTTPS from the step-ca-issued server leaf in the mounted /certs directory
    (`current/` is swapped by renewal; the image has no shell) and require a client certificate
@@ -67,9 +90,23 @@
         if (agw_openrouter_admins | default(false) | bool) else []))
      | reject('in', ['mcp-self', 'legacy-shared']) | list %}
 {% set _all_names = agw_models | map(attribute='name') | list %}
+{# Anthropic models (agentgateway-anthropic): an agw_models entry with `provider: anthropic` is served by the
+   gateway's built-in `anthropic` provider, not the vLLM upstream and not a custom provider. Its name is the
+   Anthropic model id and is sent to Anthropic as declared (the deploy refuses upstream_model on it). It is
+   denied to every identity outside _an_ids, the union of
+   agw_anthropic_identities and, with agw_anthropic_admins true, the admin-derived identities. Each key
+   entry's allowedModels below drops these names for it (starting from the list the OpenRouter rule above
+   left, so an identity in neither union loses both kinds). With no Anthropic model declared, `_an_names` is
+   empty and this changes nothing. The two identities this file renders for itself are never in the union. #}
+{% set _an_names = agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'anthropic')
+     | map(attribute='name') | list %}
+{% set _an_ids = ((agw_anthropic_identities | default([]))
+     + ((_agw_admin_identities | default([]) | map(attribute='name') | list)
+        if (agw_anthropic_admins | default(false) | bool) else []))
+     | reject('in', ['mcp-self', 'legacy-shared']) | list %}
 {# Budget tiers: agw_tier_tokens_per_hour maps a tier name (admin, developer, business) to an hourly
-   token figure. An identity derived from platform_admins is tier `admin`; any other identity joins a
-   tier with agw_client_policies.<name>.tier. An identity's budget is its own tokens_per_hour, else its
+   token figure. An identity derived from platform_admins is tier `admin`; an agw_group_members identity
+   takes its group's tier (_agw_member_tiers); any other identity joins a tier with agw_client_policies.<name>.tier. An identity's budget is its own tokens_per_hour, else its
    tier's figure, else agw_rate_tokens_per_hour. Undeclared, no tier has a figure and every budget is
    what it was before. The deploy refuses a tier name absent from the map (_agw_tier_problems). #}
 {% set _tier_budgets = agw_tier_tokens_per_hour | default({}) %}
@@ -110,6 +147,17 @@
    internal MCP self-call identity are never admitted there (design G2). Emits the whole `apiKey:` block at policy
    indent, ending with a newline: call it with `| trim('\n')` so the template's own newline closes the last line. #}
 {% set _internal_ids = ['mcp-self'] + _pool_ids %}
+{# Image models (U4a, AC-787): an agw_models entry with provider `image` is served by the image server
+   (agw_image_base_url), with its own key. Its allow-list follows the Anthropic pattern: `_img_ids` is the
+   union is the declaration's `_agw_image_identities` (vars/secret-declarations/agentgateway.yml): agw_image_identities,
+   the admin-derived identities when agw_image_admins is true, and the group members when agw_image_members is true.
+   It is computed once there, so this template, the deploy checks and the verify messages cannot drift. The internal
+   identities are removed here, because the declaration does not strip them. Every identity outside `_img_ids` loses
+   the image names, chained after the Anthropic drop in the key loop and in the legacy-shared entry. With no image
+   model `_img_names` is empty and this changes nothing. #}
+{% set _img_names = agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'image')
+     | map(attribute='name') | list %}
+{% set _img_ids = (_agw_image_identities | default([])) | reject('in', _internal_ids + ['legacy-shared']) | list %}
 {% macro apikey_policy(identities, legacy, limits) %}
     apiKey:
       # strict: a request with no key or an unknown key is 401 here and never
@@ -139,11 +187,28 @@
 {% set _has_am = true %}
 {% set _am = (_am if _pol.allowed_models is defined else _all_names) | reject('in', _or_names) | list %}
 {% endif %}
+{# agentgateway-anthropic: chains on the OpenRouter drop above (not an elif), so an identity outside both unions loses both kinds. #}
+{% if _an_names and c not in _an_ids %}
+{% set _am = (_am if _has_am else _all_names) | reject('in', _an_names) | list %}
+{% set _has_am = true %}
+{% endif %}
+{# agentgateway-image: chains after the Anthropic drop (not an elif), so an identity outside every union loses every kind. #}
+{% if _img_names and c not in _img_ids %}
+{% set _am = (_am if _has_am else _all_names) | reject('in', _img_names) | list %}
+{% set _has_am = true %}
+{% endif %}
 {% if c in _pool_ids %}
 {% set _has_am = true %}
 {% set _am = _pooled | selectattr('pool_identity', 'equalto', c) | map(attribute='name') | map('regex_replace', '^', _pool_prefix) | list %}
 {% elif _pool_names %}
 {% set _am = (_am if _has_am else _all_names) | reject('in', _pool_names) | list %}
+{% set _has_am = true %}
+{% endif %}
+{% if _decision %}
+{% set _am = (_am if _has_am else _all_names) | reject('equalto', 'elephant-1') | list %}
+{% if c in agw_decision_route_identities %}
+{% set _am = _am + ['elephant-1'] %}
+{% endif %}
 {% set _has_am = true %}
 {% endif %}
 {% if _has_am %}
@@ -163,7 +228,7 @@
         # Default figure from inventory (design §4), then the identity's tier
         # figure, then its own agw_client_policies.<name>.tokens_per_hour. The only
         # per-identity control v1.5.0 offers, and the reason the db exists.
-{% set _tier = 'admin' if c in _admin_ids else (_pol.tier | default('')) %}
+{% set _tier = 'admin' if c in _admin_ids else (_agw_member_identities | default([]) | selectattr('name', 'equalto', c) | map(attribute='tier') | first | default(_pol.tier | default(''), true)) %}
         budgets:
         - name: hourly-tokens
           limit:
@@ -189,8 +254,20 @@
 {% set _has_am = true %}
 {% set _am = (_am if _lp.allowed_models is defined else _all_names) | reject('in', _or_names) | list %}
 {% endif %}
+{% if _an_names and 'legacy-shared' not in _an_ids %}
+{% set _am = (_am if _has_am else _all_names) | reject('in', _an_names) | list %}
+{% set _has_am = true %}
+{% endif %}
+{% if _img_names and 'legacy-shared' not in _img_ids %}
+{% set _am = (_am if _has_am else _all_names) | reject('in', _img_names) | list %}
+{% set _has_am = true %}
+{% endif %}
 {% if _pool_names %}
 {% set _am = (_am if _has_am else _all_names) | reject('in', _pool_names) | list %}
+{% set _has_am = true %}
+{% endif %}
+{% if _decision %}
+{% set _am = (_am if _has_am else _all_names) | reject('equalto', 'elephant-1') | list %}
 {% set _has_am = true %}
 {% endif %}
 {% if _has_am %}
@@ -254,6 +331,29 @@ gateways:
       rules:
         - require: 'source.address == "127.0.0.1"'
 {% endif %}
+{% if _unified %}
+  # Internal upstream hop for the unified first-party provider. Like the loopback listener, this binds on all
+  # container interfaces in v1.5.0, so only calls sourced from this gateway process are admitted. Never publish it.
+  private:
+    port: 4003
+    authorization:
+      rules:
+        - require: 'source.address == "127.0.0.1"'
+{% endif %}
+{% if _sso_enabled %}
+  # Private personal-access chain. These listeners bind on all container interfaces in v1.5.0;
+  # the source rule keeps each hop inside this gateway process. Compose never publishes them.
+  personal-selector:
+    port: 4004
+    authorization:
+      rules:
+        - require: 'source.address == "127.0.0.1"'
+  personal-inner:
+    port: 4005
+    authorization:
+      rules:
+        - require: 'source.address == "127.0.0.1"'
+{% endif %}
 {% if _ui %}
   ui:
     port: 4001
@@ -284,6 +384,10 @@ frontendPolicies:
   # bounded client identity without recording prompts or completions. The old
   # config.logging setting cannot coexist with this policy (v1.5.0).
   accessLog:
+{% if _sso_enabled %}
+    # The pinned gateway otherwise logs the signed subject even on denied requests.
+    remove: [jwt.sub]
+{% endif %}
     add:
       identity: apiKey.name
       # v1.5.0 emits built-in http.path (telemetry/log.rs:1516). Its same-name
@@ -309,6 +413,9 @@ frontendPolicies:
     otlp:
       host: {{ agw_otlp_host }}
       fields:
+{% if _sso_enabled %}
+        remove: [jwt.sub]
+{% endif %}
         add:
           service: '"agentgateway"'
           identity: apiKey.name
@@ -326,6 +433,9 @@ frontendPolicies:
     clientSampling: false
     resources:
       service.name: '"agentgateway"'
+{% if _sso_enabled %}
+    remove: [jwt.sub]
+{% endif %}
     # Spans filter same-name defaults, then append CEL attributes (trc.rs:288-294,
     # 318-332); v1.5.0 exposes these under TracingConfig.attributes
     # (types/agent.rs:2452-2460).
@@ -348,7 +458,9 @@ llm:
   # no second browser-reachable port. The OIDC policy above is scoped to the UI
   # routes: /v1 on :4001 is still apiKey-gated (401 without a key, verified
   # 2026-09-17), so the playground needs an enrolled client key pasted in.
-{% if _loopback %}
+{% if _sso_enabled %}
+  gateways: {{ '[default, ui, loopback, personal-inner]' if _ui and _loopback else '[default, ui, personal-inner]' if _ui else '[default, loopback, personal-inner]' if _loopback else '[default, personal-inner]' }}
+{% elif _loopback %}
   gateways: {{ '[default, ui, loopback]' if _ui else '[default, loopback]' }}
 {% else %}
   gateways: {{ '[default, ui]' if _ui else '[default]' }}
@@ -369,6 +481,45 @@ llm:
         maxTokens: {{ agw_rate_requests_per_minute_total | default(120) }}
         tokensPerFill: {{ agw_rate_requests_per_minute_total | default(120) }}
         fillInterval: 60s
+{# Image models, named mode (U4a, AC-787): when agw_image_provider_name is set, the image server is ONE shared
+   llm.providers entry of that name, and each image model references it. There is ONE `providers:` key: a
+   second one would silently drop the first (L-073). Unset, `_img_named` is false and nothing changes. #}
+{% set _img_provider = agw_image_provider_name | default('', true) | string %}
+{% set _img_named = (_img_names | length > 0) and (_img_provider != '') %}
+{% if _own_provider or _img_named %}
+  # The shared provider the plain vLLM models reference (agw_own_provider_name). baseUrl and the key
+  # live here, because a model that references a provider may set only params.model.
+  providers:
+{% if _own_provider %}
+  - name: {{ _own_provider | to_json }}
+    provider:
+      custom:
+        formats:
+        - type: completions
+        - type: responses
+    params:
+{% if _unified %}
+      baseUrl: http://127.0.0.1:4003
+      apiKey: $AGW_UNIFIED_HOP_KEY
+{% else %}
+      baseUrl: {{ agw_upstream_base_url }}
+{% if secrets.vllm_api_key | default('') %}
+      apiKey: $VLLM_API_KEY
+{% endif %}
+{% endif %}
+{% endif %}
+{% if _img_named %}
+  # The image server (agw_image_base_url, origin only), shared by the image models that reference it.
+  - name: {{ _img_provider | to_json }}
+    provider:
+      custom:
+        formats:
+        - type: completions
+    params:
+      baseUrl: {{ agw_image_base_url }}
+      apiKey: $IMAGE_API_KEY
+{% endif %}
+{% endif %}
   models:
 {% for m in agw_models %}
 {% if m.pool_identity is defined %}
@@ -388,6 +539,11 @@ llm:
       apiKey: ${{ 'AGW_POOL_KEY_' ~ (m.pool_identity | upper | replace('-', '_')) }}
     transformation:
       stream_options: 'has(llmRequest.messages) && has(llmRequest.stream) && llmRequest.stream == true ? (has(llmRequest.stream_options) && type(llmRequest.stream_options) == map ? llmRequest.stream_options : {}).merge({"include_usage": true}) : llmRequest.stream_options'
+{% if _unified and m.provider is not defined %}
+    authorization:
+      rules:
+      - require: 'request.method == "GET" && request.path == "/v1/models" || (request.method == "POST" && (request.path == "/v1/chat/completions" || request.path == "/v1/responses"))'
+{% endif %}
 {% endif %}
 {% set _mname = (_pool_prefix ~ m.name) if m.pool_identity is defined else m.name %}
 {% if (m.provider | default('')) == 'openrouter' %}
@@ -412,10 +568,73 @@ llm:
     # same CEL shape otherwise (chat only, a client's other stream_options keys kept).
     transformation:
       stream_options: 'has(llmRequest.messages) && has(llmRequest.stream) && llmRequest.stream == true ? (has(llmRequest.stream_options) && type(llmRequest.stream_options) == map ? llmRequest.stream_options : {}).merge({"include_usage": true}) : llmRequest.stream_options'
+{% elif (m.provider | default('')) == 'anthropic' %}
+  # Anthropic model (agentgateway-anthropic): the gateway's built-in `anthropic` provider, which translates an
+  # OpenAI chat request to a Messages call itself, so this entry lists no `formats`. Every Anthropic model sits
+  # behind a shared pool (the deploy refuses one without pool_identity), so this is the hidden `pool/<name>` entry;
+  # the client-facing name is the pool relay above. params.model is the Anthropic model id, sent as declared (the
+  # deploy refuses an upstream_model on this entry). The base URL is rendered because in agentgateway v1.5.0
+  # crates/agentgateway/src/types/local.rs, apply_provider_defaults (:1013-1023) fills a base URL only for a Preset
+  # provider (:1020-1022) and `anthropic` is a Builtin one (:872-875, :887), while apply_base_url (:1026-1066) turns
+  # an https base URL into the host override, the path prefix and default backend TLS (:1062-1064). No
+  # `transformation`: a stream the caller drops mid-reply is charged only the usage Anthropic sent before the drop,
+  # with or without the streamed-usage transformation (platform/tests/test_agw_anthropic_wire.py,
+  # test_a_pooled_stream_dropped_mid_reply_charges_the_budgets_as_observed; the fix is tracked as AC-1422). The
+  # key is an env reference expanded by the gateway from the 0600 .env; this file holds no credential.
+  - name: {{ _mname }}
+    provider: anthropic
+    params:
+      baseUrl: https://api.anthropic.com/v1
+      model: {{ m.name }}
+      apiKey: $ANTHROPIC_API_KEY
+{% elif (m.provider | default('')) == 'image' %}
+  # Image model (U4a, AC-787): served by the image server at agw_image_base_url with its own key (IMAGE_API_KEY).
+  # Proof on the pinned image (evidence u4a-q1-proof.txt): POST /v1/images/generations with body `model` set to this
+  # name reaches the image server with the image key and the body unchanged; a key whose allowedModels omits the
+  # name gets 403 model_not_allowed; a request with no model gets 400 missing_model. The base URL must be the origin
+  # only: with a path such as /v1 the passthrough route keeps the client path and prepends the base path, so the
+  # request went to /v1/v1/images/generations. The format is `completions` alone, because `custom` needs at least
+  # one format. No `transformation`: streamed usage is a chat concern and images are not charged to it (batch
+  # decision 7). Named mode references the shared provider above and sets no params (L-073). The name is
+  # rendered with to_json: the name pattern accepts `:`, and a plain `z-image:` would not parse as YAML.
+  - name: {{ m.name | to_json }}
+{% if _unified %}
+    provider:
+      reference: {{ _own_provider | to_json }}
+    authorization:
+      rules:
+      - require: 'request.method == "GET" && request.path == "/v1/models" || (request.method == "POST" && request.path == "/v1/images/generations")'
+{% elif _img_named %}
+    provider:
+      reference: {{ _img_provider | to_json }}
 {% else %}
+    provider:
+      custom:
+        formats:
+        - type: completions
+    params:
+      baseUrl: {{ agw_image_base_url }}
+      apiKey: $IMAGE_API_KEY
+{% endif %}
+{% else %}
+{% set _served = m.upstream_model | default('') or m.pool_identity is defined %}
   # The gateway's model name equals the upstream's served name unless
   # `upstream_model` remaps it (e.g. a short client name for a longer served name).
   - name: {{ _mname }}
+{% if _own_provider %}
+    # The vLLM upstream is the shared provider declared above (agw_own_provider_name); only params.model may be set here.
+    provider:
+      reference: {{ _own_provider | to_json }}
+{% if _served %}
+    params:
+      model: {{ m.upstream_model | default(m.name, true) }}
+{% endif %}
+{% if _unified %}
+    authorization:
+      rules:
+      - require: 'request.method == "GET" && request.path == "/v1/models" || (request.method == "POST" && (request.path == "/v1/chat/completions" || request.path == "/v1/responses"))'
+{% endif %}
+{% else %}
     provider:
       custom:
         # `responses` lets /v1/responses pass through to vLLM's own endpoint
@@ -428,12 +647,13 @@ llm:
         - type: responses
     params:
       baseUrl: {{ agw_upstream_base_url }}
-{% if m.upstream_model | default('') or m.pool_identity is defined %}
+{% if _served %}
       # A pooled entry is listed as pool/<name>; the upstream still receives the declared name.
       model: {{ m.upstream_model | default(m.name, true) }}
 {% endif %}
 {% if secrets.vllm_api_key | default('') %}
       apiKey: $VLLM_API_KEY
+{% endif %}
 {% endif %}
     # Every streamed CHAT request is sent to vLLM with include_usage AND continuous_usage_stats
     # true, so the per-key token budget charges it (operator decision 2026-10-04, task 2.3a).
@@ -456,8 +676,35 @@ llm:
     # charged with this, and not without it (platform/tests/test_agw_stream_usage.py).
     transformation:
       stream_options: 'has(llmRequest.messages) && has(llmRequest.stream) && llmRequest.stream == true ? (has(llmRequest.stream_options) && type(llmRequest.stream_options) == map ? llmRequest.stream_options : {}).merge({"include_usage": true, "continuous_usage_stats": true}) : llmRequest.stream_options'
+{% if m.effort_map is defined %}
+{% set _em = m.effort_map | to_json %}
+      # Effort map (AC-1364): rewrites the client's reasoning effort to the value the upstream accepts, from
+      # the inventory's effort_map. Rules and routes: architecture.md, "Reasoning effort map".
+      reasoning_effort: 'has(llmRequest.reasoning_effort) && llmRequest.reasoning_effort in {{ _em }} ? {{ _em }}[llmRequest.reasoning_effort] : llmRequest.reasoning_effort'
+      reasoning: 'has(llmRequest.reasoning) && type(llmRequest.reasoning) == map && has(llmRequest.reasoning.effort) && llmRequest.reasoning.effort in {{ _em }} ? llmRequest.reasoning.merge({"effort": {{ _em }}[llmRequest.reasoning.effort]}) : llmRequest.reasoning'
+{% endif %}
 {% endif %}
 {% endfor %}
+{% if _decision %}
+  # Catalog entry only. v1.5.0 requires a format and baseUrl, so the reserved .invalid target is paired
+  # with a model-level deny on every LLM operation. Only decision-route identities receive it in allowedModels.
+  - name: elephant-1
+{% if _unified %}
+    provider:
+      reference: {{ _own_provider | to_json }}
+{% else %}
+    provider:
+      custom:
+        formats:
+        - type: completions
+        - type: responses
+    params:
+      baseUrl: http://elephant.invalid:1/v1
+{% endif %}
+    authorization:
+      rules:
+      - require: 'request.method == "GET" && request.path == "/v1/models"'
+{% endif %}
 {% if _mcp %}
 # MCP (agentgateway-mcp). One virtual MCP server at /mcp on the `default` gateway only (so /mcp is not also
 # served on the operator-UI listener), authenticated by the SAME key policy as /v1 minus the identities that
@@ -501,6 +748,51 @@ mcp:
 {{ apikey_policy((_agw_admin_identities | default([]) | map(attribute='name') | list) | reject('in', _internal_ids) | list, false, false) | trim('\n') }}
 {% endif %}
 {% set _skynet = agw_skynet_route_enabled | default(false) | bool %}
+{% if _sso_enabled %}
+routes:
+# Public SSO admission is a narrow access-token surface. A selected enrolled key is injected only
+# on the loopback hop; the inner listener then applies the existing strict key grants and budgets.
+- name: personal-sso
+  gateways: [default]
+  matches:
+  - path: {pathPrefix: /v1/sso/}
+  policies:
+    jwtAuth:
+      mode: strict
+      issuer: {{ _sso.issuer | to_json }}
+      audiences: [{{ _sso.audience | to_json }}]
+      jwks: {{ _sso.jwks | to_json | to_json }}
+    authorization:
+      rules:
+      - require: '((request.method == "GET" && request.path == "/v1/sso/models") || (request.method == "POST" && (request.path == "/v1/sso/chat/completions" || request.path == "/v1/sso/responses" || request.path == "/v1/sso/images/generations"{% if _decision %} || request.path == "/v1/sso/decide"{% endif %}))) && has(jwt.exp) && has(jwt.uid) && type(jwt.uid) == string && jwt.uid != "" && jwt.azp == "agentgateway-inference" && jwt.aud == "agentgateway-inference" && jwt.scope == "inference" && jwt.sub in {{ _sso.subjects | map(attribute='sub') | list | to_json }}'
+    transformations:
+      request:
+        set:
+          x-agw-personal-subject: jwt.sub
+        remove: [authorization]
+    urlRewrite:
+      path:
+        prefix: /v1/
+  backends:
+  - host: 127.0.0.1:4004
+{% for row in _sso.subjects %}
+- name: personal-selector-{{ row.identity }}
+  gateways: [personal-selector]
+  matches:
+  - path: {pathPrefix: /v1/}
+    headers:
+    - name: x-agw-personal-subject
+      value: {exact: {{ row.sub | to_json }}}
+  policies:
+    transformations:
+      request:
+        remove: [x-agw-personal-subject]
+    backendAuth:
+      key: $AGW_SSO_KEY_{{ row.identity | upper | replace('-', '_') }}
+  backends:
+  - host: 127.0.0.1:4005
+{% endfor %}
+{% endif %}
 {% if _skynet %}
 # The skynet orchestration route (agentgateway task 3.3, render half): `/skynet/...` on the default gateway,
 # admitted only to the declared route identities. It has its own strict key policy, built by the same macro as
@@ -509,7 +801,9 @@ mcp:
 # caller's Authorization on the upstream call, so skynet sees only its own bearer and never the caller's key
 # (proven on the pinned v1.5.0 image 2026-10-19). No path rewrite: skynet serves under /skynet/ itself.
 # Disabled, there is no `routes:` key at all, so a disabled render is what it was before this route existed.
+{% if not _sso_enabled %}
 routes:
+{% endif %}
 - name: skynet
   # Pinned to the external listener: never the `ui` listener or the MCP self-call's `loopback` one
   # (`gateways` on a route is accepted by v1.5.0, validated 2026-10-19).
@@ -522,4 +816,54 @@ routes:
       key: $SKYNET_API_TOKEN
   backends:
   - host: {{ agw_skynet_backend }}
+{% endif %}
+{% if _decision %}
+{% if not _sso_enabled and not _skynet %}
+routes:
+{% endif %}
+{% if _unified %}
+# backendAuth replaces the private hop key. Preserve the request path, including /v1, exactly once.
+{% for name, paths, url, key in [
+  ('private-chat', ['/v1/chat/completions', '/v1/responses'], agw_upstream_base_url, 'VLLM_API_KEY'),
+  ('private-image', ['/v1/images/generations'], agw_image_base_url, 'IMAGE_API_KEY')
+] %}
+- name: {{ name }}
+  gateways: [private]
+  matches:
+{% for path in paths %}
+  - method: POST
+    path: {exact: {{ path }}}
+{% endfor %}
+  policies:
+    apiKey:
+      mode: strict
+      location:
+        header:
+          name: authorization
+          prefix: 'Bearer '
+      keys:
+      - keyHash: sha256:{{ secrets.agw_unified_hop_key | hash('sha256') }}
+        metadata:
+          name: private-hop
+    backendAuth:
+      key: ${{ key }}
+  backends:
+  - host: {{ url | urlsplit('netloc') }}
+{% endfor %}
+{% endif %}
+# The decision route (U5): `/v1/decide` and `/v1/decide/info` on the default gateway reach the dgx-spark decision
+# server (elephant-1), admitted only to agw_decision_route_identities by its own strict key policy (the same macro,
+# no budgets, no model lists). backendAuth.key $DECISION_API_KEY replaces the caller's Authorization upstream, so the
+# decision server sees only its own key. No path rewrite: the server serves /v1/decide itself. It shares the
+# `routes:` key with the skynet route, which opens it when on; with both off there is no `routes:` key.
+- name: decision
+  gateways: {{ '[default, personal-inner]' if _sso_enabled else '[default]' }}
+  matches:
+  - path: {pathPrefix: /v1/decide}
+  policies:
+{{ apikey_policy(agw_decision_route_identities | default([]), false, false) | trim('\n') }}
+    backendAuth:
+      key: $DECISION_API_KEY
+  backends:
+  - host: {{ agw_decision_backend }}
 {% endif %}

@@ -16,7 +16,7 @@
       named in the map counts, so an unknown tier falls through to `default`, as the gateway does.
     - allowed_models: agw_client_policies.<name>.allowed_models when declared, else every declared model. An absent
       key means every model, not []. Then OpenRouter models are removed unless the client is an OpenRouter identity
-      (agw_openrouter_identities, or admin-derived with agw_openrouter_admins), and pool/ names are removed.
+      (agw_openrouter_identities, or admin-derived with agw_openrouter_admins), then Anthropic models are removed unless the client is an Anthropic identity (agw_anthropic_identities, or admin-derived with agw_anthropic_admins), and pool/ names are removed. The Anthropic drop chains on the OpenRouter drop (config.yaml.j2:156), so an identity outside both unions loses both kinds.
     - models: every declared agw_models name (public names only, never pool/ names).
     Do NOT edit by hand: re-run deploy-console.yml. -#}
 {%- set _models = _console_gw_models | default([]) -%}
@@ -25,6 +25,7 @@
 {%- set _pool_ids = _pooled | map(attribute='pool_identity') | unique | list -%}
 {%- set _pool_names = _pooled | map(attribute='name') | map('regex_replace', '^', 'pool/') | list -%}
 {%- set _or_names = _models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'openrouter') | map(attribute='name') | list -%}
+{%- set _an_names = _models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'anthropic') | map(attribute='name') | list -%}
 {%- set _internal = ['mcp-self', 'legacy-shared'] + _pool_ids -%}
 {%- set _admin_ids = [] -%}
 {%- if (_console_gw_admin_gate | default(false) | bool) -%}
@@ -35,6 +36,9 @@
 {%- set _or_ids = ((_console_gw_openrouter_identities | default([]))
      + (_admin_ids if (_console_gw_openrouter_admins | default(false) | bool) else []))
      | reject('in', ['mcp-self', 'legacy-shared']) | list -%}
+{%- set _an_ids = ((_console_gw_anthropic_identities | default([]))
+     + (_admin_ids if (_console_gw_anthropic_admins | default(false) | bool) else []))
+     | reject('in', ['mcp-self', 'legacy-shared']) | list -%}
 {%- set _tiers = _console_gw_tiers | default({}) -%}
 {%- set _policies = _console_gw_policies | default({}) -%}
 {%- set _clients = [] -%}
@@ -44,6 +48,9 @@
 {%- set _am = _pol.allowed_models if _pol.allowed_models is defined else _all_names -%}
 {%- if _or_names and c not in _or_ids -%}
 {%- set _am = _am | reject('in', _or_names) | list -%}
+{%- endif -%}
+{%- if _an_names and c not in _an_ids -%}
+{%- set _am = _am | reject('in', _an_names) | list -%}
 {%- endif -%}
 {%- set _am = _am | reject('in', _pool_names) | sort -%}
 {%- set _tokens = _pol.tokens_per_hour | default(_tiers[_tier] if _tier in _tiers else _console_gw_default_tokens) -%}

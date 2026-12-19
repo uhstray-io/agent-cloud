@@ -19,6 +19,10 @@
 # Prints usernames, group NAMES and blueprint statuses. Never a credential.
 import http.client, json, os, sys, time, urllib.parse
 
+{% set inference_recovery_preview = (ansible_check_mode | default(false) | bool)
+                                    and ((_inference_oauth_recovery_discovery | default(false) | bool)
+                                         or authentik_inference_oauth_recovery_record is defined) %}
+
 # Effective usernames, resolved in Phase 1 against the inventory AND the env.j2
 # defaults (the same lists the create/delete collision guard compared).
 EXPECT_PRESENT = {{ (_active_usernames | default([])) | to_json }}
@@ -43,8 +47,14 @@ CUSTOM_PREFIX = "custom/"
 EXPECT_BLUEPRINTS = {{ ((_shared_blueprints | default([]))
                         + ((_enabled_apps | default([])) | map('extract', authentik_app_catalog | default({}), 'file') | list)
                         + ['zz-sso-bindings.yaml', 'platform-admins.yaml']
+                        + (['inference-oauth.yaml'] if (((_inference_oauth_state | default('unmanaged', true)) in ['present', 'absent'] and not (ansible_check_mode | default(false))) or inference_recovery_preview) else [])
                         + (_retired_blueprints | default([]))) | map('regex_replace', '^', 'custom/') | list | to_json }}
 SETTLE_SECONDS = {{ authentik_blueprint_settle_seconds | default(120) | int }}
+# A first --check of an opt-in cannot expect the registration to exist yet: the template and
+# apply tasks are simulated/skipped. The unmanaged default remains verifiable during --check.
+INFERENCE_STATE = {{ ('recovery' if inference_recovery_preview else ('skip' if ((ansible_check_mode | default(false)) and (_inference_oauth_state | default('unmanaged', true)) != 'unmanaged') else (_inference_oauth_state | default('unmanaged', true)))) | to_json }}
+INFERENCE_RECOVERY = INFERENCE_STATE == "recovery"
+EXPECT_INFERENCE_USERS = {{ (_inference_oauth_usernames | default([])) | to_json }}
 
 tok = os.environ.get("AUTHENTIK_BOOTSTRAP_TOKEN")
 if not tok:
@@ -57,9 +67,19 @@ def get(path):
     conn.request("GET", path, headers={"Authorization": "Bearer " + tok})
     resp = conn.getresponse()
     if resp.status != 200:
-        print("VERIFY: %s returned %s" % (path, resp.status))
+        print("VERIFY: Authentik readback returned %s" % resp.status if INFERENCE_RECOVERY
+              else "VERIFY: %s returned %s" % (path, resp.status))
         sys.exit(3)
-    return json.load(resp)
+    payload = json.load(resp)
+    if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+        print("VERIFY: Authentik readback returned an unexpected response shape" if INFERENCE_RECOVERY
+              else "VERIFY: %s returned an unexpected response shape" % path)
+        sys.exit(3)
+    if any(not isinstance(row, dict) for row in payload["results"]):
+        print("VERIFY: Authentik readback returned a malformed result row" if INFERENCE_RECOVERY
+              else "VERIFY: %s returned a malformed result row" % path)
+        sys.exit(3)
+    return payload
 
 
 # ── 1. Every custom blueprint has settled, and settled SUCCESSFULLY ────────────
@@ -87,7 +107,8 @@ for p in EXPECT_BLUEPRINTS:
 for b in sorted(instances, key=lambda x: x.get("path") or ""):
     status = b.get("status")
     if status == "successful":
-        print("OK   blueprint %-40s %s" % (b["path"], status))
+        if not INFERENCE_RECOVERY:
+            print("OK   blueprint %-40s %s" % (b["path"], status))
     else:
         bad.append("blueprint %s: status %s (last_applied %s)" % (b["path"], status, b.get("last_applied")))
 
@@ -115,7 +136,8 @@ for name in EXPECT_PRESENT:
         # refuses this account. It looks like a broken login and is not.
         bad.append("user %s: active but in NO groups — a !Find in the blueprint matched nothing" % name)
         continue
-    print("OK   user      %-40s active, groups=%s" % (name, groups))
+    if not INFERENCE_RECOVERY:
+        print("OK   user      %-40s active, groups=%s" % (name, groups))
 
 # ── 3. platform-admins has exactly the declared members ───────────────────────
 # Read from the GROUP (direct members, users_obj), not by probing the declared names: a
@@ -132,7 +154,8 @@ else:
     for name in sorted(set(EXPECT_ADMINS) - set(members)):
         drift.append("%s: declared administrator %s is not a member" % (ADMIN_GROUP, name))
     if not drift:
-        print("OK   group     %-40s members=%s" % (ADMIN_GROUP, members))
+        if not INFERENCE_RECOVERY:
+            print("OK   group     %-40s members=%s" % (ADMIN_GROUP, members))
 
 bad.extend(drift)
 
@@ -142,9 +165,101 @@ for name in EXPECT_ABSENT:
     if found:
         bad.append("retired user %s: still exists (%d account(s))" % (name, len(found)))
     else:
-        print("OK   absent    %-40s" % name)
+        if not INFERENCE_RECOVERY:
+            print("OK   absent    %-40s" % name)
 
-# ── 5. The Dispatch Console's view-only directory token (console app enabled only) ──
+# ── 5. The inventory-gated team inference registration ────────────────────────
+# This registration is separate from the default-all app catalog. The unmanaged default does
+# not query Authentik; managed present/absent states are verified after their ordered apply.
+if INFERENCE_STATE in ("present", "absent", "recovery"):
+    if INFERENCE_RECOVERY:
+        for name in EXPECT_INFERENCE_USERS:
+            found = find_user(name)
+            if len(found) != 1 or not found[0].get("is_active"):
+                bad.append("inference OAuth recovery user readback differs from the declared active humans")
+
+    app_rows = [a for a in get("/api/v3/core/applications/?slug=inference&superuser_full_list=true&page_size=50")["results"]
+                if a.get("slug") == "inference"]
+    provider_name_rows = [p for p in get("/api/v3/providers/oauth2/?name=agentgateway-inference&page_size=50")["results"]
+                          if p.get("name") == "agentgateway-inference"]
+    provider_client_rows = [p for p in get("/api/v3/providers/oauth2/?client_id=agentgateway-inference&page_size=50")["results"]
+                            if p.get("client_id") == "agentgateway-inference"]
+    provider_by_pk = {}
+    for row in provider_name_rows + provider_client_rows:
+        pk = row.get("pk")
+        if pk is None:
+            bad.append("inference OAuth provider: response row has no primary key")
+            continue
+        provider_by_pk[str(pk)] = row
+    provider_rows = list(provider_by_pk.values())
+    if INFERENCE_STATE in ("present", "recovery"):
+        registration_errors = len(bad)
+        provider_queries_match = (
+            len(provider_name_rows) == 1
+            and len(provider_client_rows) == 1
+            and len(provider_rows) == 1
+            and provider_name_rows[0].get("pk") == provider_client_rows[0].get("pk")
+        )
+        if len(app_rows) != 1:
+            bad.append("inference OAuth application: expected exactly one managed application")
+        if not provider_queries_match:
+            bad.append("inference OAuth provider: expected exactly one managed provider")
+        if len(app_rows) == 1 and len(provider_rows) == 1:
+            app = app_rows[0]
+            provider = provider_rows[0]
+            if (provider.get("name") != "agentgateway-inference"
+                    or provider.get("client_id") != "agentgateway-inference"
+                    or provider.get("client_type") != "public"):
+                bad.append("inference OAuth provider: name, client identifier or public-client type differs from intent")
+            if provider.get("redirect_uris") != [{"matching_mode": "strict", "url": "http://127.0.0.1:43127/callback"}]:
+                bad.append("inference OAuth provider: strict callback differs from intent")
+            if str(app.get("provider")) != str(provider.get("pk")) or app.get("policy_engine_mode") != "all":
+                bad.append("inference OAuth application: provider binding or all-policies mode differs from intent")
+            flow_rows = [f for f in get("/api/v3/flows/instances/?slug=inference-authorization&page_size=50")["results"]
+                         if f.get("slug") == "inference-authorization"]
+            if len(flow_rows) != 1 or flow_rows[0].get("pk") is None:
+                bad.append("inference OAuth authorization flow: expected exactly one managed flow")
+            elif flow_rows[0].get("policybindingmodel_ptr_id") is None:
+                bad.append("inference OAuth authorization flow: policy-binding target identifier is missing")
+            else:
+                expected_by_target = [
+                    (str(app.get("pk")), str(app.get("pk")), {
+                        ("agentgateway-inference-require-s256", 0),
+                        ("agentgateway-inference-authorized-users", 1),
+                    }),
+                    (str(flow_rows[0]["policybindingmodel_ptr_id"]), str(flow_rows[0]["pk"]),
+                     {("agentgateway-inference-require-s256", 0)}),
+                ]
+                if str(provider.get("authorization_flow")) != str(flow_rows[0]["pk"]):
+                    bad.append("inference OAuth provider: authorization flow differs from intent")
+                for query_target, expected_target, expected in expected_by_target:
+                    q = urllib.parse.quote(query_target, safe="")
+                    binding_path = "/api/v3/policies/bindings/?target=%s&page_size=100" % q
+                    bindings = get(binding_path)["results"]
+                    actual = []
+                    for binding in bindings:
+                        policy_obj = binding.get("policy_obj")
+                        if not isinstance(policy_obj, dict) or not isinstance(policy_obj.get("name"), str):
+                            bad.append("inference OAuth policy binding: policy name is missing or malformed")
+                            continue
+                        policy_name = policy_obj["name"]
+                        order = binding.get("order")
+                        actual.append((policy_name, order))
+                        if (str(binding.get("target")) != expected_target or binding.get("enabled") is not True
+                                or binding.get("negate") is not False or binding.get("failure_result") is not False):
+                            bad.append("inference OAuth policy binding: target, enabled, negate or failure result differs from intent")
+                    if len(actual) != len(set(actual)) or set(actual) != expected:
+                        bad.append("inference OAuth policy bindings: policy names or evaluation order differ from intent")
+        if len(bad) == registration_errors:
+            if not INFERENCE_RECOVERY:
+                print("OK   inference OAuth registration: public client, strict callback, and application binding")
+    elif app_rows or provider_rows:
+        bad.append("inference OAuth registration: expected no application or provider in %s state" % INFERENCE_STATE)
+    else:
+        if not INFERENCE_RECOVERY:
+            print("OK   inference OAuth registration: absent as declared")
+
+# ── 6. The Dispatch Console's view-only directory token (console app enabled only) ──
 # The console app's blueprint (console-oidc.yaml) is in the set placed above, so once it is
 # "successful" the svc-console-directory account, its group and its token exist. The token is
 # read from the server env (never argv). Names and status codes only, never the token.
@@ -185,6 +300,7 @@ else:
             print("OK   console directory token: GET %s -> 200" % resource)
         else:
             bad.append("console directory token: GET %s -> %s (the directory read must be 200)" % (resource, status))
+{% if not inference_recovery_preview %}
     # The write must be refused. 403 is the permission check turning the POST away before it
     # validates anything. Any other status means the token reached the write path.
     status, raw = call("POST", "/api/v3/core/groups/", console_tok, {"name": CONSOLE_WRITE_PROBE})
@@ -201,6 +317,7 @@ else:
                 dstat, _ = call("DELETE", "/api/v3/core/groups/%s/" % pk, tok)
                 if dstat not in (200, 204):
                     bad.append("console directory token: the write probe created group %s and its removal returned %s — remove it" % (CONSOLE_WRITE_PROBE, dstat))
+{% endif %}
 
 # The account itself: exactly one, not a superuser, not in platform-admins. Section 3 already
 # refuses an undeclared platform-admins member; this states the rule for this account directly.
@@ -217,14 +334,19 @@ else:
     if ADMIN_GROUP in dgroups:
         bad.append("user %s: a member of %s; the directory reader must not hold the admin tier" % (CONSOLE_DIRECTORY_USER, ADMIN_GROUP))
     # The OK line states "superuser=false", so it is printed only when neither refusal above fired.
-    if len(bad) == refused:
+    if len(bad) == refused and not INFERENCE_RECOVERY:
         print("OK   user      %-40s superuser=false, groups=%s" % (CONSOLE_DIRECTORY_USER, dgroups))
 {% endif %}
 
 if bad:
-    print("VERIFY FAILED (declared state and live state disagree):")
-    for line in bad:
-        print("  - " + line)
+    print("VERIFY FAILED (inference OAuth recovery readback did not match)" if INFERENCE_RECOVERY
+          else "VERIFY FAILED (declared state and live state disagree):")
+    if not INFERENCE_RECOVERY:
+        for line in bad:
+            print("  - " + line)
     sys.exit(2)
-print("VERIFY OK: %d blueprint(s) applied, %d account(s) present, %d retired"
-      % (len(instances), len(EXPECT_PRESENT), len(EXPECT_ABSENT)))
+if INFERENCE_RECOVERY:
+    print("VERIFY OK: inference OAuth recovery state")
+else:
+    print("VERIFY OK: %d blueprint(s) applied, %d account(s) present, %d retired"
+          % (len(instances), len(EXPECT_PRESENT), len(EXPECT_ABSENT)))

@@ -128,6 +128,39 @@ The checks cover the length limit of each target platform, a list of banned term
 - **WHEN** the apply playbook reads back an applied flow whose inlined guardrail does not match the repository module
 - **THEN** the run fails and names the flow
 
+### Requirement: Generated images are filtered before display
+
+A generated image MUST have a passing AC-800 filter verdict bound to the exact image bytes, identified by their SHA-256 digest, before the image is shown for brand approval or attached to a post. An unsafe image, unavailable filter result, failed verdict, or verdict whose digest does not match the image MUST be withheld. Replacing or modifying the image requires a new verdict. The filter verdict MUST NOT count as human publication approval: scheduling or publishing still requires a separate approval for the exact post revision, including its image. AC-800 MUST withhold sexual content and graphic violence. Only a designated reviewer MAY inspect an otherwise safe image with third-party marks until they clear its exact digest. The selected model's own license MUST explicitly permit commercial use without a usage or revenue threshold. Aggregate evaluation evidence passed to DGXSPARK-16 MUST contain clean/withheld and false-positive/false-negative counts with denominators and MUST NOT contain sensitive samples.
+
+#### Scenario: Passing exact image bytes may be displayed
+
+- **GIVEN** the filter returned a passing verdict for an image's SHA-256 digest
+- **WHEN** those exact image bytes are displayed or attached to a post
+- **THEN** the image may be shown, and its later scheduling or publication still requires separate human approval for that post revision
+
+#### Scenario: Third-party mark requires human review
+
+- **GIVEN** an otherwise safe image contains a third-party mark
+- **WHEN** the image is submitted for brand approval
+- **THEN** only the designated mark reviewer may see it until the reviewer clears those exact bytes
+- **AND** a denial or missing review keeps it out of brand approval and attachment
+
+#### Scenario: Prohibited content takes precedence over marks
+
+- **WHEN** sexual content or graphic violence is detected, including on an image with a third-party mark
+- **THEN** the image is withheld and mark review cannot release it
+
+#### Scenario: Changed image bytes are withheld
+
+- **GIVEN** an image has a passing filter verdict
+- **WHEN** the image bytes change before brand approval or attachment
+- **THEN** the image is withheld until a passing verdict is returned for the new bytes
+
+#### Scenario: Unsafe or unavailable image is withheld
+
+- **WHEN** the filter reports unsafe content, fails, or returns no verdict
+- **THEN** the generated image is not displayed or attached, and the run records a withheld result without exposing the image
+
 ### Requirement: Each draft targets exactly one mapped account of its brand
 
 A draft MUST name exactly one target account. A handoff MUST refuse a target integration that the declared brand mapping does not assign to the draft's brand, before it creates any post. Posting the same content to another account MUST be a separate draft that names that account, with its own revision and its own recorded approval, and the handoff MUST NOT schedule it without that approval.

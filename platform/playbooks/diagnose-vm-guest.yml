@@ -1,0 +1,371 @@
+---
+# diagnose-vm-guest.yml — read fixed facts from inside ONE declared VM through the Proxmox
+# QEMU guest agent, over the Proxmox API. No SSH.
+#
+# Why: a VM whose SSH is dead can still answer the guest agent, so an operator can read
+# its root filesystem, kernel errors, and the ssh unit's state without a login path.
+#
+# What it runs: a fixed list of read-only commands, each an argv list with an absolute path,
+# no shell, and no Jinja in any element (playbook variable `_commands`). Nothing is read
+# through the agent's file-read call, nothing is written to OpenBao, and nothing is
+# passed at launch: the VM comes from the inventory group `<name>_svc` (exactly one host),
+# its vm_vmid and vm_node read from that host. An extra var that would set the VM refuses the run.
+# vars/declared-vm.yml is not loaded on purpose: it appends _svc to target_service, lets
+# target_vmid/target_node/target_host win over the inventory, and falls back to proxmox/vm-specs.yml.
+#
+# Every finding is recorded and printed; a missing or unread privilege, a failed ping, or a command
+# that never started or exited fails the run only at the final assert, after the summary has printed.
+# The playbook names no cause: it reports what the guest printed.
+
+# An extra var outranks every value this playbook computes, so refuse any that sets an
+# internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+
+- name: "Diagnose one declared VM through its QEMU guest agent"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  module_defaults:
+    ansible.builtin.uri:
+      validate_certs: "{{ proxmox_validate_certs | default(false) | bool }}"
+      follow_redirects: none
+  vars:
+    # OpenBao connection (AppRole credentials from Semaphore environment)
+    _bao_url: "{{ openbao_addr | default('') }}"
+    _bao_role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
+    _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
+
+    # Extra var names of this launch. An extra var outranks the inventory, and launch rights
+    # are runner rights, so the VM's identity must come from the inventory alone.
+    _extra_names: "{{ '' | extra_var_names }}"
+    # target_host is read nowhere here; it is listed because the other VM playbooks honour it
+    # (vars/declared-vm.yml), so an operator's habit of passing it must fail, not be ignored.
+    _refused_extra_names: "{{ ['vm_vmid', 'vm_node', 'target_vmid', 'target_node', 'target_host'] | intersect(_extra_names) }}"
+
+    # The one host of the named group carries the VM's identity (inventory vm_vmid, vm_node).
+    _group_hosts: "{{ groups.get(target_service | default(''), []) }}"
+    _host: "{{ _group_hosts | first | default('') }}"
+    _decl: "{{ hostvars[_host] | default({}) if (_host | length > 0) else {} }}"
+    _vmid: "{{ (_decl.vm_vmid | default('')) | string }}"
+    _node: "{{ (_decl.vm_node | default('')) | string }}"
+    _vm_path: "/vms/{{ _vmid }}"
+    _agent_url: "{{ _pve_host }}/api2/json/nodes/{{ _node | urlencode }}/qemu/{{ _vmid }}/agent"
+
+    # Fixed, read-only, argv form. Each element is a plain string: no shell, no Jinja.
+    # Quoted numbers keep YAML from reading them as integers.
+    _commands:
+      - - /usr/bin/findmnt
+        - -no
+        - TARGET,SOURCE,FSTYPE,OPTIONS
+        - /
+      - - /usr/bin/df
+        - -hP
+        - /
+        - /run
+        - /tmp
+        - /var
+      - - /usr/bin/dmesg
+        - --level=err,crit,alert,emerg
+      - - /usr/bin/journalctl
+        - -k
+        - -p
+        - err
+        - -n
+        - "60"
+        - --no-pager
+      - - /usr/bin/systemctl
+        - status
+        - ssh
+        - --no-pager
+        - -n
+        - "20"
+      - - /usr/bin/journalctl
+        - -u
+        - ssh
+        - -n
+        - "30"
+        - --no-pager
+      - - /usr/bin/systemctl
+        - --failed
+        - --no-pager
+
+    # Accumulators, filled by the set_fact loops below.
+    _command_results: []
+    _fsinfo: []
+
+    # Per-command facts, indexed by the loop index _cmd_index. Each reads only the register
+    # of that index; a skipped submit or poll has no json, and every read defaults.
+    _cmd_sub: "{{ _exec_submit.results[_cmd_index] | default({}) }}"
+    _cmd_sub_json: "{{ _cmd_sub.json | default({}) }}"
+    _submit_pid: "{{ (_cmd_sub_json.data | default({})).pid | default(0) | int }}"
+    _cmd_sub_status: "{{ _cmd_sub.status | default(0) | int }}"
+    # A refused submit's reason: Proxmox's message, then its per-parameter errors. Never the uri
+    # result's own msg: on a malformed header it quotes the Authorization value. The status says the rest.
+    _cmd_sub_reason: >-
+      {{ ((_cmd_sub_json.message | default('') | string | trim)
+          ~ ((' ' ~ (_cmd_sub_json.errors | to_json)) if (_cmd_sub_json.errors | default({})) else '')) | trim }}
+    _cmd_sub_message: "{{ ('' if _cmd_sub_status == 200 else _cmd_sub_reason)[:300] }}"
+    _cmd_started: "{{ (_cmd_sub_status == 200) and (_submit_pid > 0) }}"
+    _cmd_pdata: "{{ (_exec_poll.results[_cmd_index].json | default({})).data | default({}) }}"
+    _cmd_exited: "{{ _cmd_started and (_cmd_pdata.exited | default(false) | bool) }}"
+    _cmd_exitcode: "{{ _cmd_pdata.exitcode | default(none) }}"
+    _cmd_raw_out: "{{ _cmd_pdata['out-data'] | default('') | string }}"
+    _cmd_raw_err: "{{ _cmd_pdata['err-data'] | default('') | string }}"
+    # dmesg: the last 60 lines first, then the 6000-character cap for every command.
+    _cmd_scoped_out: "{{ (_cmd_raw_out.splitlines(true)[-60:] | join('')) if (item[0] == '/usr/bin/dmesg') else _cmd_raw_out }}"
+    _cmd_stdout: "{{ _cmd_scoped_out[-6000:] }}"
+    _cmd_stderr: "{{ _cmd_raw_err[-2000:] }}"
+    _cmd_truncated: >-
+      {{ (_cmd_pdata['out-truncated'] | default(false) | bool)
+         or (_cmd_pdata['err-truncated'] | default(false) | bool)
+         or (_cmd_stdout | length < _cmd_raw_out | length)
+         or (_cmd_stderr | length < _cmd_raw_err | length) }}
+
+    _incomplete_cmds: "{{ _command_results | rejectattr('exited') | map(attribute='argv') | map('join', ' ') | list }}"
+
+  tasks:
+    - name: Refuse a launch that sets the declared VM through extra vars
+      ansible.builtin.assert:
+        that: _refused_extra_names | length == 0
+        fail_msg: >-
+          Refusing: extra vars {{ _refused_extra_names | join(', ') }} would set the VM. The VM
+          comes from the inventory host of the group named by target_service; relaunch without them.
+        quiet: true
+
+    - name: Require target_service to name one <name>_svc group holding exactly one VM
+      ansible.builtin.assert:
+        that:
+          - (target_service | default('')) is match('^[a-z0-9_]+_svc$')
+          - _group_hosts | length == 1
+        fail_msg: >-
+          Refusing: target_service must match <name>_svc and its group must hold exactly one
+          host (it holds {{ _group_hosts | length }}). The value is not echoed: it is a launch input.
+        quiet: true
+
+    - name: Require the declared VM's vmid and node to be well formed
+      ansible.builtin.assert:
+        that:
+          - _vmid is match('^[0-9]+$')
+          - _node is match('^[A-Za-z0-9][A-Za-z0-9-]*$')
+        fail_msg: >-
+          Refusing: the inventory host {{ _host }} must declare vm_vmid (digits only) and
+          vm_node (letters, digits and hyphens, starting with a letter or digit).
+        quiet: true
+
+    - name: Refuse public cleartext OpenBao transport
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ _bao_url }}"
+
+    - name: Read Proxmox API credentials from OpenBao
+      ansible.builtin.set_fact:
+        _pve_data: "{{ lookup('community.hashi_vault.hashi_vault',
+          'secret/data/services/proxmox', url=_bao_url, auth_method='approle',
+          role_id=_bao_role_id, secret_id=_bao_secret_id) }}"
+      no_log: true
+
+    - name: Derive Proxmox API connection values
+      ansible.builtin.set_fact:
+        _pve_host: "{{ _pve_data.url | default('') }}"
+        _pve_token_id: "{{ _pve_data.token_id | default('') }}"
+        _pve_secret: "{{ _pve_data.api_token }}"
+      no_log: true
+
+    - name: Require Proxmox API over HTTPS
+      ansible.builtin.assert:
+        that: _pve_host is match('^https://')
+        fail_msg: "The Proxmox API URL from OpenBao must use HTTPS."
+
+    - name: Require the stored Proxmox token id
+      ansible.builtin.assert:
+        that: _pve_token_id | length > 0
+        fail_msg: >-
+          secret/services/proxmox has no token_id. Store the Proxmox API token id
+          (<user>@<realm>!<token-name>) beside api_token; there is no built-in default.
+
+    # Read 1 of 5: the Proxmox version. Recorded, never fatal.
+    - name: Read the Proxmox version
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/version"
+        method: GET
+        status_code: [200]
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+        timeout: 30
+      check_mode: false
+      failed_when: false
+      register: _version_read
+      no_log: true
+
+    - name: Record the Proxmox version
+      ansible.builtin.set_fact:
+        _pve_version: "{{ ((_version_read.json | default({})).data | default({})).version | default('') | string }}"
+      no_log: true
+
+    # Read 2 of 5: the privileges this token holds on the declared VM. A path missing from the
+    # reply means no privileges there. A privilege is held when its key is present: the value is
+    # only its propagate flag (files/cleanup_backup_archives.py, missing_privileges).
+    - name: Read the privileges this token holds on the declared VM
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/access/permissions?path={{ _vm_path | urlencode }}"
+        method: GET
+        status_code: [200]
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+        timeout: 30
+      check_mode: false
+      failed_when: false
+      register: _perm_read
+      no_log: true
+
+    - name: Record which privileges the VM path holds
+      ansible.builtin.set_fact:
+        _perm_status: "{{ _perm_read.status | default(0) | int }}"
+        # Only a 200 reply lists privileges: an error body is never read as a grant.
+        _held_privileges: "{{ ((((_perm_read.json | default({})).data | default({})).get(_vm_path, {})) | list | sort) if (_perm_read.status | default(0) | int) == 200 else [] }}"
+      no_log: true
+
+    - name: Record whether the two guest-agent privileges are held
+      ansible.builtin.set_fact:
+        _unrestricted_held: "{{ 'VM.GuestAgent.Unrestricted' in _held_privileges }}"
+        _audit_held: "{{ 'VM.GuestAgent.Audit' in _held_privileges }}"
+      no_log: true
+
+    # Read 3 of 5: the guest agent's ping. Its status and, when not 200, Proxmox's message cut to 300 chars.
+    - name: Ping the guest agent
+      ansible.builtin.uri:
+        url: "{{ _agent_url }}/ping"
+        method: POST
+        status_code: [200, 500]
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+        timeout: 30
+      check_mode: false
+      failed_when: false
+      changed_when: false
+      register: _ping_read
+      no_log: true
+
+    - name: Record the guest agent ping
+      ansible.builtin.set_fact:
+        _ping_status: "{{ _ping_read.status | default(0) | int }}"
+        _ping_message: "{{ ((_ping_read.json | default({})).message | default('') | string)[:300] if (_ping_read.status | default(0) | int) != 200 else '' }}"
+      no_log: true
+
+    # Read 4 of 5: each fixed command, submitted once. Only when the token may run guest commands
+    # AND the ping answered 200. Check mode runs no command.
+    - name: Submit each fixed command to the guest agent once
+      ansible.builtin.uri:
+        url: "{{ _agent_url }}/exec"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          command: "{{ item }}"
+        status_code: [200]
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+        timeout: 30
+      failed_when: false
+      loop: "{{ _commands }}"
+      loop_control:
+        index_var: _cmd_index
+      register: _exec_submit
+      no_log: true
+      when: not ansible_check_mode and _unrestricted_held and _ping_status == 200
+
+    # ponytail: per-command budget of 13 tries, retries 12 (worst case about 3 minutes per command against a hung
+    # agent, 21 for all seven). A shared budget across pids is the upgrade if that proves too slow.
+    - name: Poll each started command until the guest reports it exited
+      ansible.builtin.uri:
+        url: "{{ _agent_url }}/exec-status?pid={{ _submit_pid }}"
+        method: GET
+        status_code: [200]
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+        timeout: 10
+      failed_when: false
+      changed_when: false
+      loop: "{{ _commands }}"
+      loop_control:
+        index_var: _cmd_index
+      register: _exec_poll
+      until: (((_exec_poll.json | default({})).data | default({})).exited | default(false)) | bool
+      retries: 12
+      delay: 5
+      no_log: true
+      when: not ansible_check_mode and _submit_pid > 0
+
+    # Read 5 of 5: the guest filesystem summary. It runs AFTER the commands: a statvfs on a
+    # faulty filesystem could stall the agent. Only the four named fields are recorded.
+    - name: Read the guest filesystem summary
+      ansible.builtin.uri:
+        url: "{{ _agent_url }}/get-fsinfo"
+        method: GET
+        status_code: [200, 500]
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+        timeout: 30
+      check_mode: false
+      failed_when: false
+      register: _fsinfo_read
+      no_log: true
+      when: _ping_status == 200
+
+    # Clean facts only: one entry per command, built from the registers by index.
+    - name: Build the clean command results
+      ansible.builtin.set_fact:
+        _command_results: >-
+          {{ _command_results + [{'argv': item, 'started': _cmd_started, 'exited': _cmd_exited,
+             'exitcode': _cmd_exitcode, 'stdout': _cmd_stdout, 'stderr': _cmd_stderr,
+             'truncated': _cmd_truncated, 'submit_status': _cmd_sub_status,
+             'submit_message': _cmd_sub_message}] }}
+      loop: "{{ _commands }}"
+      loop_control:
+        index_var: _cmd_index
+      no_log: true
+
+    # Clean facts only: four named fields per filesystem.
+    - name: Build the clean guest filesystem summary
+      ansible.builtin.set_fact:
+        _fsinfo: >-
+          {{ _fsinfo + [{'mountpoint': _fs.mountpoint | default(''), 'type': _fs.type | default(''),
+             'total-bytes': _fs['total-bytes'] | default(none),
+             'used-bytes': _fs['used-bytes'] | default(none)}] }}
+      loop: "{{ ((_fsinfo_read.json | default({})).data | default({})).result | default([]) }}"
+      loop_control:
+        loop_var: _fs
+      no_log: true
+
+    - name: Build the summary from the clean facts only
+      ansible.builtin.set_fact:
+        _report:
+          proxmox_version: "{{ _pve_version }}"
+          ansible_version: "{{ ansible_version.full }}"
+          vm_path: "{{ _vm_path }}"
+          privileges_held: "{{ _held_privileges }}"
+          unrestricted_held: "{{ _unrestricted_held }}"
+          audit_held: "{{ _audit_held }}"
+          permissions_status: "{{ _perm_status }}"
+          ping_status: "{{ _ping_status }}"
+          ping_message: "{{ _ping_message }}"
+          filesystems: "{{ _fsinfo }}"
+          commands: "{{ _command_results }}"
+      no_log: true
+
+    - name: Show the findings before the final check
+      ansible.builtin.debug:
+        var: _report
+
+    - name: Collect the conditions this run fails on
+      ansible.builtin.set_fact:
+        _fail_reasons: >-
+          {{ ([] if _unrestricted_held else (['token does not hold VM.GuestAgent.Unrestricted on ' ~ _vm_path] if _perm_status == 200
+                else ['access/permissions answered HTTP ' ~ (_perm_status | string) ~ ', so the privileges on ' ~ _vm_path ~ ' are unknown']))
+             + ([] if _ping_status == 200 else ['guest agent ping answered HTTP ' ~ (_ping_status | string) ~ ', not 200'])
+             + ([] if (ansible_check_mode or (_incomplete_cmds | length == 0)) else ['commands not started or not exited: ' ~ (_incomplete_cmds | join(', '))]) }}
+
+    - name: Require every condition the diagnosis needs
+      ansible.builtin.assert:
+        that: _fail_reasons | length == 0
+        fail_msg: "{{ _fail_reasons | join('; ') }}"

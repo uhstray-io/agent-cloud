@@ -112,11 +112,9 @@ setup() {
   grep -qiE 'resize2fs|growpart|FILESYSTEM extended' "$PB"
 }
 
-@test "resize-vm: Semaphore template exists with service + reboot survey vars" {
+@test "resize-vm: Semaphore template exists with a service survey var" {
   grep -qE '^  - name: Resize VM$' "$TPL"
   run bash -c "awk '/^  - name: Resize VM\$/,/^  - name: [^R]/' '$TPL' | grep -c 'target_service'"
-  [ "$output" -ge 1 ]
-  run bash -c "awk '/^  - name: Resize VM\$/,/^  - name: [^R]/' '$TPL' | grep -c 'allow_reboot'"
   [ "$output" -ge 1 ]
 }
 
@@ -155,7 +153,7 @@ PY2
 @test "resize-vm: disk size parsing cannot raise on a non-match" {
   # regex_search WITH a capture group calls .group() on None and raises, so a
   # trailing `| default(0)` never runs. This failed on the first real run.
-  ! grep -qE "regex_search\('size=\(\[0-9\]\+\)G'" "$PB"
+  refute_grep -qE "regex_search\('size=\(\[0-9\]\+\)G'" "$PB"
   grep -qE "regex_replace\('\^\.\*size=" "$PB"
 }
 
@@ -227,8 +225,8 @@ PY2
   # Scoped to the pending-report task, and asserting BOTH fallbacks positively:
   # an earlier version checked cores positively but memory only by the ABSENCE of
   # the broken form, so memory could still render empty and this test would pass.
-  ! grep -qE '_want_cores \| default\(_have_cores\)' "$PB"
-  ! grep -qE '_want_memory \| default\(_have_memory\)' "$PB"
+  refute_grep -qE '_want_cores \| default\(_have_cores\)' "$PB"
+  refute_grep -qE '_want_memory \| default\(_have_memory\)' "$PB"
   run bash -c "awk '/Report a pending change that needs a reboot/{f=1} f&&/^    - name: \"Restart/{exit} f' '$PB' | grep -c '_want_cores if (_want_cores | string | length > 0) else _have_cores'"
   [ "$output" = "1" ]
   run bash -c "awk '/Report a pending change that needs a reboot/{f=1} f&&/^    - name: \"Restart/{exit} f' '$PB' | grep -c '_want_memory if (_want_memory | string | length > 0) else _have_memory'"

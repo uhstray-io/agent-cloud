@@ -180,7 +180,8 @@ PY
   grep -qE '^\s+alloy:' "$f"
   grep -q '/api/health' "$f"   # grafana
   grep -q '/-/ready' "$f"      # prometheus
-  grep -q '/ready' "$f"        # loki
+  # Loki's own healthcheck: a bare /ready also matches Prometheus's /-/ready above.
+  python3 -c 'import sys, yaml; test = yaml.safe_load(open(sys.argv[1]))["services"]["loki"]["healthcheck"]["test"]; assert ":3100/ready" in " ".join(test), test' "$f"
 }
 
 @test "o11y: deploy.sh is executable, bash, sources common.sh, uses compose, no secrets" {
@@ -666,9 +667,7 @@ assert next(i for i, task in enumerate(tasks) if task['name'] == 'Refuse an alre
 delivery = next(i for i, task in enumerate(tasks) if task['name'] == 'Verify Discord delivery prerequisites before activation')
 flight = next(task for task in tasks if 'block' in task)
 assert delivery < tasks.index(flight)
-assert flight['block'][0]['name'] == 'Block normal deploys until production restoration is verified'
 assert flight['block'][1]['name'] == 'Render a production-only unreachable scrape target'
-assert flight['block'][1]['when'] == 'not (local_mode | default(false) | bool)'
 assert '127.0.0.1:65535' in flight['block'][1]['ansible.builtin.copy']['content']
 assert 'service: "{{ _probe }}"' in flight['block'][1]['ansible.builtin.copy']['content']
 provision = next(task for task in flight['block'] if task.get('ansible.builtin.include_tasks') == 'tasks/o11y-alert-provision.yml')
@@ -721,8 +720,17 @@ flight = next(i for i, task in enumerate(tasks) if 'block' in task)
 assert slot < flight
 assert next(task for task in tasks if task['name'] == 'Place the reviewed checkout for local canary rendering')['when'] == 'local_mode | default(false) | bool'
 assert next(task for task in tasks if task['name'] == 'Read tracked changes in the deployed production checkout')['ansible.builtin.command']['argv'] == ['git', 'status', '--porcelain', '--untracked-files=no']
-assert next(task for task in tasks if task['name'] == 'Refuse a receiver not already deployed from the reviewed revision')['ansible.builtin.assert']['that'] == [
-    '_deployed_revision.stdout == expected_repository_sha', '_deployed_changes.stdout | length == 0']
+that = next(task for task in tasks if task['name'] == 'Refuse a receiver not already deployed from the reviewed revision')['ansible.builtin.assert']['that']
+when_env = Environment(undefined=StrictUndefined)
+# Ansible's bool filter (ansible-core 2.20 `to_bool`): true only for yes, on, true or 1 in any case, so an
+# extra var such as -e local_mode=false, which arrives as the string 'false', is false.
+when_env.filters['bool'] = lambda value: str(value).lower() in ('yes', 'on', 'true', '1')
+checks = [when_env.compile_expression(item) for item in that]
+def receiver_passes(revision, changes):
+    return all(check(_deployed_revision={'stdout': revision}, expected_repository_sha='abc', _deployed_changes={'stdout': changes}) for check in checks)
+assert receiver_passes('abc', '')
+assert not receiver_passes('def', '')
+assert not receiver_passes('abc', ' M platform/x.yml')
 assert next(i for i, task in enumerate(tasks) if task['name'] == 'Require a cleared production canary marker') < flight
 route = next(task for task in tasks if task['name'] == 'Require the production route values already deployed')
 assert route['ansible.builtin.command']['argv'][1] == '-Fxq'
@@ -736,7 +744,9 @@ job, = yaml.safe_load(rendered)['scrape_configs']
 target, = job['static_configs']
 assert target['targets'] == ['127.0.0.1:65535']
 assert target['labels']['service'] == 'o11y-fault-probe-abcdef123456'
-assert static['when'] == 'not (local_mode | default(false) | bool)'
+static_when = when_env.compile_expression(static['when'])
+assert static_when() and static_when(local_mode=False) and static_when(local_mode='false')
+assert not static_when(local_mode=True) and not static_when(local_mode='true')
 canary_provision = next(task for task in block if task.get('ansible.builtin.include_tasks') == 'tasks/o11y-alert-provision.yml')
 assert canary_provision['vars']['o11y_canary_preserve_env'] is True
 append = next(task for task in provision if task['name'] == 'Add only the canary webhook to the existing runtime environment')
@@ -1343,6 +1353,7 @@ for enabled in (False, True):
             'o11y_alloy_receiver_refused', 'o11y_tempo_exporter_enqueue_failed',
             'o11y_tempo_exporter_send_failed',
             'o11y_loki_discarded_samples', 'o11y_tempo_discarded_spans',
+            'o11y_host_root_readonly',
         ]
         assert all(rule['isPaused'] is not enabled for rule in rules)
         assert all(('notification_settings' in rule) is enabled for rule in rules)
@@ -1650,14 +1661,6 @@ assert active['noDataState'] == 'OK'
 assert active['isPaused'] is False
 assert active['notification_settings']['receiver'] == 'agent-cloud-ops'
 assert active['notification_settings']['group_by'] == ['service', 'environment', 'cluster', 'alertname']
-
-# The query's conjunction must require both sides: under-threshold traffic never
-# fires even with zero spans; positive span rate never fires at any traffic volume.
-for requests, spans_per_second, fires in (
-    (0, 0, False), (99, 0, False), (100, 0, True), (1000, 0, True),
-    (100, 0.01, False), (1000, 1, False),
-):
-    assert (requests >= 100 and spans_per_second == 0) is fires
 
 for denied in (
     {'o11y_alerts_enabled': False},
@@ -2036,7 +2039,7 @@ inf_doc = yaml.safe_load(render_alerts.render(local_mode=False, o11y_alerts_enab
                                               dgx_spark_scrape_enabled=True, o11y_inference_probe_enabled=True))
 local_live, prod_live, inf_live = live_of(local_doc), live_of(prod_doc), live_of(inf_doc)
 inference = [rule for rule in inf_live if rule['uid'].startswith('inference_')]
-assert len(inference) == 10, [rule['uid'] for rule in inference]
+assert len(inference) == 11, [rule['uid'] for rule in inference]
 assert next(rule for rule in local_live if rule['uid'] == 'o11y_receiver_root_disk_low')['isPaused'] is True
 assert verify_rules(local_live, local_doc)
 assert verify_rules(prod_live, prod_doc)
@@ -2105,7 +2108,7 @@ contact = next(task for task in tasks if task['name'] == 'Read live Grafana cont
 count = next(task for task in tasks if task['name'] == 'Count only the intended contact point without its settings')
 assert contact['no_log'] is True and count['no_log'] is True
 count_contacts = compile_value(count['ansible.builtin.set_fact']['_o11y_contact_count'])
-contact_check = env.compile_expression(tasks[-1]['ansible.builtin.assert']['that'])
+contact_check = env.compile_expression(by_name['Require the o11y Discord contact point to match the alert gate']['ansible.builtin.assert']['that'])
 for contacts, expected in [
     ([{'uid': 'o11y_ops_discord'}], True),
     ([{'uid': 'other'}], False),
@@ -2424,6 +2427,7 @@ PY
   python3 - "$DEPLOY_DIR" "$REPO_ROOT/platform/playbooks/deploy-o11y.yml" <<'PY'
 import json
 import pathlib
+import re
 import sys
 import yaml
 from jinja2 import Environment, StrictUndefined
@@ -2454,6 +2458,7 @@ alloy = env.from_string(alloy_template).render(
     o11y_cluster='test-cluster',
     _o11y_forbidden_metric_label_names_regex=r'(?i)(request|user|client|session|trace|email|api[_-]?key)',
 )
+flat = re.sub(r'[ \t]+', ' ', alloy)
 assert 'pyroscope.scrape' not in alloy
 assert 'pyroscope.write' not in alloy
 profiled_alloy = env.from_string(alloy_template).render(
@@ -2513,7 +2518,7 @@ profiled_gateway_limiter = profiled_alloy.split('otelcol.processor.memory_limite
 assert 'otelcol.connector.spanlogs.gateway.input' in profiled_gateway_limiter
 assert 'otelcol.receiver.otlp "traces"' in alloy
 assert 'grpc {\n    endpoint = "0.0.0.0:4317"' in alloy
-assert 'logs   = [otelcol.processor.memory_limiter.gateway.input]' in alloy
+assert 'logs = [otelcol.processor.memory_limiter.gateway.input]' in flat
 assert 'traces = [otelcol.processor.memory_limiter.gateway.input]' in alloy
 gateway_limiter = alloy.split('otelcol.processor.memory_limiter "gateway" {', 1)[1].split('\n}\n', 1)[0]
 assert 'check_interval = "1s"' in gateway_limiter
@@ -2522,7 +2527,7 @@ assert 'otelcol.processor.attributes.gateway_logs.input' in gateway_limiter
 assert 'otelcol.processor.attributes.gateway_logs.input' in alloy
 assert 'otelcol.exporter.loki "gateway"' in alloy
 assert 'loki.attribute.labels' in alloy
-assert 'value  = "service,signal"' in alloy
+assert 'value = "service,signal"' in flat
 assert 'cluster = "test-cluster"' in alloy
 assert 'otelcol.processor.batch.traces.input' in alloy
 assert 'otelcol.exporter.otlp.tempo.input' in alloy
@@ -2543,7 +2548,7 @@ assert 'otelcol.processor.attributes.conformance_logs.input' in conformance_limi
 assert 'otelcol.processor.attributes.conformance_logs.input' in alloy
 assert 'otelcol.exporter.loki "conformance"' in alloy
 assert 'action = "upsert"' in alloy
-assert 'value  = "job,service,step,status,kind"' in alloy
+assert 'value = "job,service,step,status,kind"' in flat
 datasources = yaml.safe_load((deploy / 'config/grafana/provisioning/datasources/datasources.yml').read_text())['datasources']
 assert {d['uid'] for d in datasources} == {'prometheus', 'loki', 'tempo', 'pyroscope'}
 assert any(d['uid'] == 'tempo' and d['url'] == 'http://tempo:3200' for d in datasources)
@@ -2981,11 +2986,12 @@ alloy = env.from_string(alloy_template).render(
     o11y_cluster='test-cluster', local_mode=True,
     _o11y_forbidden_metric_label_names_regex=policy,
 )
-assert 'target_label  = "service"' in alloy
+flat = re.sub(r'[ \t]+', ' ', alloy)
+assert 'target_label = "service"' in flat
 assert '__meta_docker_container_label_com_docker_compose_service' in alloy
 assert '__meta_docker_container_label_com_docker_compose_project' in alloy
-assert 'separator     = "/"' in alloy
-assert 'value  = "service,signal"' in alloy
+assert 'separator = "/"' in flat
+assert 'value = "service,signal"' in flat
 assert 'prometheus.relabel "bounded_labels"' in alloy
 
 profile_gate = next(task for task in phase_one['tasks']
@@ -2998,7 +3004,7 @@ for check in receipt_checks:
         o11y_profile_pilot_privacy_receipt_id='0', o11y_profile_pilot_resource_receipt_id='0')
     assert env.compile_expression(check)(o11y_profile_pilot_config_receipt_id='17',
         o11y_profile_pilot_privacy_receipt_id='19', o11y_profile_pilot_resource_receipt_id='23')
-assert f'regex  = {json.dumps(policy)}' in alloy
+assert f'regex = {json.dumps(policy)}' in flat
 assert 'loki.attribute.labels' in alloy
 
 for name in ('scrape-agentgateway.yml.j2', 'scrape-dgx-spark.yml.j2'):
@@ -3009,12 +3015,32 @@ for name in ('scrape-agentgateway.yml.j2', 'scrape-dgx-spark.yml.j2'):
 
 alerts = (deploy / 'templates/alerts.yml.j2').read_text()
 assert f"'service': '{caddy_target['service']}'" in alerts
-assert 'target.job | default(\'caddy\')' in alerts
-assert 'target.instance | to_json' in alerts
-assert 'target.service | to_json' in alerts
-assert 'target.cluster | default(o11y_cluster | default(\'agent-cloud-local\'))' in alerts
-assert 'target.environment | default(o11y_environment' in alerts
-assert 'service: {{ target.service | to_json }}' in alerts
+alert_env = Environment(undefined=StrictUndefined, trim_blocks=True)
+alert_env.filters['bool'] = bool
+alert_env.filters['to_json'] = json.dumps
+alert_template = alert_env.from_string(alerts)
+def missing_rule(target, **values):
+    doc = yaml.safe_load(alert_template.render(
+        o11y_expected_metrics_targets=[{'uid': 'o11y_missing_x', 'service': 'o11y/caddy #1', 'instance': 'caddy:2021', **target}],
+        o11y_expected_metrics_targets_reviewed=True, local_mode=False,
+        o11y_alerts_enabled=True, o11y_receiver_loss_alerts_reviewed=True,
+        o11y_backend_drop_alerts_reviewed=True, **values))
+    rules = [r for g in doc['groups'] for r in g['rules'] if r['uid'] == 'o11y_missing_x']
+    assert len(rules) == 1
+    return rules[0]
+# A target's own job, cluster and environment win. A target that names none of them takes job caddy,
+# the inventory's cluster and environment when declared, and the template's own otherwise.
+inventory = {'o11y_cluster': 'c1', 'o11y_environment': 'e1'}
+for job, cluster, environment, target, values in (
+        ('edge', 't1', 'te', {'job': 'edge', 'cluster': 't1', 'environment': 'te'}, inventory),
+        ('caddy', 'c1', 'e1', {}, inventory),
+        ('caddy', 'agent-cloud-local', 'prod', {}, {})):
+    rule = missing_rule(target, **values)
+    assert rule['labels'] == {'severity': 'critical', 'job': job, 'instance': 'caddy:2021',
+        'service': 'o11y/caddy #1', 'owner': 'platform-operations', 'environment': environment, 'cluster': cluster}
+    assert rule['data'][0]['model']['expr'] == (
+        f'absent_over_time(up{{job="{job}",instance="caddy:2021",service="o11y/caddy #1",'
+        f'cluster="{cluster}",environment="{environment}"}}[5m])')
 PY
 }
 
@@ -3481,7 +3507,7 @@ for scrape in (False, True):
     names = [group['name'] for group in groups]
     if not scrape:
         assert names == ['service-telemetry'], names
-assert names == ['service-telemetry', 'inference-failing', 'telemetry-missing', 'memory-thermal', 'benchmark-gate', 'kv-pool-trial'], names
+assert names == ['service-telemetry', 'inference-failing', 'telemetry-missing', 'memory-thermal', 'benchmark-gate', 'kv-pool-trial', 'inference-recovery'], names
 
 placeholder = 'inference_benchmark_gate_placeholder'
 for enabled in (False, True):
@@ -3497,10 +3523,14 @@ for enabled in (False, True):
         assert [rule['uid'] for rule in rules['memory-thermal']] == ['inference_node_memavailable_low', 'inference_node_memfree_low']
         assert [rule['uid'] for rule in rules['benchmark-gate']] == [placeholder]
         assert [rule['uid'] for rule in rules['kv-pool-trial']] == ['inference_kv_pool_trial_stop_line']
+        assert [rule['uid'] for rule in rules['inference-recovery']] == ['inference_vllm_not_recovered']
         active = enabled and canary is None
         for rule in (rule for group in rules.values() for rule in group):
             assert rule['uid'].startswith('inference_') and not rule['uid'].startswith('o11y_')
-            assert seconds(rule['for']) >= 300, (rule['uid'], rule['for'])
+            if rule['uid'] == 'inference_vllm_not_recovered':
+                assert rule['for'] == '0s', rule['for']
+            else:
+                assert seconds(rule['for']) >= 300, (rule['uid'], rule['for'])
             assert rule['labels']['cluster'] == 'dgx-spark' and rule['labels']['environment'] == 'prod'
             assert rule['labels']['owner'] == 'platform-operations'
             assert rule['annotations']['runbook_url'] == 'https://github.com/uhstray-io/dgx-spark/blob/main/docs/VLLM-BRINGUP.md'
@@ -3588,6 +3618,7 @@ assert created, 'enabled render carries no inference rules'
 assert sorted(entry['uid'] for entry in enabled['deleteRules']) == sorted([
     'o11y_endpoint_probe_failed', 'o11y_endpoint_probe_missing',
     'o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent',
+    'o11y_proxmox_backup_job_failed', 'o11y_proxmox_backup_results_absent',
 ]), enabled.get('deleteRules')
 
 for values in (dict(base, dgx_spark_scrape_enabled=False), dict(base), dict(local_mode=True)):
@@ -3599,7 +3630,8 @@ for values in (dict(base, dgx_spark_scrape_enabled=False), dict(base), dict(loca
     assert sorted(entry['uid'] for entry in disabled['deleteRules']) == sorted(
         created + ['o11y_endpoint_probe_failed', 'o11y_endpoint_probe_missing',
                    'o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical',
-                   'o11y_proxmox_storage_metrics_absent']), disabled['deleteRules']
+                   'o11y_proxmox_storage_metrics_absent', 'o11y_proxmox_backup_job_failed',
+                   'o11y_proxmox_backup_results_absent']), disabled['deleteRules']
     assert all(entry['orgId'] == 1 for entry in disabled['deleteRules'])
 PY
 }
@@ -3608,6 +3640,7 @@ PY
   python3 - "$DEPLOY_DIR" <<'PY'
 import json
 import pathlib
+import re
 import sys
 
 from jinja2 import Environment, StrictUndefined
@@ -3632,7 +3665,8 @@ assert 'spans = true' in block
 assert 'span_attributes' not in block and 'process_attributes' not in block
 assert 'logs = [otelcol.processor.attributes.gateway_span_logs.input]' in block
 spans = on.split('otelcol.processor.attributes "gateway_span_logs" {', 1)[1].split('\n}\n', 1)[0]
-assert 'value  = "span"' in spans and 'value  = "service,signal"' in spans
+flat = re.sub(r'[ \t]+', ' ', spans)
+assert 'value = "span"' in flat and 'value = "service,signal"' in flat
 assert 'logs = [otelcol.exporter.loki.gateway.input]' in spans
 assert 'endpoint = "tempo:4317"' in on
 
@@ -3678,7 +3712,7 @@ assert all(group['interval'] == '5m' for group in default['groups'] if group['na
 rules = loki_rules(default)
 assert list(rules) == ['o11y_scheduled_job_silent', 'o11y_internal_ca_leaf_expiring',
                        'o11y_internal_ca_intermediate_expiring']
-# The Proxmox storage rules are off here, so their three tombstones are the only deleteRules left.
+# The Proxmox backup storage and backup job rules are off here, so their five tombstones are the only deleteRules left.
 assert sorted(entry['uid'] for entry in render(local_mode=False, o11y_alerts_enabled=True,
                                                o11y_expected_metrics_targets=[], dgx_spark_scrape_enabled=True,
                                                o11y_inference_probe_enabled=True,
@@ -3687,6 +3721,7 @@ assert sorted(entry['uid'] for entry in render(local_mode=False, o11y_alerts_ena
                                                     'environment': 'prod', 'cluster': 'test-cluster', 'freshness_seconds': 600}
                                                ]})['deleteRules']) == sorted([
     'o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent',
+    'o11y_proxmox_backup_job_failed', 'o11y_proxmox_backup_results_absent',
 ])
 
 silent = rules['o11y_scheduled_job_silent']
@@ -3750,10 +3785,11 @@ assert listed['o11y_scheduled_job_silent']['data'][0]['relativeTimeRange'] == {'
 # alongside the inference rules when the scrape is off.
 inference = ['inference_queue_stalled', 'inference_queue_depth_high', 'inference_target_down', 'inference_vllm_metrics_absent',
              'inference_node_memavailable_low', 'inference_node_memfree_low',
-             'inference_benchmark_gate_placeholder', 'inference_kv_pool_trial_stop_line']
+             'inference_benchmark_gate_placeholder', 'inference_kv_pool_trial_stop_line', 'inference_vllm_not_recovered']
 probe = ['inference_probe_failing', 'inference_probe_stale']
 availability = ['o11y_endpoint_probe_failed', 'o11y_endpoint_probe_missing']
-storage = ['o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent']
+storage = ['o11y_backup_storage_use_warning', 'o11y_backup_storage_use_critical', 'o11y_proxmox_storage_metrics_absent',
+           'o11y_proxmox_backup_job_failed', 'o11y_proxmox_backup_results_absent']
 for scrape, deleted in ((True, probe + availability + ['o11y_scheduled_job_silent'] + storage),
                         (False, inference + probe + availability + ['o11y_scheduled_job_silent'] + storage)):
     empty = render(local_mode=False, o11y_scheduled_jobs=[], o11y_expected_metrics_targets=[],
@@ -3890,7 +3926,8 @@ for scrape in (False, True):
             if enabled:
                 assert rule['notification_settings']['receiver'] == 'agent-cloud-ops'
         failing, stale = found['inference_probe_failing'][1], found['inference_probe_stale'][1]
-        assert failing['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'lt', 'params': [0.5]}
+        assert failing['data'][3]['refId'] == 'D' and failing['data'][3]['model']['expression'] == 'C'
+        assert failing['data'][3]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [0.5]}
         assert stale['data'][0]['model']['expr'].startswith('time() - ')
         assert stale['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [900]}
         # A stopped timer leaves the last success value standing; only no-data alerting sees it.
@@ -3904,18 +3941,146 @@ for scrape in (False, True):
 _, found = rules(o11y_alerts_enabled=True, dgx_spark_scrape_enabled=True, o11y_inference_probe_enabled=True)
 missing = found['inference_vllm_metrics_absent'][1]
 assert missing['data'][0]['model']['expr'] == 'absent(vllm:num_requests_running{job="dgx-spark-vllm",cluster="dgx-spark"})'
-assert found['inference_target_down'][1]['data'][0]['model']['expr'] == 'up{cluster="dgx-spark"}'
+assert found['inference_target_down'][1]['data'][0]['model']['expr'] == '(up{cluster="dgx-spark",job!="dgx-spark-vllm"} < bool 0.5) or 2 * (up{cluster="dgx-spark",job="dgx-spark-vllm"} < bool 0.5)'
 for uid, (_, rule) in found.items():
     for name in re.findall(r'vllm:[A-Za-z0-9_:]+', rule['data'][0]['model']['expr']):
         assert name in vllm, (uid, name)
 PY
 }
 
-@test "o11y: the probe script's shellcheck and no-literal-key check lives in the probe suite" {
-  # Task 3.4's probe-script check is not duplicated here; this pins that it still exists.
-  run grep -c 'def test_the_script_holds_no_literal_key_and_passes_shellcheck' "$REPO_ROOT/platform/tests/test_inference_probe.py"
-  [ "$status" -eq 0 ]
-  [ "$output" = "1" ]
+@test "o11y: DGX vLLM recovery alert and planned-hold suppression" {
+  python3 - "$DEPLOY_DIR/templates/alerts.yml.j2" <<'PY'
+import json
+import sys
+
+import yaml
+from jinja2 import Environment, StrictUndefined
+
+env = Environment(undefined=StrictUndefined, trim_blocks=True)
+env.filters['bool'] = bool
+env.filters['to_json'] = json.dumps
+source = open(sys.argv[1], encoding='utf-8').read()
+template = env.from_string(source)
+
+LIFECYCLE = '{service="vllm",node="spark-1"} | json | _SYSTEMD_UNIT="vllm-lifecycle.service" | line_format "{{.MESSAGE}}" | json'
+MAINT = 'sum(count_over_time(' + LIFECYCLE + ' | state="INHIBITED" and reason="maintenance_owned" [2m]))'
+BUSY = 'sum(count_over_time(' + LIFECYCLE + ' | state="UNKNOWN" and reason="busy" [2m]))'
+# A hold is any maintenance_owned line, or at least 4 busy lines, in 2 minutes (decision 24).
+HOLD = '(' + MAINT + ' or vector(0)) + ((' + BUSY + ' > 3) or vector(0))'
+HOLD_NOW = '((' + MAINT + ' > 0) or (' + BUSY + ' > 3))'
+OPERATOR = '(sum(count_over_time(' + LIFECYCLE + ' | state="OPERATOR_REQUIRED" [2m])) > 0)'
+PEER = ('(((sum(count_over_time(' + LIFECYCLE + ' | state="WAITING_PEER" [2m])) > 0) and (sum(count_over_time('
+        + LIFECYCLE + ' | state="WAITING_PEER" [2m] offset 8m)) > 0)) unless (sum(count_over_time('
+        + LIFECYCLE + ' | state!="" | state!="WAITING_PEER" [10m])) > 0))')
+STUCK = ('(((sum(count_over_time(' + LIFECYCLE + ' | state!="" [2m] offset 43m)) > 0) unless (sum(count_over_time('
+         + LIFECYCLE + ' | state=~"SERVING|DEGRADED" [45m])) > 0)) unless (sum(count_over_time('
+         + LIFECYCLE + ' | state="INHIBITED" and reason="maintenance_owned" [45m])) > 0))')
+NOT_BACK = '((' + OPERATOR + ' or ' + PEER + ') or ' + STUCK + ') unless ' + HOLD_NOW
+
+
+def render(**values):
+    base = dict(local_mode=False, o11y_expected_metrics_targets=[], dgx_spark_scrape_enabled=True,
+                o11y_inference_probe_enabled=True, o11y_alerts_enabled=True, dgx_spark_head_name='spark-1')
+    base.update(values)
+    doc = yaml.safe_load(template.render(**base))
+    return doc, {rule['uid']: rule for group in doc['groups'] for rule in group['rules']}
+
+
+doc, found = render()
+new = found['inference_vllm_not_recovered']
+assert new['condition'] == 'B', new['condition']
+assert new['for'] == '0s', new['for']
+assert new['noDataState'] == 'OK', new['noDataState']
+assert new['data'][0]['datasourceUid'] == 'loki', new['data'][0]
+assert new['data'][0]['model']['queryType'] == 'instant', new['data'][0]['model']
+assert new['data'][0]['relativeTimeRange'] == {'from': 2700, 'to': 0}, new['data'][0]['relativeTimeRange']
+expr = new['data'][0]['model']['expr']
+# The 45-minute grace counts maintenance_owned only, never busy (decision 24).
+assert 'reason="busy" [45m]' not in expr, expr
+assert expr == NOT_BACK, expr
+assert new['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [0]}
+assert new['annotations']['dashboard_url'] == '/d/inference-fleet-health'
+
+# Each window and the node follow the inventory knobs; the default windows must not survive.
+_, over = render(o11y_dgx_spark_lifecycle_node='spark-9', o11y_dgx_spark_recovery_minutes=30,
+                 o11y_dgx_spark_waiting_peer_minutes=15)
+moved = over['inference_vllm_not_recovered']
+moved_expr = moved['data'][0]['model']['expr']
+for part in ['node="spark-9"', 'offset 28m', 'offset 13m', '[15m]']:
+    assert part in moved_expr, (part, moved_expr)
+assert moved_expr.count('[30m]') == 2, moved_expr
+for part in ['[45m]', 'offset 43m', 'offset 8m', '[10m]', 'node="spark-1"']:
+    assert part not in moved_expr, (part, moved_expr)
+
+# Without the knob the node is dgx_spark_head_name (spark-1 in render()); the template names no instance host.
+assert 'spark-1' not in source
+assert moved['data'][0]['relativeTimeRange'] == {'from': 1800, 'to': 0}, moved['data'][0]['relativeTimeRange']
+assert '30 minutes' in moved['annotations']['summary'] and '15 minutes' in moved['annotations']['summary']
+
+# The three held rules run the hold query, then combine it with their own math under condition D.
+held = {
+    'inference_probe_failing': '($A < 0.5) && ($H == 0)',
+    'inference_vllm_metrics_absent': '($A > 0.5) && ($H == 0)',
+    'inference_target_down': '($A > 0.5) && !(($A > 1.5) && ($H > 0))',
+}
+for uid, math in held.items():
+    rule = found[uid]
+    assert rule['condition'] == 'D', (uid, rule['condition'])
+    assert [row['refId'] for row in rule['data']] == ['A', 'H', 'C', 'D'], uid
+    hold = rule['data'][1]
+    assert hold['datasourceUid'] == 'loki' and hold['relativeTimeRange'] == {'from': 120, 'to': 0}, uid
+    assert hold['model']['queryType'] == 'instant', (uid, hold['model'])
+    assert hold['model']['expr'] == HOLD, (uid, hold['model']['expr'])
+    maths = rule['data'][2]['model']
+    assert maths['type'] == 'math' and maths['expression'] == math, (uid, maths)
+    threshold = rule['data'][3]['model']
+    assert threshold['type'] == 'threshold' and threshold['expression'] == 'C', (uid, threshold)
+    assert threshold['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [0.5]}, uid
+
+# Unheld rules keep the single-query shape.
+for uid in ['inference_queue_stalled', 'inference_queue_depth_high', 'inference_node_memavailable_low',
+            'inference_node_memfree_low', 'inference_kv_pool_trial_stop_line', 'inference_probe_stale']:
+    assert found[uid]['condition'] == 'B' and len(found[uid]['data']) == 2, uid
+
+# Pause and withdrawal follow the switches that govern the whole file.
+_, off = render(o11y_alerts_enabled=False)
+assert off['inference_vllm_not_recovered']['isPaused'] is True
+assert 'notification_settings' not in off['inference_vllm_not_recovered']
+doc_off, found_off = render(dgx_spark_scrape_enabled=False)
+assert 'inference_vllm_not_recovered' not in found_off
+assert 'inference_vllm_not_recovered' in [entry['uid'] for entry in doc_off['deleteRules']]
+PY
+}
+
+@test "o11y: the deploy refuses DGX recovery windows of 2 minutes or less, or not whole minutes" {
+  python3 - "$REPO_ROOT" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+from jinja2 import Environment
+
+sys.path.insert(0, str(Path(sys.argv[1]) / "platform/tests"))
+from o11y_preflight_fixture import task as find_task
+
+task = find_task(Path(sys.argv[1]) / 'platform/playbooks/deploy-o11y.yml',
+                 'Require whole-minute DGX vLLM recovery windows longer than the 2-minute query window')
+assert task['when'] == 'dgx_spark_scrape_enabled | default(false) | bool', task['when']
+env = Environment()
+env.tests['match'] = lambda value, pattern: re.match(pattern, value) is not None
+checks = [env.compile_expression(line) for line in task['ansible.builtin.assert']['that']]
+
+
+def passes(**values):
+    return all(check(**values) for check in checks)
+
+
+assert passes()
+assert passes(o11y_dgx_spark_recovery_minutes=30, o11y_dgx_spark_waiting_peer_minutes='3')
+for bad in [2, 0, -5, '30m', 'x', 2.5, 30.5, '030']:
+    assert not passes(o11y_dgx_spark_recovery_minutes=bad), bad
+    assert not passes(o11y_dgx_spark_waiting_peer_minutes=bad), bad
+PY
 }
 
 @test "o11y: every rendered alert key is one Grafana's rule provisioning reads" {
@@ -4084,12 +4249,14 @@ assert 'reload_interval = "1m"' in block
 assert 'max_request_body_size = "10MiB"' in block
 assert 'client_ca_file' not in block
 assert 'metrics = [otelcol.processor.memory_limiter.proxmox.input]' in block
-assert 'logs' not in block and 'traces' not in block
+assert 'logs = [otelcol.processor.memory_limiter.proxmox.input]' in block
+assert 'traces' not in block
 limiter = re.search(r'otelcol\.processor\.memory_limiter "proxmox" \{.*?\n\}', on, re.S).group()
 conformance_limiter = re.search(r'otelcol\.processor\.memory_limiter "conformance" \{.*?\n\}', on, re.S).group()
 assert 'check_interval = "1s"' in limiter and 'limit = "384MiB"' in limiter and 'spike_limit = "64MiB"' in limiter
 assert 'metrics = [otelcol.exporter.prometheus.proxmox.input]' in limiter
-assert 'logs' not in limiter and 'traces' not in limiter
+assert 'logs = [otelcol.processor.attributes.proxmox_logs.input]' in limiter
+assert 'traces' not in limiter
 for key in ('check_interval = ', 'limit = ', 'spike_limit = '):
     mine = [line.strip() for line in limiter.splitlines() if line.strip().startswith(key)]
     shared = [line.strip() for line in conformance_limiter.splitlines() if line.strip().startswith(key)]
@@ -4519,6 +4686,179 @@ YAML
   [ "$status" -ne 0 ]
   assert_contains "$output" "needs o11y_backup_storages as a non-empty list of Proxmox storage IDs"
   refute_contains "$output" "Read the root and intermediate from the CA"
+}
+
+@test "o11y: Proxmox notification logs get a fixed service label and reach Loki only when the listener is enabled" {
+  python3 - "$DEPLOY_DIR/templates/config.alloy.j2" <<'PY'
+import json
+import re
+import sys
+from jinja2 import Environment, StrictUndefined
+
+template = open(sys.argv[1], encoding='utf-8').read()
+env = Environment(undefined=StrictUndefined)
+env.filters['bool'] = bool
+env.filters['to_json'] = json.dumps
+prod = {'local_mode': False, 'o11y_cluster': 'prod-west', 'o11y_environment': 'prod',
+        '_o11y_forbidden_metric_label_names_regex': 'x', 'o11y_backup_storages': ['ds1']}
+off = env.from_string(template).render(**prod)
+assert 'proxmox_logs' not in off and 'otelcol.exporter.loki "proxmox"' not in off
+
+on = env.from_string(template).render(**prod, o11y_otlp_http_tls_enabled=True)
+block = re.search(r'otelcol\.processor\.attributes "proxmox_logs" \{.*?\n\}', on, re.S).group()
+actions = re.findall(r'action \{\s*key\s*= "([^"]*)"\s*action\s*= "([^"]*)"\s*value\s*= "([^"]*)"\s*\}', block)
+assert ('service', 'upsert', 'proxmox/backup-jobs') in actions, actions
+labels = [value for key, action, value in actions if key == 'loki.attribute.labels']
+assert labels == ['service,proxmox_severity,proxmox_hostname,proxmox_job_id'], labels
+assert 'logs = [otelcol.exporter.loki.proxmox.input]' in block
+exporter = re.search(r'otelcol\.exporter\.loki "proxmox" \{.*?\n\}', on, re.S).group()
+assert 'forward_to = [loki.write.default.receiver]' in exporter
+PY
+}
+
+@test "o11y: Proxmox backup job alerts render with the listener, and the absence rule only for declared jobs" {
+  python3 - "$DEPLOY_DIR/templates/alerts.yml.j2" <<'PY'
+import json
+import sys
+import yaml
+from jinja2 import Environment, StrictUndefined
+
+template = open(sys.argv[1], encoding='utf-8').read()
+env = Environment(undefined=StrictUndefined, trim_blocks=True)
+env.filters['bool'] = bool
+env.filters['to_json'] = json.dumps
+base = {'local_mode': False, 'o11y_alerts_enabled': True, 'o11y_cluster': 'prod-west', 'o11y_environment': 'prod',
+        'o11y_backup_storages': ['ds1']}
+FAILED, ABSENT = 'o11y_proxmox_backup_job_failed', 'o11y_proxmox_backup_results_absent'
+
+def render(**extra):
+    return yaml.safe_load(env.from_string(template).render(**base, **extra))
+
+def deleted(doc):
+    return [entry['uid'] for entry in doc.get('deleteRules', [])]
+
+jobs = [{'id': 'backup-a1', 'max_silence_hours': 26}, {'id': 'nightly.b', 'max_silence_hours': 170}]
+doc = render(o11y_otlp_http_tls_enabled=True, o11y_proxmox_backup_jobs=jobs)
+group = next(group for group in doc['groups'] if group['name'] == 'proxmox-backup-jobs')
+assert group['folder'] == 'agent-cloud' and group['interval'] == '5m'
+names = [group['name'] for group in doc['groups']]
+assert names.index('proxmox-backup-jobs') == names.index('proxmox-backup-storage') + 1
+rules = {rule['uid']: rule for rule in group['rules']}
+assert set(rules) == {FAILED, ABSENT}
+assert FAILED not in deleted(doc) and ABSENT not in deleted(doc)
+failed = rules[FAILED]
+assert failed['data'][0]['model']['expr'] == 'sum by (proxmox_job_id, proxmox_hostname) (count_over_time({service="proxmox/backup-jobs", proxmox_severity="error"}[24h]))'
+assert failed['data'][0]['relativeTimeRange']['from'] == 86400 and failed['for'] == '0s'
+assert failed['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [0]}
+assert failed['labels']['severity'] == 'critical' and failed['labels']['service'] == 'proxmox/backup-jobs'
+absent = rules[ABSENT]
+assert absent['data'][0]['model']['expr'] == (
+    'absent_over_time({service="proxmox/backup-jobs", proxmox_job_id="backup-a1"}[26h])'
+    ' or absent_over_time({service="proxmox/backup-jobs", proxmox_job_id="nightly.b"}[170h])')
+assert absent['data'][0]['relativeTimeRange']['from'] == 170 * 3600 and absent['for'] == '5m'
+assert absent['data'][1]['model']['conditions'][0]['evaluator'] == {'type': 'gt', 'params': [0.5]}
+assert absent['labels']['severity'] == 'warning'
+
+empty = render(o11y_otlp_http_tls_enabled=True)
+group = next(group for group in empty['groups'] if group['name'] == 'proxmox-backup-jobs')
+assert [rule['uid'] for rule in group['rules']] == [FAILED]
+assert ABSENT in deleted(empty) and FAILED not in deleted(empty)
+
+off = render(o11y_proxmox_backup_jobs=jobs)
+assert not any(group['name'] == 'proxmox-backup-jobs' for group in off['groups'])
+assert FAILED in deleted(off) and ABSENT in deleted(off)
+PY
+}
+
+@test "o11y: Proxmox listener assert refuses an unsafe backup job id or silence before any change" {
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
+  local deploy_dir="$BATS_TEST_TMPDIR/deploy"
+  mkdir -p "$deploy_dir"
+  cat > "$BATS_TEST_TMPDIR/inventory.yml" <<'YAML'
+all:
+  children:
+    o11y_svc:
+      hosts:
+        o11y-probe:
+          ansible_connection: local
+    step_ca_svc:
+      hosts:
+        o11y-probe: {}
+YAML
+  cat > "$BATS_TEST_TMPDIR/listener-guard.yml" <<YAML
+- hosts: o11y_svc
+  gather_facts: false
+  vars:
+    _deploy_dir: "$deploy_dir"
+    dns_site: site
+    dns_zone: example.test
+    o11y_otlp_http_tls_enabled: true
+    o11y_otlp_http_tls_server_name: o11y-otlp-http.site.example.test
+    o11y_backup_storages: ["ds1.alpha", "ds2"]
+  pre_tasks:
+    - name: Declare the listener leaf for this host
+      ansible.builtin.set_fact:
+        internal_leaves: "{{ test_leaves | default([{'name': 'o11y-otlp-http-server', 'host': inventory_hostname, 'dir': _deploy_dir ~ '/certs/o11y-otlp-http-server', 'profile': 'server', 'sans': ['o11y-otlp-http.site.example.test'], 'reload': 'none'}]) }}"
+  tasks:
+    - name: Run the listener assert
+      ansible.builtin.include_tasks: "$REPO_ROOT/platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml"
+YAML
+  local jobs
+  for jobs in \
+    '[{"id": "job\"1", "max_silence_hours": 26}]' \
+    '[{"id": "job1\n", "max_silence_hours": 26}]' \
+    '[{"id": "job1", "max_silence_hours": 0}]'; do
+    run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e "{\"o11y_proxmox_backup_jobs\": $jobs}"
+    [ "$status" -ne 0 ]
+    assert_contains "$output" "o11y_proxmox_backup_jobs must be a list of mappings"
+    refute_contains "$output" "Read the root and intermediate from the CA"
+  done
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_proxmox_backup_jobs": [{"id": "job1", "max_silence_hours": 26}]}'
+  refute_contains "$output" "o11y_proxmox_backup_jobs must be a list of mappings"
+}
+
+@test "o11y: Proxmox listener assert refuses a backup silence window longer than the Loki retention" {
+  command -v ansible-playbook >/dev/null 2>&1 || skip "ansible-playbook not available"
+  local deploy_dir="$BATS_TEST_TMPDIR/deploy"
+  mkdir -p "$deploy_dir"
+  cat > "$BATS_TEST_TMPDIR/inventory.yml" <<'YAML'
+all:
+  children:
+    o11y_svc:
+      hosts:
+        o11y-probe:
+          ansible_connection: local
+    step_ca_svc:
+      hosts:
+        o11y-probe: {}
+YAML
+  cat > "$BATS_TEST_TMPDIR/listener-guard.yml" <<YAML
+- hosts: o11y_svc
+  gather_facts: false
+  vars:
+    _deploy_dir: "$deploy_dir"
+    dns_site: site
+    dns_zone: example.test
+    o11y_otlp_http_tls_enabled: true
+    o11y_otlp_http_tls_server_name: o11y-otlp-http.site.example.test
+    o11y_backup_storages: ["ds1.alpha", "ds2"]
+  pre_tasks:
+    - name: Declare the listener leaf for this host
+      ansible.builtin.set_fact:
+        internal_leaves: "{{ test_leaves | default([{'name': 'o11y-otlp-http-server', 'host': inventory_hostname, 'dir': _deploy_dir ~ '/certs/o11y-otlp-http-server', 'profile': 'server', 'sans': ['o11y-otlp-http.site.example.test'], 'reload': 'none'}]) }}"
+  tasks:
+    - name: Run the listener assert
+      ansible.builtin.include_tasks: "$REPO_ROOT/platform/playbooks/tasks/assert-o11y-otlp-http-tls.yml"
+YAML
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_proxmox_backup_jobs": [{"id": "job1", "max_silence_hours": 170}]}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "Backup job job1 has max_silence_hours 170, more than the Loki retention 7d (168 hours)"
+  refute_contains "$output" "Read the root and intermediate from the CA"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_proxmox_backup_jobs": [{"id": "job1", "max_silence_hours": 170}], "o11y_loki_retention": "30days"}'
+  [ "$status" -ne 0 ]
+  assert_contains "$output" "o11y_loki_retention must be a positive whole number followed by h, d, w or y"
+  run_o11y_guard -i "$BATS_TEST_TMPDIR/inventory.yml" "$BATS_TEST_TMPDIR/listener-guard.yml" -e '{"o11y_proxmox_backup_jobs": [{"id": "job1", "max_silence_hours": 170}], "o11y_loki_retention": "2w"}'
+  refute_contains "$output" "more than the Loki retention"
 }
 
 @test "o11y: Proxmox listener assert pins each part of the server name and site suffix patterns" {

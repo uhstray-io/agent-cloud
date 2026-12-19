@@ -171,6 +171,8 @@
     _console_gw_models: "{{ hostvars[_console_gw_host].agw_models | default([]) if (_console_gw_host | length > 0) else [] }}"
     _console_gw_openrouter_identities: "{{ hostvars[_console_gw_host].agw_openrouter_identities | default([]) if (_console_gw_host | length > 0) else [] }}"
     _console_gw_openrouter_admins: "{{ hostvars[_console_gw_host].agw_openrouter_admins | default(false) if (_console_gw_host | length > 0) else false }}"
+    _console_gw_anthropic_identities: "{{ hostvars[_console_gw_host].agw_anthropic_identities | default([]) if (_console_gw_host | length > 0) else [] }}"
+    _console_gw_anthropic_admins: "{{ hostvars[_console_gw_host].agw_anthropic_admins | default(false) if (_console_gw_host | length > 0) else false }}"
     _console_gw_admin_gate: "{{ hostvars[_console_gw_host].agw_admin_identities_enabled | default(false) if (_console_gw_host | length > 0) else false }}"
     _console_gw_platform_admins: "{{ hostvars[_console_gw_host].platform_admins | default([]) if (_console_gw_host | length > 0) else [] }}"
     # The service-onboarding workflow registry: the one definition of the steps (read on the controller).

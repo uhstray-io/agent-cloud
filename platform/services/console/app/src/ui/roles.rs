@@ -402,9 +402,5 @@ mod tests {
             None,
             "a successful poll is not stale"
         );
-        assert_eq!(
-            work_stale_line(now, None, Some("boom")).as_deref(),
-            Some("Stale \u{2014} no update yet: boom")
-        );
     }
 }

@@ -1,0 +1,16 @@
+# The OpenBao unseal schedule (unseal-openbao.yml, AC-1554): the one play that sends the unseal key to a sealed OpenBao,
+# with its refusals (transport, address, input names, production shape, empty key) and the post-unseal proof. The playbook
+# tier (suite/unseal_openbao_playbook.rs) runs the real play against a fake OpenBao. A change to the play or the imported
+# guards selects this area.
+paths:
+  - "platform/playbooks/unseal-openbao.yml"
+  # Files its playbook chain loads (lanes test every_file_a_playbook_chain_loads_selects_its_module).
+  - "platform/playbooks/refuse-internal-extra-vars.yml"
+  - "platform/playbooks/tasks/assert-bao-transport.yml"
+  - "platform/playbooks/tasks/assert-bao-addr-declared.yml"
+  - "platform/playbooks/tasks/assert-seed-inputs-declared.yml"
+  # ansible.cfg loads every filter plugin into every playbook run (lanes test
+  # every_playbook_module_runs_when_ansible_cfg_or_a_filter_plugin_changes).
+  - "platform/playbooks/filter_plugins/**"
+tiers:
+  playbook: [unseal_openbao_playbook]

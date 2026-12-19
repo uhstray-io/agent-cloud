@@ -124,3 +124,64 @@ test_unknown_agent_denied if {
 test_known_agent_unknown_action_denied if {
 	not agentcloud.allow with input as {"agent": "infra-agent", "action": "delete", "service": "netbox"}
 }
+
+# --- Agent launches: production test mail ---
+
+_mail_msg := "a production test mail is sent only from an operator's launch"
+
+# An input skynet may otherwise launch (test_skynet_run_task_allowed), so the mail rule alone decides.
+_mail_base := {
+	"agent": "skynet",
+	"action": "run_task",
+	"service": "semaphore",
+	"template_name": "Create NetBox Device",
+	"human_approved": false,
+}
+
+_mail_input(v) := object.union(_mail_base, {"settings": {"mail_test_send": v}})
+
+# Truthy spellings, a non-string true, null, and near misses of a false spelling are all refused.
+test_mail_test_send_not_false_denied if {
+	every v in ["true", "True", "yes", "1", "on", true, null, " false", "falsey"] {
+		d := agentcloud.decision with input as _mail_input(v)
+		not d.allowed
+		contains(d.reason, _mail_msg)
+	}
+}
+
+test_mail_test_send_security_agent_denied if {
+	d := agentcloud.decision with input as {
+		"agent": "security-agent",
+		"service": "semaphore",
+		"action": "run_task",
+		"template_name": "Deploy Authentik (Dev)",
+		"step": "oidc-config",
+		"git_branch": "dev",
+		"settings": {"mail_test_send": "true"},
+	}
+	contains(d.reason, _mail_msg)
+}
+
+test_mail_test_send_service_agent_denied if {
+	d := agentcloud.decision with input as {
+		"agent": "service-agent",
+		"service": "semaphore",
+		"action": "run_task",
+		"template_name": "Deploy Plane (Dev)",
+		"step": "service-deploy",
+		"git_branch": "dev",
+		"settings": {"mail_test_send": "true"},
+	}
+	contains(d.reason, _mail_msg)
+}
+
+test_mail_test_send_false_spellings_allowed if {
+	every v in ["false", "FALSE", "no", "0", "", "off"] {
+		agentcloud.allow with input as _mail_input(v)
+	}
+}
+
+# No `settings` at all is test_skynet_run_task_allowed; `settings` without the key is allowed too.
+test_settings_without_mail_key_allowed if {
+	agentcloud.allow with input as object.union(_mail_base, {"settings": {"smoke": "1"}})
+}

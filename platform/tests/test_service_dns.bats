@@ -5,6 +5,8 @@
 #
 # Run: bats platform/tests/test_service_dns.bats
 
+load assert_helpers
+
 setup() {
   REPO_ROOT=$(git rev-parse --show-toplevel)
   DEPLOY_DIR="$REPO_ROOT/platform/services/dns/deployment"
@@ -14,8 +16,8 @@ setup() {
   local f="$DEPLOY_DIR/compose.yml"
   [ -f "$f" ]
   grep -qE 'hickorydns/hickory-dns:[0-9]' "$f"
-  ! grep -qE 'hickory-dns:latest' "$f"
-  ! grep -qE '^[[:space:]]*build:' "$f"
+  refute_grep -qE 'hickory-dns:latest' "$f"
+  refute_grep -qE '^[[:space:]]*build:' "$f"
 }
 
 @test "dns: compose.yml env-parameterizes the published port (overlays cannot replace ports)" {
@@ -47,9 +49,9 @@ setup() {
 
 @test "dns: deploy.sh is container-only (no secret generation or OpenBao)" {
   local f="$DEPLOY_DIR/deploy.sh"
-  ! grep -qE '\b(gen_secret|put_secret|get_secret|bao_|vault|openbao|generate-secrets\.sh|generate_[[:alnum:]_]*secret[[:alnum:]_]*)\b' "$f"
-  ! grep -qE 'bao-client\.sh' "$f"
-  ! grep -qE 'curl[^#]*:8200\b' "$f"
+  refute_grep -qE '\b(gen_secret|put_secret|get_secret|bao_|vault|openbao|generate-secrets\.sh|generate_[[:alnum:]_]*secret[[:alnum:]_]*)\b' "$f"
+  refute_grep -qE 'bao-client\.sh' "$f"
+  refute_grep -qE 'curl[^#]*:8200\b' "$f"
 }
 
 @test "dns: deploy.sh exits non-zero when config/named.toml is missing" {

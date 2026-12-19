@@ -1,11 +1,14 @@
 ---
-# assert-smtp-settings.yml — refuse an SMTP setting that would send a service's mail token somewhere it must not go (AC-1124).
+# assert-smtp-settings.yml — refuse an SMTP setting that would send a service's mail token somewhere it must not go (AC-1124),
+# or a test mail to an address the inventory does not name (AC-1486).
 #
 # The services' outbound mail takes its host, port, login and sender from the inventory, and its token from
 # secret/services/smtp. Include this file first, in every play that renders those settings. It holds four rules:
-#   1. The five SMTP names (smtp_host, smtp_port, smtp_starttls, smtp_username, smtp_from_address) are never set on the
-#      command line. An extra var outranks the inventory, so `-e smtp_host=<other>` would send the token to a host the
-#      inventory does not name. The check reads the NAMES of the extra vars (filter_plugins/extra_var_names.py), and it
+#   1. Seven names are never set on the command line: the five SMTP names (smtp_host, smtp_port, smtp_starttls,
+#      smtp_username, smtp_from_address) and the two test-mail recipients (smtp_test_recipient, o11y_alert_email). An
+#      extra var outranks the inventory, so `-e smtp_host=<other>` would send the token to a host the inventory does not
+#      name, and `-e smtp_test_recipient=<other>` or `-e o11y_alert_email=<other>` would send the test mail to an address
+#      the inventory does not name. The check reads the NAMES of the extra vars (filter_plugins/extra_var_names.py), and it
 #      matches each name exactly: smtp_hostname and my_smtp_host are not refused.
 #   2. Mail is off when smtp_host is undefined, null, false, 0 or exactly an empty string. Then nothing else here runs, and the deploy
 #      renders no mail settings. A null smtp_host is off because a site-config line with no value leaves the setting unset.
@@ -18,16 +21,18 @@
 #      value renders afresh at each read, so a stored copy could differ from the value the work uses (docs/MISTAKES.md
 #      1.15). No task here handles a secret, so no task is no_log: the guard stays visible in the run output.
 #
-# Expects no variables. It reads only the extra-var names, `groups` and the five SMTP names. Do not include it with
+# Expects no variables. It reads only the extra-var names, `groups`, the five SMTP names and, by name only, the two
+# test-mail recipients. Do not include it with
 # `meta:`: an end_* inside an included task ends the CALLER's play, not this one. "Mail off" is expressed with `when:`.
 
 - name: "Refuse an SMTP setting given on the command line"
   ansible.builtin.assert:
     that:
-      - (['smtp_host', 'smtp_port', 'smtp_starttls', 'smtp_username', 'smtp_from_address'] | intersect('' | extra_var_names)) | length == 0
+      - (['smtp_host', 'smtp_port', 'smtp_starttls', 'smtp_username', 'smtp_from_address', 'smtp_test_recipient', 'o11y_alert_email'] | intersect('' | extra_var_names)) | length == 0
     fail_msg: >-
-      Refusing: set on the command line, not in the inventory: {{ (['smtp_host', 'smtp_port', 'smtp_starttls', 'smtp_username', 'smtp_from_address'] | intersect('' | extra_var_names)) | join(', ') }}.
-      An extra var outranks the inventory, so it would send the mail token to a host the inventory does not name.
+      Refusing: set on the command line, not in the inventory: {{ (['smtp_host', 'smtp_port', 'smtp_starttls', 'smtp_username', 'smtp_from_address',
+      'smtp_test_recipient', 'o11y_alert_email'] | intersect('' | extra_var_names)) | join(', ') }}.
+      An extra var outranks the inventory, so it would send the mail token to a host, or the test mail to an address, that the inventory does not name.
       Set the value in the inventory instead. Nothing changed.
     quiet: true
 

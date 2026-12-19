@@ -2,6 +2,8 @@
 # Tests that Django shell commands in playbooks render valid Python.
 # Catches Jinja2/f-string/heredoc conflicts before deployment.
 
+load assert_helpers
+
 setup() {
   PLAYBOOKS_DIR="$BATS_TEST_DIRNAME/../playbooks"
 }
@@ -11,7 +13,7 @@ setup() {
   [ -f "$file" ]
 
   # Unquoted heredocs let bash expand $vars inside Python f-strings
-  ! grep -E "<<\s+PYSCRIPT\b" "$file"
+  refute_grep -E "<<\s+PYSCRIPT\b" "$file"
 
   # At least one quoted heredoc exists
   grep -q "<< 'PYSCRIPT'" "$file"

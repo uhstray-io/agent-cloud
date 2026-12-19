@@ -978,6 +978,9 @@ def test_actual_config_template_render_passes_sampling_inspector(
         hash=lambda value, algorithm="sha256": hashlib.new(algorithm, str(value).encode()).hexdigest(),
         to_json=lambda value: json.dumps(value),
     )
+    from ansible.plugins.filter.urlsplit import FilterModule
+
+    env.filters.update(FilterModule().filters())
     template_vars = dict(
         agw_ui_enabled=False,
         agw_listener_tls=False,

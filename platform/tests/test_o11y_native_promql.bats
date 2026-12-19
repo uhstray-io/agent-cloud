@@ -1,5 +1,7 @@
 #!/usr/bin/env bats
 
+load assert_helpers
+
 @test "native PromQL timestamp queries preserve family labels and source times" {
     run python3 "${BATS_TEST_DIRNAME}/o11y_native_promql_runner.py"
     if [ "$status" -ne 0 ]; then
@@ -7,9 +9,11 @@
         return 1
     fi
     printf '%s\n' "$output"
-    printf '%s\n' "$output" | grep -q '^PASS: repaired production query preserved all expected families, labels, and raw timestamps$'
-    printf '%s\n' "$output" | grep -q '^KILLED: grouped mutant failed during PromQL evaluation '
-    printf '%s\n' "$output" | grep -q '^KILLED: plain-or mutant failed during PromQL evaluation '
+    # The runner exits 1 when a case fails. These lines check that every case ran: the PASS count is
+    # the runner's number of passing cases, so a case added to the runner changes it here too.
+    [ "$(grep -c '^PASS: ' <<<"$output")" -eq 5 ]
+    assert_grep -q '^KILLED: grouped mutant ' <<<"$output"
+    assert_grep -q '^KILLED: plain-or mutant ' <<<"$output"
 }
 
 @test "the KV pool trial stop-line rule is proven by native PromQL evaluation over one day of synthetic vLLM series" {
@@ -19,7 +23,9 @@
         return 1
     fi
     printf '%s\n' "$output"
-    printf '%s\n' "$output" | grep -q '^PASS: rendered KV pool trial stop line fires on each branch alone and on a zero hit ratio on a busy day, and stays silent when healthy and on a quiet day$'
-    printf '%s\n' "$output" | grep -q '^KILLED: no-count-wrap mutant failed during PromQL evaluation (expected_result_mismatch)$'
-    printf '%s\n' "$output" | grep -q '^KILLED: no-prompt-token-condition mutant failed during PromQL evaluation (expected_result_mismatch)$'
+    # The runner exits 1 when a case fails. These lines check that every case ran: the PASS count is
+    # the runner's number of passing cases, so a case added to the runner changes it here too.
+    [ "$(grep -c '^PASS: ' <<<"$output")" -eq 1 ]
+    assert_grep -q '^KILLED: no-count-wrap mutant ' <<<"$output"
+    assert_grep -q '^KILLED: no-prompt-token-condition mutant ' <<<"$output"
 }

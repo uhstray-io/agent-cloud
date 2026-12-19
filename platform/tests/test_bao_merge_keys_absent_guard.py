@@ -6,6 +6,7 @@ from pathlib import Path
 
 import harness_sandbox
 import pytest
+import yaml
 from fake_http import DrainingHandler, serve
 
 REPO = Path(__file__).resolve().parents[2]
@@ -45,7 +46,8 @@ class _Vault:
                 if vault.data is None:
                     self._reply(404)
                 else:
-                    self._reply(200, {"data": {"data": vault.data, "metadata": {"version": vault.version}}})
+                    metadata = {} if vault.version is None else {"version": vault.version}
+                    self._reply(200, {"data": {"data": vault.data, "metadata": metadata}})
 
             def do_POST(self):
                 body = self._body()
@@ -196,3 +198,54 @@ def test_invalid_absent_key_guard_is_rejected_before_openbao_read(tmp_path, bad_
     result = _run(tmp_path, vault, guard_absent=bad_guard)
     assert result.returncode != 0
     assert vault.requests == []
+
+
+@pytest.mark.parametrize("action", ["rotate", "revoke"])
+@pytest.mark.parametrize(
+    "scenario", ["unchanged", "new-sibling", "missing-path", "missing-version", "missing-preflight", "cas-race", "off"],
+)
+def test_gateway_merge_guards_the_version_checked_before_mutation(tmp_path, action, scenario):
+    source = REPO / "platform/playbooks/manage-agentgateway-client-key.yml"
+    actions = [task for play in yaml.safe_load(source.read_text()) for task in play.get("tasks", [])
+               if task.get("ansible.builtin.include_tasks") == "tasks/bao-merge-keys.yml"]
+    merge = next(task for task in actions if task["name"].lower().startswith(action + ":"))
+    merge["ansible.builtin.include_tasks"] = str(TASK)
+    vault = _Vault({"client_person": "old", "sibling": "keep"}, conflict_on_post=scenario == "cas-race")
+    if scenario == "new-sibling":
+        vault.data["new_sibling"] = "winner"
+        vault.version += 1
+    elif scenario == "missing-path":
+        vault.data = None
+    elif scenario == "missing-version":
+        vault.version = None
+    before = dict(vault.data) if vault.data else None
+    with serve(vault.handler()) as url:
+        variables = {
+            "_action": action, "_bao_url": url, "_field": "client_person", "_new_value": "rotated",
+            "service_name": "test", "_bao_auth": {"json": {"auth": {"client_token": "test-token"}}},
+            "_agw_personal_sso": {"enabled": scenario != "off" and action == "rotate"},
+            "agw_unified_provider_enabled": scenario != "off" and action == "revoke",
+            "_agw_stored": {"json": {"data": {"metadata": {} if scenario == "missing-preflight" else {"version": 1}}}},
+        }
+        playbook = tmp_path / "gateway-merge.yml"
+        playbook.write_text(yaml.safe_dump([{
+            "hosts": "localhost", "connection": "local", "gather_facts": False,
+            "vars": variables, "tasks": [merge],
+        }]))
+        result = harness_sandbox.run_playbook(playbook, tmp_path)
+
+    if scenario in ("unchanged", "off"):
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert [method for method, _ in _writes(vault)] == ["PATCH" if scenario == "off" else "POST"]
+        if scenario == "unchanged":
+            assert _writes(vault)[0][1]["options"]["cas"] == 1
+        assert vault.data == ({"client_person": "rotated", "sibling": "keep"} if action == "rotate"
+                              else {"sibling": "keep"})
+    elif scenario == "cas-race":
+        assert result.returncode != 0
+        assert [method for method, _ in _writes(vault)] == ["POST"]
+        assert vault.data == {**before, "concurrent_sibling": "winner"}
+    else:
+        assert result.returncode != 0
+        assert not _writes(vault)
+        assert vault.data == before
