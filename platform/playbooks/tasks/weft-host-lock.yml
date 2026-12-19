@@ -200,8 +200,17 @@
       before = os.pread(fd, 512, 0).decode(errors="replace").strip()
       if mine not in before:
           lost("another run holds it: " + before)
+      def alive():
+          try:
+              os.kill(pid, 0)
+          except ProcessLookupError:
+              return False
+          return True
       if action == "renew":
-          os.kill(pid, signal.SIGUSR1)
+          try:
+              os.kill(pid, signal.SIGUSR1)
+          except ProcessLookupError:
+              lost("the holder exited as it was renewed")
           for _ in range(100):
               time.sleep(0.05)
               now_held = os.pread(fd, 512, 0).decode(errors="replace").strip()
@@ -209,9 +218,14 @@
                   print("renewed: " + now_held)
                   sys.exit(0)
           lost("the holder did not answer the renewal")
-      os.kill(pid, signal.SIGTERM)
+      try:
+          os.kill(pid, signal.SIGTERM)
+      except ProcessLookupError:
+          pass
+      # Released once the holder is gone, whether the lock is then free or another run already took
+      # it: waiting for a free lock would fail a release that a waiting run followed at once.
       for _ in range(200):
-          if free(fd):
+          if not alive() or free(fd):
               print("released")
               sys.exit(0)
           time.sleep(0.05)
@@ -219,8 +233,10 @@
   register: _weft_lock_kept
   become: true
   changed_when: _weft_lock_kept.rc == 0
-  # A release that finds the lock already gone is done; a renewal that finds it is the run's loss.
-  failed_when: _weft_lock_kept.rc not in [0, 3]
+  # A release that finds the lock already gone is done. Any renewal that did not succeed, exit 3 or
+  # an error of the keeper's own, is the run's loss: recorded below before the run stops, so no
+  # rescue writes to a host this run may no longer hold.
+  failed_when: _weft_lock_action == 'release' and _weft_lock_kept.rc not in [0, 3]
   when:
     - _weft_lock_action in ['renew', 'release']
     - not ansible_check_mode
@@ -232,18 +248,19 @@
   when:
     - _weft_lock_action == 'renew'
     - not ansible_check_mode
-    - _weft_lock_kept.rc | default(0) == 3
+    - _weft_lock_kept.rc | default(0) != 0
 
 - name: "Stop: this run no longer holds {{ _weft_label }}"
   when:
     - _weft_lock_action == 'renew'
     - not ansible_check_mode
-    - _weft_lock_kept.rc | default(0) == 3
+    - _weft_lock_kept.rc | default(0) != 0
     - _weft_lock_fail_on_loss | default(true) | bool
   ansible.builtin.fail:
     msg: >-
       {{ _weft_label }}: this run no longer holds the host's lock
-      ({{ _weft_lock_kept.stderr | default('') | trim }}), so it stops before its next write.
+      ({{ (_weft_lock_kept.stderr | default('') | trim) or ('the renewal exited ' ~ _weft_lock_kept.rc) }}),
+      so it stops before its next write.
       Whatever runs the host now is another run's; look at Semaphore's running tasks before
       launching anything against it.
 

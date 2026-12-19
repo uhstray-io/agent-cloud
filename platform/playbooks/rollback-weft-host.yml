@@ -165,6 +165,14 @@
 
     - name: "Under the host's lock"
       block:
+        # Checked before the lock too, so --check reports a missing set; again here, under the lock,
+        # because the stop below must not run for a set that went away meanwhile.
+        - name: "Require the backup set to exist, under the lock"
+          ansible.builtin.stat:
+            path: "{{ weft_restore_from }}/backup.json"
+          register: _weft_named_set_locked
+          failed_when: not _weft_named_set_locked.stat.exists
+
         - name: "Read the release the rendered .env names (it labels the set-aside database)"
           ansible.builtin.command:
             argv: [sed, -n, 's/^WEFT_RELEASE=//p', "{{ _weft_deploy_dir }}/.env"]

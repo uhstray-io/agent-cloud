@@ -35,7 +35,7 @@ import pytest
 import yaml
 from ansible_python import needs_ansible
 from fake_http import DrainingHandler, serve
-from harness_sandbox import run_playbook
+from harness_sandbox import run, run_playbook
 
 REPO = Path(__file__).resolve().parents[2]
 PLAYBOOKS = REPO / "platform/playbooks"
@@ -68,7 +68,7 @@ f = open(sys.argv[1])
 try:
     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
-    sys.exit(0)
+    print("LOCK-HELD-AT-" + sys.argv[2]); sys.exit(0)
 print("LOCK-FREE-AT-" + sys.argv[2])
 """
 
@@ -76,11 +76,13 @@ FAKE_PODMAN = """#!/bin/bash
 echo "$*" >> "{log}"
 case "$1" in
   compose)
-    if [[ "$*" == *" stop "* ]]; then python3 "{probe}" "{lock}" STOP >> "{log}"; fi ;;
+    if [[ "$*" == *" stop "* ]]; then
+      python3 "{probe}" "{lock}" STOP >> "{log}" || {{ echo LOCK-PROBE-FAILED >> "{log}"; exit 97; }}
+    fi ;;
   inspect)
     case "$*" in
       *ImageName*)
-        python3 "{probe}" "{lock}" READ >> "{log}"
+        python3 "{probe}" "{lock}" READ >> "{log}" || {{ echo LOCK-PROBE-FAILED >> "{log}"; exit 97; }}
         # What the host runs: the image in {running}, or nothing.
         if [ -s "{running}" ]; then echo "$(cat "{running}") true"; else exit 1; fi ;;
       *Health*) echo healthy ;;
@@ -112,10 +114,14 @@ RELEASE_STUB = [
      "ansible.builtin.include_tasks": "weft-verify-images.yml",
      "vars": {"_wvi_release": "{{ _weft_release_json }}"}},
     {"name": "Stub: take the images",
-     "ansible.builtin.set_fact": {
-         "_weft_images": "{{ _weft_release_json.images }}",
-         "_weft_release_name": "{{ _weft_release_json.version or _weft_release_json.commit }}",
-     }},
+     "ansible.builtin.set_fact": {"_weft_images": "{{ _weft_release_json.images }}"}},
+    # As the real task: the pin's name always, the release's own name only once it is fetched,
+    # which --check never does.
+    {"name": "Stub: the pin's name", "ansible.builtin.set_fact": {
+        "_weft_pinned_name": "{{ weft_release.split('@')[0] }}"}},
+    {"name": "Stub: the fetched release's name", "ansible.builtin.set_fact": {
+        "_weft_release_name": "{{ _weft_release_json.version or _weft_release_json.commit }}"},
+     "when": "not ansible_check_mode"},
     {"name": "Stub: the real header check", "ansible.builtin.include_tasks": "weft-board-header.yml"},
     {"name": "Stub: the real bind check", "ansible.builtin.include_tasks": "weft-bind.yml"},
 ]
@@ -164,7 +170,7 @@ def _deploy(tmp_path: Path, release: dict, extra: dict | None = None, check: boo
         "hosts": "localhost", "connection": "local", "gather_facts": False,
         "vars_files": [str(PLAYBOOKS / "vars/weft.yml")],
         "vars": {
-            "weft_release": f"{release['commit']}@{DIGEST}", "weft_workspace_id": "ws1",
+            "weft_release": f"{release.get('version') or release['commit']}@{DIGEST}", "weft_workspace_id": "ws1",
             "weft_root": str(srv / "weft"), "weft_state_root": str(srv / "weft-state"),
             "weft_health_minutes": 0, "weft_watch_minutes": 0, "weft_board_bind": "192.0.2.10",
             # A run that fails before it releases its host's lock leaves the holder asleep for this
@@ -1000,7 +1006,9 @@ def test_a_redeploy_stops_the_orchestrator_before_capture_and_the_board(host):
     assert stopped == ["orchestrator", "capture", "board"], log
     # The fake engine tries the host's lock at each stop and at each read of what runs: the real
     # holder must have it every time (a holder that died after the taker returned would not).
-    assert "LOCK-FREE-AT-" not in log, "the host was read or stopped while its lock was free:\n" + log
+    assert "LOCK-FREE-AT-" not in log and "LOCK-PROBE-FAILED" not in log, (
+        "the host was read or stopped while its lock was free, or the probe did not run:\n" + log)
+    assert log.count("LOCK-HELD-AT-STOP") == 3 and log.count("LOCK-HELD-AT-READ") == 3, log
 
 
 def test_a_failed_health_check_fails_the_run_and_rolls_nothing_back(host):
@@ -1120,8 +1128,8 @@ def _run_lock_script(tmp_path: Path, name: str, *args: str, prelude: str = "") -
     script = tmp_path / f"{name}.py"
     script.write_text(_lock_scripts()[name])
     runner = f"import os, sys\n{prelude}\nsrc = sys.argv.pop(1)\nexec(compile(open(src).read(), src, 'exec'))"
-    return subprocess.run([sys.executable, "-c", runner, str(script), *args],
-                          capture_output=True, text=True, timeout=30, check=False)
+    return run([sys.executable, "-c", runner, str(script), *args], tmp_path, cwd=tmp_path,
+               env={"PATH": os.environ["PATH"]}, timeout=30)
 
 
 def test_the_lock_is_reported_taken_only_once_its_holder_is_ready(tmp_path):
@@ -1416,12 +1424,14 @@ def test_a_failed_backup_starts_the_old_release_again_only_if_it_is_what_last_ra
     assert (_state(host) / "deploy.release").read_text() == "v1.2.0\n"
 
 
-def test_staging_deploys_whatever_commit_it_is_given(host):
-    # Staging's pins are commits, which have no order, so the downgrade check is the rack's alone.
+@pytest.mark.parametrize("version", [None, "v1.0.0"], ids=["commit", "older-version"])
+def test_staging_deploys_whatever_it_is_given(host, version):
+    # Staging's pins are commits, which have no order, so the downgrade check is the rack's alone:
+    # even a staging pin naming an older version than the record deploys.
     _state(host).mkdir(parents=True)
     (_state(host) / "deploy.release").write_text("v9.0.0\n")
 
-    proc, log = _deploy(host, _release(NEW, "a"), {"weft_environment": "staging"})
+    proc, log = _deploy(host, _release(NEW, "a", version=version), {"weft_environment": "staging"})
 
     assert proc.returncode == 0, proc.stdout[-4000:]
     assert len(_ups(log)) == 1, log

@@ -88,7 +88,7 @@ than the release the host was last started on (`deploy.release` in the state dir
 that release has migrated the catalog and only a restore takes it back.
 
 A deploy holds its host's lock from before it places the monorepo until it ends, and a rollback from
-before it reads the host, so a second launch against the same host is refused, naming the run that
+before it reads the host's release (checking the backup set again under it before the stop), so a second launch against the same host is refused, naming the run that
 holds it. The lock is a lease the run renews before each write; if the run holding it is killed, it
 lapses `weft_host_lock_minutes` (default 120) after its last renewal, and a run that finds its lease
 lapsed stops before its next write. A `--check` run takes no lock, and still refuses a rack pin older

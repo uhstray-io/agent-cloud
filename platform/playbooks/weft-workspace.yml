@@ -161,6 +161,12 @@
         - name: "Place the monorepo + ensure podman/compose"
           ansible.builtin.include_tasks: tasks/place-monorepo.yml
 
+        # Placement can be slow (a clone, package installs); the writes after it start on a fresh lease.
+        - name: "Renew the host's lock after placement"
+          ansible.builtin.include_tasks: tasks/weft-host-lock.yml
+          vars:
+            _weft_lock_action: renew
+
         # compose.yml puts the board on pasta, so it sees the Caddy host's address (weft #580).
         - name: "Refuse a host whose podman has no pasta, before anything stops"
           ansible.builtin.include_tasks: tasks/assert-podman-pasta.yml
