@@ -1503,6 +1503,32 @@ def test_a_failed_rollback_restore_leaves_the_older_pin_refused(host, record, en
     assert not _stops(log) and not _ups(log), "a downgrade touched the host:\n" + log
 
 
+def test_a_rollback_keeps_a_record_written_after_it_read_none(host):
+    # The rollback reads no record, then, before its copy, another run writes one (its lease lapsed
+    # in between). The copy must keep that record rather than put the stale .env release over it.
+    proc, _ = _deploy(host, _release(NEW, "a", version="v1.2.0"), RACK)
+    assert proc.returncode == 0, proc.stdout[-4000:]
+    record = _state(host) / "deploy.release"
+    record.unlink()
+    # The rollback's read of the record: it finds none, and another run writes one at that moment.
+    fake_cat = host / "bin/cat"
+    fake_cat.write_text(f"""#!/usr/bin/env bash
+if [ "$1" = "{record}" ] && [ ! -e "$1" ]; then
+  printf 'v1.3.0\\n' > "$1"
+  echo "cat: $1: No such file or directory" >&2
+  exit 1
+fi
+exec /bin/cat "$@"
+""")
+    fake_cat.chmod(0o755)
+    (host / "restore-fails").touch()
+
+    proc, _ = _restore_rollback(host, _release(OLD, "b", version="v1.1.0"))
+
+    assert "Renew the host's lock before recording the release it runs now" in proc.stdout, proc.stdout[-4000:]
+    assert record.read_text() == "v1.3.0\n", proc.stdout[-4000:]
+
+
 def _rollback(tmp_path: Path, rollback_to: str) -> subprocess.CompletedProcess:
     """The real rollback-weft-host.yml against a rack front door pinned to v1.1.0, as far as its first
     checks: OpenBao is not given, so a launch that passes them stops at the transport check."""

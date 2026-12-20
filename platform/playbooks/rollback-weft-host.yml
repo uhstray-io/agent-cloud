@@ -202,6 +202,15 @@
           failed_when: false
           check_mode: false
 
+        # The read above may be stale by the time of the copy: renew, so this run still holds the
+        # host, and copy only when the file is still absent, so a record another run wrote meanwhile
+        # is kept.
+        - name: "Renew the host's lock before recording the release it runs now"
+          ansible.builtin.include_tasks: tasks/weft-host-lock.yml
+          vars:
+            _weft_lock_action: renew
+          when: _weft_rollback_record.stdout | default('') | trim | length == 0
+
         - name: "Record the release this host runs now, when it has no record: {{ _weft_leaving }}"
           ansible.builtin.copy:
             content: "{{ _weft_leaving }}\n"
@@ -209,6 +218,7 @@
             owner: "{{ _weft_state_owner }}"
             group: "{{ _weft_state_group }}"
             mode: "0644"
+            force: false
           become: true
           when:
             - not ansible_check_mode
