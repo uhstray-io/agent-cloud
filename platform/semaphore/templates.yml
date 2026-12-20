@@ -602,6 +602,12 @@ templates:
         type: string
         required: false
         default_value: "false"
+      - name: authentik_inference_subject_check
+        title: "Check the approved inference pilot subject"
+        description: "Check mode only. Match the declared pilot by username and email. The operator task output retains the verified user UUID."
+        type: string
+        required: false
+        default_value: "false"
 
   - name: Audit Authentik Retirements
     playbook: platform/playbooks/audit-authentik-retirements.yml

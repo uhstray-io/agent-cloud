@@ -212,6 +212,26 @@ Without a token, the operator launches from the UI and the agent hands over the
 exact template name, survey values and verification commands. Do not fabricate
 access by reading the controller's own token out of OpenBao from a workstation.
 
+### Verify the inference pilot subject after registration
+
+After registration is owned, template publication has its own review. Then
+review the exact `dev` source revision and private inventory, and separately
+approve the check-mode run. Use **Deploy Authentik (Dev)** with `service_branch`
+set to the exact string `dev`, `authentik_inference_subject_check` set to the
+exact string `true`, and the reviewed source revision and inventory. The survey
+defaults to the exact string `false`. The inventory must declare one enrolled
+username and a unique human entry in `platform_admins`; the operator cannot enter
+or override an identity. The task must verify the matching ownership receipt and
+applied registration, with no pending transition or recovery input.
+
+Use check mode only. The check matches the declared pilot by username and email;
+after successful user and redirect verification, the operator task output
+retains the verified user UUID as `inference_oauth_pilot_subject`. Treat that
+output as private and retain it only under the applicable private operational
+retention boundary. Review task status and provenance before proposing any
+private inventory mapping. The check does not grant access or enroll a subject.
+Never use **Clean Deploy**, and do not paste task output into chat.
+
 ### Recover the first Authentik ownership record
 
 Use this only when the first managed Authentik placement created registration
