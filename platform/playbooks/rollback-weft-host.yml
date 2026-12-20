@@ -186,6 +186,36 @@
             _weft_leaving: "{{ (_weft_env_release.stdout | default('') | trim) or 'unknown' }}"
             _weft_to: "{{ _weft_release_name }}"
 
+        # A host started before deploy.release existed has no record, and its deploy reads the
+        # release it last started on from the .env. The rollback renders the older release's .env
+        # before its restore: a restore that then fails would leave the newer catalog behind a .env
+        # naming the older release and no record, and a deploy of the older pin would pass the
+        # downgrade check (tasks/weft-deploy.yml) and start the older binary on the newer catalog.
+        # So, before the .env is replaced, the release it names now becomes the record. A record
+        # already there is kept: it is the deploy's own, and the .env may name an older release a
+        # rollback rendered.
+        - name: "Read the release this host was last started on"
+          ansible.builtin.command:
+            argv: [cat, "{{ _weft_state_dir }}/deploy.release"]
+          register: _weft_rollback_record
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: "Record the release this host runs now, when it has no record: {{ _weft_leaving }}"
+          ansible.builtin.copy:
+            content: "{{ _weft_leaving }}\n"
+            dest: "{{ _weft_state_dir }}/deploy.release"
+            owner: "{{ _weft_state_owner }}"
+            group: "{{ _weft_state_group }}"
+            mode: "0644"
+          become: true
+          when:
+            - not ansible_check_mode
+            - _weft_rollback_record.stdout | default('') | trim | length == 0
+            # Only a release name: the .env is the deploy user's file, and the record is root's.
+            - _weft_leaving is match('^v[0-9]+\.[0-9]+\.[0-9]+$') or _weft_leaving is match(_weft_commit_pattern)
+
         - name: "Report the rollback"
           ansible.builtin.debug:
             msg: "{{ _weft_label }}: from {{ _weft_leaving }} back to {{ _weft_to }}, restoring {{ weft_restore_from }}: {{ weft_rollback_reason }}"

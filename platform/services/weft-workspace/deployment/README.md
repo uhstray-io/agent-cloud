@@ -85,7 +85,10 @@ its survey.
 
 Reverting a rack host's pin and launching a deploy instead is refused: a deploy refuses a pin older
 than the release the host was last started on (`deploy.release` in the state directory), because
-that release has migrated the catalog and only a restore takes it back.
+that release has migrated the catalog and only a restore takes it back. A host started before
+`deploy.release` existed gets one when a rollback starts, from the release its `.env` names, before
+the rollback replaces that `.env`; a record already there is kept. So a rollback whose restore fails
+still leaves the older pin refused.
 
 A deploy holds its host's lock from before it places the monorepo until it ends, and a rollback from
 before it reads the host's release (checking the backup set again under it before the stop), so a second launch against the same host is refused, naming the run that

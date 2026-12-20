@@ -52,6 +52,8 @@ those images too, so a session is never the first thing to find one missing.
   deploy leaves the host stopped rather than start an older binary against a migrated catalog.
 - **A deploy moves a rack host forward only.** A pin older than `deploy.release` (the release the
   host was last started on, root's) is refused; going back is Roll Back weft Host, which restores.
+  A host with no record gets one from its `.env` when a rollback starts, before that `.env` is
+  replaced, so a restore that fails still leaves the older pin refused.
 - **Only the three workspace containers mount the workspace directory** (weft's D537), and only
   the orchestrator gets the podman socket. The board faces the internet; with the socket a
   compromised board could start a container with any mount.
