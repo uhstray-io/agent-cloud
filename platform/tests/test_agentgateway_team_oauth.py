@@ -913,7 +913,7 @@ def test_pilot_verifier_keeps_console_reads_without_writes(tmp_path):
 
 @pytest.mark.parametrize("case", [
     "selected", "off", "inventory", "boolean", "real", "override", "multiple", "service", "no-email",
-    "recovery", "redirect", "users", "missing", "duplicate", "zero", "invalid",
+    "recovery", "redirect", "users", "missing", "duplicate", "zero", "invalid", "mismatch", "runtime", "replaced",
 ])
 def test_pilot_selector_and_operator_only_publication(tmp_path, case):
     subject = "123e4567-e89b-42d3-a456-426614174123"
@@ -947,6 +947,25 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
     tasks = _task_slice("Validate the inference subject survey value", "Select the single declared inference pilot")
     publish = next(t for play in yaml.safe_load(DEPLOY.read_text()) for t in play.get("tasks", [])
                    if t.get("name") == "Publish the verified inference pilot subject only to the operator")
+    initial = next(t for play in yaml.safe_load(DEPLOY.read_text()) for t in play.get("tasks", [])
+                   if t.get("register") == "_pilot_initial")
+    # Replace only the private container command. Exercise the real result checks and publication.
+    lookup = publish["block"][1]
+    probe = next(t for t in _phase_one_tasks() if t.get("register") == "_inference_oauth_collision_preflight")
+    assert not probe.get("no_log")
+    assert lookup["ansible.builtin.command"]["argv"] == probe["ansible.builtin.command"]["argv"]
+    assert initial["ansible.builtin.command"] == lookup["ansible.builtin.command"]
+    for task in (initial, lookup):
+        assert task["no_log"] is True and task["check_mode"] is False
+    initial["ansible.builtin.command"] = {
+        "argv": [sys.executable, "-c", "import sys; print(sys.argv[1])",
+                 "inference-pilot:" + (subject[:-1] + "4" if case == "replaced" else subject)],
+    }
+    rc = {"mismatch": 3, "runtime": 1}.get(case, 0)
+    lookup["ansible.builtin.command"] = {
+        "argv": [sys.executable, "-c", "import sys; print(sys.argv[1]); sys.exit(int(sys.argv[2]))",
+                 "\n".join(lines), str(rc)],
+    }
     play = {
         "hosts": "localhost", "connection": "local", "gather_facts": False,
         "vars": {
@@ -954,12 +973,19 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
             "_inference_oauth_usernames": ["pilot", "other"] if case == "multiple" else ["pilot"],
             "_users_verify": {"rc": 2 if case == "users" else 0},
             "_oidc_redirect_verified": case != "redirect",
-            "_inference_oauth_collision_preflight": {"rc": 0, "stdout_lines": lines},
+            "_inference_oauth_collision_preflight": {"rc": 0},
         },
-        "tasks": [*tasks, publish],
+        "tasks": [*tasks, initial, publish],
     }
     done = _ansible(tmp_path, play, extra=extra, inventory=inventory, check=case != "real", pilot=True)
     assert (done.returncode == 0) == (case in ("selected", "off")), done.stdout + done.stderr
+    if case == "replaced":
+        assert "changed during verification" in done.stdout
+        assert subject[:-1] + "4" not in done.stdout + done.stderr
+    if case == "mismatch":
+        assert "Pilot identity did not match" in done.stdout
+    if case == "runtime":
+        assert "Check the Authentik runtime" in done.stdout
     assert ("inference_oauth_pilot_subject" in done.stdout) == (case == "selected")
     assert done.stdout.count(subject) == int(case == "selected")
     assert "pilot@example.invalid" not in done.stdout + done.stderr
@@ -1174,6 +1200,14 @@ def test_pinned_authentik_imports_and_enforces_the_public_client(rendered_bluepr
         "present", source_file_exists=True, check_mode=True,
         pilot={"username": "offline-inference-proof", "email": "proof@example.invalid"},
     )
+    publication = next(t for play in yaml.safe_load(DEPLOY.read_text()) for t in play.get("tasks", [])
+                       if t.get("name") == "Publish the verified inference pilot subject only to the operator")
+    env = Environment(undefined=StrictUndefined)
+    env.filters["to_json"] = json.dumps
+    lookup_source = env.from_string(publication["block"][1]["ansible.builtin.command"]["stdin"]).render(
+        _inference_pilot={"username": "offline-inference-proof", "email": "proof@example.invalid"},
+    )
+    assert "proof@example.invalid" not in pilot_source
     preflight_discovery = _render_preflight(
         "present", source_file_exists=True, recovery_discovery=True, check_mode=True,
     )
@@ -1798,29 +1832,28 @@ try:
     user = User.objects.create(username="offline-inference-proof", email="proof@example.invalid", is_active=True)
     stage = "read-only pilot subject"
     pilot_probe = {pilot_source!r}.replace("RECORD_EXISTS = False", "RECORD_EXISTS = True")
-    code, result = retry_preflight(pilot_probe)
-    assert code == 0 and result.strip() == "inference-pilot:" + str(user.uuid), result
-    for bad_probe in (
-        {pilot_source!r},
-        pilot_probe.replace("PENDING_EXISTS = False", "PENDING_EXISTS = True"),
-        pilot_probe.replace("proof@example.invalid", "different@example.invalid"),
-        pilot_probe.replace("offline-inference-proof", "missing-pilot"),
-    ):
-        status, failure = retry_preflight(bad_probe)
-        assert status == 3 and str(user.uuid) not in failure
-    assert retry_preflight(pilot_probe, checksum="0" * 128)[0] == 3
+    assert retry_preflight(pilot_probe) == (0, "")
+    assert retry_preflight({pilot_source!r})[0] == 3
+    assert retry_preflight(pilot_probe.replace("PENDING_EXISTS = False", "PENDING_EXISTS = True"))[0] == 3
+    status, failure = retry_preflight(pilot_probe, checksum="0" * 128)
+    assert status == 3 and "current ownership receipt" in failure
+    lookup = {lookup_source!r}
+    code, result = run_preflight(lookup)
+    assert code == 0 and result.strip() == "inference-pilot:" + str(user.uuid)
+    assert run_preflight(lookup.replace("proof@example.invalid", "different@example.invalid")) == (3, "")
+    assert run_preflight(lookup.replace("offline-inference-proof", "missing-pilot")) == (3, "")
     for change in ({{"is_active": False}}, {{"type": "service_account"}}):
         try:
             with transaction.atomic():
                 User.objects.filter(pk=user.pk).update(**change)
-                assert retry_preflight(pilot_probe)[0] == 3
+                assert run_preflight(lookup) == (3, "")
                 raise RollbackSyntheticChange
         except RollbackSyntheticChange:
             pass
     try:
         with transaction.atomic():
             User.objects.create(username="duplicate-email", email=user.email)
-            assert retry_preflight(pilot_probe)[0] == 3
+            assert run_preflight(lookup) == (3, "")
             raise RollbackSyntheticChange
     except RollbackSyntheticChange:
         pass

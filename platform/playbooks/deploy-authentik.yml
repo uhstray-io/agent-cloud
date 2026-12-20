@@ -396,7 +396,7 @@
 
     - name: "Preflight managed inference OAuth ownership and collisions"
       ansible.builtin.command: &inference_oauth_probe
-        argv:
+        argv: &inference_orm_argv
           - "{{ container_engine | default('podman') }}"
           - exec
           - -i
@@ -421,7 +421,7 @@
           import os
           import yaml
 
-          PILOT = {{ _inference_pilot | default({}, true) | to_json }}
+          CHECK_PILOT = {{ 'True' if (_inference_pilot | default(false)) else 'False' }}
           STATE = {{ _inference_oauth_state | to_json }}
           APPLICATION_PK = {{ _inference_oauth_application_pk | string | to_json }}
           PROVIDER_PK = {{ _inference_oauth_provider_pk | int | to_json }}
@@ -608,20 +608,10 @@
           # owner and the exact applied outcome. Never use it for first placement.
           staged = bool(RECORD_CHECKSUM and successful and previous_hash == applied_hash == PROPOSED_HASH
                         and digest(f"inference-pending:{RECORD_CHECKSUM}:{record}") == PENDING_CHECKSUM)
-          if PILOT:
-              from authentik.core.models import User
-              from django.db.models import Q
-
+          if CHECK_PILOT:
               if not matched or STATE != "present" or CONFIRM or RECOVERY_RECORD or RECOVERY_DISCOVERY:
                   refuse("pilot lookup requires the current ownership receipt")
               require_exact_registration(owned=True)
-              rows = list(User.objects.filter(
-                  Q(username__iexact=PILOT["username"]) | Q(email__iexact=PILOT["email"])
-              )[:2])
-              if (len(rows) != 1 or rows[0].username != PILOT["username"] or rows[0].email != PILOT["email"]
-                      or not rows[0].is_active or rows[0].type != "internal" or not rows[0].uuid.int):
-                  refuse("pilot identity did not match one active human")
-              print("inference-pilot:" + str(rows[0].uuid))
           elif CONFIRM:
               if not successful or previous_hash != applied_hash or applied_hash != PROPOSED_HASH or previous_is_present != (STATE == "present"):
                   refuse("the requested blueprint has not been successfully applied")
@@ -657,7 +647,6 @@
           elif paired and matched and applied_hash != PROPOSED_HASH:
               expected = identity_record(PROPOSED_HASH, pair_ids if STATE == "present" else "absent")
               print(f"inference-pending:{RECORD_CHECKSUM}:{expected}")
-      no_log: "{{ _inference_pilot is defined }}"
       register: _inference_oauth_collision_preflight
       changed_when: false
       check_mode: false
@@ -1157,6 +1146,32 @@
         var: _oidc_verify.stdout_lines
       when: _do_oidc_verify | bool
 
+    - name: "Capture the pilot subject before account verification"
+      ansible.builtin.command: &pilot_subject_query
+        argv: *inference_orm_argv
+        stdin: |
+          import sys
+          import django
+          django.setup()
+          from authentik.core.models import User
+          from django.db.models import Q
+
+          pilot = {{ _inference_pilot | to_json }}
+          rows = list(User.objects.filter(
+              Q(username__iexact=pilot["username"]) | Q(email__iexact=pilot["email"])
+          ).only("username", "email", "type", "is_active", "uuid")[:2])
+          if (len(rows) != 1 or rows[0].username != pilot["username"] or rows[0].email != pilot["email"]
+                  or not rows[0].is_active or rows[0].type != "internal" or not rows[0].uuid.int):
+              sys.exit(3)
+          print("inference-pilot:" + str(rows[0].uuid))
+      register: _pilot_initial
+      no_log: true
+      check_mode: false
+      changed_when: false
+      failed_when: false
+      timeout: 45
+      when: authentik_inference_subject_check | default('false') == 'true'
+
     # ── Blueprint + account verify (every environment) ───────────────────────
     # Blueprint application is asynchronous in the worker. Placing the files and
     # seeing a healthy server proves the files landed — not that a single account
@@ -1471,6 +1486,59 @@
         msg: "No caddy_svc host in inventory (or local_mode) — skipping central-Caddy fragment distribution."
       when: not (_has_caddy | bool)
 
+    # Keep the selected subject out of step results consumed by the conformance collector.
+    - name: "Publish the verified inference pilot subject only to the operator"
+      when: authentik_inference_subject_check | default('false') == 'true'
+      vars:
+        _pilot_subjects: >-
+          {{ _pilot_lookup.stdout_lines | default([]) | select('match', '^inference-pilot:') | list }}
+      block:
+        - name: "Require complete verification before the private lookup"
+          ansible.builtin.assert:
+            that:
+              - ansible_check_mode and _inference_pilot is defined
+              - ansible_play_hosts_all | length == 1
+              - _inference_oauth_collision_preflight.rc == 0
+              - _users_verify.rc == 0 and _oidc_redirect_verified is sameas true
+            quiet: true
+
+        - name: "Recheck the stable subject for the declared pilot"
+          ansible.builtin.command: *pilot_subject_query
+          register: _pilot_lookup
+          no_log: true
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          timeout: 45
+
+        - name: "Require a unique active account and one canonical subject"
+          ansible.builtin.assert:
+            that:
+              - _pilot_initial.rc | default(-1) == 0
+              - _pilot_lookup.rc | default(-1) == 0
+              - _pilot_subjects | length == 1
+              - _pilot_subjects[0] is match('^inference-pilot:[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z')
+              - _pilot_subjects[0] != 'inference-pilot:00000000-0000-0000-0000-000000000000'
+            fail_msg: >-
+              {{ 'Pilot identity did not match one active internal user.'
+                 if 3 in [_pilot_initial.rc | default(-1), _pilot_lookup.rc | default(-1)] else
+                 'Pilot lookup failed to return a single valid subject. Check the Authentik runtime.' }}
+            quiet: true
+
+        - name: "Refuse a pilot account replacement during verification"
+          ansible.builtin.assert:
+            that:
+              - (_pilot_initial.stdout_lines | default([]) | select('match', '^inference-pilot:') | list) == _pilot_subjects
+            fail_msg: "The inference pilot changed during verification. No subject was published."
+            quiet: true
+
+        - name: "Record the stable subject for private enrollment review"
+          ansible.builtin.set_stats:
+            data:
+              inference_oauth_pilot_subject: "{{ _pilot_subjects[0].split(':')[1] }}"
+            aggregate: false
+          no_log: true
+
     # Last: Phase 3 passed on every host (a failure recorded its result and stopped there).
     - name: "Record the step result"
       ansible.builtin.include_tasks: tasks/emit-step-result.yml
@@ -1489,30 +1557,3 @@
             and hostvars[ansible_play_hosts_all[0]]._inference_oauth_recovery_discovery | default(false) | bool
             and hostvars[ansible_play_hosts_all[0]]._users_verify.rc | default(1) == 0
             and hostvars[ansible_play_hosts_all[0]]._oidc_redirect_verified | default('not-checked') != 'not-checked') else omit }}
-
-    # Keep the selected subject out of step results consumed by the conformance collector.
-    - name: "Publish the verified inference pilot subject only to the operator"
-      when: authentik_inference_subject_check | default('false') == 'true'
-      no_log: true
-      vars:
-        _subjects: >-
-          {{ _inference_oauth_collision_preflight.stdout_lines
-             | select('match', '^inference-pilot:') | list }}
-      block:
-        - name: "Require one subject and complete verification before publication"
-          ansible.builtin.assert:
-            that:
-              - ansible_check_mode and _inference_pilot is defined
-              - ansible_play_hosts_all | length == 1
-              - _inference_oauth_collision_preflight.rc == 0
-              - _users_verify.rc == 0 and _oidc_redirect_verified is sameas true
-              - _subjects | length == 1
-              - _subjects[0] is match('^inference-pilot:[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z')
-              - _subjects[0] != 'inference-pilot:00000000-0000-0000-0000-000000000000'
-            quiet: true
-
-        - name: "Record the stable subject for private enrollment review"
-          ansible.builtin.set_stats:
-            data:
-              inference_oauth_pilot_subject: "{{ _subjects[0].split(':')[1] }}"
-            aggregate: false
