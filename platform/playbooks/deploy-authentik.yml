@@ -290,6 +290,43 @@
         fail_msg: "authentik_inference_oauth must be omitted or inventory must declare state: present with distinct safe existing human usernames, or state: absent with the exact application_pk and provider_pk identifiers."
         quiet: true
 
+    - name: "Validate the inference subject survey value"
+      ansible.builtin.assert:
+        that:
+          - authentik_inference_subject_check | default('false') in ['true', 'false']
+        quiet: true
+
+    - name: "Select the single declared inference pilot"
+      when: authentik_inference_subject_check | default('false') == 'true'
+      vars:
+        _pilot_rows: "{{ platform_admins | selectattr('username', 'equalto', _inference_oauth_usernames | first) | list }}"
+      block:
+        - name: "Require an explicit check of one inventory-owned human"
+          ansible.builtin.assert:
+            that:
+              - ansible_check_mode
+              - "'authentik_inference_subject_check' in ('' | extra_var_names)"
+              - "'platform_admins' not in ('' | extra_var_names)"
+              - groups['authentik_svc'] | length == 1
+              - _inference_oauth_state == 'present'
+              - authentik_inference_oauth_recovery_record is not defined
+              - _inference_oauth_usernames | length == 1
+              - platform_admins is defined
+              - _pilot_rows | length == 1
+              - _pilot_rows[0].type | default('user') == 'user'
+              - _pilot_rows[0].email is string and _pilot_rows[0].email | trim | length > 0
+              - _pilot_rows[0].email == _pilot_rows[0].email | trim
+              - platform_admins | selectattr('email', 'defined') | selectattr('email', 'equalto', _pilot_rows[0].email) | list | length == 1
+            quiet: true
+            fail_msg: "Pilot lookup requires check mode and one unambiguous human in the managed inventory."
+
+        - name: "Retain only the pilot identity fields for the private lookup"
+          ansible.builtin.set_fact:
+            _inference_pilot:
+              username: "{{ _pilot_rows[0].username }}"
+              email: "{{ _pilot_rows[0].email }}"
+          no_log: true
+
     # Omission never silently drops a previously managed file. The persistent absent
     # declaration is the retirement record and remains in inventory after convergence.
     - name: "Check whether an inference OAuth blueprint was previously managed"
@@ -384,6 +421,7 @@
           import os
           import yaml
 
+          PILOT = {{ _inference_pilot | default({}, true) | to_json }}
           STATE = {{ _inference_oauth_state | to_json }}
           APPLICATION_PK = {{ _inference_oauth_application_pk | string | to_json }}
           PROVIDER_PK = {{ _inference_oauth_provider_pk | int | to_json }}
@@ -459,8 +497,8 @@
           if RECOVERY_DISCOVERY and (not has_registration or not paired or not record):
               refuse("read-only recovery discovery found no unique linked registration")
 
-          def require_exact_recovery_state():
-              if (not SOURCE_FILE_EXISTS or RECORD_EXISTS or PENDING_EXISTS or not successful
+          def require_exact_registration(*, owned=False):
+              if (not SOURCE_FILE_EXISTS or RECORD_EXISTS != owned or PENDING_EXISTS or not successful
                       or not previous_is_present or not previous_hash
                       or previous_hash != applied_hash or applied_hash != PROPOSED_HASH
                       or not paired or len(helpers) != 4 or not all(helpers)):
@@ -570,21 +608,35 @@
           # owner and the exact applied outcome. Never use it for first placement.
           staged = bool(RECORD_CHECKSUM and successful and previous_hash == applied_hash == PROPOSED_HASH
                         and digest(f"inference-pending:{RECORD_CHECKSUM}:{record}") == PENDING_CHECKSUM)
-          if CONFIRM:
+          if PILOT:
+              from authentik.core.models import User
+              from django.db.models import Q
+
+              if not matched or STATE != "present" or CONFIRM or RECOVERY_RECORD or RECOVERY_DISCOVERY:
+                  refuse("pilot lookup requires the current ownership receipt")
+              require_exact_registration(owned=True)
+              rows = list(User.objects.filter(
+                  Q(username__iexact=PILOT["username"]) | Q(email__iexact=PILOT["email"])
+              )[:2])
+              if (len(rows) != 1 or rows[0].username != PILOT["username"] or rows[0].email != PILOT["email"]
+                      or not rows[0].is_active or rows[0].type != "internal" or not rows[0].uuid.int):
+                  refuse("pilot identity did not match one active human")
+              print("inference-pilot:" + str(rows[0].uuid))
+          elif CONFIRM:
               if not successful or previous_hash != applied_hash or applied_hash != PROPOSED_HASH or previous_is_present != (STATE == "present"):
                   refuse("the requested blueprint has not been successfully applied")
               if paired != (STATE == "present"):
                   refuse("the registration presence does not match the applied declaration")
               if RECOVERY_RECORD:
-                  require_exact_recovery_state()
+                  require_exact_registration()
                   if RECOVERY_RECORD != record:
                       refuse("the separately reviewed recovery record no longer matches the verified registration")
           elif has_registration or any(helpers):
               if RECOVERY_DISCOVERY:
-                  require_exact_recovery_state()
+                  require_exact_registration()
                   print("inference-recovery-candidate:" + record)
               elif RECOVERY_RECORD:
-                  require_exact_recovery_state()
+                  require_exact_registration()
                   if RECOVERY_RECORD != record:
                       refuse("the separately reviewed recovery record does not match the verified registration")
               elif not previous_hash or not (matched or staged):
@@ -605,6 +657,7 @@
           elif paired and matched and applied_hash != PROPOSED_HASH:
               expected = identity_record(PROPOSED_HASH, pair_ids if STATE == "present" else "absent")
               print(f"inference-pending:{RECORD_CHECKSUM}:{expected}")
+      no_log: "{{ _inference_pilot is defined }}"
       register: _inference_oauth_collision_preflight
       changed_when: false
       check_mode: false
@@ -1436,3 +1489,30 @@
             and hostvars[ansible_play_hosts_all[0]]._inference_oauth_recovery_discovery | default(false) | bool
             and hostvars[ansible_play_hosts_all[0]]._users_verify.rc | default(1) == 0
             and hostvars[ansible_play_hosts_all[0]]._oidc_redirect_verified | default('not-checked') != 'not-checked') else omit }}
+
+    # Keep the selected subject out of step results consumed by the conformance collector.
+    - name: "Publish the verified inference pilot subject only to the operator"
+      when: authentik_inference_subject_check | default('false') == 'true'
+      no_log: true
+      vars:
+        _subjects: >-
+          {{ _inference_oauth_collision_preflight.stdout_lines
+             | select('match', '^inference-pilot:') | list }}
+      block:
+        - name: "Require one subject and complete verification before publication"
+          ansible.builtin.assert:
+            that:
+              - ansible_check_mode and _inference_pilot is defined
+              - ansible_play_hosts_all | length == 1
+              - _inference_oauth_collision_preflight.rc == 0
+              - _users_verify.rc == 0 and _oidc_redirect_verified is sameas true
+              - _subjects | length == 1
+              - _subjects[0] is match('^inference-pilot:[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z')
+              - _subjects[0] != 'inference-pilot:00000000-0000-0000-0000-000000000000'
+            quiet: true
+
+        - name: "Record the stable subject for private enrollment review"
+          ansible.builtin.set_stats:
+            data:
+              inference_oauth_pilot_subject: "{{ _subjects[0].split(':')[1] }}"
+            aggregate: false

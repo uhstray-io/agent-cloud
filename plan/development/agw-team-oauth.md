@@ -94,7 +94,16 @@ The local proof uses no real inventory, user, credential, live API, or deploymen
 - [Codex gateway OAuth requirements](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway)
 - [Authentik OAuth2 provider documentation](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/)
 
+## Explicit pilot subject check
+
+After a separate template publication, the operator can request a check for the single declared pilot. The survey field `authentik_inference_subject_check` accepts the strings `true` and `false`. An omitted field or the default `false` leaves the existing behavior unchanged. Selecting `true` requires check mode, one Authentik host, one enrolled username and a unique human entry in the inventory's explicit `platform_admins` list. The operator cannot supply an identity or override that list.
+
+The check requires a matching ownership receipt, the exact applied registration with `sub_mode: user_uuid`, and no pending transition or recovery input. It reads the active internal user's UUID only if the username and email match exactly and neither identifies another account. It retains the Console directory reads and omits the Console write probe.
+
+Only a successful user and redirect verification permits publication of the canonical UUID as the top-level `inference_oauth_pilot_subject` statistic. This keeps it separate from conformance evidence. Treat the task output as private because Semaphore can retain this identifier. Review the task and its provenance before proposing a mapping in private inventory. No check grants access.
+
 ## Revision history
 
 - 2026-12-15: Recorded the approved offline registration proof and its activation boundary.
 - 2026-12-17: Recorded the pinned administrative application-list readback required by Authentik's end-user visibility filter.
+- 2026-12-20: Recorded the explicit check-mode-only inference pilot subject proof, exact survey string, and restricted operator task output.
