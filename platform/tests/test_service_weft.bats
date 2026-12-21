@@ -157,10 +157,11 @@ PY
   # going back restores data. So the deploy's rescue only fails, and the one restore is in the
   # person's rollback, which names the host twice and the backup set.
   # The last rescue in the file is the deploy's own (the first belongs to the stop and backup, and
-  # starts what was running again when the backup does not verify).
+  # starts what was running again when the backup does not verify, and only when it is what last
+  # ran). Both sit inside the block that deploys a host not already on its pin.
   local rescue
-  rescue=$(awk '/^  rescue:$/{buf=""} {buf=buf $0 "\n"} END{printf "%s", buf}' "$PB/tasks/weft-deploy.yml")
-  assert_grep -qE '^  rescue:$' <<<"$rescue"
+  rescue=$(awk '/^      rescue:$/{buf=""} {buf=buf $0 "\n"} END{printf "%s", buf}' "$PB/tasks/weft-deploy.yml")
+  assert_grep -qE '^      rescue:$' <<<"$rescue"
   assert_grep -qF 'ansible.builtin.fail:' <<<"$rescue"
   refute_grep -qE 'deploy\.sh, (restore|up)|include_tasks' <<<"$rescue"
   local restorers
