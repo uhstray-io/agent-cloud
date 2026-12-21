@@ -1155,19 +1155,23 @@
           django.setup()
           from authentik.core.models import Application, User
           from authentik.providers.oauth2.models import OAuth2Provider
-          from django.db.models import Q
+          from django.db.models import Exists, Q
 
-          applications = list(Application.objects.filter(slug="inference").only("provider_id")[:2])
-          providers = list(OAuth2Provider.objects.filter(
+          applications = Application.objects.filter(slug="inference")
+          providers = OAuth2Provider.objects.filter(
               name="agentgateway-inference", client_id="agentgateway-inference"
-          )[:2])
-          if (len(applications) != 1 or len(providers) != 1
-                  or applications[0].provider_id != providers[0].pk or providers[0].sub_mode != "user_uuid"):
-              sys.exit(4)
+          )
           pilot = {{ _inference_pilot | to_json }}
           rows = list(User.objects.filter(
               Q(username__iexact=pilot["username"]) | Q(email__iexact=pilot["email"])
+          ).annotate(
+              _registered=Exists(applications.filter(
+                  provider_id__in=providers.filter(sub_mode="user_uuid").values("pk")
+              ))
+                  & ~Exists(applications[1:]) & ~Exists(providers[1:]),
           ).only("username", "email", "type", "is_active", "uuid")[:2])
+          if len(rows) == 1 and not rows[0]._registered:
+              sys.exit(4)
           if (len(rows) != 1 or rows[0].username != pilot["username"] or rows[0].email != pilot["email"]
                   or not rows[0].is_active or rows[0].type != "internal" or not rows[0].uuid.int):
               sys.exit(3)

@@ -1360,7 +1360,8 @@ try:
     from authentik.flows.models import FlowStageBinding
     from authentik.policies.expression.models import ExpressionPolicy
     from authentik.policies.models import PolicyBinding
-    from django.db import transaction
+    from django.db import connection, transaction
+    from django.test.utils import CaptureQueriesContext
     from authentik.policies.denied import AccessDeniedResponse
     from authentik.policies.types import PolicyRequest
     import jwt
@@ -1841,8 +1842,28 @@ try:
     status, failure = retry_preflight(pilot_probe, checksum="0" * 128)
     assert status == 3 and "current ownership receipt" in failure
     lookup = {lookup_source!r}
-    code, result = run_preflight(lookup)
+    with CaptureQueriesContext(connection) as lookup_queries:
+        code, result = run_preflight(lookup)
     assert code == 0 and result.strip() == "inference-pilot:" + str(user.uuid)
+    assert len(lookup_queries) == 1
+    lookup_sql = lookup_queries[0]["sql"].lower()
+    assert lookup_sql.lstrip().startswith("select")
+    assert all(table in lookup_sql for table in (
+        User._meta.db_table.lower(), Application._meta.db_table.lower(), OAuth2Provider._meta.db_table.lower(),
+    ))
+    try:
+        with transaction.atomic():
+            alternate_provider = OAuth2Provider.objects.get(pk=provider.pk)
+            alternate_provider.pk = None
+            alternate_provider.name = "synthetic alternate inference provider"
+            alternate_provider.client_id = "synthetic-alternate-inference"
+            alternate_provider.save()
+            Application.objects.filter(pk=app.pk).update(provider=alternate_provider)
+            assert run_preflight(lookup) == (4, "")
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    assert run_preflight(lookup) == (code, result)
     try:
         with transaction.atomic():
             OAuth2Provider.objects.filter(pk=provider.pk).update(sub_mode="user_username")
@@ -1850,7 +1871,6 @@ try:
             raise RollbackSyntheticChange
     except RollbackSyntheticChange:
         pass
-    assert run_preflight(lookup) == (code, result)
     assert run_preflight(lookup.replace("proof@example.invalid", "different@example.invalid")) == (3, "")
     assert run_preflight(lookup.replace("offline-inference-proof", "missing-pilot")) == (3, "")
     for change in ({{"is_active": False}}, {{"type": "service_account"}}):
