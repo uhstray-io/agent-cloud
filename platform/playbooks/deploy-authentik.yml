@@ -1153,9 +1153,17 @@
           import sys
           import django
           django.setup()
-          from authentik.core.models import User
+          from authentik.core.models import Application, User
+          from authentik.providers.oauth2.models import OAuth2Provider
           from django.db.models import Q
 
+          applications = list(Application.objects.filter(slug="inference").only("provider_id")[:2])
+          providers = list(OAuth2Provider.objects.filter(
+              name="agentgateway-inference", client_id="agentgateway-inference"
+          )[:2])
+          if (len(applications) != 1 or len(providers) != 1
+                  or applications[0].provider_id != providers[0].pk or providers[0].sub_mode != "user_uuid"):
+              sys.exit(4)
           pilot = {{ _inference_pilot | to_json }}
           rows = list(User.objects.filter(
               Q(username__iexact=pilot["username"]) | Q(email__iexact=pilot["email"])
@@ -1520,9 +1528,11 @@
               - _pilot_subjects[0] is match('^inference-pilot:[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z')
               - _pilot_subjects[0] != 'inference-pilot:00000000-0000-0000-0000-000000000000'
             fail_msg: >-
-              {{ 'Pilot identity did not match one active internal user.'
-                 if 3 in [_pilot_initial.rc | default(-1), _pilot_lookup.rc | default(-1)] else
-                 'Pilot lookup failed to return a single valid subject. Check the Authentik runtime.' }}
+              {{ 'The inference application is no longer linked to its registered user_uuid provider.'
+                 if 4 in [_pilot_initial.rc | default(-1), _pilot_lookup.rc | default(-1)] else
+                 ('Pilot identity did not match one active internal user.'
+                  if 3 in [_pilot_initial.rc | default(-1), _pilot_lookup.rc | default(-1)] else
+                  'Pilot lookup failed to return a single valid subject. Check the Authentik runtime.') }}
             quiet: true
 
         - name: "Refuse a pilot account replacement during verification"

@@ -473,3 +473,9 @@ Superseded by L-033
 - **ACCEPTED:** #1337 (DGXSPARK-11).
 - **DERIVED:** Preparation, startup and surveys must agree on the Compose files defining the running stack. Load the image TLS switch in each play and admit the public CA overlay in the verifier.
 - **APPLIES TO:** Changes to Compose overlays in the o11y deployment and readback playbooks.
+
+### L-079 · 2026-12-20 · agentgateway
+
+- **ACCEPTED:** AC-1723, which rechecks the linked Authentik inference application and OAuth2 provider during both private pilot-subject reads.
+- **DERIVED:** A provider registration verified before an account lookup can drift before the subject is published. Recheck the exact application-to-provider link, client identifier and UUID subject mode in the same read-only query that returns the subject, before and after intervening verification.
+- **APPLIES TO:** Check-mode publication of an Authentik `user_uuid` subject for the agentgateway inference pilot.

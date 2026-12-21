@@ -913,7 +913,8 @@ def test_pilot_verifier_keeps_console_reads_without_writes(tmp_path):
 
 @pytest.mark.parametrize("case", [
     "selected", "off", "inventory", "boolean", "real", "override", "multiple", "service", "no-email",
-    "recovery", "redirect", "users", "missing", "duplicate", "zero", "invalid", "mismatch", "runtime", "replaced",
+    "recovery", "redirect", "users", "missing", "duplicate", "zero", "invalid", "mismatch", "registration",
+    "runtime", "replaced",
 ])
 def test_pilot_selector_and_operator_only_publication(tmp_path, case):
     subject = "123e4567-e89b-42d3-a456-426614174123"
@@ -961,7 +962,7 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         "argv": [sys.executable, "-c", "import sys; print(sys.argv[1])",
                  "inference-pilot:" + (subject[:-1] + "4" if case == "replaced" else subject)],
     }
-    rc = {"mismatch": 3, "runtime": 1}.get(case, 0)
+    rc = {"mismatch": 3, "registration": 4, "runtime": 1}.get(case, 0)
     lookup["ansible.builtin.command"] = {
         "argv": [sys.executable, "-c", "import sys; print(sys.argv[1]); sys.exit(int(sys.argv[2]))",
                  "\n".join(lines), str(rc)],
@@ -984,6 +985,8 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         assert subject[:-1] + "4" not in done.stdout + done.stderr
     if case == "mismatch":
         assert "Pilot identity did not match" in done.stdout
+    if case == "registration":
+        assert "no longer linked to its registered user_uuid provider" in done.stdout
     if case == "runtime":
         assert "Check the Authentik runtime" in done.stdout
     assert ("inference_oauth_pilot_subject" in done.stdout) == (case == "selected")
@@ -1840,6 +1843,14 @@ try:
     lookup = {lookup_source!r}
     code, result = run_preflight(lookup)
     assert code == 0 and result.strip() == "inference-pilot:" + str(user.uuid)
+    try:
+        with transaction.atomic():
+            OAuth2Provider.objects.filter(pk=provider.pk).update(sub_mode="user_username")
+            assert run_preflight(lookup) == (4, "")
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    assert run_preflight(lookup) == (code, result)
     assert run_preflight(lookup.replace("proof@example.invalid", "different@example.invalid")) == (3, "")
     assert run_preflight(lookup.replace("offline-inference-proof", "missing-pilot")) == (3, "")
     for change in ({{"is_active": False}}, {{"type": "service_account"}}):
