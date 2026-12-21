@@ -1871,6 +1871,7 @@ try:
             raise RollbackSyntheticChange
     except RollbackSyntheticChange:
         pass
+    assert run_preflight(lookup) == (code, result)
     assert run_preflight(lookup.replace("proof@example.invalid", "different@example.invalid")) == (3, "")
     assert run_preflight(lookup.replace("offline-inference-proof", "missing-pilot")) == (3, "")
     for change in ({{"is_active": False}}, {{"type": "service_account"}}):

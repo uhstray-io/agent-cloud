@@ -476,6 +476,6 @@ Superseded by L-033
 
 ### L-079 · 2026-12-20 · agentgateway
 
-- **ACCEPTED:** AC-1723, which rechecks the linked Authentik inference application and OAuth2 provider during both private pilot-subject reads.
-- **DERIVED:** A provider registration verified before an account lookup can drift before the subject is published. Recheck the exact application-to-provider link, client identifier and UUID subject mode in the same read-only database statement that returns the subject, before and after intervening verification. One statement keeps both proofs on the same database snapshot; pin its query count and participating model tables.
+- **ACCEPTED:** AC-1723 and AC-1725 check the Authentik inference registration and pilot account together before and after account verification.
+- **DERIVED:** Separate reads can combine the application link from one registration state with the subject mode from another. Each lookup uses one database statement to check the application link, client identifier, UUID subject mode and account. The test verifies the statement count and the tables read.
 - **APPLIES TO:** Check-mode publication of an Authentik `user_uuid` subject for the agentgateway inference pilot.
