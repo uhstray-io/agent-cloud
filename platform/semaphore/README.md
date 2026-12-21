@@ -224,7 +224,7 @@ username and a unique human entry in `platform_admins`; the operator cannot ente
 or override an identity. The task must verify the matching ownership receipt and
 applied registration, with no pending transition or recovery input.
 
-Use check mode only. The check matches the declared pilot by username and email;
+Use check mode only. Provide `expected_repository_sha` as the exact 40-character lowercase commit SHA reviewed for the run. The controller checkout must be clean and at that commit. The check fails before querying the pilot subject otherwise. This validates the controller checkout, which supplies the check-mode playbook without placing a new checkout on the Authentik host. The check matches the declared pilot by username and email;
 after successful user and redirect verification, the operator task output
 retains the verified user UUID as `inference_oauth_pilot_subject`. Treat that
 output as private and retain it only under the applicable private operational

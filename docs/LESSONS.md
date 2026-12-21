@@ -478,4 +478,5 @@ Superseded by L-033
 
 - **ACCEPTED:** AC-1723 and AC-1725 check the Authentik inference registration and pilot account together before and after account verification.
 - **DERIVED:** Separate reads can combine the application link from one registration state with the subject mode from another. Each lookup uses one database statement to check the application link, client identifier, UUID subject mode and account. The test verifies the statement count and the tables read.
+- **DERIVED:** A check-mode pilot lookup must require an explicit reviewed controller commit and verify the clean controller checkout before querying the subject. Check mode has no newly placed target checkout to compare.
 - **APPLIES TO:** Check-mode publication of an Authentik `user_uuid` subject for the agentgateway inference pilot.

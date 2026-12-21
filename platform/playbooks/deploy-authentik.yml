@@ -306,6 +306,9 @@
             that:
               - ansible_check_mode
               - "'authentik_inference_subject_check' in ('' | extra_var_names)"
+              - "'expected_repository_sha' in ('' | extra_var_names)"
+              - expected_repository_sha is string and expected_repository_sha is match('^[0-9a-f]{40}\\Z')
+              - service_branch | default('main') == 'dev'
               - "'platform_admins' not in ('' | extra_var_names)"
               - groups['authentik_svc'] | length == 1
               - _inference_oauth_state == 'present'
@@ -319,6 +322,32 @@
               - platform_admins | selectattr('email', 'defined') | selectattr('email', 'equalto', _pilot_rows[0].email) | list | length == 1
             quiet: true
             fail_msg: "Pilot lookup requires check mode and one unambiguous human in the managed inventory."
+
+        - name: "Read the reviewed controller checkout revision"
+          ansible.builtin.command:
+            argv: [git, rev-parse, HEAD]
+            chdir: "{{ playbook_dir | dirname | dirname }}"
+          delegate_to: localhost
+          register: _pilot_controller_revision
+          changed_when: false
+          check_mode: false
+
+        - name: "Read reviewed controller checkout changes"
+          ansible.builtin.command:
+            argv: [git, status, --porcelain, --untracked-files=all]
+            chdir: "{{ playbook_dir | dirname | dirname }}"
+          delegate_to: localhost
+          register: _pilot_controller_changes
+          changed_when: false
+          check_mode: false
+
+        - name: "Require the clean reviewed controller checkout"
+          ansible.builtin.assert:
+            that:
+              - _pilot_controller_revision.stdout == expected_repository_sha
+              - _pilot_controller_changes.stdout | length == 0
+            quiet: true
+            fail_msg: "Pilot lookup requires the clean controller checkout at the reviewed revision."
 
         - name: "Retain only the pilot identity fields for the private lookup"
           ansible.builtin.set_fact:

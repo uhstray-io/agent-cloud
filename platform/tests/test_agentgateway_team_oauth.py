@@ -167,20 +167,42 @@ def _task_slice(first, last):
     return tasks[names.index(first): names.index(last) + 1]
 
 
-def _ansible(tmp_path, play, extra=None, inventory=None, *, check=False, pilot=False):
-    playbooks = tmp_path / "playbooks"
-    playbooks.mkdir(exist_ok=True)
+def _ansible(tmp_path, play, extra=None, inventory=None, *, check=False, pilot=False,
+             pilot_sha="fixture", dirty_controller=False):
+    controller = tmp_path / "controller" if pilot else tmp_path
+    playbooks = controller / "platform" / "playbooks" if pilot else controller / "playbooks"
+    playbooks.mkdir(parents=True, exist_ok=True)
     for link, target in (("vars", PLAYBOOKS / "vars"), ("tasks", PLAYBOOKS / "tasks")):
         if not (playbooks / link).exists():
             (playbooks / link).symlink_to(target)
-    if not (tmp_path / "services").exists():
-        (tmp_path / "services").symlink_to(REPO / "platform/services")
+    services_link = controller / "platform" / "services" if pilot else controller / "services"
+    services_link.parent.mkdir(parents=True, exist_ok=True)
+    if not services_link.exists():
+        services_link.symlink_to(REPO / "platform/services")
     play_path = playbooks / "play.yml"
     play_path.write_text(yaml.safe_dump([play]))
+    if pilot:
+        git_env = {key: value for key, value in harness_sandbox.env_for(tmp_path).items()
+                   if not key.startswith("GIT_")}
+        subprocess.run(["git", "init", "-q", str(controller)], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(controller), "add", "-A"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(controller), "-c", "core.hooksPath=/dev/null", "-c",
+                        "commit.gpgsign=false", "-c", "user.name=fixture", "-c",
+                        "user.email=fixture@example.invalid", "commit", "-qm", "fixture"],
+                       check=True, env=git_env)
+        extra = {**(extra or {}), "service_branch": "dev"}
+        if pilot_sha != "omit":
+            extra["expected_repository_sha"] = (
+                subprocess.check_output(["git", "-C", str(controller), "rev-parse", "HEAD"],
+                                        text=True, env=git_env).strip()
+                if pilot_sha == "fixture" else pilot_sha)
+        if dirty_controller:
+            (controller / "uncommitted").write_text("dirty\n")
     inventory_path = tmp_path / "inventory.yml"
     group = "authentik_svc" if pilot else "all"
     inventory_path.write_text(yaml.safe_dump({group: {"hosts": {"localhost": {}}, "vars": inventory or {}}}))
     env = harness_sandbox.env_for(tmp_path)
+    env = {key: value for key, value in env.items() if not key.startswith("GIT_")}
     env["ANSIBLE_FILTER_PLUGINS"] = str(PLAYBOOKS / "filter_plugins")
     if pilot:
         env["ANSIBLE_SHOW_CUSTOM_STATS"] = "true"
@@ -190,6 +212,33 @@ def _ansible(tmp_path, play, extra=None, inventory=None, *, check=False, pilot=F
     if check:
         command.append("--check")
     return harness_sandbox.run(command, tmp_path, cwd=tmp_path, env=env)
+
+
+@pytest.mark.parametrize("case", ["omitted", "malformed", "different", "inventory", "dirty"])
+def test_pilot_selector_refuses_an_unreviewed_controller(tmp_path, case):
+    all_tasks = _phase_one_tasks()
+    selected = next(task for task in all_tasks if task.get("name") == "Select the single declared inference pilot")
+    tasks = [selected]
+    play = {"hosts": "localhost", "connection": "local", "gather_facts": False,
+            "vars": {"_inference_oauth_state": "present", "_inference_oauth_usernames": ["pilot"]},
+            "tasks": tasks}
+    inventory = {"platform_admins": [{"username": "pilot", "email": "pilot@example.invalid"}]}
+    extra = {"authentik_inference_subject_check": "true"}
+    kwargs = {}
+    if case == "omitted":
+        kwargs["pilot_sha"] = "omit"
+    elif case == "malformed":
+        kwargs["pilot_sha"] = "A" * 40
+    elif case == "different":
+        kwargs["pilot_sha"] = "0" * 40
+    elif case == "inventory":
+        kwargs["pilot_sha"] = "omit"
+        inventory["expected_repository_sha"] = "a" * 40
+    elif case == "dirty":
+        kwargs["dirty_controller"] = True
+    done = _ansible(tmp_path, play, extra=extra, inventory=inventory, check=True, pilot=True, **kwargs)
+    assert done.returncode != 0, done.stdout + done.stderr
+    assert "Read the reviewed controller checkout revision" not in done.stdout or case in ("different", "dirty")
 
 
 def _oauth_guard(tmp_path, declaration=None, *, include_declaration=True, recovery_record=None, check=False):
