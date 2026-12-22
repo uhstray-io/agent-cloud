@@ -51,3 +51,31 @@ scrape_configs:
     static_configs:
       - targets: [{{ (dgx_spark_head_address ~ ':' ~ (dgx_spark_api_port | string)) | to_json }}]
         labels: {service: vllm, component: head, cluster: dgx-spark, environment: prod, node: {{ dgx_spark_head_name | to_json }}}
+{% set _image_hosts = (groups | default({})).get('image_primary_svc', []) %}
+{% if _image_hosts | length == 1 %}
+{% set _image_host = hostvars[_image_hosts[0]] %}
+  - job_name: dgx-spark-image
+    metrics_path: /metrics
+    scheme: {{ 'https' if _image_host.image_server_tls | default(false) | bool else 'http' }}
+    body_size_limit: {{ _o11y_scrape_limits.body_size_limit_bytes | mandatory | int }}B
+    sample_limit: {{ _o11y_scrape_limits.sample_limit | mandatory | int }}
+    label_limit: {{ _o11y_scrape_limits.label_limit | mandatory | int }}
+    label_name_length_limit: {{ _o11y_scrape_limits.label_name_length_limit | mandatory | int }}
+    label_value_length_limit: {{ _o11y_scrape_limits.label_value_length_limit | mandatory | int }}
+{% if _image_host.image_server_tls | default(false) | bool %}
+    tls_config:
+      ca_file: /etc/prometheus/step-ca-bundle.crt
+      server_name: {{ _image_host.image_tls_server_name | default('image-primary.' ~ (_image_host.dns_site | default('')) ~ '.' ~ (_image_host.dns_zone | default(''))) | to_json }}
+{% endif %}
+    metric_relabel_configs:
+      - action: labeldrop
+        regex: {{ _o11y_forbidden_metric_label_names_regex | to_json }}
+    static_configs:
+      - targets: [{{ ((( '[' ~ _image_host.image_bind ~ ']' ) if ':' in _image_host.image_bind else _image_host.image_bind) ~ ':' ~ (_image_host.image_port | string)) | to_json }}]
+        labels:
+          service: image-server
+          component: image-server
+          cluster: dgx-spark
+          environment: prod
+          node: {{ _image_hosts[0] | to_json }}
+{% endif %}

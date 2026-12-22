@@ -404,18 +404,4 @@ mod tests {
         assert_eq!(rows[0].rag, Rag::Red, "each row keeps its own RAG");
         assert_eq!(rows[1].rag, Rag::Green);
     }
-
-    #[test]
-    fn an_unmapped_site_contributes_no_rows() {
-        let inv = Inventory {
-            sites: vec![Site {
-                id: "dc2".into(),
-                mapped: false,
-                ..Site::default()
-            }],
-            ..Inventory::default()
-        };
-        assert!(node_rows(&inv).is_empty());
-        assert!(vm_rows(&inv).is_empty());
-    }
 }

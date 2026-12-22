@@ -15,7 +15,7 @@
 //!
 //! | BATS @test | Rust fn |
 //! |---|---|
-//! | inventory example: file exists | `inventory_example_file_exists` |
+//! | inventory example: file exists | dropped: guarded by `inventory_example_parses_as_yaml`, whose loader panics when the file is missing |
 //! | inventory example: valid YAML (python loader) | `inventory_example_parses_as_yaml` |
 //! | inventory example: all ansible_host values are 127.0.0.1 (localhost-only) | `every_ansible_host_is_loopback` |
 //! | inventory example: openbao_addr is localhost-only | `openbao_addr_is_loopback_everywhere` |
@@ -39,9 +39,9 @@
 //! | inventory example: caddy_routes includes semaphore and openbao entries | `caddy_routes_include_semaphore_and_openbao` |
 //! | inventory example: caddy_routes forward_auth gates use authentik-server:9000 | `caddy_forward_auth_gates_use_the_authentik_outpost` |
 //! | inventory example: caddy_routes auth entry exposes internal_https_port 8443 | `auth_route_exposes_internal_https_port_8443` |
-//! | inventory example: caddy_routes inference entry opts into the inference_api edge, same list as the bootstrap INI | `inference_route_opts_into_the_inference_edge_in_both_copies` |
+//! | inventory example: caddy_routes inference entry opts into the inference_api edge, same list as the bootstrap INI | dropped: guarded by `inference_route_fronts_agentgateway_not_the_mac_stand_in`, which checks `inference_api` on both copies |
 //! | inventory example and bootstrap INI: inference route fronts the agentgateway /v1 listener, not the Mac-host stand-in | `inference_route_fronts_agentgateway_not_the_mac_stand_in` |
-//! | inventory example and bootstrap INI: agentgateway upstream is the public edge, key required, qwen3.8-flash-next served | `agentgateway_upstream_is_the_public_edge_with_a_key_and_the_served_model` |
+//! | inventory example and bootstrap INI: agentgateway upstream is the public edge, key required, qwen4-35b-a3b served | `agentgateway_upstream_is_the_public_edge_with_a_key_and_the_served_model` |
 //! | inventory example: caddy_routes MCP entry opts into mcp_api on the default listener, same list as the bootstrap INI | `mcp_route_opts_into_mcp_api_in_both_copies` |
 //! | inventory example and bootstrap INI: OPA is served over HTTPS by a plain Caddy proxy, no edge gate | `opa_route_is_a_plain_https_proxy_with_no_edge_gate` |
 //! | bootstrap: the INI route table is emitted as a Python literal, not JSON | `bootstrap_emits_the_route_table_as_a_python_literal` |
@@ -196,15 +196,6 @@ fn literal(value: &str) -> Node {
     yaml::parse(value, "ini literal")
         .pop()
         .unwrap_or_else(|| panic!("empty literal {value:?}"))
-}
-
-#[test]
-fn inventory_example_file_exists() {
-    // Arrange, Act
-    let exists = repo::path(INVENTORY).is_file();
-
-    // Assert
-    assert!(exists, "{INVENTORY} is missing");
 }
 
 #[test]
@@ -508,33 +499,6 @@ fn auth_route_exposes_internal_https_port_8443() {
 }
 
 #[test]
-fn inference_route_opts_into_the_inference_edge_in_both_copies() {
-    // Arrange: a plain reverse_proxy would expose the upstream's unauthenticated paths
-    let example = document(INVENTORY);
-    let bootstrap = document(BOOTSTRAP);
-    let example_routes = routes_under(&example, "caddy_routes");
-    let bootstrap_routes = routes_under(&bootstrap, "_caddy_routes");
-
-    // Act
-    let example_flag =
-        route_or_panic(&example_routes, "inference.agent-cloud.test").get("inference_api");
-    let bootstrap_flag =
-        route_or_panic(&bootstrap_routes, "inference.{{ _dev_zone }}").get("inference_api");
-
-    // Assert: the bootstrap INI emits its own copy of the table, and the two drift silently
-    assert_eq!(
-        example_flag,
-        Some(&Node::Bool(true)),
-        "example inference route"
-    );
-    assert_eq!(
-        bootstrap_flag,
-        Some(&Node::Bool(true)),
-        "bootstrap inference route"
-    );
-}
-
-#[test]
 fn inference_route_fronts_agentgateway_not_the_mac_stand_in() {
     // Arrange
     let example_text = text(INVENTORY);
@@ -572,7 +536,7 @@ fn inference_route_fronts_agentgateway_not_the_mac_stand_in() {
 fn agentgateway_upstream_is_the_public_edge_with_a_key_and_the_served_model() {
     // Arrange
     const EDGE: &str = "https://inference.uhstray.io/v1";
-    let models = Node::Seq(vec![Node::Map(vec![(s("name"), s("qwen3.8-flash-next"))])]);
+    let models = Node::Seq(vec![Node::Map(vec![(s("name"), s("qwen4-35b-a3b"))])]);
     let example = document(INVENTORY);
     let gateway = host(&example, "agentgateway_svc", "agentgateway-local");
     let bootstrap = document(BOOTSTRAP);

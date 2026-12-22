@@ -15,7 +15,12 @@
 #               proxmox_backup_cleanup_pairs (site-config; never an extra var). A pair that an enabled
 #               vzdump job still backs up to that storage is refused, naming the job.
 # What it never deletes: a protected archive, an archive with no vmid, and every other archive; those
-# are only counted per storage. Nothing at all is listed while any node is not online.
+# are only counted per storage. Nothing at all is listed while a node is not online, unless the inventory
+# variable proxmox_nodes_kept_off (site-config; never an extra var) names it as kept off on purpose. While
+# any node is not online, kept off or not, the guest listing may miss that node's guests: the gone source
+# is off, each archive it would list is only counted (gone_while_node_off), and only declared archives are
+# listed. A declared pair whose guest the listing does not show is then refused when an enabled pool or
+# all job covers its storage and is not pinned to an online node.
 #
 # The confirm flow: run it in dry run (check mode). It prints the list and its sha256 and deletes
 # nothing. Review the list, then launch the real run with confirm_delete set to that sha256. The real
@@ -75,7 +80,32 @@
         that:
           - "'proxmox_backup_cleanup_pairs' not in ('' | extra_var_names)"
           - "'proxmox_backup_exclusive_storages' not in ('' | extra_var_names)"
-        fail_msg: "proxmox_backup_cleanup_pairs and proxmox_backup_exclusive_storages are declared in inventory only (site-config), never as extra vars."
+          - "'proxmox_nodes_kept_off' not in ('' | extra_var_names)"
+        fail_msg: "proxmox_backup_cleanup_pairs, proxmox_backup_exclusive_storages and proxmox_nodes_kept_off are declared in inventory only (site-config), never as extra vars."
+
+    # Every malformed entry is named before any request, as reboot-proxmox-node.yml checks the same list.
+    - name: Collect the kept-off node list refusals before any request
+      ansible.builtin.set_fact:
+        _kept_off_problems: >-
+          {%- set ns = namespace(out=[]) -%}
+          {%- if (_kept_off is string) or (_kept_off is mapping) or (_kept_off is not sequence) -%}
+          {%- set ns.out = ['proxmox_nodes_kept_off must be a list of node names'] -%}
+          {%- else -%}
+          {%- for n in _kept_off -%}
+          {%- if not ((n is string) and (n is match(_node_name_pattern))) -%}
+          {%- set ns.out = ns.out + ["proxmox_nodes_kept_off entry " ~ loop.index ~ " must be a node name: letters, digits, '.' or '-', starting with a letter or digit"] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- endif -%}
+          {{ ns.out | join('; ') }}
+      vars:
+        _kept_off: "{{ proxmox_nodes_kept_off | default([]) }}"
+        _node_name_pattern: '^[A-Za-z0-9][A-Za-z0-9.-]*\Z'
+
+    - name: Require the kept-off node list to be well formed
+      ansible.builtin.assert:
+        that: _kept_off_problems | length == 0
+        fail_msg: "Refused before any request: {{ _kept_off_problems }}."
 
     - name: Require confirm_delete to be empty or a sha256
       ansible.builtin.assert:
@@ -289,6 +319,7 @@
                   'content_reads': _content_reads.results,
                   'pairs': proxmox_backup_cleanup_pairs | default(none),
                   'exclusive_storages': proxmox_backup_exclusive_storages | default(none),
+                  'kept_off': proxmox_nodes_kept_off | default([]),
                   'confirm_delete': confirm_delete | default('') | string,
                   'check_mode': ansible_check_mode} }}
           no_log: true

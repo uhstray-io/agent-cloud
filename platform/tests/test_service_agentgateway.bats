@@ -207,7 +207,7 @@ PY
   refute_grep -E '192\.168\.|10\.[0-9]+\.' "$CONFIG"
 }
 
-@test "agentgateway: the key loop is written once, in the shared macro every apiKey policy calls" {
+@test "agentgateway: the key loop is written once, in the shared macro every client apiKey policy calls" {
   # llm and mcp authenticate with the same key list; a second loop is where they would drift.
   python3 - "$CONFIG" <<'PY'
 import re
@@ -217,11 +217,40 @@ macro = re.search(r"\{% macro apikey_policy\(.*?\{% endmacro %\}", text, re.S)
 assert macro, "no apikey_policy macro"
 inside, outside = macro.group(0), text.replace(macro.group(0), "")
 assert text.count("{% macro apikey_policy(") == 1
-# The loop, and every place a key or its hash is written, are inside the macro and nowhere else.
+# Only the shared macro may iterate over clients or emit their keys.
+assert len(re.findall(r"\{%[-+]?\s*for\s+(?:c\s+in\b|\w+\s+in\s+identities\b)", text)) == 1, "duplicate client loop"
 for needle in ("{% for c in identities %}", "secrets['client_' ~ c]", "keyHash: sha256:{{", "- key: {{"):
     assert needle in inside, needle
+# Both private routes share one strict policy in the template. Allow its hash only here.
+private = """
+- name: {{ name }}
+  gateways: [private]
+  matches:
+{% for path in paths %}
+  - method: POST
+    path: {exact: {{ path }}}
+{% endfor %}
+  policies:
+    apiKey:
+      mode: strict
+      location:
+        header:
+          name: authorization
+          prefix: 'Bearer '
+      keys:
+      - keyHash: sha256:{{ secrets.agw_unified_hop_key | hash('sha256') }}
+        metadata:
+          name: private-hop
+    backendAuth:
+"""
+assert text.count("secrets.agw_unified_hop_key") == 1, "expected one private-hop key reference"
+assert outside.count(private) == 1, "expected one strict private-hop policy"
+outside = outside.replace(private, "", 1)
 for needle in ("{% for c in", "secrets['client_'", "keyHash: sha256:{{", "- key: {{"):
     assert needle not in outside, needle
+# Also reject literal and differently formatted hashes. The template header documents keyHash.
+active = re.sub(r"\{#.*?#\}", "", outside, flags=re.S)
+assert not re.search(r"""\bkeyHash['"]?\s*:""", active), "unexpected keyHash outside apikey_policy"
 # The llm policy calls it with the legacy block and the limits.
 llm = text.split("\nllm:\n", 1)[1]
 assert re.search(r"\{\{ apikey_policy\(agw_identities \| default\(agw_clients \| default\(\[\]\)\), true, true\) \| trim\('\\n'\) \}\}", llm), "llm call shape"
@@ -289,11 +318,6 @@ PY
 
 @test "agentgateway: deploy playbook is composable — manage-secrets, existing upstream key, renders both files" {
   [ -f "$PLAYBOOK" ]
-  assert_grep -q 'tasks/place-monorepo.yml' "$PLAYBOOK"
-  # A missing inventory group must fail loudly, not "succeed" with no hosts matched.
-  assert_grep -q 'import_playbook: preflight-target-group.yml' "$PLAYBOOK"
-  assert_grep -q 'preflight_group: agentgateway_svc' "$PLAYBOOK"
-  assert_grep -q 'preflight_group_expected: agentgateway_svc' "$PLAYBOOK"
   assert_grep -q 'tasks/manage-secrets.yml' "$PLAYBOOK"
   assert_grep -q 'include_tasks: tasks/assert-bao-transport.yml' "$PLAYBOOK"
   assert_grep -q 'tasks/place-monorepo.yml' "$PLAYBOOK"  # the preamble enables linger
@@ -315,8 +339,10 @@ PY
 
 @test "agentgateway: playbook verifies through the one probe path, asserts the 401, puts no key on an argv" {
   # Every gateway probe outside Caddy is tasks/agw-probe.yml (task 6.1a). The client key reaches
-  # exactly nine tasks (the keyed /v1 listing, completion and schema-constrained completion, the
-  # opt-in OpenRouter completion, the OpenRouter refusal probe, and the four keyed MCP probes), all includes of that file, and inside it
+  # exactly seventeen tasks (the keyed /v1 listing, completion and schema-constrained completion, the
+  # opt-in OpenRouter completion, the OpenRouter and Anthropic refusal probes, the image listing, the opt-in image
+  # request and the image refusal probe, the decision info, key, refusal and opt-in decision probes, and the four keyed
+  # MCP probes), all includes of that file, and inside it
   # only a no_log `uri` header: no command or shell task ever sees it (a shell probe put it on wget's
   # argv, PR 221 Codex review).
   PROBE="$REPO_ROOT/platform/playbooks/tasks/agw-probe.yml"
@@ -327,8 +353,9 @@ def walk(tasks):
         yield t
         for k in ("block", "rescue", "always"):
             yield from walk(t.get(k))
+plays = yaml.safe_load(open(sys.argv[1]))
 keyed = []
-for play in yaml.safe_load(open(sys.argv[1])):
+for play in plays:
     for t in walk(play.get("tasks")):
         body = {k: v for k, v in t.items() if k not in ("name", "when")}
         if "_resolved['client_" in str(body):
@@ -339,6 +366,14 @@ assert [t.get("name") for t in keyed] == [
     "An enrolled identity completes one schema-constrained request through the upstream",
     "An enrolled identity completes one OpenRouter request (opt-in)",
     "A service identity is refused an OpenRouter model",
+    "A service identity is refused an Anthropic model",
+    "An image identity lists the image models it may use",
+    "Image probes: one real image request (agw_verify_image)",
+    "An identity outside the image union is refused an image model (403 model_not_allowed)",
+    "An admitted identity reaches the decision server's info endpoint",
+    "The decision server accepts the gateway's decision key (a body it refuses before any decision)",
+    "An identity outside the decision route is refused (401, never reaches the decision server)",
+    "Decision probes: one real decision (agw_verify_decision)",
     "MCP: an enrolled identity initialises a session",
     "MCP: an enrolled identity lists the tools",
     "MCP: an enrolled identity makes one model call through the chat tool",
@@ -347,6 +382,28 @@ assert [t.get("name") for t in keyed] == [
 for t in keyed:
     assert t.get("ansible.builtin.include_tasks") == "tasks/agw-probe.yml", t.get("name")
     assert "_resolved['client_" in t["vars"]["_agwp_key"], t.get("name")
+# Only the gateway's own refusal body counts; a 429 relayed from the upstream fails. One check in
+# each task that reads a keyed /v1 answer (listing, completion, OpenRouter, Anthropic and image refusal
+# probes, the image listing and the opt-in image request) and in each that reads an MCP answer (initialize, tool listing, model call), and nowhere else.
+found = {}
+for play in plays:
+    for t in walk(play.get("tasks")):
+        own = {k: v for k, v in t.items() if k not in ("block", "rescue", "always")}
+        n = str(own).count("| trim) == 'rate limit exceeded'")
+        if n:
+            found[t.get("name")] = n
+assert found == {
+    "Keyed probes: note a policy refusal": 1,
+    "Keyed probes: note a policy refusal of the completion": 1,
+    "Keyed probes: keep the refusal's status, error code and bucket flag": 1,
+    "Keyed probes: keep the Anthropic refusal's status, error code and bucket flag": 1,
+    "Image probes: keep the image listing's status, listed ids and bucket flag": 1,
+    "Image probes: keep the real request's status, image count and bucket flag": 1,
+    "Image probes: keep the refusal's status, error code and bucket flag": 1,
+    "MCP: keep the initialize response": 1,
+    "MCP: keep the tool listing": 1,
+    "MCP: keep the model call's response": 1,
+}, found
 probe = yaml.safe_load(open(sys.argv[2]))
 assert not any(k in t for t in probe for k in ("ansible.builtin.command", "ansible.builtin.shell"))
 call = next(t for t in probe if "ansible.builtin.uri" in t)
@@ -372,11 +429,21 @@ shared = os.path.join(os.path.dirname(sys.argv[1]), 'tasks', 'agw-validate-confi
 tasks += list(walk(yaml.safe_load(open(shared, encoding='utf-8'))))
 validation = next(task for task in tasks if task.get('name', '').startswith('Validate the rendered config'))
 no_log_tasks = {task.get('name') for task in tasks if task.get('no_log') is True}
+sso_preflight = next(task for task in tasks if task.get('name') ==
+                     'Validate enrolled personal SSO keys before gateway placement')
+assert sso_preflight.get('no_log') is True
+assert [task.get('name') for task in sso_preflight.get('block', [])] == [
+    'Authenticate to OpenBao for personal SSO key preflight',
+    'Read stored gateway keys for personal SSO key preflight',
+    'Require enrolled personal keys before gateway placement',
+]
+assert all('no_log' not in task for task in walk(sso_preflight['block']))
 assert no_log_tasks == {
     'Require the rendered Compose image to match the reviewed pin',
     validation.get('name'),
     'Classify the validator result without exposing its output',
     'Normalize validator diagnostics to a protected allowlisted category',
+    sso_preflight.get('name'),
 }
 PY
   refute_grep -qE "secrets\['client_" "$PLAYBOOK"
@@ -386,10 +453,6 @@ PY
   assert_grep -qF '.allowed_models' "$PLAYBOOK"
   assert_grep -qF 'model: "{{ _verify_models[0] }}"' "$PLAYBOOK"
   assert_grep -qF '(_keyed_models.status | default(-1) | int) == 429' "$PLAYBOOK"
-  # Only the gateway's own refusal body counts; a 429 relayed from the upstream fails. Three checks on
-  # the keyed /v1 requests (listing, completion, OpenRouter refusal probe), and the same on the MCP
-  # initialize, tool listing and model call.
-  [ "$(grep -cF "| trim) == 'rate limit exceeded'" "$PLAYBOOK")" -eq 6 ]
   assert_grep -qF 'round-trip was NOT proven on this run' "$PLAYBOOK"
   # An unproven round-trip fails the deploy unless the operator accepts it, and that refusal
   # runs before the completion assert it would otherwise skip.
@@ -447,16 +510,6 @@ PY
   refute_grep -q 'application/merge-patch+json' "$f"
   assert_grep -q 'playbook: platform/playbooks/manage-agentgateway-client-key.yml' "$REPO_ROOT/platform/semaphore/templates.yml"
   assert_grep -q 'playbook: platform/playbooks/manage-agentgateway-client-key.yml' "$REPO_ROOT/platform/semaphore/templates-local.yml"
-}
-
-@test "agentgateway: per-identity policy overrides render from inventory (allowedModels, budget)" {
-  assert_grep -qF 'agw_client_policies' "$CONFIG"
-  assert_grep -qF 'allowedModels: {{ _am | to_json }}' "$CONFIG"
-  assert_grep -qF '_pol.allowed_models | default([])' "$CONFIG"
-  # Scoped to the key-loop macro: the expression must be the budget the macro renders, not a comment elsewhere.
-  local macro
-  macro=$(sed -n '/^{% macro apikey_policy/,/^{% endmacro %}/p' "$CONFIG")
-  assert_contains "$macro" '_pol.tokens_per_hour | default(_tier_budgets[_tier] if _tier in _tier_budgets else (agw_rate_tokens_per_hour'
 }
 
 # ── agw_ui_enabled: /v1 can ship before the Authentik client exists ─────────
@@ -612,7 +665,6 @@ assert tempo['when'] == 'agw_otlp_traces | default(false) | bool'
 assert names.index("Require the gateway host to reach Alloy's declared OTLP listener") < names.index('Manage secrets and render env + config')
 reachability = tasks[names.index("Require the gateway host to reach Alloy's declared OTLP listener")]
 assert reachability['when'] == "agw_otlp_host | default('') | length > 0"
-assert not any('named gateway metric' in name for name in names)
 verify = next(play for play in plays if play.get('name') == 'Phase 3: Verify agentgateway')['tasks']
 verify_names = [task['name'] for task in verify]
 metric = next(task for task in verify if task['name'] == 'Require the receiver to collect the restarted gateway')

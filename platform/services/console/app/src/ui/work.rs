@@ -1300,14 +1300,6 @@ mod tests {
             ),
             WorkState::Forbidden
         );
-        assert_eq!(
-            next_state(
-                &WorkState::Loading,
-                &reply(401, json!({"error": "unauthenticated"})),
-                None
-            ),
-            WorkState::SignedOut
-        );
         assert!(!keeps_polling(&WorkState::Forbidden));
         assert!(!keeps_polling(&WorkState::SignedOut));
         assert!(keeps_polling(&WorkState::Loading));

@@ -13,6 +13,7 @@ import json
 import re
 import subprocess
 import sys
+from itertools import takewhile
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlencode
 
@@ -35,8 +36,11 @@ BATS_PINNED_WORKFLOW_BLOB_SHA = "87c6b28357f59a84ae8d98f6f193c246ef4ac882"
 RETIRED_WORKFLOW_BLOB_SHA = "fea12801a1909ba4707d5e50c32ddeb30b164b27"
 # The retired workflow plus the Rust (tests) job (plan 24); dev held it until the job's Python setup.
 RUST_TESTS_WORKFLOW_BLOB_SHA = "fec0139560a9b9e845e1e7cc524b59489a980fff"
-# Rust (tests) plus the locked Python environment and Ansible collections (plan 24); dev holds it after this merge.
+# Rust (tests) plus the locked Python environment and Ansible collections (plan 24);
+# dev held it until the shellcheck pin.
 RUST_ANSIBLE_WORKFLOW_BLOB_SHA = "bc97004798ad7e65c9b1b394fc39410068985547"
+# Rust (ansible) plus the shellcheck action pinned to v0.11.0 (AC-1350); dev holds it after this merge.
+SHELLCHECK_PINNED_WORKFLOW_BLOB_SHA = "e8184eeb0eabfc82d1669f9240e4bc5bb84cd816"
 # The eight legs of the one `python` matrix job; each is its own check run under this name.
 PYTHON_SHARDS = tuple(f"Python ({shard}/8)" for shard in range(1, 9))
 EXPECTED = {
@@ -102,13 +106,80 @@ class GitHub:
             raise Refusal("SHA-bound merge command returned an error; read PR state before retrying") from error
 
     def _git(self, failure, *args):
-        # Every local-git read: an argv list run in this checkout, recorded in calls; a failure is the caller's refusal.
+        # Every local-git read whose only good exit status is 0; a failure is the caller's refusal.
+        code, out = self._git_status(failure, *args)
+        if code:
+            raise Refusal(failure)
+        return out
+
+    def _git_status(self, failure, *args):
+        # The one local-git primitive: an argv list run in this checkout, recorded in calls, returning the exit status
+        # and stdout for the caller to judge. Only a git that cannot run, or unreadable output, refuses here.
         command = ["git", "-C", str(self.repo_root), *args]
         self.calls.append(command)
         try:
-            return subprocess.run(command, capture_output=True, text=True, check=True).stdout
-        except (OSError, subprocess.CalledProcessError, UnicodeDecodeError) as error:
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+        except (OSError, UnicodeDecodeError) as error:
             raise Refusal(failure) from error
+        return result.returncode, result.stdout
+
+    def kept_history(self, kept_sha, head_sha, dev_sha):
+        # Which kept-review case --head's history is (plan/development/dev-merge-guard.md "Kept review"), read from
+        # local git only; dev_drift has already fetched --head. None is case (a). A dict is case (b). Any exit status
+        # or output the plan does not list refuses.
+        failed = f"Kept review: git failed in {self.repo_root}"
+
+        def run(step, *args, ok=(0,)):
+            code, out = self._git_status(failed, *args)
+            if code not in ok:
+                raise Refusal(f"Kept review: git {step} exited {code}, which the guard does not expect")
+            return code, out
+
+        for name, commit in (("--kept-review-from", kept_sha), ("--head", head_sha)):
+            code, out = self._git_status(failed, "rev-parse", "--verify", "--end-of-options", f"{commit}^{{commit}}")
+            if code != 0 or out.strip() != commit:
+                raise Refusal(f"Kept review: {name} {commit[:12]} is not a commit in {self.repo_root}; a shallow "
+                              "checkout lacks it")
+        if run("merge-base --is-ancestor", "merge-base", "--is-ancestor", kept_sha, head_sha, ok=(0, 1))[0] == 1:
+            raise Refusal("Kept review: --kept-review-from is not an ancestor of --head")
+        # The newest merge on --head's first-parent chain since kept_sha, with its parents on the same line.
+        _, out = run("rev-list --merges", "rev-list", "--first-parent", "--merges", "--parents",
+                     f"{kept_sha}..{head_sha}")
+        if not out.strip():
+            return None
+        fields = out.split("\n")[0].split()
+        if len(fields) != 3:
+            raise Refusal(f"Kept review: merge {fields[0][:12]} does not have exactly two parents")
+        merge, base_commit = fields[0], fields[2]
+        if run("merge-base --is-ancestor", "merge-base", "--is-ancestor", base_commit, dev_sha, ok=(0, 1))[0] == 1:
+            raise Refusal(f"Kept review: commit {base_commit[:12]} merged by {merge[:12]} is not on dev")
+        # The base commit must be where --head and dev meet. A head that also holds a newer dev commit, through an
+        # earlier merge, has that commit as its merge base with dev; a tree built from an older dev commit would then
+        # revert every dev change after it when GitHub merges --head, unreviewed.
+        _, out = run("merge-base --all", "merge-base", "--all", head_sha, dev_sha)
+        if out.split() != [base_commit]:
+            raise Refusal(f"Kept review: commit {base_commit[:12]} merged by {merge[:12]} is not the merge base of "
+                          "--head and dev")
+        # merge-tree exits 1 both for conflicts and for a revision it cannot read (with empty stdout), so the exit
+        # status alone does not tell a conflict; the tree id line and the conflicted names must agree with it.
+        code, out = self._git_status(failed, "merge-tree", "--write-tree", "--name-only", kept_sha, base_commit)
+        lines = out.split("\n")
+        tree = lines[0]
+        if (code not in (0, 1) or not SHA.fullmatch(tree)
+                or self._git_status(failed, "cat-file", "-t", tree) != (0, "tree\n")):
+            raise Refusal("Kept review: git merge-tree did not write a result tree")
+        conflicts = list(takewhile(bool, lines[1:]))
+        if (code == 0) != (not conflicts):
+            raise Refusal(f"Kept review: git merge-tree exited {code}, which the guard does not expect")
+        if any(path not in KEPT_REVIEW_FILES for path in conflicts):
+            raise Refusal(f"Kept review: merging {base_commit[:12]} into --kept-review-from conflicts on files "
+                          "other than docs/LESSONS.md and docs/MISTAKES.md")
+        _, out = run("diff", "diff", "--name-only", "--no-renames", tree, head_sha)
+        files = [path for path in out.split("\n") if path]
+        if any(path not in KEPT_REVIEW_FILES for path in files):
+            raise Refusal(f"Kept review: files other than docs/LESSONS.md and docs/MISTAKES.md differ between "
+                          f"--head and the merge of {base_commit[:12]} into --kept-review-from")
+        return {"merge": merge, "base_commit": base_commit, "conflicts": conflicts, "files": files}
 
     def release_budget(self, extra_files):
         # The one local-git read of the intake. It updates this checkout's remote-tracking refs and its release
@@ -638,11 +709,27 @@ def check_workflow_change(api, base_sha, head_sha, files):
             raise Refusal("Rust-tests workflow may only remain byte-identical on subsequent PRs")
         return
     if base_blob_sha == RUST_ANSIBLE_WORKFLOW_BLOB_SHA:
+        if candidate_blob_sha == SHELLCHECK_PINNED_WORKFLOW_BLOB_SHA:
+            # Same jobs as Rust (ansible); the lint step gains the shellcheck version pin.
+            check_workflow_policy(base, sharded=True, retired=True, rust_tests=True)
+            check_workflow_policy(candidate, sharded=True, retired=True, rust_tests=True)
+            if (len(workflow_records) != 1 or workflow_records[0].get("status") != "modified"
+                    or workflow_records[0]["filename"] != WORKFLOW
+                    or workflow_records[0].get("previous_filename") is not None):
+                raise Refusal("Workflow transition requires one modified record at the protected path")
+            return
         if candidate_blob_sha != RUST_ANSIBLE_WORKFLOW_BLOB_SHA:
             raise Refusal("Workflow head is not the exact reviewed Rust-ansible workflow")
         check_workflow_policy(base, sharded=True, retired=True, rust_tests=True)
         if base != candidate or workflow_records:
             raise Refusal("Rust-ansible workflow may only remain byte-identical on subsequent PRs")
+        return
+    if base_blob_sha == SHELLCHECK_PINNED_WORKFLOW_BLOB_SHA:
+        if candidate_blob_sha != SHELLCHECK_PINNED_WORKFLOW_BLOB_SHA:
+            raise Refusal("Workflow head is not the exact reviewed shellcheck-pinned workflow")
+        check_workflow_policy(base, sharded=True, retired=True, rust_tests=True)
+        if base != candidate or workflow_records:
+            raise Refusal("Shellcheck-pinned workflow may only remain byte-identical on subsequent PRs")
         return
     raise Refusal("Workflow base is outside the exact pre-partition or reviewed partition states")
 
@@ -819,15 +906,104 @@ def valid_receipt(path, number, sha):
     required = {"repository", "pr", "head_sha", "reviewer", "session", "verdict", "evidence"}
     if (not isinstance(receipt, dict) or set(receipt) != required or receipt.get("repository") != REPO
             or receipt.get("pr") != number or receipt.get("head_sha") != sha
-            or receipt.get("verdict") != "APPROVED"
+            or receipt.get("verdict") not in ("APPROVED", "OWNER_CHECK")
             or any(not isinstance(receipt.get(k), str) or not receipt[k].strip()
                    for k in ("reviewer", "session", "evidence"))
             or not receipt["reviewer"].lower().startswith(("gpt-6.1 sol", "claude"))):
-        raise Refusal("Review receipt must attest this repository, PR, head, reviewer, session, and approval")
+        raise Refusal("Review receipt must attest this repository, PR, head, reviewer, session, and approval "
+                      "or owner check")
     return receipt
 
 
-def review_evidence(api, number, sha, author, receipt_path):
+OWNER_CHECK_RETURN = "review: changes requested"
+OWNER_CHECK_PREFIX = "owner check:"
+
+
+def first_line(comment):
+    lines = comment["body"].splitlines()
+    return lines[0] if lines else ""
+
+
+def owner_check_urls(comments, sha, author):
+    # The closed list of recognised forms is in the "Owner-check receipt" section of
+    # plan/development/dev-merge-guard.md. The guard reads these comments from GitHub; the receipt's own text is
+    # never read for them. Returns the URLs of the last return and of the owner check that answers it.
+    for comment in comments:
+        user = comment.get("user")
+        if not isinstance(user, dict) or not isinstance(user.get("login"), str):
+            raise Refusal("Conversation comments are incomplete")
+    heads = [first_line(comment) for comment in comments]
+    returns = [index for index, line in enumerate(heads) if line.startswith(OWNER_CHECK_RETURN)]
+    if not returns:
+        raise Refusal(f'Owner-check receipt: no "{OWNER_CHECK_RETURN}" comment on the PR')
+    last_return = returns[-1]
+    # The sha is matched as a whole token: a longer hex string that starts or ends with it does not name the head.
+    named = re.compile(rf"(?<![0-9a-f]){re.escape(sha)}(?![0-9a-f])")
+    for index in range(last_return + 1, len(comments)):
+        if (comments[index]["user"]["login"] == author and heads[index].startswith(OWNER_CHECK_PREFIX)
+                and named.search(heads[index])):
+            return [comments[last_return].get("html_url", ""), comments[index].get("html_url", "")]
+    raise Refusal(f'Owner-check receipt: no "{OWNER_CHECK_PREFIX}" comment by the PR author naming --head after '
+                  "the last review return")
+
+
+KEPT_REVIEW_FILES = ("docs/LESSONS.md", "docs/MISTAKES.md")
+
+
+def is_count(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def approved_on(latest, commit):
+    # The standing approvals bound to one commit: each non-author reviewer's latest review, APPROVED on that commit.
+    return [r for r in latest.values() if r.get("state") == "APPROVED" and r.get("commit_id") == commit]
+
+
+def kept_review(api, number, sha, kept_sha, latest, file_records, dev_sha):
+    # A head that keeps its review (plan/development/dev-merge-guard.md "Kept review"): the approval on an earlier
+    # commit of this PR stands when, in case (a), only docs/LESSONS.md and docs/MISTAKES.md changed since it, or, in
+    # case (b), the branch merged a dev commit since it and --head differs from merging that commit into the earlier
+    # commit only in those two files. Local git history picks the case (GitHub.kept_history). In both cases the PR
+    # removes or changes no line of the base's docs/LESSONS.md. The docs/MISTAKES.md diff is the operator's to read.
+    # Ordered cheapest first: the local approval read, the local history read, one compare in case (a), then the
+    # paged commit list.
+    approvals = approved_on(latest, kept_sha)
+    if not approvals:
+        raise Refusal("Kept review: no standing independent approval is bound to --kept-review-from")
+    history = api.kept_history(kept_sha, sha, dev_sha)
+    if history is None:
+        compare = api.api(f"repos/{REPO}/compare/{kept_sha}...{sha}")
+        files = compare.get("files") if isinstance(compare, dict) else None
+        if (not isinstance(compare, dict) or not is_count(compare.get("behind_by")) or not isinstance(files, list)
+                or any(not isinstance(f, dict) or not isinstance(f.get("filename"), str) for f in files)):
+            raise Refusal("Kept review: the comparison of --kept-review-from with --head is incomplete")
+        if compare.get("status") != "ahead" or compare["behind_by"] != 0:
+            raise Refusal("Kept review: --head is not strictly ahead of --kept-review-from")
+        if (len(files) > len(KEPT_REVIEW_FILES) or any(f["filename"] not in KEPT_REVIEW_FILES for f in files)
+                or any(f.get("previous_filename") is not None or f.get("status") == "renamed" for f in files)):
+            raise Refusal("Kept review: files other than docs/LESSONS.md and docs/MISTAKES.md changed since "
+                          "--kept-review-from")
+        kept = {"from": kept_sha, "case": "a", "files": [f["filename"] for f in files]}
+    else:
+        kept = {"from": kept_sha, "case": "b", **history}
+    for record in file_records:
+        # Both names, as changed_files reads them: a rename away from docs/LESSONS.md removes the base's lessons.
+        if "docs/LESSONS.md" in (record.get("filename"), record.get("previous_filename")):
+            if record.get("filename") != "docs/LESSONS.md" or not is_count(record.get("deletions")):
+                raise Refusal("Kept review: the PR file record for docs/LESSONS.md is a rename or has no deletion "
+                              "count")
+            if record["deletions"] != 0:
+                raise Refusal("Kept review: the PR removes or changes a line of the base's docs/LESSONS.md")
+    commits = paged(api, f"repos/{REPO}/pulls/{number}/commits", "")
+    if any(not isinstance(c, dict) or not isinstance(c.get("sha"), str) for c in commits):
+        raise Refusal("Kept review: the PR commit list is incomplete")
+    if kept_sha not in {c["sha"] for c in commits}:
+        raise Refusal("Kept review: --kept-review-from is not a commit of this PR")
+    return kept, [r.get("html_url", "") for r in approvals]
+
+
+def review_evidence(api, number, sha, author, receipt_path, comments, *, file_records, dev_sha,
+                    kept_review_from=None):
     reviews = paged(api, f"repos/{REPO}/pulls/{number}/reviews", "")
     latest = {}
     for review in reviews:
@@ -849,9 +1025,18 @@ def review_evidence(api, number, sha, author, receipt_path):
             latest[login] = review
     if any(r.get("state") == "CHANGES_REQUESTED" for r in latest.values()):
         raise Refusal("An outstanding changes-requested review remains")
-    approvals = [r for r in latest.values() if r.get("state") == "APPROVED" and r.get("commit_id") == sha]
+    approvals = approved_on(latest, sha)
     receipt = valid_receipt(receipt_path, number, sha)
-    if not approvals and not receipt:
+    kept = None
+    if receipt and receipt["verdict"] == "OWNER_CHECK":
+        # An owner-check receipt replaces the approval requirement; it never waives the other gates below.
+        kind, approval_urls = "owner-check", owner_check_urls(comments, sha, author)
+    elif approvals or receipt:
+        kind, approval_urls = "receipt" if receipt else "GitHub", [r.get("html_url", "") for r in approvals]
+    elif kept_review_from:
+        kept, approval_urls = kept_review(api, number, sha, kept_review_from, latest, file_records, dev_sha)
+        kind = "kept-review"
+    else:
         raise Refusal("No independent approval is bound to --head")
     query = ("query($owner:String!, $name:String!, $number:Int!, $endCursor:String) {"
              "repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){"
@@ -885,7 +1070,7 @@ def review_evidence(api, number, sha, author, receipt_path):
         raise Refusal("Review-thread pagination limit reached")
     if unresolved:
         raise Refusal(f"{len(unresolved)} unresolved review thread(s) remain")
-    return [r.get("html_url", "") for r in approvals], receipt
+    return kind, approval_urls, receipt, kept
 
 
 def live_dev_sha(api):
@@ -957,7 +1142,8 @@ def check_dev_drift(api, number, sha, dev_sha, acknowledged):
                       "pass --dev-drift-acknowledged (docs/MISTAKES.md 5.23)")
 
 
-def validate(api, number, sha, receipt_path, *, dev_drift_acknowledged=False, budget_acknowledged=False):
+def validate(api, number, sha, receipt_path, *, dev_drift_acknowledged=False, budget_acknowledged=False,
+             kept_review_from=None):
     pr = get_pr(api, number)
     base_sha = check_pr(pr, number, sha)
     files, file_records = changed_files(api, number)
@@ -975,13 +1161,17 @@ def validate(api, number, sha, receipt_path, *, dev_drift_acknowledged=False, bu
     if any(not isinstance(comment, dict) or not isinstance(comment.get("body"), str) for comment in comments):
         raise Refusal("Conversation comments are incomplete")
     checks = check_job_evidence(api, number, sha, files)
-    approvals, receipt = review_evidence(api, number, sha, pr["user"]["login"], receipt_path)
+    approval, approvals, receipt, kept = review_evidence(api, number, sha, pr["user"]["login"], receipt_path,
+                                                         comments, file_records=file_records,
+                                                         dev_sha=budget["dev_ref"],
+                                                         kept_review_from=kept_review_from)
     current_pr = get_pr(api, number)
     current_base_sha = check_pr(current_pr, number, sha)
     if current_base_sha != base_sha or current_pr["head"]["sha"] != pr["head"]["sha"]:
         raise Refusal("PR base or head moved while collecting merge evidence")
-    return {"checks": checks, "approvals": approvals, "receipt": receipt, "comments": len(comments),
-            "base_sha": base_sha, "head_sha": sha, "title": current_pr["title"], "budget": budget}
+    return {"checks": checks, "approval": approval, "approvals": approvals, "receipt": receipt,
+            "comments": len(comments), "base_sha": base_sha, "head_sha": sha, "title": current_pr["title"],
+            "budget": budget, "kept_review": kept}
 
 
 def main(argv=None, api=None):
@@ -991,32 +1181,57 @@ def main(argv=None, api=None):
     parser.add_argument("--merge", action="store_true", help="perform one SHA-bound merge after all gates pass")
     parser.add_argument("--feedback-addressed", action="store_true",
                         help="attest actionable review and ordinary-comment feedback is addressed")
-    parser.add_argument("--review-receipt", help="JSON receipt for an independent Sol/Claude review")
+    parser.add_argument("--review-receipt", help="JSON receipt for an independent Sol/Claude review or owner check")
     parser.add_argument("--dev-drift-acknowledged", action="store_true",
                         help="merge although dev holds test-path changes this head lacks (docs/MISTAKES.md 5.23)")
     parser.add_argument("--budget-acknowledged", action="store_true",
                         help="merge although the release is over a policy 10 limit; the operator approves it per "
                              "release (R10)")
+    parser.add_argument("--kept-review-from", metavar="SHA",
+                        help="full SHA of an earlier commit of this PR whose standing approval --head keeps, when "
+                             "only docs/LESSONS.md and docs/MISTAKES.md changed since it")
     args = parser.parse_args(argv)
     if not SHA.fullmatch(args.head):
         parser.error("--head must be a full 40-character lowercase SHA")
+    if args.kept_review_from is not None:
+        if not SHA.fullmatch(args.kept_review_from):
+            parser.error("--kept-review-from must be a full 40-character lowercase SHA")
+        if args.kept_review_from == args.head:
+            parser.error("--kept-review-from must name an earlier commit than --head")
+        if args.review_receipt:
+            parser.error("--kept-review-from and --review-receipt cannot be combined")
     if args.merge and not args.feedback_addressed:
         parser.error("--merge requires --feedback-addressed attestation")
     api = api or GitHub()
+
+    def gate():
+        return validate(api, args.pr, args.head, args.review_receipt,
+                        dev_drift_acknowledged=args.dev_drift_acknowledged,
+                        budget_acknowledged=args.budget_acknowledged, kept_review_from=args.kept_review_from)
+
     try:
-        evidence = validate(api, args.pr, args.head, args.review_receipt,
-                            dev_drift_acknowledged=args.dev_drift_acknowledged,
-                            budget_acknowledged=args.budget_acknowledged)
+        evidence = gate()
         print(f"PASS: PR {args.pr} head {args.head}; {len(evidence['checks'])} expected checks; "
-              f"approval={'receipt' if evidence['receipt'] else 'GitHub'}; "
+              f"approval={evidence['approval']}; "
               f"{evidence['comments']} conversation comments read")
+        kept = evidence.get("kept_review")
+        if kept:
+            print(f"KEPT REVIEW: approval on {kept['from']} kept by --head: {', '.join(evidence['approvals'])}")
+            if kept["case"] == "a":
+                print(f"KEPT REVIEW: case (a), no merge on --head since {kept['from']}")
+                print(f"KEPT REVIEW: files changed since {kept['from']}: {', '.join(kept['files']) or 'none'}")
+            else:
+                print(f"KEPT REVIEW: case (b), merge {kept['merge']} brought in dev commit {kept['base_commit']}")
+                print(f"KEPT REVIEW: files conflicting when {kept['base_commit']} merges into {kept['from']}: "
+                      f"{', '.join(kept['conflicts']) or 'none'}")
+                print(f"KEPT REVIEW: files --head changes beyond that merge: {', '.join(kept['files']) or 'none'}")
+            print(f"MISTAKES: the operator reads the docs/MISTAKES.md diff since {kept['from']}; "
+                  "the guard does not check it")
         if not args.merge:
             print("Read-only validation only; no feedback attestation supplied and no merge attempted.")
             return 0
         # Re-read every gate immediately before the single mutating command.
-        refreshed = validate(api, args.pr, args.head, args.review_receipt,
-                             dev_drift_acknowledged=args.dev_drift_acknowledged,
-                             budget_acknowledged=args.budget_acknowledged)
+        refreshed = gate()
         if (refreshed["base_sha"] != evidence["base_sha"]
                 or refreshed["head_sha"] != evidence["head_sha"]):
             raise Refusal("PR base or head moved between merge-gate validations")

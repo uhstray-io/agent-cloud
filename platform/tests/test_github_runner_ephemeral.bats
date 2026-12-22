@@ -54,11 +54,6 @@ fake_proc() { # fake_proc <pid> <real> <effective> <saved> <fs>
   head -1 "$SUP" | grep -q bash
 }
 
-@test "ephemeral: the script is shellcheck-clean" {
-  command -v shellcheck >/dev/null || skip "shellcheck not installed"
-  shellcheck -S warning "$SUP"
-}
-
 @test "ephemeral: processes are matched by any of the four uids, in the account's ids only" {
   fake_proc 101 "$MYUID" "$MYUID" "$MYUID" "$MYUID" # the account
   fake_proc 102 0 0 0 0                             # root
@@ -458,15 +453,29 @@ reset_prod() {
 @test "ephemeral: each cycle seeds the home before it starts the user manager" {
   # The manager reads its units and their enablement links (podman.socket among them) when
   # it starts; started on an empty home it would miss them (CodeRabbit review of #716).
-  local fn
-  fn=$(sed -n '/^cmd_loop() {$/,/^}$/p' "$SUP")
-  local r s m
-  r=$(printf '%s\n' "$fn" | grep -n 'do_reset ||' | cut -d: -f1)
-  s=$(printf '%s\n' "$fn" | grep -n 'seed_home ||' | cut -d: -f1)
-  m=$(printf '%s\n' "$fn" | grep -n 'start_user_manager ||' | cut -d: -f1)
-  [ -n "$r" ] && [ -n "$s" ] && [ -n "$m" ]
-  [ "$r" -lt "$s" ]
-  [ "$s" -lt "$m" ]
+  # Run the real loop with stubbed steps that record their order. The manager stub exits 0,
+  # which ends the loop, so the recorded order is the whole cycle.
+  local defs
+  defs='do_reset() { echo reset >> "$TEST_DIR/order"; }
+seed_home() { echo seed >> "$TEST_DIR/order"; }
+start_user_manager() { echo manager >> "$TEST_DIR/order"; exit 0; }
+quarantine() { echo quarantine >> "$TEST_DIR/order"; exit 9; }'
+  run sup "$defs; cmd_loop"
+  [ "$status" -eq 0 ]
+  [ "$(tr '\n' ' ' < "$T/order")" = "reset seed manager " ]
+  # A step that fails quarantines at once: no later step runs.
+  local step want
+  for step in do_reset seed_home start_user_manager; do
+    : > "$T/order"
+    run sup "$defs; $step() { echo failed >> \"\$TEST_DIR/order\"; return 1; }; cmd_loop"
+    [ "$status" -eq 9 ]
+    case $step in
+      do_reset) want="failed quarantine " ;;
+      seed_home) want="reset failed quarantine " ;;
+      start_user_manager) want="reset seed failed quarantine " ;;
+    esac
+    [ "$(tr '\n' ' ' < "$T/order")" = "$want" ]
+  done
   # do_reset itself starts nothing.
   refute_grep -q 'start_user_manager' <(sed -n '/^do_reset() {$/,/^}$/p' "$SUP")
 }

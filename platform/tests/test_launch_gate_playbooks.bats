@@ -216,13 +216,19 @@ PY
 @test "launch-gate deploy: the probe identities are fixed in Phase 1 from the same declaration (caller, its first agent, first allowlisted template)" {
   python3 - "$DEPLOY" <<'PY'
 import sys, yaml
+from jinja2 import Environment
 play = [p for p in yaml.safe_load(open(sys.argv[1], encoding="utf-8")) if "hosts" in p][0]
 tasks = {t["name"]: t for t in play["tasks"] if "name" in t}
 caller = tasks["Hold the caller and template the verify play probes with"]["ansible.builtin.set_fact"]
-assert caller["_launch_gate_probe_caller"] == "{{ 'skynet' if 'skynet' in _launch_gate_callers else (_launch_gate_callers.keys() | list | sort | first) }}", caller
-assert caller["_launch_gate_probe_template"] == "{{ _launch_gate_allowlist[0] }}", caller
+# The caller choice is rendered in the next test.
+env = Environment()
+template = env.from_string(caller["_launch_gate_probe_template"]).render(_launch_gate_allowlist=["first-template", "second-template"])
+assert template == "first-template", template
 agent = tasks["Hold the agent the verify play probes with (the probe caller's first agent)"]["ansible.builtin.set_fact"]
-assert agent["_launch_gate_probe_agent"] == "{{ _launch_gate_callers[_launch_gate_probe_caller][0] }}", agent
+callers = {"skynet": ["x-agent", "y-agent"], "console": ["c-agent", "d-agent"]}
+for probe_caller, want in (("skynet", "x-agent"), ("console", "c-agent")):
+    got = env.from_string(agent["_launch_gate_probe_agent"]).render(_launch_gate_callers=callers, _launch_gate_probe_caller=probe_caller)
+    assert got == want, (probe_caller, got)
 PY
 }
 
@@ -317,7 +323,7 @@ assert inc.index("tasks/place-monorepo.yml") < inc.index("tasks/manage-secrets.y
 PY
 }
 
-@test "launch-gate deploy: deploy.sh gets the engine, LOCAL_MODE and FORCE_RECREATE, and a change is read from DEPLOY_CHANGED" {
+@test "launch-gate deploy: deploy.sh gets the engine, LOCAL_MODE and FORCE_RECREATE, and does not run under --check" {
   python3 - "$DEPLOY" <<'PY'
 import sys, yaml
 play = [p for p in yaml.safe_load(open(sys.argv[1], encoding="utf-8")) if "hosts" in p][1]
@@ -325,7 +331,7 @@ run = next(t for t in play["tasks"] if t.get("name") == "Run deploy.sh (containe
 env = run["environment"]
 assert env["CONTAINER_ENGINE"] == "{{ _engine }}", env
 assert "LOCAL_MODE" in env and "FORCE_RECREATE" in env, env
-assert run["changed_when"] == "'DEPLOY_CHANGED=true' in _deploy.stdout_lines", run["changed_when"]
+# The changed status read from DEPLOY_CHANGED is evaluated, with the other deploys, in test_compose_up_if_changed.bats.
 assert run["when"] == "not ansible_check_mode", run["when"]
 PY
 }
@@ -334,20 +340,10 @@ PY
   python3 - "$DEPLOY" <<'PY'
 import sys, yaml
 play = [p for p in yaml.safe_load(open(sys.argv[1], encoding="utf-8")) if "hosts" in p][2]
-v = play["vars"]
-args = " ".join(str(a) for a in v["_tls_args"])
-assert "--cacert {{ _deploy_dir }}/certs/step-ca-bundle.crt" in args, args
-# The --resolve pair is production only: it lives in _tls_resolve, which is empty under local_mode (behaviour pinned in
-# test_launch_gate_local_dev.bats, which renders it).
-assert "--resolve" not in args, args
-assert v["_tls_resolve"] == "{{ [] if _launch_gate_local_mode else ['--resolve', _launch_gate_tls_name ~ ':' ~ _launch_gate_port ~ ':' ~ _launch_gate_bind] }}", v["_tls_resolve"]
-assert "%{http_code}" in args, args
+# The probe argv is rendered for a local and a production host in test_launch_gate_local_dev.bats.
 tasks = {t["name"]: t for t in play["tasks"] if "name" in t}
 health = tasks["Health over TLS from this host (GET /healthz -> 200, against the step-ca bundle)"]
-assert health["ansible.builtin.command"]["argv"] == "{{ _tls_args + _tls_resolve + ['https://' ~ _launch_gate_tls_name ~ ':' ~ _launch_gate_probe_port ~ '/healthz'] }}", health
 assert health["check_mode"] is False, health
-plain = tasks["Plain HTTP to the TLS listener must not answer 200"]
-assert plain["ansible.builtin.command"]["argv"][-1] == "http://{{ _launch_gate_plain_host }}:{{ _launch_gate_probe_port }}/healthz", plain
 assert tasks["Refuse a plain-HTTP 200 from the TLS listener"]["ansible.builtin.assert"]["that"] == ["_launch_gate_plain_http.stdout | trim != '200'"]
 PY
 }
@@ -529,11 +525,6 @@ import sys
 live = [line for line in open(sys.argv[1], encoding="utf-8") if line.strip() and not line.lstrip().startswith("#")]
 assert not [line for line in live if "semaphore_password" in line or "semaphore_api_token" in line], live
 PY
-}
-
-@test "launch-gate access: the header says why this account holds task_runner, and that it is the gate's only launch right" {
-  assert_grep -qF 'Why task_runner here, and why one account only.' "$PROVISION"
-  assert_grep -qF 'containment is the gate, not this role' "$PROVISION"
 }
 
 # ── Behaviour: the deploy refuses a non-digest image before anything changes ──────────────────────────────────

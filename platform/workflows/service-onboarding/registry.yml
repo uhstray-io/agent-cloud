@@ -332,7 +332,7 @@ steps:
     criteria:
       - the service blueprint record is successful
       - the provider redirect URI is verified
-    evidence_keys: [blueprint_status, redirect_verified]
+    evidence_keys: [blueprint_status, redirect_verified, inference_oauth_recovery_candidate]
     reviewed: "2026-10-08"
 
   - id: credential-backup

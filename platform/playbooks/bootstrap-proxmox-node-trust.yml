@@ -1,0 +1,394 @@
+---
+# bootstrap-proxmox-node-trust.yml — once per Proxmox node, over the root password, place the forced-command script
+# that installs the internal CA root and the metric receiver's name (files/agent-cloud-node-trust.sh), its config,
+# and the restricted key line that is the only way the controller runs it; and record the node's SSH host key in
+# OpenBao (AC-1151).
+#
+#   -e target_node=<one host of group proxmox_nodes> -e confirm_bootstrap=<the same name>
+#   -e expected_repository_sha=<the reviewed commit>
+#
+# Trust on first use: Semaphore runs Ansible with host-key checking off (tasks/pin-ssh-host-key.yml), so the first
+# password contact trusts whatever host key the node presents. This play reads the live key and records it in
+# OpenBao as host_key_<target_node> when none is recorded. When one is recorded and differs, it refuses before any
+# write on the node: a changed host key is resolved by hand, never re-pinned by this play.
+#
+# A re-run pins the recorded key before the password is sent. When OpenBao already holds host_key_<target_node>,
+# the first play writes that key to a known_hosts file in a per-run scratch directory on the runner (prefix
+# .node-trust-kh- under the runner's temp root) and gives the target the host vars ansible_host_key_checking: true
+# and ansible_ssh_common_args "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=<that file>
+# -o GlobalKnownHostsFile=/dev/null", so ssh refuses a host that presents another key before the password login, and
+# no key in the runner's global known_hosts file is accepted in place of the recorded one. The host var is needed because Semaphore turns
+# host-key checking off, and with that setting the ssh connection plugin of ansible-core puts
+# -o StrictHostKeyChecking=no before ssh_common_args; ssh keeps the first value of an option, so the pin would be
+# ignored. A host variable outranks the environment setting, so ansible_host_key_checking: true removes that
+# earlier option. The node play removes the scratch directory in an always: section; a node that becomes
+# unreachable after the login probe is dropped from the play and skips that section, and the directory left
+# behind holds only the recorded public host key. The pinned known_hosts line is the port-22 form, so a target
+# whose ansible_port or ansible_ssh_port is set to anything but 22 is refused. First contact (no recorded key)
+# stays trust on first use. The login probe tests the password only: the target also gets the host var
+# ansible_ssh_extra_args "-o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive", so a
+# key the runner's ssh agent offers cannot stand in for the password.
+#
+# The key line is cluster-wide. On Proxmox VE /root/.ssh/authorized_keys is a symlink to
+# /etc/pve/priv/authorized_keys on pmxcfs, the cluster filesystem every node shares, so the line lands on every node
+# at once. A node without the script fails closed (its forced command does not exist). The line is appended through
+# a temp file in the same directory and a rename over the resolved path; the symlink itself is never replaced, and
+# ansible.posix.authorized_key and lineinfile are not used (whether they replace the symlink or chmod on pmxcfs is
+# unverified, so they are avoided).
+#
+# Every run of this playbook is a lane C action that Joseph approves.
+#
+# Inputs.
+#   Launch time: target_node, confirm_bootstrap (must equal target_node), expected_repository_sha.
+#   Inventory only, each refused as an extra var:
+#     proxmox_metric_server     mapping with server (DNS name) and port (1-65535), the receiver the script writes.
+#     firewall_controller_cidr  host var of the target: the controller's SSH source, one IPv4 CIDR (from="...").
+#     node_trust_prefix         host var, default '': every path this play touches on the node is taken under it.
+#                               It exists for tests only; the command= path in the key line never carries it.
+#   Also read: stepca_root_fingerprint of the one step_ca_svc host (64 hex digits), and OpenBao
+#   secret/services/ssh/proxmox-nodes (root_password, public_key, host_key_<target_node>).
+#
+# Refusals, before any OpenBao call or node contact: target_node not exactly one member of proxmox_nodes, or
+# confirm_bootstrap not equal to it; sshpass not on the runner; not exactly one step_ca_svc host or a malformed
+# fingerprint; a missing or malformed proxmox_metric_server; a missing or malformed firewall_controller_cidr.
+# A --limit that leaves localhost out skips the first play, so the node play repeats the target check and refuses
+# when any value the first play sets is missing.
+#
+# Check mode (a dry run) runs the checks and reads, writes nothing on the node and nothing to OpenBao, and prints
+# what it would change.
+#
+# Every pattern ends in \Z, not $: Python's $ also matches before a final newline, so a value ending in a newline
+# would pass a $-anchored pattern and break the key line or the config.
+
+# An extra var outranks every value this playbook computes, so refuse any that sets an
+# internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+
+# The run writes root's authorized_keys on the whole cluster, so it runs only at the exact commit a review approved
+# (expected_repository_sha), with the script it installs pinned too.
+- name: Require the exact reviewed checkout
+  ansible.builtin.import_playbook: require-reviewed-checkout.yml
+  vars:
+    _reviewed_checkout_payload_paths:
+      - platform/playbooks/bootstrap-proxmox-node-trust.yml
+      - platform/playbooks/files/agent-cloud-node-trust.sh
+
+- name: Check the node trust bootstrap inputs and read its credentials
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Refuse the inventory-only inputs as extra vars
+      ansible.builtin.assert:
+        that:
+          - "'proxmox_metric_server' not in ('' | extra_var_names)"
+          - "'firewall_controller_cidr' not in ('' | extra_var_names)"
+          - "'node_trust_prefix' not in ('' | extra_var_names)"
+          - "'stepca_root_fingerprint' not in ('' | extra_var_names)"
+        fail_msg: "proxmox_metric_server, firewall_controller_cidr, node_trust_prefix and stepca_root_fingerprint are declared in inventory only (site-config), never as extra vars."
+
+    - name: Require one node of proxmox_nodes, named by the launch
+      ansible.builtin.assert:
+        that:
+          - (target_node | default('') | string) in groups.get('proxmox_nodes', [])
+          - (confirm_bootstrap | default('') | string) == (target_node | default('') | string)
+        fail_msg: >-
+          Refusing: target_node '{{ target_node | default('') }}' must be one host of group proxmox_nodes, named again
+          with -e confirm_bootstrap=<that host>.
+
+    - name: Look for sshpass on the runner  # noqa: command-instead-of-shell (command -v is a shell builtin)
+      ansible.builtin.shell: command -v sshpass
+      register: _bnt_sshpass
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Require sshpass on the runner
+      ansible.builtin.assert:
+        that: _bnt_sshpass.rc == 0
+        fail_msg: "sshpass is not on the runner; install it before a password bootstrap (AC-1381)"
+
+    - name: Require one step-ca host with a 64-hex-digit root fingerprint
+      ansible.builtin.assert:
+        that:
+          - groups.get('step_ca_svc', []) | length == 1
+          - (hostvars[groups['step_ca_svc'][0]].stepca_root_fingerprint | default('')) is string
+          - (hostvars[groups['step_ca_svc'][0]].stepca_root_fingerprint | default('')) is match('^[0-9A-Fa-f]{64}\Z')
+        fail_msg: "Refusing: group step_ca_svc must hold exactly one host, and its stepca_root_fingerprint must be 64 hex digits."
+
+    - name: Require the metric receiver declaration
+      ansible.builtin.assert:
+        that:
+          - (proxmox_metric_server | default(none)) is mapping
+          - proxmox_metric_server.keys() | list | sort == ['id', 'port', 'server']
+        fail_msg: "Refusing: proxmox_metric_server must be a mapping with exactly the keys id, server and port."
+
+    # The same rules as converge-proxmox-metric-server.yml (_metric_field_rules and the port check there).
+    - name: Require the metric receiver server name
+      ansible.builtin.assert:
+        that:
+          - (proxmox_metric_server.server | default(none)) is string
+          - proxmox_metric_server.server is match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]([a-z0-9-]*[a-z0-9])?\Z')
+        fail_msg: >-
+          Refusing: proxmox_metric_server server must be a lowercase DNS name of two or more labels, its last label
+          starting with a letter (no IP address).
+
+    - name: Require the metric receiver port
+      ansible.builtin.assert:
+        that:
+          - (proxmox_metric_server.port | default('') | string) is match('^[0-9]+\Z')
+          - proxmox_metric_server.port | int >= 1024
+          - proxmox_metric_server.port | int <= 65535
+          - proxmox_metric_server.port | int != 4317
+          - proxmox_metric_server.port | int != 4318
+        fail_msg: "Refusing: proxmox_metric_server port must be a number from 1024 to 65535, not 4317 or 4318."
+
+    - name: Require the controller CIDR of the target node
+      ansible.builtin.assert:
+        that:
+          - _cidr is string
+          - _cidr is match('^' ~ _octet ~ '(\.' ~ _octet ~ '){3}/([0-9]|[12][0-9]|3[0-2])\Z')
+        fail_msg: "Refusing: firewall_controller_cidr of the target node must be one IPv4 CIDR (a.b.c.d/n)."
+      vars:
+        _cidr: "{{ hostvars[target_node].firewall_controller_cidr | default(none) }}"
+        _octet: '(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+
+    # The pinned known_hosts line below is the port-22 form, and both names set the ssh plugin's port.
+    - name: Require the default SSH port on the target node
+      ansible.builtin.assert:
+        that:
+          - (hostvars[target_node].ansible_port | default(22) | string) == '22'
+          - (hostvars[target_node].ansible_ssh_port | default(22) | string) == '22'
+        fail_msg: "Refusing: ansible_port and ansible_ssh_port of the target node must be unset or 22; the pinned host key line is for port 22."
+
+    - name: Keep the checked inputs for the node play
+      ansible.builtin.set_fact:
+        _bnt_bao_url: "{{ openbao_addr | default(lookup('env', 'OPENBAO_ADDR'), true) | default('', true) }}"
+        _bnt_fingerprint: "{{ hostvars[groups['step_ca_svc'][0]].stepca_root_fingerprint | upper | regex_findall('..') | join(':') }}"
+        _bnt_receiver_name: "{{ proxmox_metric_server.server }}"
+        _bnt_receiver_port: "{{ proxmox_metric_server.port | int }}"
+        _bnt_cidr: "{{ hostvars[target_node].firewall_controller_cidr }}"
+
+    - name: Refuse a cleartext OpenBao endpoint
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ _bnt_bao_url }}"
+
+    - name: Authenticate to OpenBao (AppRole)
+      ansible.builtin.uri:
+        url: "{{ _bnt_bao_url }}/v1/auth/approle/login"
+        method: POST
+        follow_redirects: none
+        body_format: json
+        body:
+          role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
+          secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
+        status_code: [200]
+      register: _bnt_auth
+      changed_when: false
+      no_log: true
+      check_mode: false
+
+    - name: Read the Proxmox node SSH secret
+      ansible.builtin.uri:
+        url: "{{ _bnt_bao_url }}/v1/secret/data/services/ssh/proxmox-nodes"
+        follow_redirects: none
+        headers:
+          X-Vault-Token: "{{ _bnt_auth.json.auth.client_token }}"
+        status_code: [200]
+      register: _bnt_secret
+      no_log: true
+      check_mode: false
+
+    - name: Keep the root password, the controller key and the recorded host key
+      ansible.builtin.set_fact:
+        _bnt_root_password: "{{ _bnt_secret.json.data.data.root_password | default('') }}"
+        _bnt_public_key: "{{ _bnt_secret.json.data.data.public_key | default('') }}"
+        _bnt_recorded_host_key: "{{ _bnt_secret.json.data.data['host_key_' ~ target_node] | default('') }}"
+      no_log: true
+
+    - name: Require the root password and an ed25519 controller key
+      ansible.builtin.assert:
+        that:
+          - _bnt_root_password | length > 0
+          - _bnt_public_key is match('^ssh-ed25519 [A-Za-z0-9+/=]+( [^\n]*)?\n?\Z')
+        fail_msg: "Refusing: secret/services/ssh/proxmox-nodes must hold root_password and public_key (an ssh-ed25519 key)."
+        quiet: true
+
+    - name: Offer the root password to the target node
+      ansible.builtin.add_host:
+        name: "{{ target_node }}"
+        ansible_password: "{{ _bnt_root_password }}"
+        ansible_ssh_extra_args: "-o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive"
+      changed_when: false
+      no_log: true
+
+    - name: Pin the recorded host key
+      when: _bnt_recorded_host_key | length > 0
+      block:
+        - name: Create the per-run known_hosts scratch directory
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: .node-trust-kh-
+            path: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) | realpath }}"
+          register: _bnt_kh_dir
+          check_mode: false
+          delegate_to: localhost
+
+        - name: Write the recorded host key as the pinned known_hosts file
+          ansible.builtin.copy:
+            dest: "{{ _bnt_kh_dir.path }}/known_hosts"
+            content: "{{ hostvars[target_node].ansible_host | default(target_node) }} {{ _bnt_recorded_host_key }}\n"
+            mode: "0600"
+          check_mode: false
+          delegate_to: localhost
+
+        # A host var outranks Semaphore's host-key checking setting, which would otherwise put
+        # StrictHostKeyChecking=no before these arguments (see the header).
+        - name: Pin the recorded host key for the target node
+          ansible.builtin.add_host:
+            name: "{{ target_node }}"
+            ansible_host_key_checking: true
+            ansible_ssh_common_args: "-o StrictHostKeyChecking=yes -o UserKnownHostsFile={{ _bnt_kh_dir.path }}/known_hosts -o GlobalKnownHostsFile=/dev/null"
+          changed_when: false
+
+- name: Bootstrap CA trust on the Proxmox node
+  hosts: "{{ target_node | default('proxmox_nodes_unnamed') }}"
+  gather_facts: false
+  become: false
+  any_errors_fatal: true
+  tasks:
+    # First, before any node contact: the play above does not run under a --limit that leaves localhost out.
+    - name: Refuse, on the node play, a bootstrap that is not of exactly one named node
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname in groups.get('proxmox_nodes', [])
+          - inventory_hostname == (confirm_bootstrap | default('') | string)
+          - ansible_play_hosts_all | length == 1
+        fail_msg: >-
+          Refusing on {{ inventory_hostname }}: the bootstrap needs exactly one host of proxmox_nodes, named with
+          -e confirm_bootstrap=<that host>.
+        quiet: true
+      delegate_to: localhost
+
+    - name: Refuse when the checks of the first play did not run
+      ansible.builtin.assert:
+        that:
+          - (hostvars['localhost']._bnt_bao_url | default('')) | length > 0
+          - (hostvars['localhost']._bnt_root_password | default('')) | length > 0
+          - (hostvars['localhost']._bnt_public_key | default('')) | length > 0
+          - (hostvars['localhost']._bnt_fingerprint | default('')) | length > 0
+          - (hostvars['localhost']._bnt_receiver_name | default('')) | length > 0
+          - (hostvars['localhost']._bnt_receiver_port | default('')) | string | length > 0
+          - (hostvars['localhost']._bnt_cidr | default('')) | length > 0
+        fail_msg: "Refusing: the input checks and the OpenBao read did not run (a --limit that leaves out localhost skips them)."
+        quiet: true
+      delegate_to: localhost
+
+    - name: Bootstrap the node, then remove the known_hosts scratch directory
+      block:
+        - name: Prove the root password login
+          ansible.builtin.ping:
+          register: _bnt_login
+          changed_when: false
+          ignore_unreachable: true
+          check_mode: false
+
+        - name: Require the password login
+          ansible.builtin.assert:
+            that: not (_bnt_login.unreachable | default(false))
+            fail_msg: "Refusing: the node refused root password login or is unreachable."
+
+        - name: Read the live SSH host key
+          ansible.builtin.slurp:
+            src: "{{ node_trust_prefix | default('') }}/etc/ssh/ssh_host_ed25519_key.pub"
+          register: _bnt_host_key_file
+
+        - name: Keep the live host key
+          ansible.builtin.set_fact:
+            _bnt_live_host_key: "{{ (_bnt_host_key_file.content | b64decode).split()[:2] | join(' ') }}"
+            _bnt_recorded: "{{ hostvars['localhost']._bnt_recorded_host_key | default('') }}"
+
+        - name: Refuse a host key that differs from the recorded one
+          ansible.builtin.assert:
+            that: _bnt_recorded == '' or _bnt_recorded == _bnt_live_host_key
+            fail_msg: "Refusing: the node's SSH host key differs from the recorded one; a changed key is resolved by hand, never re-pinned by this play."
+
+        - name: Record the host key in OpenBao
+          ansible.builtin.include_tasks: tasks/bao-merge-keys.yml
+          when:
+            - _bnt_recorded == ''
+            - not ansible_check_mode
+          no_log: true
+          vars:
+            _bm_url: "{{ hostvars['localhost']._bnt_bao_url }}"
+            _bm_token: "{{ hostvars['localhost']._bnt_auth.json.auth.client_token }}"
+            _bm_path: services/ssh/proxmox-nodes
+            _bm_data: "{{ {'host_key_' ~ inventory_hostname: _bnt_live_host_key} }}"
+            _bm_guard_absent_keys: ["host_key_{{ inventory_hostname }}"]
+
+        - name: Place the forced-command script
+          ansible.builtin.copy:
+            src: files/agent-cloud-node-trust.sh
+            dest: "{{ node_trust_prefix | default('') }}/usr/local/sbin/agent-cloud-node-trust"
+            mode: "0755"
+
+        - name: Write the forced-command config
+          ansible.builtin.copy:
+            dest: "{{ node_trust_prefix | default('') }}/etc/agent-cloud-node-trust.conf"
+            mode: "0644"
+            content: |
+              ROOT_FINGERPRINT={{ hostvars['localhost']._bnt_fingerprint }}
+              RECEIVER_NAME={{ hostvars['localhost']._bnt_receiver_name }}
+              RECEIVER_PORT={{ hostvars['localhost']._bnt_receiver_port }}
+
+        - name: Say what the key line step would do (check mode)
+          ansible.builtin.debug:
+            msg: >-
+              Check mode: would add the restricted agent-cloud-node-trust key line to
+              {{ node_trust_prefix | default('') }}/root/.ssh/authorized_keys unless it is already present, and would record
+              host_key_{{ inventory_hostname }} in OpenBao when none is recorded ({{ 'none is' if _bnt_recorded == '' else 'one is' }}).
+          when: ansible_check_mode
+
+        # $1 is the authorized_keys path; the line arrives on stdin. The resolved file is rewritten through a temp file
+        # in its own directory and a rename, as Proxmox writes pmxcfs files; the symlink is never replaced. No chmod.
+        - name: Add the restricted key line to authorized_keys
+          ansible.builtin.command:
+            argv:
+              - sh
+              - -c
+              - |
+                set -eu
+                p=$(readlink -f "$1") || p=
+                if [ ! -f "$p" ]; then echo "authorized_keys missing" >&2; exit 3; fi
+                IFS= read -r line
+                if grep -qxF -- "$line" "$p"; then echo unchanged; exit 0; fi
+                if grep -q ' agent-cloud-node-trust$' "$p"; then
+                  echo "a different agent-cloud-node-trust key line is present; resolve by hand" >&2; exit 4
+                fi
+                t="$p.tmp.$$"
+                cp "$p" "$t"
+                if [ -n "$(tail -c 1 "$t")" ]; then printf '\n' >> "$t"; fi
+                printf '%s\n' "$line" >> "$t"
+                mv -f "$t" "$p"
+                echo changed
+              - sh
+              - "{{ node_trust_prefix | default('') }}/root/.ssh/authorized_keys"
+            stdin: >-
+              from="{{ hostvars['localhost']._bnt_cidr }}",restrict,command="/usr/local/sbin/agent-cloud-node-trust"
+              {{ hostvars['localhost']._bnt_public_key.split()[:2] | join(' ') }} agent-cloud-node-trust
+          register: _bnt_key_line
+          changed_when: _bnt_key_line.stdout == 'changed'
+          when: not ansible_check_mode
+      always:
+        - name: Remove the per-run known_hosts scratch directory
+          ansible.builtin.file:
+            path: "{{ hostvars['localhost']._bnt_kh_dir.path }}"
+            state: absent
+          delegate_to: localhost
+          check_mode: false
+          # Removing the controller's scratch is not a change on the node, so a second run still reports changed=0.
+          changed_when: false
+          when: hostvars['localhost']._bnt_kh_dir is defined and hostvars['localhost']._bnt_kh_dir.path is defined

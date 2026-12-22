@@ -226,7 +226,7 @@ Run the focused native regression with:
 bats platform/tests/test_o11y_native_promql.bats
 ```
 
-Four conventions, each earned by a defect that reached a pull request. `docs/MISTAKES.md`
+The conventions below, each earned by a defect that reached a pull request. `docs/MISTAKES.md`
 records the incident behind each; this is the short form you need while writing one.
 
 **Assert absence with `refute_grep`, never `! grep` or `grep -v`.** Bats runs a test body
@@ -252,6 +252,12 @@ source by reading the generator.
 failing is indistinguishable from a comment. Break the code deliberately, confirm the test
 goes red, restore, confirm green. This is the only step that distinguishes a real
 assertion from a decorative one, and it is how every defect above was found.
+
+**A rewrite keeps what the old test caught.** A test that replaces, trims or rewrites another
+test must fail on every change to the guarded code that the old test fails on, unless another
+named test fails on that change. One failing mutation does not show this: list what the old
+test catches and run the new test against each. A rewrite that cannot keep this is dropped and
+the old test stays (`docs/LESSONS.md` L-055, `docs/MISTAKES.md` 2.47).
 
 `platform/tests/test_assertions_are_real.bats` ratchets the count of assertions that cannot
 fail: it may go down and may not go up. A second check in the same file keeps a ratchet
@@ -290,6 +296,11 @@ The Rust suite in `platform/tests/` is replacing pytest and BATS area by area
   repository's `.venv/bin` first. They panic without it; they never skip.
 - Arrange, Act, Assert; several input cases are one test over a table.
 - Mutate the guarded code once and watch the test fail before you merge it.
+- **A rewrite keeps what the old test caught.** A test that replaces, trims or rewrites another
+  test must fail on every change to the guarded code that the old test fails on, unless another
+  named test fails on that change. One failing mutation does not show this: list what the old
+  test catches and run the new test against each. A rewrite that cannot keep this is dropped and
+  the old test stays (`docs/LESSONS.md` L-055, `docs/MISTAKES.md` 2.47).
 
 ```bash
 cd platform/tests

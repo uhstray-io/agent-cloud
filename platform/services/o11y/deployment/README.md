@@ -11,6 +11,14 @@ GPU exporter is validated on the nodes. `dgx_spark_scrape_enabled` defaults to
 false: declaring nodes alone does not start scraping or page the ops channel.
 The deployment removes the DGX scrape file while scraping is disabled.
 
+With DGX scraping enabled, a single `image_primary_svc` host adds the
+`dgx-spark-image` job. It reads `/metrics` at `image_bind` and `image_port`
+without an API key. The job follows `image_server_tls`. For HTTPS, Prometheus
+mounts only the public CA bundle and verifies `image_tls_server_name`
+(default `image-primary.<dns_site>.<dns_zone>`). Coordinate the switch with
+the server and gateway. Verify `up{job="dgx-spark-image"} == 1` and
+`vllm_omni:peak_memory_mb{job="dgx-spark-image"}` after deployment.
+
 Before enabling scraping, publish `Probe o11y DGX Exporter (Dev)` through the
 scoped Semaphore template workflow. With the exact reviewed Dev SHA, select one
 inventory-declared `probe_node_name` per run. The play reports the receiver's
@@ -695,10 +703,40 @@ leaves the file, so turning a flag off would otherwise leave the rules live and 
   newest `inference_probe_last_run_timestamp_seconds` is more than 15 minutes old, or no
   sample exists at all. The second rule matters because a stopped timer leaves the last
   success value in place, and the first rule alone would read that as healthy.
+  `inference_probe_failing` stays quiet during a planned hold (below).
 - `telemetry-missing`: any DGX Spark scrape target (`up{cluster="dgx-spark"}`) is down,
   or `vllm:num_requests_running` has been absent from the vLLM job, for five minutes
   (`inference_target_down`, `inference_vllm_metrics_absent`). Without these, a quiet
-  inference board can mean no data rather than no problem.
+  inference board can mean no data rather than no problem. During a planned hold the
+  vLLM target of `inference_target_down` and `inference_vllm_metrics_absent` stay quiet;
+  a down node or GPU target still alerts.
+- `inference-recovery`: one rule, `inference_vllm_not_recovered`, read from the vLLM
+  lifecycle journal in Loki (`service="vllm"`, the lifecycle node, unit
+  `vllm-lifecycle.service`). It fires at once (`for: 0s`) when the lifecycle logs
+  `OPERATOR_REQUIRED`, when it has logged only `WAITING_PEER` for the waiting-peer window,
+  or when it was logging at the start of the recovery window and has logged no `SERVING`
+  or `DEGRADED` state and no `maintenance_owned` hold since. A lifecycle that logs nothing
+  gives no data and stays quiet; the scrape rules above report vLLM down.
+
+**Planned hold.** The three held rules (`inference_probe_failing`, the vLLM target of
+`inference_target_down`, `inference_vllm_metrics_absent`) and `inference_vllm_not_recovered`
+stay quiet while the lifecycle is in a planned hold: in the last 2 minutes it logged an
+`INHIBITED` line with reason `maintenance_owned`, or at least 4 `UNKNOWN` lines with reason
+`busy`. The daemon logs `busy` on each 20-second tick while an operator command holds its
+lock, which a `prepare` can do for hours. The heavy inference check takes the same lock in
+three short sections, so up to 3 `busy` lines in 2 minutes are not a hold. Known limit: a
+lifecycle command that hangs while holding the lock keeps these rules quiet; the `busy`
+clause goes once dgx-spark item DGXSPARK-170 reports the held operation (Plane AC-1585). The
+held rules also depend on Loki: if Loki fails they enter their error state, which
+`o11y_alert_evaluations_failing` reports.
+
+Three inventory variables set the recovery rule:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `o11y_dgx_spark_lifecycle_node` | `dgx_spark_head_name` | The `node` label of the lifecycle journal in Loki |
+| `o11y_dgx_spark_recovery_minutes` | `45` | Minutes without a serving state before the rule fires; a whole number above 2 |
+| `o11y_dgx_spark_waiting_peer_minutes` | `10` | Minutes of `WAITING_PEER` only before the rule fires; a whole number above 2 |
 - `memory-thermal`: a node's `MemAvailable` stays under the memory guard's stall line
   (512 MiB) or its `MemFree` stays under the guard's floor (1 GiB) for five minutes. The
   guard kills the serving container well inside that time, so the alert means the guard
@@ -714,8 +752,8 @@ leaves the file, so turning a flag off would otherwise leave the rules live and 
   window and holds for 15 minutes. The group is removed when the trial ends, by a PR that
   deletes the group and lists its uid under `deleteRules` unconditionally.
 
-Every rule holds for at least five minutes and routes to the existing `agent-cloud-ops`
-Discord contact point. Their uids start with `inference_`. The deploy readback covers
+Every rule except `inference_vllm_not_recovered` holds for at least five minutes, and every
+rule routes to the existing `agent-cloud-ops` Discord contact point. Their uids start with `inference_`. The deploy readback covers
 them: it requires Grafana's live rules in the provisioned folders and groups to equal the
 rendered file, whatever the uid ("Require the live rule set to equal the provisioned
 rules" in `deploy-o11y.yml`). The drills check only the `o11y_` rules, so they do not
@@ -909,6 +947,66 @@ an expiry series that stops reads as no data, which the expiry rules treat as OK
 expiry rules read the newest `remaining_seconds` within two days, so the value can be one
 run interval stale, and the two-day window outlasts the 36-hour silence, so a stopped run
 raises the silent alert before its expiry series disappears.
+
+## Grafana SMTP and the alert email receiver (AC-1128)
+
+Grafana sends its alert email with the platform's SMTP settings (plan 29). The inventory
+names the host, port, login and sender: `smtp_host`, `smtp_port`, `smtp_username`,
+`smtp_from_address` and `smtp_starttls`. The receiver's address is `o11y_alert_email`. The
+token is `grafana_smtp_token` in OpenBao `secret/services/smtp`, and this deploy only reads
+it.
+
+**Mail on** means `smtp_host` is set to a non-blank value. This is the same gate that
+`tasks/assert-smtp-settings.yml` uses. While mail is on, `env.j2` renders six lines:
+`GF_SMTP_ENABLED=true`, `GF_SMTP_HOST` (the host and port), `GF_SMTP_USER`,
+`GF_SMTP_PASSWORD` (the token), `GF_SMTP_FROM_ADDRESS` and `GF_SMTP_STARTTLS_POLICY`. The
+policy is `MandatoryStartTLS`, or `NoStartTLS` when `smtp_starttls` is false.
+With `NoStartTLS`, which the guard allows only on a local-dev inventory, `GF_SMTP_USER` and
+`GF_SMTP_PASSWORD` are left out. Grafana 11.4.0 refuses to send a login over an unencrypted
+connection ("failed to send email: unencrypted connection"), so it sends without one; the
+local Mailpit accepts that. The block does
+not depend on `o11y_alerts_enabled`. Phase 1 reads `grafana_smtp_token` through
+`_shared_reads` only while mail is on, so a mail-off deploy never reads the token.
+
+**The contact file.** `templates/alert-contact.yml.j2` is the one definition of which
+receivers exist. It renders each known uid on its own gate and lists every other known
+uid in `deleteContactPoints`:
+
+| Uid | Rendered when | Otherwise |
+|---|---|---|
+| `o11y_ops_discord` | `o11y_alerts_enabled` is true | deleted |
+| `o11y_ops_email` (type `email`, `addresses` = `o11y_alert_email`) | alerts on, mail on, `o11y_alert_email` non-blank, and not the drill canary (`o11y_canary_preserve_env`) | deleted |
+
+Grafana expands `$NAME` references in provisioned receiver settings, so the template writes each `$` of `o11y_alert_email` as `$$`, Grafana's literal dollar.
+
+The canary flag is read first in the email gate, so the canary and the baseline restore
+render this file without evaluating a mail variable. Each known uid sits in exactly one of
+the two lists. Grafana 11.4.0 behaves as follows, as measured on throwaway containers: a
+receiver dropped from `contactPoints` survives a reload, so the `deleteContactPoints` entry
+is what removes it, and deleting an absent uid is accepted.
+
+**Verify.** The deploy's verify block reads `contact.yml` back. The rendered and deleted
+uids must together be exactly `o11y_ops_discord` and `o11y_ops_email`, each once. Each
+rendered uid must be live exactly once in Grafana, and each deleted uid must be live
+nowhere. The match is exact, so `o11y_ops_email2` does not count as the email receiver.
+The live contact points are read in a `no_log` task; the asserts read only the uid lists.
+
+**Local test send.** On a local-dev inventory, with mail on and not a dry run, the deploy
+sends one test mail through Grafana's test-receivers API. The recipient is
+`o11y-verify@<zone>` and the subject is a per-run marker. The mail goes to the local Mailpit
+catcher on `mailpit:1025`. Each receiver must report `ok`, and `tasks/assert-mail-captured.yml`
+must then find the marker in the catcher's API at `http://mailpit:8025`. Production sends
+nothing in this step. Grafana's test API answers HTTP 200 when every receiver delivers and
+207 with `status: failed` when one does not. The request uses `curl -fsS`, so a 4xx or 5xx
+fails the step, and a 207 is decided by the `status` values in its body.
+
+**Inventories.** The local-dev inventory sets `smtp_host` (to `mailpit`) and `o11y_alert_email`
+(to a `.test` address), so a local deploy renders the `GF_SMTP_*` lines and sends the test mail.
+It leaves `o11y_alerts_enabled` off, so a local deploy deletes the email receiver as it deletes
+the Discord one. The production inventory leaves the five SMTP names and `o11y_alert_email`
+commented out. No inventory in this repository turns mail on. The first instance turns it on in
+site-config (`plan/development/29-platform-mail.md`, "Production rollout (2026-12-13)"). A production deploy with `smtp_host` unset renders no SMTP line, reads no SMTP
+token, and deletes the email receiver.
 
 ## Local alert-delivery canary
 
@@ -1614,7 +1712,7 @@ Three steps happen outside this deploy, in lane order:
 The Proxmox metric server, which declares this listener as the plugin's destination, is held by
 `platform/playbooks/converge-proxmox-metric-server.yml` (Converge Proxmox Metric Server (Dev), AC-1149). Its
 order is: deploy this listener first; then trust of the internal CA on each Proxmox node and resolution of the
-server name (AC-1151); then the firewall admitting the Proxmox nodes on the port; then the converge, dry run
+server name (Bootstrap Proxmox Node Trust (Dev) and Converge Proxmox Node Trust (Dev)); then the firewall admitting the Proxmox nodes on the port; then the converge, dry run
 first and the real run with the sha256 the dry run printed. Proxmox runs a connection test on every write, so the
 converge fails until the listener answers. Until the converge runs, no storage metrics arrive, and
 `o11y_proxmox_storage_metrics_absent` fires once a declared storage has reported nothing for 30 minutes and that
@@ -1634,6 +1732,35 @@ issued" and renews no leaf. Do these steps in order:
 3. Deploy o11y. The alert rules are withdrawn when the switch is off.
 
 Run step 2 right after step 1. While the leaf is still declared with the switch on, the daily Renew Internal Certs run issues it again, so if a renewal runs between the two steps, repeat step 1 before step 2.
+
+### Proxmox backup job notifications
+
+The same listener also accepts OTLP logs at `/v1/logs`. Proxmox sends each backup (`vzdump`) notification there as
+one log record, through the notification webhook that `platform/playbooks/converge-proxmox-notification-webhook.yml`
+(Converge Proxmox Notification Webhook (Dev), AC-1150) converges. The record body is the notification title, and its
+attributes are `proxmox_job_id`, `proxmox_hostname`, and `proxmox_severity`. Proxmox sets the severity to `error`
+when a backup failed and to `info` otherwise, and it sets a job id only for scheduled runs, so a "Run now" backup
+arrives with no job id.
+
+Alloy writes these records to Loki with the labels `service`, `proxmox_severity`, `proxmox_hostname`, and
+`proxmox_job_id`. It always sets `service` to `proxmox/backup-jobs`, so a sender cannot choose its own service
+label. As for the storage metrics, the host firewall's admit-list is the only sender control.
+
+The `proxmox-backup-jobs` alert group renders only while `o11y_otlp_http_tls_enabled` is on:
+
+- `o11y_proxmox_backup_job_failed` (critical) fires when any job reported `proxmox_severity="error"` in the last
+  24 hours, labelled with the job id and node.
+- `o11y_proxmox_backup_results_absent` (warning) fires when a declared job has sent no notification within its
+  allowed silence. It renders only when `o11y_proxmox_backup_jobs` is non-empty.
+
+`o11y_proxmox_backup_jobs` is an optional site-config list, empty by default. Each entry is
+`{id: <proxmox-backup-job-id>, max_silence_hours: <hours>}`. The id follows the same character rule as a storage
+ID, and `max_silence_hours` is a whole number from 1 to 744. The deploy refuses other values before any file or
+container change. It also refuses a `max_silence_hours` longer than `o11y_loki_retention` (default `7d`, written as a
+whole number followed by `h`, `d`, `w` or `y`), because the alert would fire once Loki dropped the last notification. Set the silence a little longer than the job's schedule interval, for example 26 hours for a
+daily job. Each declared job must have its `notification-mode` set to `notification-system`, or Proxmox does not
+route its result to the webhook. With the switch off, both rules are listed under `deleteRules`; with the list
+empty, only the absence rule is.
 
 ## Receiver-host journal collector positions volume
 

@@ -3,8 +3,9 @@
 #
 # The gate is the only identity that may ask Semaphore to launch on an agent's behalf, so its container is
 # held to a fixed shape: read-only source, config and certificate directory; a declared bind; no capability
-# and no privilege gain; restart always; a deploy script that hashes what the process reads at start and
-# never the leaf, which the process re-reads itself. The app's behaviour is tested in test_launch_gate*.py.
+# and no privilege gain; a deploy script that hashes what the process reads at start and
+# never the leaf, which the process re-reads itself. Its restart policy is held by platform/tests/suite/restart_policy.rs.
+# The app's behaviour is tested in test_launch_gate*.py.
 #
 # Run: bats platform/tests/test_service_launch_gate.bats
 
@@ -17,10 +18,6 @@ setup() {
 
 @test "launch-gate: the base compose takes its image from the inventory and fails without one" {
   assert_grep -qF '${LAUNCH_GATE_IMAGE:?set launch_gate_image in the inventory}' "$DEPLOY_DIR/compose.yml"
-}
-
-@test "launch-gate: restart is always, so podman's boot unit starts the gate after a reboot" {
-  assert_grep -qxF '    restart: always' "$DEPLOY_DIR/compose.yml"
 }
 
 @test "launch-gate: the HTTPS port is published on a declared bind, loopback by default, and the container listens on 8443" {
@@ -73,20 +70,43 @@ setup() {
   refute_grep -qE 'extra_hosts|LAUNCH_GATE_OPA' "$DEPLOY_DIR/compose.local.yml"
 }
 
+# _render_gate_env: renders templates/env.j2 twice in one ansible run, into $BATS_TEST_TMPDIR/env-false
+# (production) and env-true (local mode). The vars are fixed; the OPA URL carries a port, so a name map
+# that takes netloc instead of hostname renders a different value. On a failed render the log is printed.
+_render_gate_env() {
+  command -v ansible-playbook >/dev/null || skip "ansible-playbook not installed"
+  local play="$BATS_TEST_TMPDIR/render-env.yml" log="$BATS_TEST_TMPDIR/render-env.log"
+  cat >"$play" <<YML
+- hosts: localhost
+  gather_facts: false
+  vars:
+    _launch_gate_image: img
+    _launch_gate_bind: 127.0.0.1
+    _launch_gate_port: 8443
+    _launch_gate_tls_name: gate.example.test
+    _launch_gate_opa_url: "https://opa.example.test:8281"
+    _launch_gate_opa_ip: "192.0.2.10"
+    _launch_gate_callers: [skynet]
+    secrets: {semaphore_api_token: t, caller_skynet_token: c}
+  tasks:
+    - ansible.builtin.template: {src: "$DEPLOY_DIR/templates/env.j2", dest: "$BATS_TEST_TMPDIR/env-false", mode: "0600"}
+      vars: {_launch_gate_local_mode: false}
+    - ansible.builtin.template: {src: "$DEPLOY_DIR/templates/env.j2", dest: "$BATS_TEST_TMPDIR/env-true", mode: "0600"}
+      vars: {_launch_gate_local_mode: true}
+YML
+  ansible-playbook -i localhost, -c local "$play" >"$log" 2>&1 || { cat "$log"; return 1; }
+}
+
 @test "launch-gate: env.j2 renders the OPA name map inside one local-mode guard, and nowhere else" {
-  python3 - "$DEPLOY_DIR/templates/env.j2" <<'PY'
-import sys
-lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-opens = [i for i, line in enumerate(lines) if line == "{% if not _launch_gate_local_mode %}"]
-assert len(opens) == 1, opens
-start = opens[0]
-end = next(i for i in range(start + 1, len(lines)) if lines[i] == "{% endif %}")
-inside = [line for line in lines[start + 1:end] if line.startswith("LAUNCH_GATE_OPA_")]
-assert inside == ["LAUNCH_GATE_OPA_HOSTNAME={{ _launch_gate_opa_url | urlsplit('hostname') }}",
-                  "LAUNCH_GATE_OPA_IP={{ _launch_gate_opa_ip }}"], inside
-outside = [line for i, line in enumerate(lines) if (i < start or i > end) and "LAUNCH_GATE_OPA" in line]
-assert outside == [], outside
-PY
+  _render_gate_env
+  local out="$BATS_TEST_TMPDIR/env-false"
+  # Two keys in production: the hostname (port stripped) and the address. Comment lines do not say LAUNCH_GATE_OPA.
+  [ "$(grep -c 'LAUNCH_GATE_OPA' "$out")" -eq 2 ]
+  assert_grep -qxF 'LAUNCH_GATE_OPA_HOSTNAME=opa.example.test' "$out"
+  assert_grep -qxF 'LAUNCH_GATE_OPA_IP=192.0.2.10' "$out"
+  # Local mode renders no OPA text at all, and the render itself ran.
+  refute_grep -qF 'LAUNCH_GATE_OPA' "$BATS_TEST_TMPDIR/env-true"
+  assert_grep -qxF 'LAUNCH_GATE_SEMAPHORE_TOKEN=t' "$BATS_TEST_TMPDIR/env-true"
 }
 
 @test "launch-gate: no overlay declares command, so the base command stands" {

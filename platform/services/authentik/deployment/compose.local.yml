@@ -3,7 +3,8 @@
 # only what overlays CAN add: memory caps, the SELinux opt (the podman-machine
 # VM enforces SELinux on bind mounts), and the extra `local-dev` network so
 # central Caddy reaches the IdP by name (authentik-server:9000) for OIDC +
-# forward_auth. Postgres/redis stay on the internal `authentik` net only.
+# forward_auth, and so the worker reaches the local mail catcher (mailpit) for
+# outbound mail. Postgres/redis stay on the internal `authentik` net only.
 
 networks:
   # podman-compose requires every referenced network declared, incl. default.
@@ -27,6 +28,7 @@ services:
     networks:
       - authentik
       - default
+      - local-dev
   postgresql:
     mem_limit: 256m
     security_opt:

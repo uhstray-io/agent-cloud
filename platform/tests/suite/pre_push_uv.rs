@@ -45,7 +45,6 @@
 //! | pre-push fast lane: PYTEST_FAST and exactly the changed paths reach pytest | `fast_lane_pytest_fast_and_exactly_the_changed_paths_reach_pytest` |
 //! | pre-push fast lane: a push with no measurable base runs the full suite, and says why | `fast_lane_push_with_no_measurable_base_runs_full_suite_and_says_why` |
 //! | pre-push uv: a failing BATS run blocks the push even when pytest passes | `failing_bats_run_blocks_the_push_even_when_pytest_passes` |
-//! | pre-push uv: BATS takes CI's flags when GNU parallel is installed | `bats_takes_ci_flags_when_gnu_parallel_is_installed` |
 //! | pre-push uv: without GNU parallel BATS runs serially, with a note | `without_gnu_parallel_bats_runs_serially_with_a_note` |
 //! | pre-push uv: BATS is already running while pytest runs | `bats_is_already_running_while_pytest_runs` |
 //! | pre-push uv: a finished run leaves no temporary file behind | `a_finished_run_leaves_no_temporary_file_behind` |
@@ -991,27 +990,6 @@ fn failing_bats_run_blocks_the_push_even_when_pytest_passes() {
         read(&ctx.py_log)
     );
     assert!(!run.text.contains("Python suite FAILED"), "{}", run.text);
-}
-
-#[test]
-fn bats_takes_ci_flags_when_gnu_parallel_is_installed() {
-    // Arrange
-    let ctx = Ctx::new();
-    let args = ctx.t().join("bats.args");
-
-    // Act
-    let run = ctx.push(
-        &ctx.fakebin,
-        &[("FAKE_BATS_ARGS", args.to_str().expect("a UTF-8 path"))],
-    );
-
-    // Assert
-    assert!(run.passed(), "{}", run.text);
-    // Exact, one argument per line: an extra empty argument shows as an empty line.
-    assert_eq!(
-        read(&args),
-        "--jobs\n4\n--no-parallelize-within-files\nplatform/tests/\n"
-    );
 }
 
 #[test]

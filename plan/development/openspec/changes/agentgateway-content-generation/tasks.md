@@ -29,4 +29,4 @@ Every task is safe to rerun. Nothing here runs against production until the oper
 - [ ] 3.5 Dashboards: image latency, errors, per-identity volume (AC-790)
       Acceptance: Verify o11y Dashboard Data (Dev) passes for the new panels.
 - [ ] 3.6 Validation gate (image): render through the gateway in production; the cap holds (AC-792)
-      Proven by the spec scenario "Request past the image cap".
+      Proven by the spec scenario "Request past the image cap". This gate verifies gateway serving and request limits only; image exposure also requires the separate AC-800 verdict in the social-content-automation change.

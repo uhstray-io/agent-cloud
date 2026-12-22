@@ -10,17 +10,14 @@
 //!
 //! Replaces platform/tests/test_local_dev_setup.bats (plan 24, Phase 4).
 //!
-//! Rows marked `(candidate: pins text)` assert a substring of a comment or of a file that is not
-//! a parsed format; they stay as pins.
-//!
 //! Port map:
 //!
 //! | BATS @test | Rust fn |
 //! |---|---|
-//! | .gitignore: platform/inventory/local-dev.yml is gitignored (working copy must not leak) | `gitignore_names_the_working_inventory` (candidate: pins text) |
+//! | .gitignore: platform/inventory/local-dev.yml is gitignored (working copy must not leak) | dropped: a substring check; guarded by `the_working_inventory_entry_is_active_not_commented` |
 //! | .gitignore: platform/inventory/local-dev.yml.example is NOT gitignored (template must be committed) | `gitignore_does_not_ignore_the_committed_template` |
 //! | .gitignore: local-dev.yml entry is active (not commented out) | `the_working_inventory_entry_is_active_not_commented` |
-//! | Brewfile: file exists at repo root | `brewfile_exists_at_the_repo_root` |
+//! | Brewfile: file exists at repo root | dropped: guarded by `brewfile_lists_every_required_tool`, which panics when the Brewfile is missing |
 //! | Brewfile: ansible is listed (required for playbooks) | `brewfile_lists_every_required_tool` (case `ansible`) |
 //! | Brewfile: ansible-lint is listed (CI quality gate) | `brewfile_lists_every_required_tool` (case `ansible-lint`) |
 //! | Brewfile: bats-core is listed (test runner) | `brewfile_lists_every_required_tool` (case `bats-core`) |
@@ -33,7 +30,7 @@
 //! | Brewfile: gh is listed (used by promote workflow) | `brewfile_lists_every_required_tool` (case `gh`) |
 //! | Brewfile: make is listed | `brewfile_lists_every_required_tool` (case `make`) |
 //! | Brewfile: Docker Desktop is optional/commented, not a hard dependency | `docker_desktop_is_not_a_hard_brew_or_cask_dependency` |
-//! | Brewfile: socat comment references make local-https (documents purpose) | `socat_line_documents_make_local_https` (candidate: pins text) |
+//! | Brewfile: socat comment references make local-https (documents purpose) | dropped: pinned comment wording; socat itself is `brewfile_lists_every_required_tool` (case `socat`) |
 
 use agent_cloud_tests::repo;
 use agent_cloud_tests::yaml::{self, Node};
@@ -118,18 +115,6 @@ fn brewfile_names<'a>(brewfile: &'a str, kind: &str) -> Vec<&'a str> {
 }
 
 #[test]
-fn gitignore_names_the_working_inventory() {
-    // Arrange
-    let gitignore = text(GITIGNORE);
-
-    // Act, Assert (candidate: pins text; the active-entry form is the next test)
-    assert!(
-        gitignore.contains(WORKING_INVENTORY),
-        "{WORKING_INVENTORY} is not gitignored"
-    );
-}
-
-#[test]
 fn gitignore_does_not_ignore_the_committed_template() {
     // Arrange: the example is the source of truth and must be committed
     let gitignore = text(GITIGNORE);
@@ -156,15 +141,6 @@ fn the_working_inventory_entry_is_active_not_commented() {
 
     // Assert
     assert!(found, "no active gitignore line names {WORKING_INVENTORY}");
-}
-
-#[test]
-fn brewfile_exists_at_the_repo_root() {
-    // Arrange, Act
-    let exists = repo::path(BREWFILE).is_file();
-
-    // Assert
-    assert!(exists, "{BREWFILE} is missing at the repository root");
 }
 
 #[test]
@@ -199,22 +175,6 @@ fn docker_desktop_is_not_a_hard_brew_or_cask_dependency() {
     assert!(
         !casks.contains(&"docker"),
         "cask \"docker\" is a hard dependency"
-    );
-}
-
-#[test]
-fn socat_line_documents_make_local_https() {
-    // Arrange: the socat line is the one that names the privileged-port forwarder's purpose
-    let brewfile = text(BREWFILE);
-    let socat = brewfile
-        .lines()
-        .find(|l| l.starts_with("brew \"socat\""))
-        .unwrap_or_else(|| panic!("the Brewfile has no socat line"));
-
-    // Act, Assert (candidate: pins text)
-    assert!(
-        socat.contains("local-https"),
-        "the socat line does not name make local-https: {socat}"
     );
 }
 

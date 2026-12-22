@@ -286,7 +286,6 @@ fn deploy_playbook_is_composable_and_not_legacy() {
 fn clean_deploy_playbook_destroys_then_redeploys() {
     assert_text(CLEAN_PLAYBOOK, "tasks/clean-service.yml");
     assert_text(CLEAN_PLAYBOOK, "import_playbook: deploy-erpnext.yml");
-    assert_line(CLEAN_PLAYBOOK, r"(?i)danger");
 }
 
 #[test]

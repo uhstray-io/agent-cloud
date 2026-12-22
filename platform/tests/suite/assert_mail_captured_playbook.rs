@@ -12,12 +12,15 @@
 //!   contains or extends a valid value, which is what the patterns' anchors refuse.
 //! - A message that arrives on a later read is found, within the retries.
 //! - The read runs under `--check`, so a dry run also sees a message the catcher holds.
+//! - A run that sets one of the four inputs as an extra var is refused by name before any read, in each spelling of a
+//!   templated forgery. A name that only contains or extends one of the four is not refused.
 //!
 //! Each test runs the task file, unchanged, through ansible-playbook on localhost against a fake Mailpit API
 //! (`http::Server`). The task file is included from a wrapper play written to a temporary directory. Each test sets
 //! one read and no delay, except the one that polls. The fixtures use `example.test` addresses and a run marker, and
 //! no real address.
 
+use agent_cloud_tests::forgeries::{self, Spelling};
 use agent_cloud_tests::http::{Mock, Server, matchers};
 use agent_cloud_tests::{playbook, process, repo, seed};
 use serde_json::{Value, json};
@@ -101,6 +104,11 @@ struct Run {
 
 /// Runs the task file on localhost, included with `vars`, and adds `--check` when `check` is set.
 fn run(vars: Value, check: bool) -> Run {
+    run_with(vars, check, None)
+}
+
+/// [`run`], and with `extra` as the `-e` JSON text of the run's extra vars, such as a forgery's.
+fn run_with(vars: Value, check: bool, extra: Option<String>) -> Run {
     let tmp = TempDir::new().unwrap();
     let inv = playbook::write(
         tmp.path(),
@@ -123,6 +131,9 @@ fn run(vars: Value, check: bool) -> Run {
         &inv.display().to_string(),
         &path.display().to_string(),
     );
+    if let Some(extra) = extra {
+        cmd.arg("-e").arg(extra);
+    }
     if check {
         cmd.arg("--check");
     }
@@ -457,4 +468,131 @@ fn under_check_mode_the_catcher_is_read_and_a_matching_message_passes() {
     // Assert
     assert!(out.ok, "{}", out.out);
     assert_eq!(reads(&server), 1, "{:?}", sent(&server));
+}
+
+/// The `-e` JSON text of one extra var, `name` set to `value`.
+fn extra_json(name: &str, value: Value) -> String {
+    let mut map = serde_json::Map::new();
+    map.insert(name.to_owned(), value);
+    Value::Object(map).to_string()
+}
+
+/// The honest `mail_captured_since` of the refusal tests: the run began after the catcher's only matching message.
+const SINCE: &str = "2026-11-28T01:38:01Z";
+
+/// The assertion that refused the run: red, the refusal names `name`, and the fake catcher was never read.
+fn assert_refused_by_name(out: &Run, name: &str, server: &Server) {
+    assert!(!out.ok, "{name}: {}", out.out);
+    assert!(
+        out.out.contains(&format!("include var: {name}")),
+        "{name}: the refusal names the input: {}",
+        out.out
+    );
+    assert_eq!(reads(server), 0, "{name}: {:?}", sent(server));
+}
+
+/// A forged `mail_captured_since` as an extra var, in one spelling, on a run whose honest include var excludes the
+/// catcher's only matching message. An empty forged time would let that old message pass, so the run must be refused
+/// by name before any read, whichever spelling of the forgery it is.
+fn a_forged_since_is_refused_by_name_before_any_read(spelling: Spelling) {
+    // Arrange
+    let server = Server::start();
+    mount_list(
+        &server,
+        &json!([message(
+            "old",
+            &to(RECIPIENT),
+            SUBJECT,
+            "2000-01-01T00:00:00.000Z"
+        )]),
+    );
+    let mut vars = inputs(&server);
+    vars["mail_captured_since"] = json!(SINCE);
+    let dir = TempDir::new().unwrap();
+    let forgery = forgeries::templated_forgeries("mail_captured_since", json!(SINCE), json!(""))
+        .into_iter()
+        .find(|forgery| forgery.spelling == spelling)
+        .expect("one forgery per spelling");
+
+    // Act
+    let out = run_with(vars, false, Some(forgery.extra_vars(dir.path())));
+
+    // Assert
+    assert_refused_by_name(&out, "mail_captured_since", &server);
+}
+
+#[test]
+fn a_plain_forged_since_extra_var_is_refused_by_name_before_any_read() {
+    a_forged_since_is_refused_by_name_before_any_read(Spelling::Plain);
+}
+
+#[test]
+fn a_context_forged_since_extra_var_is_refused_by_name_before_any_read() {
+    a_forged_since_is_refused_by_name_before_any_read(Spelling::Context);
+}
+
+#[test]
+fn a_stateful_forged_since_extra_var_is_refused_by_name_before_any_read() {
+    a_forged_since_is_refused_by_name_before_any_read(Spelling::Stateful);
+}
+
+/// A plain forged extra var of one of the other catcher inputs, on a run that would otherwise pass: refused by name,
+/// and the fake catcher is never read.
+fn a_plain_forged_input_is_refused_by_name_before_any_read(name: &str, forged: Value) {
+    // Arrange
+    let server = Server::start();
+    mount_list(&server, &json!([matching("m1")]));
+
+    // Act
+    let out = run_with(inputs(&server), false, Some(extra_json(name, forged)));
+
+    // Assert
+    assert_refused_by_name(&out, name, &server);
+}
+
+#[test]
+fn a_plain_forged_recipient_extra_var_is_refused_by_name_before_any_read() {
+    a_plain_forged_input_is_refused_by_name_before_any_read(
+        "mail_captured_recipient",
+        json!("forged@example.test"),
+    );
+}
+
+#[test]
+fn a_plain_forged_subject_extra_var_is_refused_by_name_before_any_read() {
+    a_plain_forged_input_is_refused_by_name_before_any_read(
+        "mail_captured_subject",
+        json!("a forged marker"),
+    );
+}
+
+#[test]
+fn a_plain_forged_api_url_extra_var_is_refused_by_name_before_any_read() {
+    a_plain_forged_input_is_refused_by_name_before_any_read(
+        "mail_captured_api_url",
+        json!("http://forged.example.test:8025"),
+    );
+}
+
+/// Names that only contain or extend one of the four inputs are not those inputs: as extra vars they are not refused,
+/// and the run passes on a fresh matching message.
+#[test]
+fn extra_vars_named_like_an_input_but_not_one_are_not_refused() {
+    for name in ["mail_captured_since_x", "my_mail_captured_since"] {
+        // Arrange
+        let server = Server::start();
+        mount_list(&server, &json!([matching("m1")]));
+
+        // Act
+        let out = run_with(
+            inputs(&server),
+            false,
+            Some(extra_json(name, json!("forged"))),
+        );
+
+        // Assert
+        assert!(out.ok, "{name}: {}", out.out);
+        assert!(!out.out.contains("Refusing"), "{name}: {}", out.out);
+        assert_eq!(reads(&server), 1, "{name}: {:?}", sent(&server));
+    }
 }

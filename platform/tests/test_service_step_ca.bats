@@ -62,7 +62,12 @@ setup() {
 @test "step-ca: env template default image matches the compose default" {
   local f="$DEPLOY_DIR/templates/env.j2"
   [ -f "$f" ]
-  grep -qE "stepca_image \| default\('docker\.io/smallstep/step-ca:[0-9]+\.[0-9]+\.[0-9]+'\)" "$f"
+  local env_img compose_img
+  env_img=$(sed -nE "s/^STEPCA_IMAGE=\{\{ stepca_image \| default\('([^']+)'\) \}\}$/\1/p" "$f")
+  compose_img=$(sed -nE 's/^ +image: \$\{STEPCA_IMAGE:-([^}]+)\}$/\1/p' "$DEPLOY_DIR/compose.yml")
+  [ -n "$env_img" ]
+  [ "$env_img" = "$compose_img" ]
+  grep -qE '^docker\.io/smallstep/step-ca:[0-9]+\.[0-9]+\.[0-9]+$' <<<"$env_img"
   grep -qE 'STEPCA_INIT_PASSWORD=\{\{ secrets\.init_password \}\}' "$f"
 }
 

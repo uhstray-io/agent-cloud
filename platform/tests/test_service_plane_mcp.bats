@@ -150,7 +150,13 @@ PY
 }
 
 @test "plane-mcp: deploy.sh starts through compose_up_if_changed, so an .env change recreates it" {
-  grep -qF 'compose_up_if_changed' "$DEPLOY_DIR/deploy.sh"
+  local step="$BATS_TEST_TMPDIR/step-start.sh"
+  sed -n '/^step_start() {/,/^}/p' "$DEPLOY_DIR/deploy.sh" > "$step"
+  [ -s "$step" ]
+  # The real step, extracted, with compose_up_if_changed replaced by a stub that prints CALLED.
+  run bash -c 'set -eu; info() { :; }; compose_up_if_changed() { echo CALLED; }; compose() { echo "COMPOSE:$*"; }; source "$1"; step_start' _ "$step"
+  [ "$status" -eq 0 ]
+  [ "$output" = "CALLED" ]
   refute_grep -qE 'compose (up|pull) -d' "$DEPLOY_DIR/deploy.sh"
 }
 

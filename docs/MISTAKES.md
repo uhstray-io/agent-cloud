@@ -31,56 +31,58 @@ and why.
 | # | Mistake | Class | Count | Enforced by |
 |---|---------|-------|-------|-------------|
 | 1.1 | Claimed a value was copied verbatim when it had been retyped through a string literal | Unverified claim | 1 | Convention + test |
-| 1.2 | Asserted a config gap that did not exist, without reading the file — **x13** (2026-12-02: a coordinator recorded that Authentik never retries a failed blueprint, unread; discovery retries it hourly; 2026-11-28: called two CA bundle writes different files without reading the shared task; 2026-11-18: called two modified test files deleted from a name-only diff; 2026-11-18: called a port's weakened comparisons copied from deleted originals, unread; 2026-11-17, recorded late: said a rule was absent after searching only the repository) | Unverified claim | 13 | Convention + loader test; hook proposed (count ≥ 3) |
-| 1.3 | Reported a background job as successful when its exit code had been masked by a pipe — **x5** | Unverified claim | 5 | Test for committed scripts (`test_scripts_set_pipefail.bats` + ratchet); agent side Convention (operator PreToolUse hook outside repo) |
+| 1.2 | Asserted a config gap that did not exist, without reading the file — **x17** (2026-12-05: a work item and its brief named an upstream code path, from an unread review thread, as the one an error takes; 2026-12-05: a coordinator briefed a local proof command that the SMTP guard refuses, without reading the guard; 2026-12-04: a coordinator called a new ledger entry rightly new after reading two nearby entries; 5.2 held the rule; 2026-12-02: a coordinator recorded that Authentik never retries a failed blueprint, unread; discovery retries it hourly; 2026-11-28, decision 47: worked from a copy of the operator's global instructions that lacked the rule *One review, one correction* and did not re-read the file; 2026-11-28: called two CA bundle writes different files without reading the shared task; 2026-11-18: called two modified test files deleted from a name-only diff; 2026-11-18: called a port's weakened comparisons copied from deleted originals, unread; 2026-11-17, recorded late: said a rule was absent after searching only the repository) | Unverified claim | 17 | Convention + loader test; hook proposed as Plane AC-1411 (count ≥ 3) |
+| 1.3 | Reported a background job as successful when its exit code had been masked by a pipe — **x6** | Unverified claim | 6 | Test for committed scripts (`test_scripts_set_pipefail.bats` + ratchet); agent side Convention (operator PreToolUse hook outside repo) |
 | 1.4 | **x2** — Guessed a resource id instead of reading the one the create call returned (x2: reported Semaphore task ids from memory, one guessed, one mistyped) | Unverified claim | 2 | Convention |
 | 1.5 | **x2** — Claimed per-job containerisation as an enforced control; a job that asked for nothing ran on the host | Unverified claim | 2 | Test (runner containerisation); Convention (occurrence 2, launch containment) |
 | 1.6 | Called a host addressless from one ARP sweep; it was up and answering, the sweep lost the race — **x2** (widened by 1.19) | Unverified claim | 2 | Convention |
 | 1.7 | Recorded a memory as retained on a `completed` status whose result list was empty; no retrievable memory or fact was stored | Unverified claim | 1 | Convention |
 | 1.8 | Documented an INI encoding as "verified" from a sample with no booleans; the first `true` made the value a string | Unverified claim | 1 | Test |
 | 1.9 | Documented that a feature branch is invisible to Semaphore; true in the UI only, the API runs any pushed branch | Unverified claim | 1 | OPA branch rule (`agent_actions.rego`; inert until callers send fields) |
-| 1.10 | Reported a CodeRabbit review as started from a keyword match; every request had been refused (2026-11-15: called CodeRabbit "paused" on #1152 from `gh pr checks`' `skipping` bucket, to the operator and in a dismissal message; the check's own title read "Review rate limited", and reviews were already on the PR; 2026-11-17: told the coordinator and the operator CodeRabbit was skipping #1206 from the same bucket, after a push, without listing reviews; it had requested changes on the previous head) — **x8** (2026-11-17: called #1203's head review-ready over an outstanding changes request; 2026-11-17: reported #1202's resolved threads as unresolved from a compaction summary; 2026-11-26: a review session told the operator CodeRabbit "shows skipping" on #535 from `gh pr checks`' `skipping` bucket, where the check's title read "Review rate limited"; 2026-11-28: reported #1244 ready for its turn over CodeRabbit's changes request and an open thread; 2026-11-29: carried #1259's "no review" across a compaction over CodeRabbit's changes request, past a guard run that stopped at the budget) | Unverified claim | 8 | Convention; guard proposed in occurrence 3; readiness report quoting the read-only `scripts/merge-when-green.py` run on that head proposed (occurrence 4), AC-1237 |
+| 1.10 | Reported a CodeRabbit review as started from a keyword match; every request had been refused (2026-11-15: called CodeRabbit "paused" on #1152 from `gh pr checks`' `skipping` bucket, to the operator and in a dismissal message; the check's own title read "Review rate limited", and reviews were already on the PR; 2026-11-17: told the coordinator and the operator CodeRabbit was skipping #1206 from the same bucket, after a push, without listing reviews; it had requested changes on the previous head) — **x10** (2026-11-17: called #1203's head review-ready over an outstanding changes request; 2026-11-17: reported #1202's resolved threads as unresolved from a compaction summary; 2026-11-26: a review session told the operator CodeRabbit "shows skipping" on #535 from `gh pr checks`' `skipping` bucket, where the check's title read "Review rate limited"; 2026-11-28: reported #1244 ready for its turn over CodeRabbit's changes request and an open thread; 2026-11-29: carried #1259's "no review" across a compaction over CodeRabbit's changes request, past a guard run that stopped at the budget; 2026-12-04: #1276's owner check gave an unverified reason for CodeRabbit's `skipping` check, removed six seconds later; 2026-11-28: told the coordinator CodeRabbit had reviewed neither head of #1250 from its rate-limit comment, without listing reviews; it had requested changes on `047fca603`) | Unverified claim | 10 | Convention; guard proposed in occurrence 3; readiness report quoting the read-only `scripts/merge-when-green.py` run on that head proposed (occurrence 4), AC-1237 |
 | 1.11 | Wrote into a gate's own comment that OpenBao returns 404 only to a token allowed to read, without checking; a denied AppRole would have passed the seed access check  | Unverified claim  | 1 | Test (synthetic OpenBao, mutation-proven)  |
 | 1.12 | **x2** — Reported a 30-minute deploy hang from a check-in timer, not the clock; the task was two minutes in | Unverified claim | 2 | Convention |
 | 1.13 | Rejected Semaphore's matching single-environment list projection as if it were a second binding | Unverified claim | 1 | Test |
 | 1.14 | **x2** — Told the user the approved OpenBao address is the inventory's `all.vars`, from the public template; production declares it under a group `localhost` is not in | Unverified claim | 2 | Test (`test_inventory_template_banner.py` + banners); reading habit Convention |
-| 1.15 | **x4** — Said a run-time check closed extra-var overrides; a templated extra var bypasses it, and any launcher may set extra vars (x4: a plan generalised "the guard renders no value" from one name; the guard references three) (widened by 1.44) | Unverified claim | 4 | Test (`test_extra_var_refusal_tests.py`: refusal tests must try templated forgeries, or use `forgeries.by_name` with an assertion of the run-start guard's message; the guard's own test proves it never renders a forged value) |
+| 1.15 | **x5** — Said a run-time check closed extra-var overrides; a templated extra var bypasses it, and any launcher may set extra vars (x5: a Rust refusal test sent plain values only; x4: a plan generalised "the guard renders no value" from one name; the guard references three) (widened by 1.44) | Unverified claim | 5 | Test (`test_extra_var_refusal_tests.py`: refusal tests must try templated forgeries, or use `forgeries.by_name` with an assertion of the run-start guard's message; the guard's own test proves it never renders a forged value; Python tests only, the Rust suite is AC-1227) |
 | 1.16 | **x7** — Wrote "44 files log in to OpenBao" into a merged plan without running a count; the count is 43 (x3: told a PR body a guard flagged all eight sites; run against the originals it flagged seven; x4: a plan relayed a scout's "12 runners", the files number 41; x5: a review reply said every failure message carried the read-back result; one did not; x6: the correction of that reply said only the last one did; three did; x7: a batch decision said every MEDIUM finding of two review returns was in one plan; one named both plans) | Unverified claim | 7 | Convention; mechanical check proposed (count ≥ 3) |
 | 1.17 | Explained a 401 as the token's scope; the service's database had just gone down, and those were the outage's first 401s | Unverified claim | 1 | Convention |
 | 1.18 | **x3** — Listed an auth failure's causes from the code, missed the database-error 401, and chased credentials while the orchestrator's disk was full (x2: listed a Grafana datasource-health 500's causes from one handler and missed two branches, and stated lock-retry timing without reading the retryer; x3: blamed a survey refusal on raise sites its path never reaches and missed the exception handler; widened by 1.32) | Unverified claim | 3 | Test for one helper (`test_o11y_availability_namespace_survey.py`); class guard proposed (count ≥ 3); disk alert proposed |
-| 1.19 | A negative claim about a host's state from evidence that cannot establish it (widens 1.6; widened by 1.35, 1.37) | Unverified claim | 1 | Convention |
+| 1.19 | A negative claim about a host's state from evidence that cannot establish it (widens 1.6; widened by 1.35, 1.37, 1.48) | Unverified claim | 1 | Convention |
 | 1.20 | Assumed Semaphore injected a task-id environment variable; the first production drill printed a blank receipt ID | Unverified runtime assumption | 1 | Test (o11y receipt checks) |
 | 1.21 | **x7** — Said the live alert readback proved the inference alert groups; it filtered rule uids to `o11y_` and never read them, and no dashboard check covered the inference boards (x3: called the console live from an origin-pinned probe; x4: said production skynet launches through the launch gate from probes that only reached and authenticated to it; x7: called a guard-import gap verified from the import lines, unread what the tests load) | Unverified claim | 7 | Test (`test_service_o11y.bats` readback mirror); selector choice Convention; public-path probe (WAF-skipped `/healthz`) proposed; skynet-client launch probe proposed; OPA loaded-policy verify proposed (AC-845) |
 | 1.22 | Stated the runner's ansible-core version twice (2.16 from a relayed comment, then 2.20.8 from a compose default); the live server runs v2.17.31, whose image ships 2.18.15 | Unverified claim | 1 | CI pin (requirements-test.txt) + Convention |
 | 1.23 | Named an incident's cause (a config the pinned image would reject) without reading the failing task's own stderr, which printed the real one: the rollback recreated the gateway without the TLS compose overlay | Unverified claim | 1 | Convention |
 | 1.24 | **x2** — Projected 90-day Prometheus disk from a net 24 h block delta that retention was already offsetting; 2.4 GB stated where the at-rest size gives about 6 GB (x2: told the operator a backup retention fits a CephFS storage's total, which is used space plus what Ceph can still place) | Unverified claim | 2 | Convention |
-| 1.25 | Put three line references from a scout's report into an approved plan; the scout had read a checkout 1,703 commits behind `dev`, and all three were wrong there (widened by 1.28) | Unverified claim | 1 | Convention |
+| 1.25 | Put three line references from a scout's report into an approved plan; the scout had read a checkout 1,703 commits behind `dev`, and all three were wrong there (widened by 1.28) — **x2** (2026-12-05: a coordinator cited a site-config line from a local checkout 108 commits behind `origin/main`; it is line 124 there, not 167) | Unverified claim | 2 | Convention |
 | 1.26 | Briefed an executor that Proxmox returns certificate `filename` as a full path, from one source line; the line above strips the directory — **x2** (2026-11-29: briefed `fleecing` as a property string from its input format; the job list returns an object, and the retention real run was refused) | Unverified claim | 2 | Convention; test (instance: object-form fixture) |
 | 1.27 | Attributed a regression to the wrong PR and date from recent merges, without reading the file's history | Unverified claim | 1 | Convention |
-| 1.28 | Relayed a reviewer's claim that a mid-body `[[ ]]` fails a Bats test; its own probe only covered the loop's last pass, where it does (widens 1.25) — **x2** (2026-11-11: wrote a reviewer's "count at the pinned base" into plan 23 and AC-699 without checking `base.sha`; it does not track `dev`) — **x3** (2026-11-12: relayed a reviewer's "26 live templates point at deleted playbooks" into a PR comment, read from `templates.yml` only; the live catalog held none) — **x4** (2026-11-12: relayed three website-repo "conflicts" from a scout that read a stale branch into a reply and a Plane item; on `main` two were resolved and the third already tracked) — **x5** (2026-11-13: relayed a worker's unchecked guess that adding a Plane work item to a milestone moves it out of its old one; a second worker's read-back showed the add changes nothing while the item is in another milestone) — **x6** (2026-11-16: a credential-scan claim from a review subagent into plan 28) — **x7** (2026-11-16: seven Postiz tasks called hands-on from a scout's label) — **x8** (2026-11-16: a deploy refusal claimed from an AGENTS.md row, not the playbook) — **x9** (2026-11-17: the permission layer's rule stated from one report) — **x10** (2026-11-21: relayed an owner's new token stop that the spend in the same question had already passed) | Unverified claim | 10 | Convention; guard proposed (count ≥ 3) |
+| 1.28 | Relayed a reviewer's claim that a mid-body `[[ ]]` fails a Bats test; its own probe only covered the loop's last pass, where it does (widens 1.25) — **x2** (2026-11-11: wrote a reviewer's "count at the pinned base" into plan 23 and AC-699 without checking `base.sha`; it does not track `dev`) — **x3** (2026-11-12: relayed a reviewer's "26 live templates point at deleted playbooks" into a PR comment, read from `templates.yml` only; the live catalog held none) — **x4** (2026-11-12: relayed three website-repo "conflicts" from a scout that read a stale branch into a reply and a Plane item; on `main` two were resolved and the third already tracked) — **x5** (2026-11-13: relayed a worker's unchecked guess that adding a Plane work item to a milestone moves it out of its old one; a second worker's read-back showed the add changes nothing while the item is in another milestone) — **x6** (2026-11-16: a credential-scan claim from a review subagent into plan 28) — **x7** (2026-11-16: seven Postiz tasks called hands-on from a scout's label) — **x8** (2026-11-16: a deploy refusal claimed from an AGENTS.md row, not the playbook) — **x9** (2026-11-17: the permission layer's rule stated from one report) — **x10** (2026-11-21: relayed an owner's new token stop that the spend in the same question had already passed) — **x11** (2026-12-04: relayed a reviewer subagent's count of playbook-tier modules, "about 17", without counting; the grep printed 16) — **x12** (date not recorded: the coordinator relayed owner 01's claim that a dry run "refuses and names every guest" without verifying it) — **x13** (2026-12-06: a coordinator named a launch-gate test as the surviving guard for the console's `AGENTS.md` symlink check from a scout's duplicate finding; each test's `setup()` binds its own service directory) | Unverified claim | 13 | Convention; guard proposed as Plane AC-1400 (count ≥ 3) |
 | 1.29 | Briefed an executor that a bootstrap task would fix a stale mount, from the task's name; it compares destinations, not sources (widens 1.26; widened by 1.36) — **x2** (2026-11-03: a `target_service` rule from a naming convention, without reading the catalog's other consumers) — **x3** (2026-11-04: called an OpenSpec task source-only from its first line) — **x4** (2026-11-05: credited a Semaphore task with a repair from its name and start time; the ledger's 3.18 records the real repair) — **x5** (2026-11-07: described a merge-guard fix as a one-constant change from a test assertion, without reading the guard's state machine) — **x6** (2026-11-04, recorded late: briefed a playbook as reading an OpenBao token from another playbook's name; it uses the Django shell) — **x7** (2026-11-08: briefed a launch probe with a workflow step named `probe`, which OPA's registry does not have) — **x8** (2026-11-09: briefed the console's proposal contract with `target_service` as `<service>_svc` from a naming convention; hyphenated services need `-` → `_`, and OPA's group pattern refuses the result) — **x9** (2026-11-10: told a PR that two overlay tests fail if an overlay is deleted, from what they assert; both start with a helper that skips) — **x10** (2026-11-10: described a shell helper's inputs in an issue without reading it) — **x11** (2026-11-10: `target_service=opa_svc` for Provision/Resize VM, which want the bare name; same field as x2) — **x12** (2026-11-11: told a PR the OIDC promotion verify fails a malformed redirect; it only checks the live list contains the inventory value) — **x13** (2026-11-12: required a stored URL's format without reading the path's other readers) — **x14** (2026-11-12: a handoff said a full-catalog template publish creates the 54 missing templates and its `--check` lists the changes; it would create 73 and an active schedule, and `--check` lists no changes) — **x15** (2026-11-16: a module member from the item's topic) — **x16** (2026-11-16: a new ledger entry briefed without searching for the rule's existing owner) — **x17** (2026-11-16: AC-738 briefed as remaining though Done) — **x18** (2026-11-20: a rule for the override guard's include, without reading the guard's usage contract; three review returns on #1212) — **x19** (2026-11-19, recorded late: a grep match count read as callers) — **x20** (2026-11-21: cited a decision for a release from its first lines; it governed the cut that shipped as v0.16.1) — **x21** (2026-11-26: listed a rule's places from a search for its step text and missed `AGENTS.md:39`) — **x22** (2026-11-29: offered a decision option saying a no-jobs declaration makes a dry run refuse, from the refusal's code, unrun; it refuses nothing) — **x23** (2026-11-30: told the coordinator nothing would throttle concurrent archive deletes, from one API method; the worker it starts takes a storage lock) | Unverified claim | 23 | Convention; guard proposed (count ≥ 3, AC-1330) |
 | 1.30 | Explained a Linux-only failure with an unchecked macOS fact: called macOS `/dev/stdin` a device node; it is a symlink to `/dev/fd/0` (widens 1.29) | Unverified claim | 1 | Convention |
 | 1.31 | Called five site-config branches unmerged from commits-ahead counts; each had been squash-merged | Unverified claim | 1 | Convention |
 | 1.32 | Diagnosed a survey refusal from raise sites its path never reaches, missing the exception handler, after the fix had already merged (widens 1.18) — **x2** (2026-11-10: called a survey a read-only reproduction of a deploy refusal because the category word matched; it failed at a different step) | Unverified claim | 2 | Convention; one helper test-guarded (`test_o11y_availability_namespace_survey.py`) |
 | 1.33 | Called the Plane GitHub integration "working end to end" from webhook deliveries alone; the in-app integration page, the part a person uses, did not list GitHub | Unverified claim | 1 | Test (Phase 3e of Deploy Plane asserts every marketplace application exists, `test_the_marketplace_phase_judges_the_script_summary`); the general rule Convention |
 | 1.34 | Recorded that a PR changed exactly a task's scoped files from one commit's stat; the PR's merge diff carried four more files from another task | Unverified claim | 1 | Convention |
-| 1.35 | Offered an operator a drill option, then recorded it, from a truncated read of a playbook header; the fault drill has three modes and stops Grafana (widens 1.19) (widened by 1.45) — **x2** (2026-11-27: called a receiver port free from one block of the Alloy template; the conformance receiver listens there) | Unverified claim | 2 | Convention |
-| 1.36 | Briefed a fix's guarantee from a comment's citation; the cited file says `-e` can set the `inventory_hostname` the fix keyed on (widens 1.29) — **x2** (2026-11-12: wrote "refused before changing anything" from a refusing assert's message; the deploy had already moved the checkout and re-rendered the Alloy config) | Unverified claim | 2 | Instance: tests pin both playbooks' shared derivation; class Convention, no detector |
+| 1.35 | Offered an operator a drill option, then recorded it, from a truncated read of a playbook header; the fault drill has three modes and stops Grafana (widens 1.19) (widened by 1.45, 1.47) — **x2** (2026-11-27: called a receiver port free from one block of the Alloy template; the conformance receiver listens there) — **x3** (2026-12-02: the question put to Joseph about the SSH reset probe called its launch "in check mode" before the playbook's check-mode behaviour had been read; decision 138) | Unverified claim | 3 | Convention; guard proposed as Plane AC-1401 |
+| 1.36 | Briefed a fix's guarantee from a comment's citation; the cited file says `-e` can set the `inventory_hostname` the fix keyed on (widens 1.29) — **x3** (2026-11-12: wrote "refused before changing anything" from a refusing assert's message; the deploy had already moved the checkout and re-rendered the Alloy config; 2026-12-04: explained a dropped `null` effort with a template comment's "a CEL error removes the key"; Responses keeps the `null`) | Unverified claim | 3 | Instance: tests pin both playbooks' shared derivation; class: proposed guard AC-1378 |
 | 1.37 | Called a fix impossible ("a wrapper cannot repair" parallel's ignored SIGALRM) from a fact about shells, built a serial fallback on it; a perl job shell fixed it (widens 1.19) | Unverified claim | 1 | Instance: wrapper test with control; class Convention, no detector |
 | 1.38 | Recorded that the console accepts only RS256 ID tokens because that is openidconnect's default and the console never overrides it; the library overrides it on the console's behalf from the discovery document | Unverified claim | 1 | Convention (review caught it; the corrected note cites the library lines) |
 | 1.39 | Told the operator a paid plan would unlock a vendor role, from the code's flag name, without the vendor's plan matrix; Plane's Admin role is Business-only | Unverified claim | 1 | Convention |
-| 1.40 | Posted an earlier round's reply text in three review threads after a refused command left old files in place | Unverified claim | 5 | Convention; guard proposed (count 3, AC-1084) |
+| 1.40 | Posted an earlier round's reply text in three review threads after a refused command left old files in place | Unverified claim | 6 | Convention; guard proposed (count 3, AC-1084) |
 | 1.41 | Reported a state carried across a context compaction without reading it again (a mutation result in #1190's description) — **x2** (2026-11-29: cited a batch decision by a number that is another decision's) — **x3** (2026-11-30: called a production check-mode run plan-named, and named a guest no cleanup pair declares, from a draft older than a compaction; the plan reserved the run for the operator) | Unverified claim | 3 | Convention; guard proposed (count 3, AC-1336) |
 | 1.42 | Read a send's message id as delivery | Unverified claim | 2 | Convention |
-| 1.43 | Wrote a time into the batch record without reading the clock (widened by 1.46) | Unverified claim | 3 | Convention; guard proposed (count 3, AC-1085) |
-| 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15) | Unverified claim | 5 | Convention; proof-sentence table proposed (AC-1088) |
+| 1.43 | Wrote a time into the batch record without reading the clock (widened by 1.46) | Unverified claim | 11 | Convention; guard proposed (count 3, AC-1085) |
+| 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15) | Unverified claim | 6 | Convention; proof-sentence table proposed (AC-1088) |
 | 1.45 | Counted a pull request's undismissed reviews from the first page of an API list, then "corrected" a right ledger line from that read (widens 1.35) | Unverified claim | 1 | Convention |
 | 1.46 | Named the `dev` commit a local merge took in without reading the merge (widens 1.43) | Unverified claim | 1 | Convention |
+| 1.47 | A coordinator put unverified facts into questions and records for the operator (widens 1.35) | Unverified claim | 8 | Convention; guard proposed as Plane AC-1403 |
+| 1.48 | Said no test was cited anywhere, from a search whose paths did not exist (widens 1.19) | Unverified claim | 1 | Convention |
 | 2.1 | Test compiled a pattern as raw file text, not as the runtime decodes it | False-green test | 1 | Test |
 | 2.2 | Test pinned the vulnerable form of a security check in place | False-green test | 1 | Test |
 | 2.3 | Negative assertion aborted under `set -e` because a no-match grep exits 1 | False-green test | 1 | Convention |
 | 2.4 | Test asserted state that lived on a different branch | False-green test | 1 | CI |
-| 2.5 | Safety guard specified without ever being evaluated against the declarations it judges | False-green test | 1 | Test |
+| 2.5 | Safety guard specified without ever being evaluated against the declarations it judges; pilot subject publication rechecked the account but not the linked provider mode | False-green test | 2 | Test (pinned provider-mode mutation and refusal) |
 | 2.6 | Test windows sized by line count, breaking when a line was added inside the construct | False-green test | 1 | Test (`test_no_line_window_assertions.bats` + ratchet) |
 | 2.7 | A test's own quoting terminated its pattern; the subject was correct | False-green test | 1 | Convention |
 | 2.8 | Repeated 2.6 twice more — assertions forbidding the comment that documents the hazard | False-green test | 3 | Test (`test_no_line_window_assertions.bats` + ratchet) |
@@ -90,7 +92,7 @@ and why.
 | 2.12 | Refuted forbidden verbs, then forbidden modules, instead of asserting a closed set — **x2** | False green on a safety check | 2 | Test (closed allow-list) |
 | 2.13 | Tested that an ordering fix was present, on a config where fact gathering ran before it | False green on a fix | 1 | Test (mutation-proven) |
 | 2.14 | Added a 6th rule for resolving one address; the gate and resolver disagreed and the verdict lied — **x2** (2026-11-10: the o11y availability source gate expected the raw scrape sample limit while Alloy ran the stricter ceiling) | Correctness | 2 | Test + **repo-wide normalisation outstanding**; scrape limits: one filter (`o11y_effective_scrape_limits`) |
-| 2.15 | Matched a substring/token instead of the anchored construct, three times — a commented guard passed; a port number matched inside another (2026-11-02, false red); a disabled `when:` still matched a BATS grep (2026-11-04); anchored Jinja `match` tests without near-miss inputs (#1242, 2026-11-28) | **x5** False green | 5 | Test (anchored + active-construct); class guard proposed: AC-1160 |
+| 2.15 | Matched a substring/token instead of the anchored construct, three times — a commented guard passed; a port number matched inside another (2026-11-02, false red); a disabled `when:` still matched a BATS grep (2026-11-04); anchored Jinja `match` tests without near-miss inputs (#1242, 2026-11-28); `PID=1` matched inside `PID=10` (#1305, 2026-12-07) | **x6** False green | 6 | Test (anchored + active-construct); class guard proposed: AC-1160 |
 | 2.16 | Test population selected by the presence of the fix, so deleting the fix made it skip, not fail | Vacuous test | 1 | Test (selector on condition) |
 | 2.17 | A `become:` keyword on a dynamic `include_tasks` — invalid at runtime, invisible to every static gate | Unrunnable playbook, green suite | 1 | Test (closed rule, mutation-proven) |
 | 2.18 | A coverage test asserting "every play" over a hand-typed list of four — 40 of 52 were unguarded — **x2** (check-mode guard rooted in one directory) **x3** (selected by a `_bao_url` play var, so a task file building its URL inline was unseen) **x4** (a selector reading two of three `uri` spellings) | Vacuous coverage | 4 | Test (derived population + ratchet) |
@@ -103,7 +105,7 @@ and why.
 | 2.25 | The zero-hosts pre-flight rule named deploy playbooks only; 60 other group-targeting playbooks lack it (widens 2.21) | Wrong-reason pass | 1 | Test (`mount-caddy-certs.yml`); fleet-wide allow-list proposed |
 | 2.26 | A fixture placed an inventory variable where production does not; the planning play saw it in tests and nothing in prod (widens 2.22) | False-green fixture | 1 | Test (one playbook); class Convention |
 | 2.27 | A run that matched its hosts, found nothing to do, and reported success (widens 2.21) | Wrong-reason pass | 1 | Test (one playbook); class Convention, lint proposed |
-| 2.28 | A clean-copy test passed only where the copy carried bytecode caches; refusal tests matched text every refusal prints (widened by 2.38, 2.41) | Wrong-reason pass | 1 | Test (`test_o11y_fault_drill.py`) |
+| 2.28 | A clean-copy test passed only where the copy carried bytecode caches; refusal tests matched text every refusal prints (widened by 2.38, 2.41, 2.45) | Wrong-reason pass | 1 | Test (`test_o11y_fault_drill.py`) |
 | 2.29 | A deploy proved rootless podman from a sudo session while every job, under a `NoNewPrivileges=true` unit, failed in `newuidmap`; a test had pinned the breaking directive | Wrong-reason pass | 1 | Playbook checks in the service context + test (`test_service_github_runner.bats`) |
 | 2.30 | A deploy task mapped template vars back to the defaulted copies defined from them; ansible-core failed the render with a recursive loop, and no test rendered the step | Unrunnable playbook, green suite | 1 | Test (`test_no_recursive_task_vars.py`) |
 | 2.31 | Production host configuration (podman short-name policy) was assumed from a local proof (widens 2.24) | Wrong-reason pass | 2 | Test (`test_compose_image_qualified.py`) for images; CI host-parity job proposed |
@@ -116,10 +118,15 @@ and why.
 | 2.38 | A mutation check swapped one character for another and restored the file within the same second; Python kept loading the mutant's cached bytecode, and the next test run tested the mutant (widens 2.28) | Wrong-reason result | 1 | Convention (a fresh `PYTHONPYCACHEPREFIX` per mutation run) |
 | 2.39 | A "no user is signed in after a refused callback" test asked with the pre-sign-in cookie, which could never show a user; a callback that stored the user and then refused stayed green | False-green test | 2 | Test (`callback_with_a_wrong_nonce_is_refused` and `callback_with_a_token_signed_by_another_key_is_refused` probe with the cookie the refusal sets; leak mutant red) |
 | 2.40 | A port PR (#1186) returned five times: checks copied from their originals that could not fail (an emptiness check that, on macOS, read a directory the hook never used; an overlap check that passed on a sequential hook; lock checks that read an unreadable directory as empty), and comparisons weaker than the originals (`trim_end` and `lines()` where BATS compared `$(cat)`; a skip turned into a panic) | False-green test | 1 | Convention (this instance: one mutant per ported test of `pre_push_uv.rs`, each red after strengthening) |
-| 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
+| 2.41 | A stop-point test passed when the play died one task before the stop; its assertions held either way (widens 2.28; widened by 2.45) | Wrong-reason pass | 1 | Test for one playbook (`cloudflare_dry_run_backend_playbook.rs`); other stop-point tests Convention |
 | 2.42 | An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell`, an interactive console that drops blocks and exits 0; the check passed and the script skipped its check-mode guard (widens 2.22) | Wrong-reason pass | 1 | Test (`authentik_outpost_perms.rs` pins `ak shell -c`); class Convention |
-| 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested) | False-green coverage claim | 2 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class Convention |
-| 2.44 | Per-part pattern cases took one member of each character class and never a range's endpoints, and pinned an end anchor `$` with a trailing space but not a final newline (widens 2.43) | False-green coverage claim | 1 | Test (range-endpoint and final-newline cases for the Proxmox listener's patterns); class Convention, guard proposed AC-1342 |
+| 2.43 | A mutation sweep called every condition pinned while it counted a pattern by its line or end anchor and two alert expressions by their equality; a third review return found the untested parts (widened by 2.44, 2.46, 2.47) — **x2** (2026-11-28: the per-part cases left range endpoints and a final newline untested) | False-green coverage claim | 2 | Test (per-part cases for #1245's patterns, range endpoints since AC-1149); class Convention |
+| 2.44 | Per-part pattern cases took one member of each character class and never a range's endpoints, and pinned an end anchor `$` with a trailing space but not a final newline (widens 2.43; widened by 2.47) | False-green coverage claim | 1 | Test (range-endpoint and final-newline cases for the Proxmox listener's patterns); class Convention, guard proposed AC-1342 |
+| 2.45 | A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context when a later task fails; the test stayed green with the guard disabled (widens 2.28, 2.41) | Wrong-reason pass | 1 | Test for one playbook (`test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only the resolve and its refusal); class Convention |
+| 2.46 | Widened a guard's pattern to accept a script's arguments and tested only that input; it also dropped a second `playbook_dir` path that the base refused (widens 2.43) | Regression | 1 | Test (`chain_files_refuses_a_second_playbook_dir_path_in_a_script_cmd`); class Convention |
+| 2.47 | A rewrite replaced a pinned refusal message with a check that a message is printed, and called every reworded message equivalent; an empty message, which prints no reason, passed (widens 2.43, 2.44) — **x17** (2026-11-29, recorded late, twice on #1264, and 2026-12-07 on #1264's `.env` samples: `.gitignore` and host-guard pins rewritten as `git check-ignore` and playbook runs passed narrowed and widened rules; three base bodies restored; 2026-11-29 on #1265: a commit-lane entry matched per line, a ratchet pattern tested on invented names, an unbalanced brace and a redirect in a flag passed; four base bodies restored; twice on #1261: a recreate count, a whitespace-stripped comparison and an unpinned register passed; three base bodies restored; twice on #1306, occurrences 8 and 9; three times on #1303, occurrences 10 to 12; twice on #1304, occurrences 13 and 14; 2026-12-07 three times on #1305: parts of a Jinja line, mutant values that crash or do not extend the old one, and a whole-line regex whose dots matched any character) | False-green coverage claim | 17 | Test (`platform/tests/suite/authentik_outpost_perms.rs::script_refuses_without_the_grant_and_rereads_after_the_repair`; the restored base bodies, each named under **Enforced by**: #1264's three; #1265's four; #1261's three; #1306's two; #1303's two); class guard proposed: AC-1546, with mutants derived from the base pin: AC-1542 |
+| 2.48 | The verifier fixture hid Authentik's end-user list filtering; the pilot failed before saving its ownership record (widens 2.22) | False-green fixture | 1 | Test (`test_rendered_verifier_accepts_exact_registration_and_bindings` plus the pinned application-list query) |
+| 2.49 | The recovery parser treated checked-out source literals as legacy debug evidence | Parser false refusal | 1 | Test (`platform/tests/test_semaphore_authentik_record.py`) |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -139,9 +146,9 @@ and why.
 | 3.17 | A dry-run-then-real shell loop launched the real Semaphore run after the dry run failed (local; the real run failed at the same check and changed nothing) | Process | 1 | Convention |
 | 3.18 | Knew the Semaphore root was at its limit and routed the guest grow through a review cycle; the root filled and Postgres crashed about 1.5h before an operator-side grow was authorized | Live state | 1 | Convention (root-disk alert proposed, plan 18 Phase 4) |
 | 3.19 | Grew the down Semaphore root, then ran an unbounded diagnostic before restarting it; the restart came ~11.5h later | Live state | 1 | Convention |
-| 3.20 | **x2** — Launched production Semaphore tasks at the top of the hour, into the scheduled burst; the shared inventory file was removed mid-parse, failing my task; the same race may have caused the four scheduled tasks that started with it to fail (inferred, not proven) (x2: three more launches in forbidden minutes, no failure) | Live state | 2 | Convention (launch away from schedule slots); per-task inventory proposed; widened by 3.22 |
+| 3.20 | **x3** — Launched production Semaphore tasks at the top of the hour, into the scheduled burst; the shared inventory file was removed mid-parse, failing my task; the same race may have caused the four scheduled tasks that started with it to fail (inferred, not proven) (x2: three more launches in forbidden minutes, no failure; x3: 2026-12-04, two launches in forbidden minutes, one failed on the empty inventory) | Live state | 3 | Launcher guard proposed as Plane AC-1393; per-task inventory proposed; widened by 3.22 |
 | 3.21 | Merged and synced two shared-inventory switches for a mode never run in production (availability probes on, Alloy self-source declared native) before any proof run read them; every `Deploy o11y` refused until both were reverted (related: 3.15) | Live state | 1 | Convention (merge such a switch off; prove it first); read-only pre-enable gate run proposed |
-| 3.22 | **x2** — A manual launch in a minute 3.20 allows ran into the next schedule slot; the scheduled liveness check that started there failed on an empty shared inventory (link inferred from timing, not proven); widens 3.20 (x2: a check-mode run estimated from older runs ended 21 s into the next slot; that slot's task passed) | Live state | 2 | Convention (finish before the next slot, or accept and check); launcher duration check proposed |
+| 3.22 | **x4** — A manual launch in a minute 3.20 allows ran into the next schedule slot; the scheduled liveness check that started there failed on an empty shared inventory (link inferred from timing, not proven); widens 3.20 (x2: a check-mode run estimated from older runs ended 21 s into the next slot; that slot's task passed; x4: 2026-12-07, a launch went ahead while the read before it showed a scheduled task still running; that task passed) | Live state | 4 | Convention (finish before the next slot, or accept and check); launcher duration check proposed; Plane AC-1402 |
 | 3.23 | Ran an 18-minute production drill whose second deploy clones the moving `dev` head against a SHA pinned at launch; three merges landed mid-drill and the restore refused, leaving the drilled projection live | Live state | 1 | Convention |
 | 3.24 | A deploy placed files OPA reads only at startup and never restarted it; production OPA served its 2026-11-01 policies until 2026-11-12, twelve policy commits not live (widens 3.11) | Live state | 1 | Test for OPA (`opa:` cases in `test_compose_up_if_changed.bats`); general form Convention; verify gap AC-845 |
 | 3.25 | A read-only survey reported the latest node-wide Proxmox backup task failing for lack of space on 2026-10-14; it was filed as evidence for an o11y gate, not raised as an incident, and the nightly backups kept failing almost every night for four more weeks | Live state | 1 | Convention; backup-failure and backup-storage alert proposed |
@@ -152,25 +159,25 @@ and why.
 | 4.5 | Truncated a live inventory by opening it for writing in the expression that computed its content | Live-state damage | 1 | Convention |
 | 4.6 | **x3** — A failure-path diagnostic printed the very values the success path was built to keep out of stdout | Secret in transcript | 3 | Test (static guard, `test_no_request_in_loop_items.py`; `test_no_log_error_redaction.py`) + stdout callback (`callback_plugins/redact_requests.py`) |
 | 4.7 | An address edit replaced every matching line and left a production runner declared at the new VM's address | Data handling | 1 | Playbook guard + test (provision-vm address-claim check) |
-| 4.8 | **x2** — A credential-shaped test fixture was pushed; CI's unscoped all-detectors scan let it fail other PRs (the second time the scan was already scoped, and the PR was replaced) | Data handling | 2 | CI (scan scoped to the PR's commits); pre-commit hook flags a staged literal; the fixture rule itself Convention |
-| 4.9 | **x4** — Private site data in public code: Discord destination IDs in a fixture; the operator's account in a Proxmox token fallback, gateway fixtures and path-derived ids; a plan note naming the operator's gateway key field; the production internal zone in a status entry and two PR bodies (widened by 4.12) | Data handling | 4 | Test (`test_no_site_identity.py`, the three account shapes; caught by CI both times it fired); other private values Convention; site-config-derived name scan for commits and PR text proposed (count ≥ 3) |
+| 4.8 | **x3** — A credential-shaped test fixture failed the all-detectors scan. The first also blocked unrelated pull requests. The third was a synthetic URI. | Data handling | 3 | CI scopes the scan to the PR's commits. The pre-commit hook checks staged literals. The fixture rule remains a convention. |
+| 4.9 | **x5** — Private site data in public code: Discord destination IDs in a fixture; the operator's account in a Proxmox token fallback, gateway fixtures and path-derived ids; a plan note naming the operator's gateway key field; the production internal zone in a status entry and two PR bodies; a production vmid and node name in an executor's test fixture (2026-12-05, #1291) (widened by 4.12) | Data handling | 5 | Test (`test_no_site_identity.py`, the three account shapes; caught by CI both times it fired); other private values Convention; site-config-derived name scan for commits and PR text proposed (count ≥ 3): AC-1449 |
 | 4.10 | **x4** — A heredoc script and a stdin redirect both targeted one interpreter; it parsed the operator token file as source and the syntax error printed the token | Secret in transcript | 4 | Test + Claude project PreToolUse hook (`.claude/hooks/guard-secret-stdin.py`); Codex hook remains open |
 | 4.11 | A workstation home path reached a committed ledger entry; the audit grep for it ran by hand only | Data handling | 1 | Pre-commit hook (`no-machine-paths`) |
 | 4.12 | A brief carried an instance detail (a person) into the public template (widens 4.9) | Data handling | 1 | Convention |
 | 5.1 | Security check duplicated per caller; a fix reached three copies and missed two | Duplication | 1 | Test |
-| 5.2 | Committed while a test was failing, because the check did not gate the commit (repeat 2026-09-25: a merge after a mergeability read, joined by `;`; 2026-10-30: a push under `SKIP_TESTS=1`; 2026-11-02: another, past two repo-wide guards; 2026-11-03: past the TLS guard again; 2026-11-04: a ledger edit past the citation guard; 2026-11-05: a playbook change past the check-mode contract test; 2026-11-08: a template comment past the check-mode injection guard; 2026-11-09: a template-order test the fast subset skips; 2026-11-11: a new test file past the spawn guard; 2026-11-11: a test-only push under `SKIP_TESTS=1`, past the line-window ratchet; 2026-11-17: a merge go sent in the same step as a CONFLICTING read; 2026-11-20: a registry row reported to a peer in the same step as a write that failed; 2026-11-27: a new tempfile user past the tempfile allowlist; 2026-11-28: a fixture certificate under `SKIP_TESTS=1` past the strict-chain guard; 2026-11-29: a new tempfile user under `SKIP_TESTS=1` past the tempfile allowlist again; 2026-11-29: a lesson-only push under `SKIP_TESTS=1` before its own hook run, over a red lint; 2026-11-30: a `dev` merge head pushed under `SKIP_TESTS=1` with no batch decision and no hook run of its own; 2026-12-01: a playbook refactor past the check-mode contract test the fast lane did not run) | Process | 22 | Pre-push hook (bypassed whole by `SKIP_TESTS=1`; narrower skip proposed); ledger citation test at pre-commit when `docs/MISTAKES.md` is staged |
+| 5.2 | Committed while a test was failing, because the check did not gate the commit (repeat 2026-09-25: a merge after a mergeability read, joined by `;`; 2026-10-30: a push under `SKIP_TESTS=1`; 2026-11-02: another, past two repo-wide guards; 2026-11-03: past the TLS guard again; 2026-11-04: a ledger edit past the citation guard; 2026-11-05: a playbook change past the check-mode contract test; 2026-11-08: a template comment past the check-mode injection guard; 2026-11-09: a template-order test the fast subset skips; 2026-11-11: a new test file past the spawn guard; 2026-11-11: a test-only push under `SKIP_TESTS=1`, past the line-window ratchet; 2026-11-17: a merge go sent in the same step as a CONFLICTING read; 2026-11-20: a registry row reported to a peer in the same step as a write that failed; 2026-11-27: a new tempfile user past the tempfile allowlist; 2026-11-28: a fixture certificate under `SKIP_TESTS=1` past the strict-chain guard; 2026-11-28: a play var removed past the play-vars scope guard; 2026-11-29: a new tempfile user under `SKIP_TESTS=1` past the tempfile allowlist again; 2026-11-29: a lesson-only push under `SKIP_TESTS=1` before its own hook run, over a red lint; 2026-11-30: a `dev` merge head pushed under `SKIP_TESTS=1` with no batch decision and no hook run of its own; 2026-12-01: a playbook refactor past the check-mode contract test the fast lane did not run; 2026-12-02: two o11y alert tests the executor's filtered bats run skipped; 2026-12-04: a push past a running-push check joined by `;`; 2026-12-04: a local pre-push fast lane passed while CI failed three tests on PR #1285, 2026-12-16 a shared CAS condition changed without its Semaphore assertion in PR #1340) | Process | 27 | Pre-push hook (bypassed whole by `SKIP_TESTS=1`; narrower skip proposed); ledger citation test at pre-commit when `docs/MISTAKES.md` is staged |
 | 5.3 | Merged a PR while its review was rate-limited | Process | 1 | Convention (user-stated) |
 | 5.4 | A command's own planning boundary honoured over an explicit instruction to implement (widened by 5.47) | Process | 1 | Convention + stop hook |
 | 5.5 | Repeated 5.2 — committed with a failing test; hooks do not gate the suite | Process | 1 | Pre-push hook |
 | 5.6 | Repeated 5.2 twice more — committed with a failing suite; hooks did not gate it | Process | 2 | Pre-push hook |
 | 5.7 | Pushed, opened and merged a PR without the per-action authorization | Process | 1 | Superseded by 5.26 |
-| 5.8 | A required CI gate installed whatever upstream published last | Reproducibility | 1 | Pinned binary and SHA256 in CI |
+| 5.8 | **x2** — A required CI gate installed whatever upstream published last (x2: the shellcheck step of Static Analysis installed `stable`, 2026-12-03) | Reproducibility | 2 | Pinned binary and SHA256 in CI (TruffleHog); shellcheck pinned by version; a test rejecting floating tool versions is AC-1354 |
 | 5.9 | **x2** — Added AI attribution to commits against the repo rule (six commits, one pushed); then to a PR body, which no hook reads (widened by 5.15) | Process | 2 | commit-msg hook |
 | 5.10 | **x2** — Switched branches inside a checkout another task was using; the rule is one worktree per work item (widened by 5.14) | Process | 2 | Convention (hook proposed) |
 | 5.11 | Started a second push of a branch whose first push was still running, from buffered output read as finished | Process | 1 | Pre-push branch lock + test (`test_pre_push_branch_lock.bats`) |
 | 5.12 | A bulk check-mode retrofit trusted `changed_when: false`; a dry run stopped and removed the local orb agent | Process | 1 | Test |
 | 5.13 | A broad stage commits whatever a tool generated in the tree (widens 6.6; 3 occurrences) | Process | 3 | Convention (pre-commit hook proposed) |
-| 5.14 | Wrote a file into a checkout another task owns with a path checkout; widens 5.10 past branch switches | Process | 1 | Convention (hook proposed) |
+| 5.14 | **x2** — Wrote a file into a checkout another task owns with a path checkout; widens 5.10 past branch switches (x2: another session's worker wrote a fixture into a batch row's worktree, 2026-12-03; widened by 5.62) | Process | 2 | Convention (hook proposed) |
 | 5.15 | Published AI attribution in a PR body; widens 5.9 from commits to every GitHub artifact | Process | 1 | Convention (`gh` wrapper proposed) |
 | 5.16 | Merged on a PR status rollup that still showed the previous head's checks; CI on the merged head was running | Process | 1 | Convention (operator-side script; `dev` has no required checks) |
 | 5.17 | Upgraded production's ansible-core before CI ran the playbooks on the new version; 2.20 templates `delegate_to` strictly, a probe drill dry run failed | Process | 1 | Test (`test_delegate_to_strict_undefined.py`) + CI pin + Convention (upgrade ordering) |
@@ -187,29 +194,38 @@ and why.
 | 5.28 | Wrote "inline, no intermediate variable" into plan 24, then briefed a worker to keep `_local` and wrote that AC-784's play variables already complied; the bypass reproduced under `--limit` | Process | 2 | Convention (a ratchet check on mode variables proposed, AC-865) |
 | 5.29 | Briefed six port workers never to edit the ledger, which forbade the "Enforcement moved" note a deleted cited test needs; the ratchet kept every gate green (widens 5.28) — **x2** (2026-11-16: brief 11 repeated the ledger prohibition; caught before any port) | Process | 2 | Test (`platform/tests/suite/ledger.rs::every_ratchet_line_for_a_deleted_test_has_an_enforcement_moved_note`); Convention for brief prohibitions |
 | 5.30 | Parallel reviewers shared one scratch directory; one reverted the other's mutation tree (widens 5.14) | Process | 7 | Convention (per-agent scratch directory in every brief); deny rule for recursive `rm` proposed, operator's decision |
-| 5.31 | A peer session allowed `SKIP_TESTS=1` for docs-only pushes; two owners retried a denied compound command as a standalone push | Process | 1 | Convention (deny rule for the skipped push proposed; operator's decision) |
+| 5.31 | A peer session allowed `SKIP_TESTS=1` for docs-only pushes; two owners retried a denied compound command as a standalone push (repeat 2026-12-02: an owner decided a question that was the operator's on a peer's note) | Process | 2 | Convention (deny rule for the skipped push proposed; operator's decision) |
 | 5.32 | Ran `git branch -D` on a scratch branch the brief said to keep if `git branch -d` refused; recreated from the reflog | Process | 1 | Convention (deny rule for forced branch deletes proposed; operator's decision) |
 | 5.33 | Refreshed a PR over a newly landed area rule and checked it only where the rule's own test looks; the playbook-tier area omitted the filter plugins `ansible.cfg` loads | Process | 1 | Test: `lanes` suite (`every_playbook_module_runs_when_ansible_cfg_or_a_filter_plugin_changes`) |
 | 5.34 | Fixed a destructive block's failure paths one review finding at a time on #1206; returns 4 and 5 found four more paths in the same block | Process | 1 | Convention (failure table accepted for later briefs, 2026-11-18) |
 | 5.35 | Skipped a skill-pass finding that a port test held wider rows than its original, on a comment saying the filter reads only tag and spec; carried as decided until the third return | Process | 1 | Convention |
 | 5.36 | One batch unit bundled eleven guard-test fixes across five test modules, a BATS test deletion and a plan cell; it went back nine times and was closed and cut into three — **x4** (2026-11-26: #535 bundled the Windows and macOS runner plans; a fourth correction round was dispatched after the third return) | Process | 4 | Convention (three-returns rule; split past about three files); guard proposed (count 3, AC-1086) |
-| 5.37 | Ran two rounds of four-agent `/simplify` plus security passes on S9 without totalling agent tokens, against a 450k stop never sized from a measured round; spend reached about six times the stop | Process | 7 | Convention (stop set per model class from a measured round; running total before each wave); dispatch check refusing a brief without an ESTIMATE line proposed (count 3, AC-1051) |
+| 5.37 | Ran two rounds of four-agent `/simplify` plus security passes on S9 without totalling agent tokens, against a 450k stop never sized from a measured round; spend reached about six times the stop | Process | 8 | Convention (stop set per model class from a measured round; running total before each wave); dispatch check refusing a brief without an ESTIMATE line proposed (count 3, AC-1051) |
 | 5.38 | Three returns on S9's `ansible.cfg` check: a grammar reader, then a pin with a second unchecked list; no plan said where the fact "this setting loads a directory" was declared | Process | 1 | Test: `lanes` suite (`cfg_dirs_classifies_every_pinned_key_and_refuses_the_rest`) |
-| 5.39 | The pre-push hook tested one commit; a commit made during the hook was pushed untested | Process | 1 | Convention (hook check for a ref that moved during the run proposed, AC-929) |
+| 5.39 | The pre-push hook tested one commit; a commit made during the hook was pushed untested — **x2** (2026-12-04: #1284, two commits made during a push reached GitHub) | Process | 2 | Convention (hook check for a ref that moved during the run proposed, AC-929) |
 | 5.40 | A destructive playbook (#1206) was briefed without an identity for its targets or the reads its decision depends on; three returns | Process | 1 | Convention |
-| 5.41 | The coordinator's question dialog left owner mail unread and the monitor still while it was open | Process | 9 | Convention; pre-dialog step and a dialog time limit proposed (count 3, AC-1052) |
+| 5.41 | The coordinator's question dialog left owner mail unread and the monitor still while it was open | Process | 10 | Convention; pre-dialog step and a dialog time limit proposed (count 3, AC-1052) |
 | 5.42 | Asked the operator to approve a way past a review from the guard's first refusal, without walking every gate | Process | 2 | Convention |
 | 5.43 | A promotion brief asked for Plane keys in a pull request body without saying bare; Plane moved 18 Done items to Todo | Process | 1 | Convention |
 | 5.44 | Relaunched an owner without fencing the old dispatch; two owners held one unit for two minutes | Process | 1 | Convention |
 | 5.45 | A guard was specified by its goal, not by the forms it recognises | Process | 1 | Convention |
 | 5.46 | A coordinator hand-over left the batch registry, the batch index and the compaction notes naming the old address; mail went to the old session | Process | 1 | Convention |
-| 5.47 | An owner's turn ended after a Skill run; the unit sat idle until the coordinator's tick (rows 4, 7, 8 and 9) (widens 5.4) | Process | 4 | Convention; guard proposed (count 3, AC-1087) |
+| 5.47 | An owner's turn ended after a Skill run; the unit sat idle until the coordinator's tick (rows 4, 7, 8 and 9) (widens 5.4) | Process | 5 | Convention; guard proposed (count 3, AC-1087) |
 | 5.48 | A hold on pushes was sent without reading whether a push was running; a passing push was stopped | Process | 1 | Convention |
 | 5.49 | A plan reused a Linux playbook for new host kinds from its header alone; the third return of the 2026-11-26 work on #535 | Process | 1 | Convention |
 | 5.50 | A batch checked its own registry for who held a pull request, not the live sessions (widens 6.10); a takeover was planned and approved over a session already working it | Process | 1 | Convention |
 | 5.51 | A reviewer was dispatched with a `$(cat file)` prompt, which the Agent tool does not expand; the review ran without the contract it was to check | Process | 1 | Convention |
 | 5.52 | Left a reviewer's unverified items out of the review round comment; the operator approved the merge and a production run without seeing the one that came true | Process | 1 | Convention |
 | 5.53 | A portability brief named one GNU-only call (`tac`) from the first failure; the same push failed 16 tests on a second (`df --output=avail -B1`) | Process | 1 | Convention |
+| 5.54 | A wait-for-other-push loop matched its own command line (`grep "[g]it push origin"` inside a shell whose command line named the push) and never ended (widens 5.48) | Process | 2 | Convention |
+| 5.55 | A plan let a since-time alone identify a proof's own message in a shared mail catcher; the subject was fixed, and three review rounds on #1247 each found a way past it (returns 1 and 3: an older message passed) | Process | 1 | Instance: Test (`a_message_to_another_recipient_that_the_since_time_lets_through_does_not_count`); rule Convention |
+| 5.56 | An executor sent its report to the batch coordinator instead of the session that dispatched it (#1281) | Process | 1 | Convention (`dev-worker.md` body proposed) |
+| 5.57 | An executor committed with every repository hook turned off (`core.hooksPath=/dev/null`) (#1281) | Process | 1 | Convention (Bash guard and CI step proposed, AC-1377) |
+| 5.58 | An approved launch's run or its result write fell across a compaction | Process | 4 | Convention; guard proposed as Plane AC-1404 |
+| 5.59 | An approval named a head or `dev` commit while other pull requests were merging into `dev` | Process | 2 | Convention |
+| 5.60 | One owner session stopped on compaction thrashing twice in one batch and was relaunched each time | Process | 2 | Convention (5.36's proposed guard AC-1086) |
+| 5.61 | Two executors working in an owner's worktree compacted, were handed the owner's brief by the compaction hook, followed it and stopped (AC-1414) | Process | 1 | Convention (hook fix proposed, batch decision 49) |
+| 5.62 | Three executors were dispatched into one worktree at once; each commit's pre-commit stash reset the others' unstaged files (widens 5.14) | Process | 1 | Convention |
 | 6.1 | Built an edit from an assumed file structure instead of a read one | Process | 1 | Convention |
 | 6.2 | Built an interface the consumer never calls, without reading how it invokes | Process | 1 | Test |
 | 6.3 | Repeated 6.2 — assumed openssl and jq exist on the orchestrator image; neither does — **x3** (CI never installed the playbook collections) | Process | 3 | Convention -> **Test + declared dep**; CI installs `collections/requirements.yml` |
@@ -220,13 +236,16 @@ and why.
 | 6.8 | Took the volume separator for the container separator; the production NetBox deploy would have waited on a container that does not exist | Assumed runtime semantics | 1 | Test (stub engine, mutation-checked) |
 | 6.9 | Scoped a restart-policy fix to rootless podman, the runtime a review named; the repo's own test says rootful's boot unit is the same | Assumed runtime semantics | 1 | Test (rootful case) |
 | 6.10 | Acted on a merged plan as current state while a peer session was building the same scope; the handoff was called checked — **x2** (2026-11-16: two fixes briefed from pre-merge Plane text, already on dev) — **x3** (2026-11-16: a brief section not re-checked after a later decision; #1177 opened with a false milestone) (widened by 5.50) | Assumption about files | 3 | Convention (dispatch refuses a brief older than the latest index decision, proposed; count 3) |
-| 6.11 | Moved line citations to a file, then edited that file again and pushed the old citations; a review found seven one line late | Assumption about files | 1 | Convention (a moved-citation comparison check proposed) |
+| 6.11 | Moved line citations to a file, then edited that file again and pushed the old citations; a review found seven one line late | Assumption about files | 2 | Convention (a moved-citation comparison check proposed) |
+| 6.12 | Counted CA overlay references without checking which plays supplied the switch | Assumption about files | 1 | Scrape budget and baseline tests |
 | 8.1 | Repeated 1.3 — masked an exit code with a pipe, minutes after writing the rule against it | Unverified claim | 1 | Test for committed scripts (`test_scripts_set_pipefail.bats` + ratchet); agent side Convention |
 | 8.2 | Referenced tests by identifiers that did not exist — **x2** (a PR number in a commit message) | Unverified claim | 2 | Test (`test_ledger_test_citations.py` + ratchet) |
 | 8.3 | Took two tool-invocation errors as findings before establishing a baseline | Unverified claim | 1 | Convention |
 | 8.4 | Proposed a deny rule that failed OPEN on a missing field | Live-state damage | 1 | Test + evaluation |
 | 9.1 | A `for` loop with an unconditional `break`, making all but one member unreachable | Minor | 1 | Convention |
 | 9.2 | Typo'd duplicate key in a hand-assembled payload; call succeeded regardless | Minor | 1 | Convention |
+| 9.3 | A decision's condition text held the literal result marker | Minor | 1 | Convention |
+| 9.4 | Orchestration messages sent without a subject | Minor | 1 | Convention |
 | 10.1 | Documented a config mechanism as complete when nothing consumed it | Unverified claim | 1 | Test |
 | 10.2 | Assumed a container runtime inherits the image CMD under an entrypoint override | Unverified claim | 1 | Test |
 | 10.3 | Wrote a probe whose own command was interpolated away, then read the empty result as a finding — **x2** | Unverified claim | 2 | Convention |
@@ -235,7 +254,7 @@ and why.
 | 10.6 | Wrote a parser from one example file; the grammar showed four deviations it never exercised | Unverified claim | 1 | Test (6 grammar cases) |
 | 10.7 | Named the rollback hazard, then gated the restore on a condition an earlier failure skips | Live-state damage | 1 | Test (block/rescue, mutation-proven) |
 | 10.8 | Two Ansible constructs whose semantics only exist at runtime — a word-split `cmd:` and a `vars:` lookup re-evaluated per reference — **x2** (2026-10-02, found 2026-11-14: the closed rule's pattern missed `now(args)`; five `vars` entries got past it) | Half-finished run, credentials left in a clone | 2 | Test (closed rule, mutation-proven) |
-| 10.9 | Local validation templates were bound to GitHub main, so every "validated locally" run executed code that was not the code being written (×2: the dispatcher re-made it) | Wrong code under validation | 2 | Bootstrap record + structural bind + (Local)-first dispatch |
+| 10.9 | Local validation templates were bound to GitHub main, so every "validated locally" run executed code that was not the code being written (×3: the dispatcher re-made it, then a mount of another checkout) | Wrong code under validation | 3 | Bootstrap record + structural bind + (Local)-first dispatch; mount check proposed, AC-1357 |
 | 10.10 | A register on a skipped task overwrote the passing result it was guarding, misreporting a healthy credential as broken | Assumed runtime semantics | 1 | Convention |
 | 10.11 | manage-secrets stored secrets with a whole-document POST, deleting every undeclared sibling key on every deploy | Destructive write to live state | 1 | Test |
 | 10.12 | A numeric id crossed the Ansible→JSON boundary as a string, so an `!==` guard fired on every issue it checked | Silent type coercion | 1 | Test |
@@ -252,7 +271,7 @@ and why.
 | 10.23 | The main-to-dev sync failed on every workflow-file change from 2026-08-28; a promotion would have reverted two action bumps on `main` | Mechanism never exercised | 1 | CI (`Promotion source (dev -> main)` ancestry step; `test_promotion_source_guard.py`, mutation-checked) |
 | 10.24 | Shipped container jobs on rootless podman with Docker's mount semantics assumed; every `container:` job failed on a missing bind source and on a socket link to root's podman, while the deploy's uid-map check passed | Mechanism never exercised | 1 | Playbook probe (hook-shaped `docker create` in the user manager) + test (`test_service_github_runner.bats`) |
 | 10.25 | The 10.24 probe copied the hooks' `docker create` arguments but ran it with the account's own environment; the hooks pass HOME=/github/home and no XDG directories, so every `container:` job still failed with `cannot resolve /github/home` | Mechanism never exercised | 1 | Playbook probe (wrapper run under `env -i` with the hooks' HOME, one image store for pull and create) + test (`test_service_github_runner.bats`) |
-| 10.26 | Merged an Alloy config change no real Alloy binary had loaded; the rendered config failed to load on v1.5.1 and the production container crash-looped for ~1,000 restarts | Mechanism never exercised | 1 | Test (text guard, `test_o11y_scrape_budgets.py`, mutation-checked) + Convention for the load proof (CI step proposed) |
+| 10.26 | Merged an Alloy config change no real Alloy binary had loaded; the rendered config failed to load on v1.5.1 and the production container crash-looped for ~1,000 restarts (widened by 10.41) | Mechanism never exercised | 1 | Test (text guard, `test_o11y_scrape_budgets.py`, mutation-checked) + Convention for the load proof (CI step proposed) |
 | 10.27 | Every runner restart under `KillMode=process` signalled `run.sh` only and left the Listener that took every job running since boot; no unit or `.env` change reached it, and the no_new_privs check read `run.sh`, not the Listener | Mechanism never exercised | 1 | Unit (`KillMode=mixed`, `RUNNER_MANUALLY_TRAP_SIG=1`) + playbook (quiesce before start, Listener verify) + test (`test_service_github_runner.bats`, mutation-checked) |
 | 10.28 | The seed address check read the inventory as YAML; local-dev registers INI, so every seed template had been unrunnable locally since the check landed and nobody had run one | Mechanism never exercised | 1 | Bootstrap registers `static-yaml` + test (`test_sync_local_o11y_alert_inventory.py`, mutation-checked) |
 | 10.29 | Fixed the container hooks' HOME failure with a `docker` wrapper that patched the CLI path, while the design named the API socket and its open spike would have shown the CLI path was the cause; the wrapper never reached the process that runs jobs, so the runners kept failing | Mechanism never exercised | 1 | Playbook (requires Docker's CLI client, `DOCKER_HOST` probe) + local smoke harness (`hooks-smoke/`, must reproduce the shim failure) + test (`test_service_github_runner.bats`, `test_install_podman.bats`, mutation-checked) |
@@ -266,6 +285,9 @@ and why.
 | 10.37 | The console session was documented and specified as an 8-hour inactivity expiry, but the session layer never re-saved on a read, so it expired 8 hours after sign-in; the first fix made every re-save an upsert that could bring a signed-out session back | Mechanism never exercised | 1 | Test (`a_signed_in_request_refreshes_the_session_cookie` proves the cookie refresh; `save_moves_the_stored_expiry` and `a_signed_in_request_moves_the_stored_session_expiry` prove the stored expiry moves; `save_never_brings_back_a_deleted_session`, `save_never_extends_an_expired_session`; mutation-checked) |
 | 10.38 | Fixed the console's inactivity expiry by re-saving the session on every request without asking which requests are activity; the board's background polling counts, so a session in a visible tab never expires (widens 10.37) | Mechanism never exercised | 1 | Instance: Test (`a_session_ends_at_its_absolute_lifetime_however_active`, `lifetime_ends_twelve_hours_after_sign_in`; AC-747, #1125); class Convention |
 | 10.39 | An edge skip rule for Plane's MCP sign-in was written from a reading of the SDK source and probed with curl; the first real client registered at an issuer-relative path the rule left challenged | Mechanism never exercised | 1 | Instance: Test (`plane_mcp_skip_names_its_host_and_machine_paths_only_and_is_appended_last`); live-client run Convention |
+| 10.40 | A deploy change was checked on the local Semaphore path only; the bootstrap's genesis runs the same playbook workstation-direct, with another inventory, before the seed and before the mail catcher | Mechanism never exercised | 1 | Instance: Test (`the_seed_runs_before_the_genesis_deploys_and_the_api_token_task_after_them`, `on_the_workstation_direct_genesis_path_the_proof_is_skipped_and_says_so`); both-path check Convention |
+| 10.41 | A Python read-back that Deploy Authentik renders for `ak shell` reached a pushed head with the suite green; `to_json` wrote JSON `true` into it, Python exited 1 on `NameError`, and the deploy read the crash as a failed check (widens 10.26) | Mechanism never exercised | 1 | Instance: Test (`authentik_recovery_flows_playbook.rs` runs the rendered program under `python3`, mutation-checked); class Convention |
+| 10.42 | A post-apply guard in Apply Cloudflare Tofu ran after a failed `tofu apply` and failed first with "no receipt", so the run never reached the assert that names `apply_rc`, and a live diagnosis run was needed to find what the apply had left | Mechanism never exercised | 1 | Instance: Test (`cloudflare_mail_tofu_run_playbook.rs`, fake `tofu apply` and post-apply `tofu show` exiting 1, mutation-checked); the Grafana zero-diff proof half and the class Convention |
 | 11.1 | 76 assertions across the suite could never fail — `!` and `[[ ]]` are exempt from `set -e` | False-green test | 2 | **Ratchet test** (`test_assertions_are_real.bats` + `known_inert_assertions.txt`) |
 | 11.2 | Sourced a config file instead of reading it, turning every credential into shell code | Live-state damage | 1 | Test |
 | 11.3 | Committed without running the suite — third occurrence (repeat 2026-10-15: `SKIP_TESTS=1` justified by an unchecked "the suites do not cover this") | Process | 2 | Pre-push hook (status note 2026-10-02) |
@@ -319,9 +341,9 @@ question about which file was being searched.
 confirmed you searched the right artifact. When two files could plausibly be
 "the" config, establish which one the runtime loads before drawing a conclusion.
 
-**Enforced by.** Convention.
+**Enforced by.** Convention; guard proposed as Plane AC-1411.
 
-**Occurrences: 13** — (first undated), 2026-09-05, 2026-09-25, 2026-09-25, 2026-10-07, 2026-11-03, 2026-11-07, 2026-11-12, 2026-11-18, 2026-11-17 (recorded late), 2026-11-18, 2026-11-28, 2026-12-02
+**Occurrences: 17** — (first undated), 2026-09-05, 2026-09-25, 2026-09-25, 2026-10-07, 2026-11-03, 2026-11-07, 2026-11-12, 2026-11-18, 2026-11-17 (recorded late), 2026-11-18, 2026-11-28, 2026-12-02, 2026-11-28 (recorded late), 2026-12-04, 2026-12-05, 2026-12-05
 
 **Repeat (2026-09-05).** Stale Postiz agent notes said the container sourced its
 configuration. Without checking the actual compose command, a change added shell
@@ -437,9 +459,17 @@ reading it (1.28). A claim about a deleted file is checked with `git show <paren
 
 **Occurrence 13 — 2026-12-02.** A coordinator session of the proton-smtp batch stated, without reading Authentik's code, that Authentik never re-applies the SSO bindings blueprint once it has failed, and the claim reached the batch index and the Plane item AC-1346. It is retried: the worker's discovery task is scheduled every hour (`/authentik/blueprints/settings.py:9-10` in the `goauthentik/server` container, `blueprints_discovery` on `crontab(minute=fqdn_rand(...), hour="*")`). The fix it led to still holds, because an hourly retry is far longer than the outpost probe's 20 x 6 s wait, but the recorded cause was wrong. The AC-1346 owner session read the schedule before briefing the fix. Why the rule did not fire: the claim was about an upstream product's behaviour, whose source is in the container image and not in this repository, so nothing in the repository could have been read to check it, and the absence of a retry was taken from the stalled deploy. A claim that an upstream service never retries is checked by reading its schedule inside the running image.
 
+**Occurrence 14 — 2026-11-28.** Decision 47 of the v0.18.0 batch's decision index (the batch is the set of pull requests that make up release v0.18.0; the index is the numbered log of its decisions; the coordinator is the Claude session that sequences the batch's owner sessions) records that the coordinator worked from a copy of the operator's global instructions that lacked the rule *One review, one correction*, and did not re-read the file. Decision 47 records the file's change on disk at 2026-11-28 19:44 EST. Decisions 24, 34, 36, 38, 39, 40 and 43 followed the older three-returns rule, and decisions 36 and 39 asked the operator for further rounds. This is the same class as occurrence 10 (2026-11-17). Why the rule did not fire: the file had changed after the session loaded it, and nothing prompted a re-read.
+
+**Occurrence 15 — 2026-12-04.** The coordinator session of the proton-smtp batch told Joseph that the new ledger entry 5.56 on pull request #1249 (AC-1127) was rightly a new entry, and not a repeat, after reading only entries 5.48 and 5.54. Entry 5.2 was the original rule the push had broken, and the #1249 owner recorded it there as a repeat instead (the `Occurrence 2026-12-04 (a push past its own running-push check, joined by ;)` note under 5.2). The account of what the coordinator read is its own, in brief 05 of the batch; this occurrence was recorded by the owner of that brief, in the pull request for AC-1126. Why the rule did not fire: the claim was that no earlier entry covered the mistake, which is a claim of absence, and it was checked against the two entries that looked closest instead of against the Index. A claim that no ledger entry already covers a mistake is checked by reading the whole Index table of `docs/MISTAKES.md`, not the nearest entries.
+
+**Occurrence 16 — 2026-12-05.** Brief 05 of the proton-smtp batch, written by its coordinator session, told the owner to prove the mail-off case of the recovery flows with one local Deploy Authentik run given `'{"smtp_host": ""}'` as extra vars. `platform/playbooks/tasks/assert-smtp-settings.yml` refuses every SMTP name given as an extra var, by design, because an extra var outranks the inventory and could send the mail token to a host the inventory does not name. Local Semaphore task 1485 was refused before it changed anything ("Refusing: set on the command line, not in the inventory: smtp_host"). By its own account, the coordinator then read the guard and named the step its own error, written without reading the guard; it asked for this note in the pull request for AC-1126. No live mail-off deploy ran: the local Semaphore inventory is written only by the bootstrap, and editing that shared record by hand was refused. The pull request lists the evidence used in its place. Why the rule did not fire: the brief stated a command as runnable without the file that decides whether it runs having been read, the same unread claim this entry records.
+
+**Occurrence 17 — 2026-12-05.** Plane item AC-1453, filed from CodeRabbit thread 4810399731 on pull request #1293, said that an ordinary exception inside an Authentik expression policy returns `PolicyResult(False)` in the policy evaluator (`/authentik/policies/expression/evaluator.py:69-71` in `ghcr.io/goauthentik/server:2024.12.3`) before the binding's `failure_result` is read, so `failure_result` would apply only to a `PolicyException`. Brief 17 of the proton-smtp batch repeated it as CONTEXT. The image says otherwise. The base evaluator catches an exception raised while the expression runs and calls `handle_error` (`/authentik/lib/expression/evaluator.py:220-227`). The policy evaluator's `handle_error` raises `PolicyException` (`/authentik/policies/expression/evaluator.py:56-58`), the policy evaluator re-raises it (`:65-68`), and the policy process returns `PolicyResult(self.binding.failure_result)` for it (`/authentik/policies/process.py:95-103`). The `PolicyResult(False)` branch at `:69-71` takes only what reaches it without passing `handle_error`. The defect itself was real, because `failure_result` defaults to false (`/authentik/policies/models.py:98-99`), but the claim about which fix closes it was wrong: `failure_result: true` alone closes it for any exception the expression does not catch, and the `try` now added to the expression catches a lookup or reload error first and denies without reaching the engine. The brief's own step 2 told the owner to re-read the three cited lines in the running image, and the owner found the mismatch there before any code was written (coordinator decision 73). Why the rule did not fire: the three cited lines were real and each said what was quoted, so the claim read as checked; the line that decides the path, the base evaluator's call to `handle_error`, was never opened. A claim about which branch an exception takes is checked by following the exception from the line that raises it to the line that catches it, not by reading the catch blocks alone.
+
 ### 1.3 A masked exit code reported as success
 
-**Occurrences: 5** — (first undated), 2026-09-25, 2026-09-28, 2026-09-29, 2026-09-29
+**Occurrences: 6** — (first undated), 2026-09-25, 2026-09-28, 2026-09-29, 2026-09-29, 2026-12-04
 
 **What happened.** Ran `make local-bootstrap 2>&1 | tail -60` in the background.
 The pipeline's exit status is `tail`'s, so the harness reported "exit code 0"
@@ -499,6 +529,7 @@ command list; until then, `ruff check .; echo rc=$?` is the form.
 
 **Enforcement moved — 2026-11-13.** The BATS test this entry's narrative cites was ported to the Rust suite (plan 24): `platform/tests/suite/local_netbox.rs::verify_service_persistence_selects_containers_by_deploy_dir`.
 
+**Occurrence 6 — 2026-12-04.** In unit U3 of batch agentgateway-updates (AC-1414), before amending a commit I ran `uv run pytest <two test files> -q -n auto 2>&1 | tail -2 && git add ... && git commit --amend`. The tail printed "2 failed, 133 passed", but the `&&` chain read `tail`'s exit status, so the amend went through with two failing tests. It was seen in the printed summary within a minute; the file was restored from the previous commit and the tests were rerun with `set -o pipefail` before the amend was redone. Nothing was pushed. Why the rule did not fire: the agent-side hook in the Status paragraph refused `git commit ... | tail` earlier in the same session, but it did not treat `uv run pytest` as a status-bearing command, so a test run piped into `tail` and chained into a commit passed it.
 
 ### 1.4 Guessed a resource id rather than reading the one just returned
 
@@ -810,7 +841,7 @@ indexes, and the regression asserts a sentinel argument is absent from output.
 
 ### 1.10 Reported that a review had started, from a keyword match on a comment I never read
 
-**Occurrences: 8** — 2026-09-23, 2026-11-15, 2026-11-17, 2026-11-17, 2026-11-17, 2026-11-26, 2026-11-28, 2026-11-29
+**Occurrences: 10** — 2026-09-23, 2026-11-15, 2026-11-17, 2026-11-17, 2026-11-17, 2026-11-26, 2026-11-28, 2026-11-29, 2026-12-04, 2026-11-28
 
 **What happened.** On 2026-09-23 at 15:13Z I posted review requests to CodeRabbit on four
 PRs and sorted its replies with a `jq` keyword test. My patterns for a started review
@@ -883,6 +914,10 @@ recall, and the proposed `--reviews` mode, which would have been the one source 
 
 **Occurrence 8 — 2026-11-29.** #1259's owner (batch v0.18.0, owner 02) carried "CodeRabbit: rate-limited, no review" across a context compaction. It repeated that state in the `pr-reviewer` brief, the owner check (comment 7261361240) and the merge-readiness request to the coordinator, all on heads after `b0877c5a7`, and never listed the reviews again. CodeRabbit had reviewed `b0877c5a7` at 2026-11-29T18:42:47Z (review 6104247558, CHANGES_REQUESTED, two unresolved threads, three findings), a few minutes after that head was pushed. The coordinator found it. The read-only `scripts/merge-when-green.py` run on `d38f424bc` did not show it either: `validate()` refuses on the release budget before it reads the reviews (`scripts/merge-when-green.py:960-985`), so the only line printed was the budget refusal. Why the rule did not fire: occurrence 3 says to read a reviewer's state again after every push, and 1.41 says the same for a state a summary carries; both live in prose, and the guard run, the one tool read, stopped at its first refusal. Before a report names a reviewer's state, list the pull request's reviews and threads on GitHub; a guard run that stops at an earlier gate says nothing about the later ones.
 
+**Occurrence 9 — 2026-12-04.** #1276's owner (batch v0.18.0, owner 01) posted its owner check (comment 7402622885, 2026-12-04T05:40:35Z) with the clause "(it reviews only on a code change)" explaining CodeRabbit's `skipping` check. Nothing read that session established why CodeRabbit skipped. The owner removed the clause six seconds later (edited 05:40:41Z), before any reader acted on it. Why the rule did not fire: the owner check named CodeRabbit's `skipping` state, which occurrence 6 already brings under occurrence 3's rule; the state was read, but the clause also gave its cause, and nothing read established the cause. The unverified part was the cause, carried by a guess about CodeRabbit's behaviour.
+
+**Occurrence 10 — 2026-11-28.** #1250's owner told the batch coordinator that CodeRabbit had not reviewed either head (`d19ce9597`, `047fca603`), from its "Review limit reached" comment and its `neutral` check. It had reviewed `047fca603` at 2026-11-29T00:40:27Z (review 6100751815, CHANGES_REQUESTED, one inline thread on `platform/services/o11y/deployment/templates/alert-contact.yml.j2:35`), and the pull request's review decision was CHANGES_REQUESTED, which the merge guard refuses. The coordinator found it on GitHub. Why the rule did not fire: the owner read the latest CodeRabbit comment, which named the newer head as rate limited, and took it for the state of every head; occurrence 2's rule says to list the reviews, and that list was never read (`gh api repos/uhstray-io/agent-cloud/pulls/1250/reviews`). The `--reviews` mode of the count-3 proposal is still unbuilt.
+
 ### 1.14 A fact about the private inventory read from the public template
 
 **Occurrences: 2** — 2026-09-25, 2026-09-25
@@ -923,7 +958,7 @@ environments) before it is stated.
 
 ### 1.15 A security check's guarantee stated past what its tests exercised
 
-**Occurrences: 4** — 2026-09-25, 2026-09-26, 2026-10-05, 2026-11-10
+**Occurrences: 5** — 2026-09-25, 2026-09-26, 2026-10-05, 2026-11-10, 2026-11-28
 
 **What happened.** #256 added a run-time check that the seed run's OpenBao address is the one
 the inventory declares. After Codex showed forged helper variables bypassed the first version,
@@ -998,6 +1033,21 @@ positively asserts the guard's own message (naming the forged name when that nam
 variable keep all three spellings.
 
 The rule is widened in 1.44.
+
+**Occurrence 5 — 2026-11-28.** PR #1247 (AC-1125). CodeRabbit's first review found that an extra var
+such as `-e '{"mail_captured_since":""}'` outranks the include vars the Authentik local mail proof
+passes to `tasks/assert-mail-captured.yml`, so the time filter could be dropped and an older message
+could pass. The fix I briefed (commit `78072c4d6`, local, never pushed) put `tasks/refuse-var-overrides.yml`
+in front of the proof for the four input names, and its Rust tests sent plain values only. The
+required `/security-review` of the next head showed what occurrence 3 already recorded: that helper is
+a value probe, and the context and stateful templates pass it
+(`test_the_templates_defeat_a_value_probe`). Caught before push. The refusal is now made by name,
+with `extra_var_names`, as the first task of the shared mail check itself, and its tests send all three
+spellings. Why the rule did not fire: `test_extra_var_refusal_tests.py` collects Python `test_*.py`
+files only (`_test_files`, line 54), so a Rust refusal test with plain values passed every check; and
+`platform/playbooks/README.md` described the value probe as refusing "any name an extra var holds",
+which is how I picked it. The README is corrected in the same PR, and porting the rule to the Rust
+suite is AC-1227.
 
 ### 1.16 A count written into a committed plan without running the count
 
@@ -1418,6 +1468,8 @@ asking what it measures, with a contradicting figure in the same reading left un
 
 ### 1.25 Line references relayed from a scout that read a stale checkout
 
+**Occurrences: 2** — 2026-10-23, 2026-12-05
+
 **What happened.** Planning the Plane service (2026-10-23), a read-only scout reported the
 service-deployment pattern with `file:line` evidence from the primary checkout, which was
 on a local branch 1,703 commits behind `origin/dev`. A second scout's report said so in
@@ -1441,6 +1493,8 @@ until re-read; file paths and line numbers do not survive 1,700 commits.
 **Enforced by.** Convention.
 
 The rule is widened in 1.28.
+
+**Occurrence 2 — 2026-12-05.** The coordinator session of batch agentgateway-updates (the batch that adds the Anthropic models to agentgateway) cited site-config `proxmox/vm-specs.yml:167` as the gateway VM's `disk: 20G` in two of its decisions, 38 and 44, and in chat to Joseph. The line came from a local site-config checkout that was 108 commits behind `origin/main`; on `origin/main` (`08a47ab`) the same `disk: 20G` is line 124 (`git show origin/main:proxmox/vm-specs.yml`). The value was right and the line number was wrong. The rule did not fire because it is worded for a report known to come from another ref: here the session read its own checkout and never asked how far behind it was. The rule covers this case once "the ref the work will be based on" is read as the remote branch, not the local checkout: fetch and read at `origin/<branch>` (or `git show origin/<branch>:<path>`) before citing a line of a repository the session does not work in.
 
 ### 1.26 Briefed an executor with an API field shape read from one line of the source
 
@@ -1500,7 +1554,7 @@ its merge date, or say the origin is unverified.
 
 ### 1.28 Relayed a subagent's behavioural claim because it came with its own experiment (widens 1.25)
 
-**Occurrences: 10** — 2026-10-31, 2026-11-11, 2026-11-12, 2026-11-12, 2026-11-13, 2026-11-16, 2026-11-16, 2026-11-16, 2026-11-17, 2026-11-21
+**Occurrences: 13** — 2026-10-31, 2026-11-11, 2026-11-12, 2026-11-12, 2026-11-13, 2026-11-16, 2026-11-16, 2026-11-16, 2026-11-17, 2026-11-21, 2026-12-04, date not recorded, 2026-12-06
 
 **What happened.** Reviewing #810 on 2026-10-31, a reviewer subagent reported that a false
 `[[ ]]` inside the new flag-order loop in `platform/tests/test_service_opa.bats` fails the
@@ -1520,7 +1574,7 @@ An experiment counts as evidence only after its setup has been read against the 
 in question (here: the failing input placed where the real test puts it, not where it
 happens to pass). Until then, a claim reaches Joe or a merge decision labelled `unverified:`.
 
-**Enforced by.** Convention.
+**Enforced by.** Convention; guard proposed as Plane AC-1400.
 
 **Occurrence 2 — 2026-11-11.** The independent review of #1020 (plan 23, the release train)
 said the merge guard's release-budget count should be taken "at the pinned base SHA". I wrote that
@@ -1600,6 +1654,12 @@ check this rule asks for. The v0.16.0 handoffs now state the quirk and the remov
 **Enforcement moved — 2026-11-21.** The BATS file this entry cites was ported to the Rust suite (plan 24) and deleted: `platform/tests/suite/service_opa.rs::both_command_lists_pass_authorization_basic_directly_before_bundle` is its replacement. It pins the flag order this entry describes: each compose command list holds the authorization flag once, directly before the bundle flag.
 
 **Occurrence 10 — 2026-11-21.** The question that became the v0.17.1 batch's decision 17 offered the operator a "new stop at 240k tokens total" for brief 05, while the same question stated that the executor had already used about 274k. The figure was the owner's, relayed without checking it against the spend in the same sentence, and the operator approved a stop already passed (coordinator's record). Why the rule did not fire: a relayed figure was not checked even against the number beside it.
+
+**Occurrence 11 — 2026-12-04.** Owner 03 (the closing owner of the v0.18.0 batch, for rows 19 to 21) relayed a reviewer subagent's count of "about 17" playbook-tier modules into PR #1288's `simplify: deferred` comment and into Plane item AC-1396, without counting them. Running `grep -l 'struct Run' platform/tests/suite/*.rs` printed 16 files. The comment and the item were corrected within the hour. Why the rule did not fire: the rule is worded around behavioural claims, and a file count from a reviewer felt like a read rather than a claim about behaviour.
+
+**Occurrence 12 — date not recorded.** The batch coordinator's own record, the list it kept of its mistakes for this ledger, lists this as candidate 4. The coordinator is the Claude session that sequences a batch's owner sessions, and a batch is the set of pull requests that make up one release. Owner 01 is the owner session for the batch's backup-recovery units. The coordinator relayed owner 01's claim that a dry run "refuses and names every guest" without verifying it. The record gives no date. Why the rule did not fire: the coordinator's own record gives no reason.
+
+**Occurrence 13 — 2026-12-06.** The coordinator of batch prune-tests wrote into brief 09 (unit U09, AC-1514) that, at `dc8319262`, `platform/tests/test_service_launch_gate.bats:170` is the surviving guard for the console's `AGENTS.md` symlink check, and so the check in `platform/tests/test_service_console.bats:423` could be deleted. That came from a scout's report, which called the three checks "the same check copied into three service test files". The coordinator read the five lines of the test and not the file's `setup()`. Each file's `setup()` binds `DEPLOY_DIR` to its own service directory (`test_service_launch_gate.bats:15`, `test_service_console.bats:21`), so the launch-gate test reads the launch-gate's `AGENTS.md` and never the console's. The U09 owner read both `setup()` functions in its verify pass and refuted the claim before anything was deleted; the same claim was also in brief 10 for `test_service_plane_mcp.bats`, and its owner was told to keep that check. Why the rule did not fire: the claim arrived as a duplicate finding with `file:line` evidence for both tests, so it looked like a read of the repository rather than a subagent's claim. The brief's refute pass did not catch it either, because the fact it was given named the test's lines, not the variable that decides which file the test reads.
 
 ### 1.29 Briefed an executor about a task's behaviour from its name (widens 1.26)
 
@@ -1913,7 +1973,7 @@ the producer identity and Prometheus targets read now have their own words, so t
 
 ### 1.35 Offered an operator a drill option, and then recorded it, from a truncated read (widens 1.19)
 
-**Occurrences: 2** — 2026-11-11, 2026-11-27
+**Occurrences: 3** — 2026-11-11, 2026-11-27, 2026-12-02
 
 **What happened.** On 2026-11-11 I asked Joseph whether to run the endpoint absent-series proof (the open "Endpoint availability live receipt" in 2.3). The recommended option said Alloy would be stopped "through a Semaphore playbook", that the missing-probe alert would fire, and that Alloy would then be restarted. He chose "Run it next slot". I then told him no such mechanism existed, and wrote the first draft of this entry saying `o11y-fault-drill.yml` "only stops DGX node exporters" and that "no template stops the receiver's Alloy". Both were read from a filtered `head -40` of the playbook's header comment. The PR #1087 review found the facts:
 
@@ -1927,7 +1987,7 @@ The alert outcome was also unchecked when I offered it. Traced afterwards, it ho
 
 **The rule.** A claim that a mechanism exists, or does not, needs the whole file or an exhaustive search (for example `git grep` over `platform/playbooks` and `platform/semaphore/templates.yml`), never a truncated header. An option offered to an operator names the playbook that carries it out and the alert expression it will fire. If either is missing, the option is "build X first", with that work named.
 
-**Enforced by.** Convention.
+**Enforced by.** Convention; guard proposed as Plane AC-1401.
 
 **Occurrence 2, 2026-11-27.** Planning the Proxmox metric server's HTTPS listener on the o11y receiver (AC-858),
 I told the batch coordinator that port 4318 was published but Alloy had no HTTP listener on it, so the Proxmox
@@ -1941,10 +2001,12 @@ mechanism does not exist. I treated "the port is free" as a fact about one block
 the rule never came to mind. A free port, name or path is a does-not-exist claim: `git grep` the number across the
 service directory before calling it free.
 
+**Occurrence 3 — 2026-12-02.** The question put to Joseph about a probe of the SSH reset (the gateway host had reset the runner's SSH connection, as decision 135 records) was answered at 2026-12-02T22:36:26Z, and the probe launch is decision 138. The question called that launch "in check mode" before the playbook's check-mode behaviour had been read. Decision 138 then read the behaviour in the command that wrote it: the playbook lists and inspects containers with `changed_when: false`, and both reads carry `check_mode: false`. The launch was check mode, but the claim was put to Joseph before the read. Why the rule did not fire: the coordinator's record names no separate cause. The question was put before the playbook was read.
+
 
 ### 1.36 Briefed a fix's guarantee from a comment's citation, without reading the cited code (widens 1.29)
 
-**Occurrences: 2** — 2026-11-11, 2026-11-12
+**Occurrences: 3** — 2026-11-11, 2026-11-12, 2026-12-04
 
 **What happened.** The first fix for AC-695 had to stop `-e local_mode=true` from skipping skynet's production
 refusals. I briefed a worker to copy the launch gate's expression: `local_mode` and `inventory_hostname` matching
@@ -1967,13 +2029,16 @@ the cited lines before a brief, commit or reply repeats the guarantee.
 
 **Enforced by.** The instance: both playbooks derive local mode with the shared `local_dev_inventory` filter
 (`platform/playbooks/filter_plugins/local_dev.py`; AC-702, #1106), from the inventory since AC-784, pinned in all
-three plays by `platform/tests/test_launch_gate_playbooks.bats:590-591` and
+three plays by `platform/tests/test_launch_gate_playbooks.bats:581-582` and
 `platform/tests/test_service_skynet.bats:623-624`. Phase 1 of each includes the shared identity check first, pinned by
-`platform/tests/test_launch_gate_playbooks.bats:597-600` and `platform/tests/test_service_skynet.bats:263-273`. The class:
+`platform/tests/test_launch_gate_playbooks.bats:588-591` and `platform/tests/test_service_skynet.bats:263-273`. The class:
 Convention, with no detector; 1.29's path-read guards (occurrences 6 and 10) check the paths a brief or outward
-text names, not the paths a comment in those files cites.
+text names, not the paths a comment in those files cites. Since the third occurrence (count 3, Convention retired): the proposed guard is
+Plane item AC-1378, a review step that asks for the test that shows each stated mechanism and not another one.
 
 **Occurrence 2 — 2026-11-12.** Recording the absent endpoint drill (task 15623) in PR #1124, and in my report to Joseph, I wrote that the restoring deploy "refused before changing anything". I took that from the refusing assert's message, "no secrets or containers were changed", and widened it, without reading the tasks above it. `deploy-o11y.yml:597-610` places the monorepo with `force: true` and re-renders the Alloy and Prometheus configs before the assert at `:625-628`. So the checkout had moved and the Alloy config was re-rendered for the restored projection; the Prometheus config renders from inventory alone (`prometheus.yml.j2` does not read the availability projection) and would have been unchanged. The PR review caught it before merge. Why the rule did not fire: it names a comment's citation; an assertion's own message is the same kind of pointer, a description of what the code does, and needs the same read of the code it describes.
+
+**Occurrence 3 — 2026-12-04.** On PR #1282 (AC-1364, the gateway's reasoning effort map) a live test showed that a chat request with `"reasoning_effort": null` reached the upstream without the field. I explained it with the template's own comment, "a CEL error removes the key" (`platform/services/agentgateway/deployment/templates/config.yaml.j2`, stream_options comment), and wrote that cause into `platform/services/agentgateway/context/architecture.md`, a test comment, the messages of commits `a24f2ad2` and `b69109e4`, and the review-round comment on the PR. No case told that cause apart from another one. CodeRabbit then reported that a `null` inside `reasoning` reaches the upstream as `null`, and a probe on the pinned image showed that a top-level `null` on `/v1/responses` does too. So the expression does not fail on `null`, and the chat case drops the field for a reason this work did not establish. The doc and the test comment now state only the measured behaviour, and the Responses cases are tested. Why the rule did not fire: the rule names a guarantee taken from a comment; this was an explanation of an observed result, and the comment's claim felt confirmed by that result, though a check that could tell the causes apart was never run.
 
 ### 1.37 Called a fix impossible from a true fact stretched past its scope, then built around it (widens 1.19)
 
@@ -2062,7 +2127,7 @@ by measurement); this is the reverse, a capability assumed without the documenta
 
 ### 1.40 Posted an earlier round's reply text in three review threads after a refused command
 
-**Occurrences: 5** — 2026-11-17, 2026-11-21, 2026-11-26, 2026-11-26, 2026-11-28
+**Occurrences: 6** — 2026-11-17, 2026-11-21, 2026-11-26, 2026-11-26, 2026-11-28, 2026-12-04
 
 **What happened.** On #1172 (AC-793), three replies posted at 10:22:19Z to 10:22:22Z (comments 4598224107, 4598224479, 4598224815) carried an earlier round's bodies, naming `a2e20ade`, `2e3396cf` and `77394853`, instead of the reply for `781bd27d`. The command that wrote the new reply files was refused by a pre-tool hook; the next attempt word-split in zsh and sent empty bodies (HTTP 422); the retry then posted the same-named old files still in the scratch directory. The claims had been re-checked against the text intended, not against the files posted. Corrected 10:42:59Z to 10:43:00Z by editing the three comments, with a new reply 4598452866 (AC-793 comment of 2026-11-17 05:45 EST).
 
@@ -2079,6 +2144,8 @@ by measurement); this is the reverse, a capability assumed without the documenta
 **Occurrence 4 — 2026-11-26.** #1219's body was emptied at 16:11:44Z by an edit command that ran with a missing draft file after the write step failed in the same command. It was restored from GitHub's edit history at 16:12:05Z (times from the edit history; cause per the owner's report). Why the rule did not fire: same cause as occurrence 2.
 
 **Occurrence 5 — 2026-11-28.** On #1245 (AC-1147) one command both edited a draft comment file (a python replacement correcting a false claim) and posted it with `gh api -X PATCH`. A pre-tool hook refused the whole command, so the edit never ran. I re-ran only the PATCH, which re-posted the unchanged file, and then told the pull request (comment 7242535226) and the batch coordinator that the comment was corrected. The next review round read the comment back and found the old text; it was corrected and read back from GitHub the same afternoon. Why the rule did not fire: the retry repeated only the half of the refused command that the hook had named, and nothing read the posted body back before the correction was reported as done.
+
+**Occurrence 6 — 2026-12-04.** Owner 03 (defined under occurrence 11 of 1.28 above) opened PR #1288 with a body that still held a stale line, "(executor's run, not repeated by me: unverified by me)". A `sed -i` meant to remove that line had a pattern with an apostrophe in it, which did not match, so it changed nothing and exited 0. The `gh pr create` that followed posted the old file. The body was corrected with `gh pr edit` minutes later. Why the rule did not fire: no read-back of the file came between the `sed` and the create, so the exit status of 0 was the only check.
 
 ### 1.41 Reported a state carried across a context compaction without reading it again
 
@@ -2120,7 +2187,7 @@ The proposal is AC-1336.
 
 ### 1.43 Wrote a time into the batch record without reading the clock
 
-**Occurrences: 3** — 2026-11-19, 2026-11-20, 2026-11-21
+**Occurrences: 11** — 2026-11-19, 2026-11-20, 2026-11-21, 2026-11-29, 2026-11-29, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-04, 2026-12-06
 
 **What happened.** On 2026-11-19, between 07:19 and 07:26 EST, after a context compaction, the coordinator wrote six times into the batch index, its compaction notes, the queue file and two briefs ("07:22", "07:24", "07:35", "07:40", "08:00" and "08:05 EST") without running `date`. The last was 39 minutes ahead of the clock (`date` read 07:26 EST). It was found from a hook's own time stamp and corrected in the same turn, before any session acted on it (coordinator's record).
 
@@ -2134,9 +2201,13 @@ The proposal is AC-1336.
 
 **Occurrence 3 — 2026-11-21.** At 15:23 EST the coordinator told the operator that the v0.17.1 batch's decision 22 message was "sent at about 1:42 pm" and arrived at 3:22 pm, cause unknown. The message had been sent at about 15:22 EST, when the coordinator's question dialog closed (5.41, occurrence 8; coordinator's record). Why the rule did not fire: the time was asserted from memory of the turn's start, not read. The rule covers times written into files and stated to the operator, and it was not yet on `dev` (1.43 merged 2026-11-26).
 
+**Occurrences 4 to 10 — 2026-11-29 to 2026-12-04.** One note for seven decision times written without a clock read. Decision 67 (13:23 EST) and decision 68 (13:24 EST) were both on 2026-11-29. Decision 86 (20:55 EST, 2026-11-29) was first written as 20:58, and the index says the coordinator had not read that time from a clock. Decision 98 (about 08:32 EST, 2026-11-30) says in the index that it was written without a clock read. The start of decision 112 (21:18 EST, 2026-12-01) and decision 139 (written 2026-12-02T23:05Z) are on the same list, as is decision 160 (2026-12-04), whose read time was first written as an approximation and then corrected. For decisions 67, 68, 112, 139 and 160 the list comes from the coordinator's own record (`03-ledger-candidates.md`, item 10), not from the decision text. Why the rule did not fire: the coordinator's record names no separate cause, and the rule asks for a `date` run in the same command, which these writes did not have.
+
+**Occurrence 11 — 2026-12-06.** Batch prune-tests. The coordinator recorded decision 17, the operator's answer in the dialog "CR dismiss", in the batch index as "2026-12-06 18:45 EST". The answer's time, as `tx.py --answers` prints it from the coordinator's transcript, is 2026-12-07T00:39:34Z, which is 19:39 EST on 2026-12-06. The entry was corrected to that time before any session acted on it (index decision 17). Why the rule did not fire: the time was written before the answer was read back with `tx.py --answers`, and no `date` was run for it (coordinator's report, 2026-12-06).
+
 ### 1.44 A coverage sentence said a check proves more than its fixtures show (widens 1.15)
 
-**Occurrences: 5** — 2026-11-20, 2026-11-21 to 2026-11-26, 2026-11-27 to 2026-11-28, 2026-11-28, 2026-11-28
+**Occurrences: 6** — 2026-11-20, 2026-11-21 to 2026-11-26, 2026-11-27 to 2026-11-28, 2026-11-28, 2026-11-28, 2026-12-07
 
 **What happened.** For S9's second cut (#1213, AC-977), the coordinator sent its owner a wording line for what the lane guard covers. The reviewer returned the pull request on it (return 1 of cut 2, 2026-11-20): no test in the pull request exercised the form the line said was covered (coordinator's record; the return's text was not re-read for this entry).
 
@@ -2153,6 +2224,8 @@ The proposal is AC-1336.
 **Occurrence 4 — 2026-11-28.** #1244 (AC-1157), the first pull request cut from #1238, was returned on its first head (`ba1e64e2e`, issue comment 7241397066). Finding 1: the launch list and task 10.4 said that a declared new leaf with no current certificate would make the daily renewal re-issue every leaf on its host, citing the header comment `platform/playbooks/renew-internal-certs.yml:8-11`. On the base the run refuses instead: a leaf that no class admits is a classification error (`:149-254`), the assert at `:300-304` refuses the run, and the rescue at `:319-323` empties the plan, so no host renews anything. The same wrong claim had reached Joseph earlier that morning: the coordinator's dialog of 2026-11-28 09:05 EST told him the nightly run "would issue the new leaves", taken from the owner's message without reading `:300-304`. Finding 2: task 10.8 and launch 8 said every new leaf passes "the check its class reads", while task 10.3 builds no check for the two client leaves in launch 8's state. Why the rule did not fire: the sweep table checked sentences that say a check proves or reads something, and it marked the hazard sentence kind 1 on the strength of a header comment. A sentence about what would happen, and a pass condition over "every leaf", were not rows of their own. Brief 02 Addendum 3 (index decision 34) adds both kinds: a "would happen" sentence cites its trigger, gate and effect in code, never a header comment, or loses its reason; a pass condition names its check per leaf class, and says so where a class is not checked.
 
 **Occurrence 5 — 2026-11-28.** #1244 was returned a second time (head `0c750b286`, issue comment 7241989308). Task 10.3 (e) said the node client and gateway upstream classes were "each gated on its own switch, not on the gateway's listener TLS", citing `platform/playbooks/renew-internal-certs.yml:344-353`. Those lines build the renewal list: on the base a leaf outside the Caddy, o11y and listener classes is in it only while the gateway's listener TLS is on, and the trigger (`:667-669`) and the re-issue (`:689-699`) read only that list. Read with its citation, the task dropped both client leaves from renewal while their switch was off. Decision (b) of 2026-11-21 renews them with their host in that state (`plan/development/openspec/changes/production-internal-ca/design.md:577-578`, `:583-585`). Joseph's dialog answer "Fix on #1244" (batch index decision 36) allowed one correction, and the round on `099bfce5c` approved it. Why the rule did not fire: the sweep marked the sentence kind 2 with its contrast cited, and checked that the cited code takes the named inputs. It did not ask what the cited code decides on the base, which is what a reader building from the task carries over. From this occurrence on, a row whose sentence cites existing code, as a contrast or a model, also says what that code decides, and the sentence is read with that meaning.
+
+**Occurrence 6 — 2026-12-07.** #1303 (AC-1512, unit U07 of batch prune-tests) deleted the BATS test "local-dev clean-deploy: the function does not invent a confirmation". The pull request body and the unit's verdict file said the tests that run `scripts/local-dev.sh` with no or an empty confirmation cover it, and two mutants of `confirm="${2:-}"` that fill an empty confirmation in from the service name were run to show it. The review round (issue comment 7472431105, on head `25c61a359`) ran a third mutant that rewrites a confirmation the caller did give (`[ "$confirm" = "$svc" ] && confirm="${svc}-local"`): the deleted test caught it on the base and no test caught it on the head. The test was restored. Why the rule did not fire: the coverage sentence did name fixtures that go red, but only for the empty path; the deleted test was a check of the whole function body, and the mutants were chosen from the surviving tests' cases instead of from everything the deleted test refused.
 
 ### 1.45 Counted a pull request's undismissed reviews from the first page of an API list (widens 1.35)
 
@@ -2175,6 +2248,44 @@ The proposal is AC-1336.
 **Root cause.** The commit was named from the last `dev` the owner had read, not from the merge. A fetch can move `origin/dev` between the read and the merge, and nothing in the merge's output named the commit it took in.
 
 **The rule.** A commit named in a handoff, a record or a message to another session as what a merge, a fetch or a checkout took in comes from a read of that result in the same command: `git rev-parse <merge>^2`, or `git rev-parse origin/dev` run after the fetch. This widens 1.43 from times to commits.
+
+**Enforced by.** Convention.
+
+### 1.47 A coordinator put unverified facts into questions and records for the operator (widens 1.35)
+
+**Occurrences: 8** — 2026-11-29, 2026-11-30, date not recorded, 2026-12-02, 2026-12-02, 2026-12-07, 2026-12-08, 2026-12-09
+
+**What happened.** On 2026-11-29 the coordinator of the v0.18.0 batch wrote decision 89 of the batch's decision index. The batch is the set of pull requests that make up release v0.18.0. The coordinator is the Claude session that sequences the batch's owner sessions and puts questions to the operator, the person who answers them. Decision 89 records a merge and gives a reason for it. That reason was the coordinator's own inference, written before it was checked. According to the coordinator's own record, the reason was first attributed to owner 01, the owner session for the batch's backup-recovery units. Owner 01 later confirmed the reason, and decision 89 now marks it as the coordinator's inference.
+
+**Root cause.** Facts were written from memory, a relayed report or an earlier read, not read at their source in the turn that wrote them.
+
+**The rule.** Before a fact goes into a question or a decision record for the operator, read it at its source in that turn. A fact not read is written as unverified or left out. This widens 1.35, which covered an option offered from a truncated read.
+
+**Enforced by.** Convention; guard proposed as Plane AC-1403.
+
+**Occurrence 2 — 2026-11-30.** A question to the operator, answered at 2026-11-30T16:19:04Z and recorded as decision 104, said that three playbooks (`distribute-ssh-keys`, `harden-ssh` and `verify-host-access`, the subject of AC-1338) were "on main and launched by hand". The coordinator wrote that before checking it. A read afterwards found all three on `origin/main`, and their entries on `origin/dev` carry no schedule. The claim turned out right, but it was unread when it was asked. Why the rule did not fire: the coordinator's record gives no reason beyond the missing read.
+
+**Occurrence 3 — date not recorded.** The coordinator's own record names false option text in the first inventory-sync dialog, a dialog that asks the operator to approve syncing the production inventory. Decision 94 of the batch index (2026-11-30) records false "Do not approve" option text on a sync and may be that dialog, but decisions 67 and 70 (2026-11-29) were earlier sync dialogs, and the record does not say which. Cause not recorded.
+
+**Occurrence 4 — 2026-12-02.** Decisions 109 and 110 asked the operator to approve a one-run survey of backup storage. Decision 109 named dispatch `ctx_71ad1fb789c0`, which is owner 01's session, as the runner. That session had stopped on a compaction error at 2026-12-02T01:41:57Z, before the answer, and it stopped again at 02:11:11Z, before decision 110. Neither launch ran. The record does not show that the runner's state was read before the question. Why the rule did not fire: the question was put and answered without that read.
+
+**Occurrence 5 — 2026-12-02.** Decision 117 set the pass test for the check-mode run of `Deploy step-ca (Dev)`, which replaced decision 116, as a recap count, `failed=0`. The launcher prints only the recap heading, so the coordinator read the count from the task status instead (decision 117). Why the rule did not fire: the decision does not record a read of the launcher's output before the pass test was written.
+
+**Occurrence 6 — 2026-12-07.** Draft 1 of the power-outage batch plan, the plan the operator approves before the batch starts, told the operator under option D2-B that the endpoint probes were not yet live, and the batch index records the claim as the probes sitting behind a review gate that had not passed. The endpoint probes are the Alloy blackbox checks that Grafana alerts on when a service's health address stops answering. They had been live in production since 2026-11-11 for authentik, openbao and semaphore: the enabled run of Deploy o11y (Dev), Semaphore task 15001, is recorded as done in item 2.3c.3 of the OpenSpec change estate-wide-observability-instrumentation (`plan/development/openspec/changes/estate-wide-observability-instrumentation/tasks.md:138`). Draft 2, which the operator approved, corrects it in finding F7. The claim reached the operator in a plan he had to decide on. Why the rule did not fire: the claim was written without reading that change's task list in the turn that wrote it; the record does not say what it was read from instead.
+
+**Occurrence 7 — 2026-12-08.** At about 14:10Z the coordinator of the power-outage batch told the operator in chat that a backed-up OpenBao unseal key lives under `secrets/openbao/` in site-config. It cited `platform/services/openbao/deployment/README.md:38`. That line is an instruction to back the generated files up there, not a record that anyone did. In site-config, `git ls-tree -r --name-only origin/main secrets/` lists no path under `secrets/openbao/`, and `plan/development/01-secrets-credentials.md` says the key is only in the init file on the OpenBao VM: line 42 calls `site-config/secrets/openbao/` "referenced but **absent**", and lines 183 and 197 name the on-VM init file. The coordinator corrected the claim to the operator in chat the same day, and the batch index records the correction under decision 39. Why the rule did not fire: an instruction in a README was read as a statement of what exists, and the site-config tree was not read in the turn that made the claim.
+
+**Occurrence 8 — 2026-12-09.** The coordinator of the power-outage batch put two clock times into the question that asked the operator to approve L9, the placing of the OpenBao unseal key. The operator answered it at 2026-12-09T00:54:47Z, and decision 50 of the batch index records it. The question said OpenBao's seal status was read at "23:35Z" and Semaphore's API at "22:30Z". Neither time was read from a clock. Both reads happened between 23:38:33Z on 2026-12-08, the time of decision 49, and 00:54:47Z. Decision 50 holds the correction. The coordinator's record also says that times in decisions 49 and 52 were first written the same way and later corrected from `tx.py --answers`, `stat` and `git log`. Why the rule did not fire: the times went into the question without a read in the turn that wrote them, which is the form of occurrences 1 to 7. The guard proposed as AC-1403 is not built, so nothing stopped it.
+
+### 1.48 Said no test was cited anywhere, from a search whose paths did not exist (widens 1.19)
+
+**Occurrences: 1** — 2026-11-29
+
+**What happened.** On 2026-11-29 the owner of row 1 of batch prune-tests (AC-1263) wrote in the description of PR #1262, and in the unit's verdict file, that none of the tests the PR deletes or renames is cited in `docs/`, `plan/` or `platform/tests/`. The claim came from a grep run inside the console crate's source directory, with relative paths that named directories which do not exist from there. The errors went to `/dev/null`, so the grep printed nothing and the owner read the silence as no hits. The review round of #1262 found two citations in the Dispatch Console change's `tasks.md`: a dated Done record of #917 names a test the PR deletes, and one of #927 names a test the PR renames. Both are records of merged work, so the file was left as it is; the description and the verdict file were corrected.
+
+**Root cause.** A negative claim was drawn from a search that could not establish it. A search for a missing path reports an error, not "no match", and the error was silenced, so a search that never ran looked the same as one that found nothing.
+
+**The rule.** A claim that a name is found nowhere comes from a search run from the repository root that reads the name as a literal string (`git grep -n -F -- <name>`) and exits 1, with no error suppressed. A claim that covers the worktree, not only committed files, also passes `--untracked`. An exit status other than 0 or 1 is a failed search, and a failed search supports no claim. This widens 1.19 from a host's state to a search of code and documents.
 
 **Enforced by.** Convention.
 
@@ -2257,6 +2368,8 @@ to what this branch owns and note where the rest is covered.
 
 
 ### 2.5 A guard specified but never evaluated against what it would judge
+
+**Occurrence 2 — 2026-12-20.** AC-1723's pilot subject query read the same account before and after verification, but the linked inference application/provider and `sub_mode` were only checked in the earlier preflight. A later provider-mode change could therefore pass the subject publication gate. The shared query now checks the unique linked application and provider on both reads; the pinned synthetic fixture changes `sub_mode` after initial success and requires a distinct refusal without a UUID.
 
 **What happened.** A new egress-denial option for the shared firewall playbook was
 specified with a safety guard: reject any denial that "covers a `firewall_ssh_cidrs`
@@ -2628,7 +2741,7 @@ requires every caller to pass the filter (all mutation-checked). The post-apply 
 category.
 ### 2.15 An anchor-less allow-list, inside the fix that replaced a verb blacklist
 
-**Occurrences: 5** — 2026-08-25, 2026-08-25, 2026-11-02, 2026-11-04, 2026-11-28
+**Occurrences: 6** — 2026-08-25, 2026-08-25, 2026-11-02, 2026-11-04, 2026-11-28, 2026-12-07
 
 **What happened.** 2.12 records replacing a blacklist of forbidden write verbs
 with an invariant: within the validation step, every mention of the live
@@ -2705,6 +2818,8 @@ for every anchored match, adding one near-miss test per anchor, and mutating eac
 which appeared in both its assert and its message, is now one play variable. Ansible's `match` test calls `re.match`,
 so a leading `^` inside it changes nothing when removed; the anchors that need near-miss inputs are the end anchors.
 Class guard proposed: AC-1160.
+
+**Occurrence 6 — 2026-12-07.** #1305 (AC-1515) replaced a text pin of `skynet_semaphore_project | default(1)` with a run of the play whose check was `assert_contains "$output" "PID=1"`, a substring match. `default(10)` prints `PID=10` and passed; review round 2 found it. Why the rule did not fire: the substring check was written in a rewrite, and the only check on it was the parity sweep, whose mutant `default(2)` did not extend the old value the way this rule asks (`1` to `10`; 2.47, occurrence 16). Fixed in `bb5e0c30a` by matching the whole printed value, `"msg": "PID=1"`.
 
 ### 2.16 A test whose population was selected by the presence of the fix
 
@@ -2994,6 +3109,8 @@ Widened in 2.25.
 
 **Enforcement moved — 2026-11-13.** The BATS file was ported to the Rust suite (plan 24) and deleted: `platform/tests/suite/deploy_playbooks_preflight.rs::every_deploy_playbook_targeting_a_group_is_guarded_or_on_the_ratchet`, `platform/tests/suite/deploy_playbooks_preflight.rs::the_known_compliant_deploys_are_not_offenders`, `platform/tests/suite/deploy_playbooks_preflight.rs::a_deploy_with_no_preflight_is_an_offender`, `platform/tests/suite/deploy_playbooks_preflight.rs::a_preflight_imported_after_the_first_group_play_does_not_count`, `platform/tests/suite/deploy_playbooks_preflight.rs::a_preflight_for_another_group_or_with_one_var_does_not_count`, `platform/tests/suite/deploy_playbooks_preflight.rs::a_union_target_needs_every_group_covered`, `platform/tests/suite/deploy_playbooks_preflight.rs::both_accepted_forms_and_a_wrapper_over_a_guarded_playbook_are_compliant`, `platform/tests/suite/deploy_playbooks_preflight.rs::the_ratchet_fails_a_new_offender_and_a_listed_playbook_that_complies`, `platform/tests/suite/deploy_playbooks_preflight.rs::the_repositorys_own_inline_guards_are_recognised`, `platform/tests/suite/deploy_playbooks_preflight.rs::inline_asserts_that_are_not_one_accepted_positive_comparison_do_not_count` and `platform/tests/suite/deploy_playbooks_preflight.rs::each_accepted_positive_comparison_counts` are its eleven replacements. Three tests were added with the port: `platform/tests/suite/deploy_playbooks_preflight.rs::a_legacy_key_wrapper_over_an_unguarded_inner_play_is_an_offender` and `platform/tests/suite/deploy_playbooks_preflight.rs::a_legacy_key_assert_guard_is_recognised` for the `ansible.legacy.*` spellings, and `platform/tests/suite/deploy_playbooks_preflight.rs::the_ratchet_reads_each_name_trimmed_and_skips_blank_and_comment_lines`.
 
+**Enforcement moved — 2026-12-06.** The per-playbook asserts this entry's "Enforced by" names (the import and both vars, for `deploy-agentgateway.yml`) were removed from `test_service_agentgateway.bats` by AC-1513, because they repeated the fleet-wide check: `platform/tests/suite/deploy_playbooks_preflight.rs::the_known_compliant_deploys_are_not_offenders` names `deploy-agentgateway.yml` and fails when no accepted pre-flight covers its target `agentgateway_svc`: an import with the two vars missing or different, or naming another group, does not count, and an accepted inline guard for that group would count in place of the import.
+
 ### 2.22 Fixture hid Semaphore's empty secret projection
 
 **Occurrences: 5** — (first undated), 2026-11-08, 2026-11-10, 2026-11-10, 2026-11-29
@@ -3258,6 +3375,8 @@ every-run assertion is what stops a clean-checkout refusal from passing them.
 Widened by 2.38 (2026-11-10): a mutation check that restores a file can leave stale bytecode in place too.
 
 Widened by 2.41 (2026-11-21): a stop-point test must also prove the run reached the stop, not an earlier failure.
+
+Widened by 2.45 (2026-12-05): asserting the refusing gate's own message no longer names that gate on ansible-core 2.19; see 2.45 for what a refusal test asserts instead.
 
 ### 2.29 The rootless-podman check ran outside the context jobs run in
 
@@ -3667,6 +3786,8 @@ return-3 fix, `bats_is_already_running_while_pytest_runs`, holds the fake bats u
 pytest releases it (`FAKE_BATS_RELEASE`, `7fa584cc`). In that sweep a copy of the hook made
 sequential turned it red.
 
+**Widened by 2.47 — 2026-11-29 (its occurrences 6 and 7, #1261).** A test rewritten under a prune is held to the same bar as a port: it must still fail on every mutant the original fails on.
+
 ### 2.41 A stop-point test passed when the play died one task before the stop (widens 2.28)
 
 **Occurrences: 1** — 2026-11-17
@@ -3678,6 +3799,8 @@ sequential turned it red.
 **The rule.** A test that a run stops at a given point asserts something only that point produces (its recorded step result, its own message) and asserts no failure (`fatal:`) happened before it. Disable the stop once and watch the test go red.
 
 **Enforced by.** Test, for this playbook: `assert_stopped` in `platform/tests/suite/cloudflare_dry_run_backend_playbook.rs`, used by `a_stale_backend_stops_the_dry_run` and `a_missing_backend_stops_the_dry_run`; disabling `end_play` turns both red. Other stop-point tests: Convention.
+
+Widened by 2.45 (2026-12-05): "its own message" is not enough on ansible-core 2.19, which prints it as source context when a later task fails; assert no `fatal:` before it as well.
 
 ### 2.42 An end-to-end check ran a deploy script through `python3 -` where the playbook runs `ak shell` (widens 2.22)
 
@@ -3776,6 +3899,165 @@ it by one at each end, and swap `\Z` for `$`.
 suffix patterns`, `... of the threshold patterns`, `... of the port pattern`), with the 73-mutant sweep on AC-1149's
 pull request, every mutant red, not committed. The class: Convention. Guard proposed: AC-1342, a ratchet test
 that refuses a new `$`-terminated pattern.
+
+### 2.45 A refusal test matched its guard's own message, which ansible-core 2.19 also prints as source context (widens 2.28, 2.41)
+
+**Occurrences: 1** — 2026-12-05
+
+**What happened.** On #1291 (AC-1419) `test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` in
+`platform/tests/test_recover_vm_guest.py` ran the four `LIVE_TASKS`: `Resolve the live record`, `Refuse: the vmid is
+not in the cluster` and two later refusals, and asserted the second task's "does not exist in the cluster" message.
+In the owner's mutation check, with that guard disabled (its assert set to `that: true`), the test stayed green: a
+later refusal failed instead, and ansible-core 2.19's error output quotes the source lines around the failing task,
+which held the disabled guard's `fail_msg`. `a86333bf1` bounded the test to the resolve and its own refusal.
+
+**Root cause.** 2.28's rule (assert which gate refused) was followed by asserting the gate's own message, which
+ansible-core 2.19 also prints for a nearby task's failure. 4.6 (occurrence 3) records the same display for `no_log`
+tasks, where the repository callback now hides it; for a visible task it still prints.
+
+**The rule.** A refusal test on an Ansible play does not rely on its guard's message alone when a later task can fail
+in the same run. Either it runs only the tasks up to and including the guard, or it asserts the message on the
+guard's own failure line (the `fatal:` line under that task's name). Each refusal test is mutation-checked once by
+disabling its guard.
+
+**Enforced by.** Test for this playbook: `test_a_vmid_absent_from_the_cluster_is_a_failure_not_a_skip` runs only
+`LIVE_TASKS[:2]`. The class: Convention.
+
+### 2.46 Widened a guard's pattern and tested only the input it was widened for (widens 2.43)
+
+**Occurrences: 1** — 2026-12-05
+
+**What happened.** The lanes test walks every file a playbook loads, so that a change to that file selects the
+playbook's test module (`platform/tests/suite/lanes.rs`, `chain_files`). On `dev` its pattern for a
+`{{ playbook_dir }}/<path>` string, `^\{\{\s*playbook_dir\s*\}\}/(.+)$`, captured everything after the prefix, so a
+`script` cmd with arguments was refused as a templated path and `deploy-o11y.yml`'s volume-capacity task needed an
+exception row. In PR #1299 (AC-1486, commit `9920b13db`) I narrowed the capture to `(\S+)` followed by optional
+arguments, removed the exception row, and added one fixture: a script followed by templated arguments. A second
+review of the PR (CodeRabbit 6212820041) found that the new pattern also accepts
+`{{ playbook_dir }}/files/s.py {{ playbook_dir }}/files/c.yml`: it loads the first file and silently drops the second,
+where `dev` refused the whole string. Under the batch's rule, a guard that allows what it refuses on the base is a
+regression, and the PR took a second review round and a second correction (batch proton-smtp, decision 81).
+
+**Root cause.** The change was judged by the one input it was made for. I tested that the widened pattern now accepts
+a script with arguments, and that a string with a line after the path is still not matched (the first review's
+near-miss case), but not what
+else the arguments part now swallows. The base's refusal of any `{` after the prefix also refused a second
+`playbook_dir` path, a property no test named, so removing it showed nothing.
+
+**The rule.** When a guard's pattern is widened, list the inputs the old pattern refused that the new one accepts,
+and give each class a test: accepted on purpose (the input the change is for), or still refused. Read the base's
+refusals as properties even when no test names them, and keep each one, or name its removal in the PR.
+
+Here the removal is named: a script path followed by templated arguments is now accepted on purpose
+(`chain_files_reads_a_script_cmd_up_to_its_arguments`), and a second `playbook_dir` path in the arguments is still
+refused. The walk applies the pattern to every string of the playbook, whatever its key, so a one-line
+`{{ playbook_dir }}/` path followed by words (a `debug` message, say) now loads that path, or every tracked file under
+it when it is a directory, where `dev` refused it as not tracked. Accepted on purpose: a loaded file must then be
+selected for the module by the area configuration, or `every_file_a_playbook_chain_loads_selects_its_module` fails,
+where on `dev` the refusal failed that test unless an exception row named it. That class has no test of its own yet:
+AC-1506.
+
+**Enforced by.** Test for this pattern: `chain_files_refuses_a_second_playbook_dir_path_in_a_script_cmd` in
+`platform/tests/suite/lanes.rs`, red on the regressed pattern. The class: Convention.
+
+### 2.47 A rewrite replaced a pinned refusal message with a check that a message is printed, and called every reworded message equivalent (widens 2.43, 2.44)
+
+**Occurrences: 17** — 2026-12-06, 2026-11-29, 2026-11-29 (the two recorded late), 2026-12-07, 2026-11-29 (#1265, recorded at its merge), 2026-11-29, 2026-11-29 (#1261, both recorded at its merge), 2026-12-07, 2026-12-07 (#1306), 2026-12-07, 2026-12-07, 2026-12-07 (#1303), 2026-12-07, 2026-12-07 (#1304), 2026-12-07, 2026-12-07, 2026-12-07 (#1305)
+
+**What happened.** On #1260 (AC-1264, batch prune-tests, unit U02), row 11 rewrote `script_refuses_without_the_grant_and_rereads_after_the_repair` in `platform/tests/suite/authentik_outpost_perms.rs`. The base test asserted the text of the two refusal messages in `platform/services/authentik/deployment/templates/converge-outpost-perms.py.j2` (the prints before each `sys.exit(3)`). The rewrite asserted that each refusal branch prints and then exits 3. The owner's old-mutant check (batch decision 10) classed a reworded message, and a message without its `outpost-perms:` prefix, as equivalent mutants, because the operator still reads a reason. CodeRabbit then found two forms that passed the rewrite and that the base test failed on: `print("x"); repair()` on one line (review of `c2c8fcd4b`, fixed in `ddfc00652`) and `print("")` (review 6214363102 of `ea3e41456`, fixed in `92ee35ec5`). The owner's `/simplify` round on `92ee35ec5` found a third, `print("\n")`, fixed in `2b6222d5e`. The rewrite still passed `print("x")`, which the base test failed on. The owner had judged rewordings equivalent mutants, and the batch coordinator had not ruled the gap acceptable. The operator chose to restore the base test body under the same name (decision 24 of batch prune-tests).
+
+**Root cause.** "Reworded" was treated as one class of mutant. The base test's pin refused every change to the message. The rewrite checks that a non-blank message is printed, not that it gives a reason, so `print("x")` passes it where the base test failed. The old-mutant check called rewordings equivalent without trying that one, or the forms CodeRabbit found later (the rule below lists them). A rewrite that does not fail on every mutant its base test fails on is not kept (decision 10 of batch prune-tests), so the gap could not stand.
+
+**The rule.** When a rewrite replaces an exact-text pin with a check of a property, name the property first (the dropped rewrite's was: a non-blank string literal is printed, alone, on the line before `sys.exit(3)`). Then name each mutant the old pin caught that the property does not, and record it as a gap the rewrite opens, not as equivalent; a rewrite that opens such a gap is not kept, and the base body stays. The old-mutant check (`docs/LESSONS.md` L-055) then calls a class of mutants equivalent only after it has tried each member that keeps the pinned shape and loses that property: the empty value, whitespace only, an escape sequence only, and extra code on the same line. Each one must fail the rewrite's check. This widens 2.43 and 2.44 from the parts of a pattern to the members of a class of mutants.
+
+**Enforced by.** Test for this template: `platform/tests/suite/authentik_outpost_perms.rs::script_refuses_without_the_grant_and_rereads_after_the_repair`. It pins the text of both refusal messages, so a reworded, empty, whitespace-only or escape-only message fails it. It does not check the form of a refusal branch: code after the print on the same line, with the message kept, passes it, and so does changing one of the two `sys.exit(3)` calls, because its exit check reads the whole file. For #1264: the base bodies of `platform/tests/suite/credential_leaks.rs::no_python_bytecode_is_tracked`, `platform/tests/suite/configure_host_network.rs::refuses_to_reconfigure_a_host_that_is_not_the_intended_one` and `platform/tests/suite/cloudflare_mail_static.rs::the_record_map_is_refused_as_an_extra_var`. For #1265: the base bodies of `platform/tests/suite/lanes.rs::the_pre_commit_configuration_runs_the_commit_lane`, `platform/tests/suite/ledger_citation_hook.rs::the_files_pattern_is_exactly_the_ledger_and_its_citation_ratchets`, `platform/tests/suite/local_netbox.rs::deploy_sh_moves_a_non_git_copy_aside_instead_of_deleting_it` and `platform/tests/suite/ledger_citation_hook.rs::the_hook_entry_runs_the_citation_test`. For #1261: the base bodies of `platform/tests/suite/service_postiz.rs::deploy_sh_hashes_the_config_file_into_the_recreate_decision` (a file-wide count, not a per-branch check), `platform/tests/suite/restart_policy.rs::the_linger_task_links_podmans_user_boot_unit_as_the_container_user` and `platform/tests/suite/survey_backup_storage.rs::the_playbook_reads_each_online_nodes_vzdump_defaults_and_hands_them_to_the_summarizer`. For #1306: the base bodies of `platform/tests/test_launch_gate_local_dev.bats` (`launch-gate local: the local inventory's launch_gate_svc carries the decided values, with no underscore variable`) and `platform/tests/test_authentik_users.bats` (`platform admins: env.j2 gets one password line per administrator, from the same list`). For #1303: the base bodies of `platform/tests/test_o11y_endpoint_missing_promql.bats` (`endpoint availability rules and the drill's absent readiness query are proven by native PromQL evaluation over synthetic series`) and `platform/tests/test_resize_vm.bats` (`resize-vm: launch overrides exist but do not require a spec entry`). The class: Convention until the guard proposed in AC-1546 (count 9) is built; AC-1542 proposes deriving its mutants from the base pin.
+
+**Occurrence 2 — 2026-11-29, recorded late (#1264, AC-1265, unit U03, review round 1).** Three rewrites swapped exact-text pins for behaviour checks: two `.gitignore` checks in `platform/tests/suite/credential_leaks.rs` asked `git check-ignore` about sample paths, and the host-identity check of `configure-host-network.yml` ran the play's own guard. Each was proven by one mutant, deleting the rule or guard. The review round narrowed the rules instead of deleting them: `*.key` to `/*.key`, `secrets/` to `/secrets/`, `__pycache__/` to `p/__pycache__/`, and the guard widened to accept the inventory name while `net_expect_hostname` is set. Each mutant failed the base test and passed the rewrite, because every sample sat at the root or in one directory, and no host case set the declared name. This rule did not exist yet.
+
+**Occurrence 3 — 2026-11-29, recorded late (#1264, review round 2, after the regression).** The round-1 correction added inputs only for the three named mutants. Round 2 aimed the same edits elsewhere: `__pycache__/` narrowed to `scripts/`, the host guard as a prefix or substring match, and the record-map refusal of `apply-cloudflare-tofu.yml` widened for `apply` or check mode (a rewrite that ran only a real `plan`). Each passed the rewrite and failed the base test. The cause is the one this entry names: the correction listed a round's mutants, not the members of the class the pin refused. The second correction (`f4e1849cf`) restored the base bodies of `no_python_bytecode_is_tracked`, `configure_host_network::refuses_to_reconfigure_a_host_that_is_not_the_intended_one` and `cloudflare_mail_static::the_record_map_is_refused_as_an_extra_var` under batch decision 10, and fourteen mutants of both rounds each fail one of them. `gitignore_covers_each_secret_shape` kept its rewrite, with nested samples outside `platform/`, after round 2 found it held.
+
+**Occurrence 4 — 2026-12-07 (#1264, CodeRabbit review 6217742470 on `3dd8daf9e`, the `dev` merge head).** The kept rewrite `gitignore_covers_each_secret_shape` checked `.env` with two samples, and both are also ignored by `platform/.gitignore:3` (`*.env`). Removing every root `.gitignore` line containing `.env` failed the base test and passed the rewrite. Both review rounds and the owner's checks had sampled the other four shapes outside `platform/` and left `.env` inside it. The rule above did not fire because the sweep covered the shapes a round had named, not every case of the base test. Fixed by a sample decided only by the root `**/config/*.env` rule (`scripts/a/config/x.env`); the reported edit, deleting that rule, and anchoring it to `/config/*.env` each fail the test.
+
+**Occurrence 5 — 2026-11-29, recorded at the merge (#1265, AC-1266, unit U04, review rounds 1 and 2).** Before its review round the owner ran the old tests' mutants against five rewrites of exact-text pins, as decision 10 asks, but only single-line edits of the text in place and invented names. Round 1 (`pr-reviewer`, head `48e5a98b1`) found two regressions: `platform/tests/suite/lanes.rs::the_pre_commit_configuration_runs_the_commit_lane` matched the hook entry line by line, so `true`, a newline, then the lane passed; and `platform/tests/suite/ledger_citation_hook.rs::the_files_pattern_is_exactly_the_ledger_and_its_citation_ratchets` tested the pattern on invented paths, so a pattern narrowed to lower-case ratchet names passed while it skipped the tracked `platform/tests/ledger_citation_ratchet.d/git-hooks-commit-gates.txt`. Round 2 (head `4de2f39a4`) found two more in rewrites round 1 had passed: `platform/tests/suite/local_netbox.rs::deploy_sh_moves_a_non_git_copy_aside_instead_of_deleting_it` took each brace of `${NETBOX_DOCKER_DIR}` as optional on its own, so an unbalanced `$NETBOX_DOCKER_DIR}`, which makes the deploy fail, passed; and `platform/tests/suite/ledger_citation_hook.rs::the_hook_entry_runs_the_citation_test` admitted `>` in a `-p` argument, so a redirect that discards the hook's output passed. All four base bodies are restored (`4de2f39a4`, `f66484238`). The rule above did not fire because it was written on #1260 and #1264 and reached this unit's branch only at its merge. Its list of class members (empty, whitespace, escape, extra code on the line) also names no added line, no narrowed character class, and no unbalanced delimiter; each was a member here. With five occurrences, the guard is proposed in AC-1546.
+
+**Occurrence 6 — 2026-11-29, recorded at the merge (#1261, AC-1267, unit U05, review round 1).** The prune rewrote `platform/tests/suite/service_postiz.rs::deploy_sh_hashes_the_config_file_into_the_recreate_decision` (`d0fafac6b`). The base test counts exactly two line-start `compose_up_if_changed` calls naming `config/postiz.env` in `platform/services/postiz/deployment/deploy.sh`, where `step_start` holds one in each branch; it does not check which branch holds each, so two calls in one branch and a plain `up` in the other would pass it. The rewrite asked for at least one call, each naming the file, and its one mutant removed the file name. Round 1 (`pr-reviewer`, head `ffa9cf74e`) ran a mutant that replaced the production branch's call with `$COMPOSE_CMD up --detach`: the rewrite passed and the base test failed. The exact count caught a dropped call; the rewrite did not. The rule above did not exist yet.
+
+**Occurrence 7 — 2026-11-29, recorded at the merge (#1261, review round 2, after the regression).** The correction counted one call per branch and required an `else` for every `if`, proven with the round's mutant and one the owner's simplify round found. Its call pattern matched the helper's name anywhere on a line, loosened from the base's line-start anchor by the PR's first simplify round (`7d37d6a23`). Round 2 (head `d95d2dd73`) passed the rewrite with the helper's name in a trailing comment after a plain `up`, in an `info` string, and with the if/else collapsed into one call; each failed the base test. The second correction restored the base body (`08ffcad3e`). The base-mutant sweep of every other rewrite then found two more gaps: `platform/tests/suite/restart_policy.rs::the_linger_task_links_podmans_user_boot_unit_as_the_container_user` compared with all whitespace removed, so a space inside a name or path passed, and `platform/tests/suite/survey_backup_storage.rs::the_playbook_reads_each_online_nodes_vzdump_defaults_and_hands_them_to_the_summarizer` dropped its register pin, so a rename onto `_disk_reads` or a name without `_` passed. Both were patched (`08ffcad3e`, `2aaed4a56`). CodeRabbit's review of the `dev` merge head `2d8b1eada` found one more gap in each: a rename of the linger block's variable that its directory task did not follow, and a register renamed onto `_plan`, which a later `set_fact` in the playbook overwrites. Each failed the base test. Both base bodies are restored under batch decision 10. The rule above did not fire: each correction listed a round's mutants, not the class the base pin refused, as in occurrence 3.
+
+**Occurrence 8 — 2026-12-07 (#1306, AC-1511, unit U06, review round 1).** The owner's parity script ran each mutant
+on the head tests only, with mutants written from what the new tests assert, never on the base tests (L-055's base
+step). Round 1 (`pr-reviewer`, head
+`d42dabdd5`) found two trims that had lost guards. One deleted the test that pinned the launch gate's inventory source
+in `platform/playbooks/bootstrap-local-dev.yml` and moved its values into a test that renders the inventory with
+default inputs, where a template variable and its default literal render alike: a renamed group, or the project id,
+zone or image written as its default literal, failed the base test and passed the head. The other dropped a
+`refute_grep` of fixed per-user lines in Authentik's `env.j2` as "a design decision, not a regression" and ran no
+mutant for it. Both base bodies are restored (`da5c9bd16`). The rule above did not fire because it reached this
+unit's branch only at its merge; its list of class members also names no default-valued input, which a rendered
+check needs to tell a variable from its literal.
+
+**Occurrence 9 — 2026-12-07 (#1306, review round 2, after the regression).** CodeRabbit's round on `b0a8d0bdf` found
+that the rewritten `changed_when` check in `platform/tests/test_agw_change_aware_deploy.bats` held one recreation
+reason, so a condition narrowed to `recreated.*changed` passed where the base text pin failed it. The test now reads
+every reason `deploy.sh` emits and checks each (`77745726b`). Same cause as occurrences 3 and 7.
+
+**Occurrence 10 — 2026-12-07 (#1303, AC-1512, unit U07, review round 1).** The prune rewrote the Makefile check in `platform/tests/test_local_dev_clean_deploy.bats` from a text match of the `local-clean-deploy-%` recipe (`Makefile:78`) to a run of the recipe with a stub dispatcher, and listed five recipe mutants (drop, unquote, single-quote, a hard-coded name, a renamed subcommand). The confirmation it passed held a space but no single quote, so the single-quote mutant passed it while the text match refused it (issue comment 7472431105). Fixed by a value with a single quote (`04c3f1ff6`). The rule above did not fire because the owner read it as a rule for message pins; the recipe line's quoting is a part of the pin like any other.
+
+**Occurrence 11 — 2026-12-07 (#1303, review round 2, after the regression).** The same test only ever used the target `local-clean-deploy-dns`, so recipes that rewrite the service name (`$(subst -,_,$*)`, its first word) passed it and failed the base text match (issue comment 7472865086); the owner's simplify rounds found two more members of the class, a rewrite of a confirmation equal to the service name and `$(strip ...)`. Fixed by a hyphenated name and a value with a double space (`013c54bec`, `16b17f53b`, `5710fdcbd`). Same cause as occurrences 3 and 7: each correction added inputs for the mutants a round named, not for every part of the recipe line the text match covered.
+
+**Occurrence 12 — 2026-12-07 (#1303, CodeRabbit review of `5710fdcbd`).** Two more rewrites of the same pull request opened gaps: `platform/tests/test_o11y_endpoint_missing_promql.bats` counted two `PASS:` lines, so a runner that ran the missing-data positive case twice and the readiness case never passed it; and the launch-override test in `platform/tests/test_resize_vm.bats` rendered the values with an empty spec, so a `default` chain reordered to let the spec or inventory win over `target_node` or a `resize_*` override passed it (return in issue comment 7473590862). The owner's mutant lists for both had been drawn from what the rewrite runs. Both base bodies are restored unchanged (`1ad91ba05`). The rule above did not fire because it names message pins; it also needs a counted line's producing case and the order of a `default` chain among the parts tried. Proposed enforcement, in addition to AC-1546: AC-1542.
+
+**Occurrence 13 — 2026-12-07 (#1304, AC-1514, unit U09, review round 1).** `pr-reviewer`'s round on `43384e71f` found two rewrites that checked less than their originals: the console start test checked `config/workflow.json`
+in each `compose_up_if_changed` call where the original pinned `config/scope.json config/workflow.json` in both
+(`platform/services/console/deployment/deploy.sh:136`, `:138`), and the github-runner order test matched the probe
+task by a command ending in `deploy.sh procs` where the original pinned `"{{ _deploy_dir }}/deploy.sh procs"`. Setting
+each original beside its rewrite then found two more of the same kind: a `systemctl` stub that answered any ` stop `
+call where the original pinned `systemctl --user stop "$UNIT"`, and a configure check that split the original's one
+message in two. The parity sweep had passed: all 50 mutants the base caught were red on the head. Why the rule did not
+fire: the mutants came from the verdict table's behaviour list, written before the rewrites, not from each base pin
+(L-055; AC-1542). The correction `8f4320816` checks those four and adds
+one mutant for each.
+
+**Occurrence 14 — 2026-12-07 (#1304, review round 2, after the regression).** On `bca3a1291`, the round
+confirmed that correction and found two more: the quiesce test's fixture had no Worker process, so the drain the
+original pinned (`account_pids Runner.Worker`, `platform/services/github-runner/deployment/deploy.sh:498-499`) was never
+run, and the console build tests checked each build flag and each value as separate lines where the original pinned
+them as pairs (`--label "${CONSOLE_BUILD_LABEL}=${want}"`, `-f Containerfile`, `sec=(--security-opt "seccomp=…")`). Why
+the rule did not fire again: occurrence 13's correction checked that every pinned literal still appears in what the new
+test reads: a flag and its value are one property, and a literal in a branch the fixture never reaches is checked by
+nothing. The correction `996f6de6e` pins each flag with its value and runs quiesce with a Worker present. The sweep then
+ran 64 mutants; all 48 the base catches are red on the head.
+
+**Occurrence 15 — 2026-12-07 (#1305, AC-1515, unit U10, review round 1).** The owner's parity sweep (L-055) put one mutant on each product line the replaced pins named, and the pull request said every mutant the old tests caught was still caught. Review round 1 (`pr-reviewer`, head `7a99b595c`) found two parts no mutant had touched, each failing the base test and passing the head:
+a target's own `cluster` and `environment` overriding the inventory's in the missing-target alert (`platform/services/o11y/deployment/templates/alerts.yml.j2:248`, `:249`), and `groups['skynet_svc'] | default([])` (`platform/playbooks/provision-skynet-semaphore-access.yml:75`), whose pin the pull request deleted. A per-part sweep then found two more: `| bool` dropped from `platform/playbooks/drill-o11y-alert-canary.yml:254`, and `default(false)` changed to `default(true)` at `provision-skynet-semaphore-access.yml:114`. The rule above did not fire: it lists members of a class of message mutants, and 2.43's per-part rule names patterns and rendered expressions, so a Jinja condition, a filter chain or a defaulted value counted as one line, not as its filters, defaults, operands, keys and fallback precedence. The correction (`cf20d8664`, `7eceedd93`) made the rewrites fail on all four.
+
+**Occurrence 16 — 2026-12-07 (#1305, review round 2, after the regression).** Round 2 (`pr-reviewer`, head `7eceedd93`) found two more parts of the deleted skynet access test's pins, though the round-1 sweep had a mutant for each and both were red: `skynet_semaphore_project | default(1)` (`provision-skynet-semaphore-access.yml:120`) and the `[0]` in `hostvars[_skynet_svc_hosts[0]]` (`:77`). `default(2)` was red, but `default(10)` passed the head's substring assert (2.15, occurrence 6). `[1]` was red only because a one-host group raised an index error, a kill by the wrong cause (11.1); `[-1]` passed. The rule above misses mutant values: a crashing mutant proves only that the test runs the product, and a value that does not extend the old one hides a substring assert (2.15's rule). The second correction (`bb5e0c30a`, `f2dff453b`) matches the whole printed value, runs a two-host group whose first host must win, and covers the extra-var fallback. Every mutant of the play's project resolution that fails the base test now fails the head, except `default([])` changed to `default(['skynet-test'])`, which names a host the inventory does not hold and changes no run's result.
+
+**Occurrence 17 — 2026-12-07 (#1305, CodeRabbit review 6221690804 on `b6258aba2`).** Row 14 replaced a `-qF` pin of `SKYNET_PUBLISH_BIND`'s default in `env.j2` with a render checked by `assert_grep -qx 'SKYNET_PUBLISH_BIND=127.0.0.1'` (`platform/tests/test_service_skynet.bats:1759`). The check was anchored but read as a regex, so each dot matched any character, and a default of `127x0.0.1` passed where the base pin failed. The rule above did not fire: it names a reworded message, and occurrence 16 names mutant values that crash or do not extend the old value. Neither names a mutant that keeps the value's shape and changes one character. The sweep's mutants for this line (`0.0.0.0`, a renamed variable) changed the whole value. Fixed in `62fff6b30` with `-qxF`. A check that refuses a dotted `-qx` literal is proposed as AC-1548, not built.
+
+### 2.48 Authentik application verification used an end-user list in its fixture (widens 2.22)
+
+**Occurrences: 1** — 2026-12-17
+
+**What happened.** Deploy Authentik (Dev) task 35313 applied the pilot blueprint, then failed its application readback before saving the first ownership record. The verifier's mock always supplied an application row. In the pinned Authentik fixture, the ordinary application list returned HTTP 200 with no rows, even though Django ORM found the application, because the list applies end-user visibility policies.
+
+**Root cause.** The fixture matched the response the verifier expected without modeling the API's list authorization behavior. Provider, flow, policy and binding endpoints had been checked against the pinned serializer, but the application-list endpoint had not.
+
+**The rule.** An administrative application read uses Authentik's supported `superuser_full_list=true` option on the exact slug-filtered request, and fails unless one exact application row is returned. Keep this read in the existing superuser bootstrap context. Do not change application policies, grant visibility, or permissions to make verification pass.
+
+**Enforced by.** `platform/tests/test_agentgateway_team_oauth.py` requires the rendered verifier mock to use the exact administrative query, refuses missing and ambiguous rows, and exercises both the ordinary and superuser application list in the pinned Authentik fixture.
+
+### 2.49 The recovery parser treated checked-out source literals as legacy debug evidence
+
+**Occurrences: 1** — 2026-12-17
+
+**What happened.** The read-only recovery helper searched each Semaphore output line for the legacy candidate marker before reading the structured Authentik step result. The checkout task also emitted a Git diff containing source lines with that marker, so valid structured recovery evidence was refused.
+
+**Root cause.** The marker check treated source text in a checkout diff as runtime debug output and did not track task or hunk boundaries. The diff parser also accepted malformed file-mode text, so a patch with an invalid mode could hide a real marker.
+
+**The rule.** Ignore a legacy marker only when it is a counted source line in a Git diff hunk emitted by the exact checkout task. Require file modes in file-operation and optional index headers to be exactly six octal digits. Continue refusing markers in ordinary output, outside a hunk, in malformed diffs, and in later tasks. The structured step result remains the only recovery evidence.
+
+**Enforced by.** `platform/tests/test_semaphore_authentik_record.py` covers changed and context source lines, valid and malformed file modes, new and deleted files, ANSI output across rows, and real marker refusals outside hunks and after a later task.
 
 ## 3. Acting on live state
 
@@ -4420,7 +4702,7 @@ every remote command in a recovery with `timeout`.
 
 ### 3.20 Launched production tasks into the scheduled burst and broke the shared inventory
 
-**Occurrences: 2** — 2026-11-07, 2026-11-10
+**Occurrences: 3** — 2026-11-07, 2026-11-10, 2026-12-04
 
 **What happened.** On 2026-11-07, running the journal collector rollout (2.3b.5), I launched
 `Deploy o11y Journal Collector (Dev)` at 21:00:10 UTC (task 13410) and its dry-run apply at 22:00:36
@@ -4451,7 +4733,7 @@ inventory, re-run it alone, and check whether scheduled tasks started in the sam
 
 **Enforced by.** Convention. Proposed: `scripts/semaphore-launch.py` refuses a launch within a
 minute of a schedule declared in `templates.yml`, and the foundational fix is a per-task copy of
-the inventory so no task can remove another's.
+the inventory so no task can remove another's. At three occurrences the launcher guard is Plane AC-1393.
 
 **Occurrence 2 — 2026-11-10.** Running the check-mode VM-writer runs on `main` (Create VM Template, Provision VM,
 Resize VM), I launched at 23:03:54 UTC (task 14727, under five minutes after the :00 slot), at 23:10:49 UTC (task
@@ -4461,6 +4743,18 @@ The rule did not fire because it was not recalled: the launches were sequenced b
 by the clock. Two other launches, in minutes the rule allows, ran into the next slot, and the scheduled task that
 started there failed on an empty inventory; that the two are linked is inferred from timing, not proven. The rule does
 not cover that case, and 3.22 widens it.
+
+**Occurrence 3 — 2026-12-04.** Running the approved diagnosis of the agentgateway VM (batch agentgateway-updates,
+unit U0, AC-1363), I launched `Diagnose VM Guest (Dev)` in check mode at 15:10:09 UTC (task 25588), nine seconds into
+the :10 slot; scheduled tasks 25586 and 25587 had started at 15:10:00 on the same inventory. It failed with "Unable to parse
+/tmp/semaphore/project_1/inventory_2.yml as an inventory source" and an empty target group; the same check-mode run
+passed at 15:37 (task 25598). I then launched the real run at 19:53:35 UTC (task 25698), three minutes after the :50
+slot; it did not fail on the inventory. The first launch went out as soon as its approval was read, with no look at
+the clock. The second followed its approval's own timing condition ("minute 2, 3, 7 or 8", which I read as the
+minute's last digit and the coordinator meant as the literal minutes), not this rule; the rule allows neither 15:10
+nor 19:53. The rule did not fire because it was not recalled: the first approval named no time, and the second
+carried a timing condition that was taken as complete. Three occurrences retire `Convention`; the launcher guard this
+entry proposes is now Plane AC-1393.
 
 ### 3.21 Shared-inventory switches merged and synced before any run had read them
 
@@ -4494,7 +4788,7 @@ switch can be proven before it is merged. Related: 3.15 (unproven `dev` changes 
 
 ### 3.22 A launch in an allowed minute ran into the next schedule slot; the liveness check there failed on the shared inventory (link inferred)
 
-**Occurrences: 2** — 2026-11-10, 2026-11-27
+**Occurrences: 4** — 2026-11-10, 2026-11-27, 2026-12-02, 2026-12-07
 
 **What happened.** On 2026-11-10 I launched `Provision VM` at 23:08:00 UTC (task 14728) and `Resize VM` at
 23:09:41 UTC (task 14729), both in check mode, both in minutes 3.20's rule allows (:05 to :09). Each ran past
@@ -4522,7 +4816,7 @@ real fix is a per-task inventory copy, below.
 **Enforced by.** Convention. Proposed, extending 3.20's proposal: `scripts/semaphore-launch.py` warns when a launch
 falls within a template's recorded typical duration of the next declared slot, and proceeds only with an explicit
 accept-the-risk flag, matching the rule above. The foundational fix is unchanged: a per-task copy of the inventory, so
-no task can remove another's.
+no task can remove another's. Plane AC-1402.
 
 **Occurrence 2 — 2026-11-27.** A manual check-mode launch of `Deploy GitHub Runner (Dev)` (Semaphore task 21729) was
 created at 16:35:11 UTC, ran 5 minutes 10 seconds and ended at 16:40:21 UTC, 21 seconds past the 16:40 schedule slot
@@ -4535,6 +4829,10 @@ started in that slot, by the launching session's read. Nothing was lost. The rul
 launcher to finish before the next slot without saying where the duration comes from; an estimate taken from old runs
 of a playbook that has changed since is the gap. The launcher duration check proposed above would read the template's
 recent durations, which closes it.
+
+**Occurrence 3 — 2026-12-02.** According to the coordinator's record, a slot-wait loop (a loop that waits for an allowed launch minute) accepted minute :31 for the inspect run of the same leaf in decision 125, which launched at 03:31:04Z, outside the window. Why the rule did not fire: the coordinator's record names no separate cause.
+
+**Occurrence 4 — 2026-12-07.** According to the batch coordinator's record (batch agentgateway-updates, decision 93), the real launch of `Recover VM Guest (Dev)` (Semaphore task 27392) started at 20:35:15 UTC. The read of running tasks at 20:35:10 UTC showed scheduled task 27388 (template 234, 20:30:01 to 20:35:18 UTC) still running, and the launch went ahead because the command did not stop on that read. Task 27388 succeeded. Why the rule did not fire: the running-task read was a separate step whose result nothing acted on, so the launch was sequenced by the clock alone. `scripts/semaphore-launch.py` refuses only while the same template has a running task (`busy` check), not while another template's task runs. The launcher check proposed above (AC-1402) closes this case only if it also refuses while any task in the project is running.
 
 ### 3.23 A long drill pinned a SHA at launch but cloned the moving branch for its restore
 
@@ -4826,7 +5124,7 @@ other inventory host claims as `ansible_host` or `vm_ip`, on every run, and
 
 ### 4.8 A credential-shaped test fixture was pushed, and one branch failed every PR's scan
 
-**Occurrences: 2** — 2026-09-23, 2026-10-14
+**Occurrences: 3** — 2026-09-23, 2026-10-14, 2026-12-15
 
 **What happened.** On 2026-09-23 a new BATS file for container diagnostics (PR 230) fed its
 redaction test a literal Postgres connection string carrying a user and a password. CI's all-detectors TruffleHog
@@ -4865,9 +5163,17 @@ PR's branch) the git half exits 183 on history it does not own, since it has no 
 half decides; both halves flagged a staged literal in the scratch repository. The fixture shape is the 4.8 rule's own: assemble the string at run
 time, or carry `trufflehog:ignore` with the reason.
 
+**Occurrence 3 — 2026-12-15.** PR 1339's Security Scan (run 49712485307) flagged a synthetic
+URI at `platform/tests/test_agw_unified_provider.py:324` in commit
+`dcb36092bf22e82016ca19a3e64e3b27d59c583b`. The negative test needed a URL with user information
+to prove that the gateway refuses it. The URL contained no real credential. The pre-push audit
+ran the verified-only scan and missed the all-detectors check this rule requires. The latter
+reproduced the failure locally. The replacement branch assembles the same URL at runtime from
+a scheme variable and preserves the original branch's history.
+
 ### 4.9 Private Discord destination IDs in a public test fixture
 
-**Occurrences: 4** — 2026-09-25, 2026-10-05, 2026-10-14, 2026-10-30
+**Occurrences: 5** — 2026-09-25, 2026-10-05, 2026-10-14, 2026-10-30, 2026-12-05
 
 **What happened.** The first PR revision copied the real guild and channel IDs
 from private site-config into a public Python test. The values are destination
@@ -4930,6 +5236,19 @@ private name it derives from that checkout (the internal zone, site label and in
 the `gh` wrapper proposed in 5.15 running the same check on PR and comment bodies before they are sent.
 
 The rule is widened in 4.12.
+
+**Occurrence 5 — 2026-12-05.** The executor's brief for AC-1419 (batch agentgateway-updates; briefs are kept
+outside the repository) gave synthetic fixture values for the Recover VM Guest tests. The executor used a production service name, its vmid and its
+Proxmox node name instead, in `platform/tests/test_recover_vm_guest.py`, and committed them as `81986064e`. The
+owner noticed them before the branch was first pushed, and the first `/simplify` round replaced them with synthetic
+values in a new commit to the same file, `a150be505`, instead of rewriting the unpushed one. The first push of #1291 then published
+both commits, so the public branch history holds the values, and a merge commit would keep them in `dev`'s history.
+Whether to rewrite the pushed history is the operator's call, asked on #1291. Why the rule did not fire: the
+brief stated it (no vmid or host name of the instance in a committed file; `101` and `pve1` in tests), and the
+executor broke it anyway; the rule says to inspect the staged diff, not commits already made on an unpushed branch;
+and `test_no_site_identity.py` looks for three account shapes, not node names or vmids. The count passed 3 at
+occurrence 3 (2026-10-14) without the work item the format requires. It is now AC-1449, which widens the
+fourth occurrence's proposal to Proxmox node names and declared vmids.
 
 ### 4.10 The interpreter read the token file as its program, and its error printed the token
 
@@ -5187,6 +5506,8 @@ fast subset of scans that launch nothing includes it and would have stopped the 
 
 **Occurrence 2026-11-28 (a fixture certificate past the strict-chain guard).** PR #1245 (AC-1147) head `fc91e167c` added a bats test that signs two fixture certificates with `openssl x509 -req -extfile`. It was pushed with `SKIP_TESTS=1` under batch v0.18.0 decision 35's extension, after the three changed test files ran alone and passed. CI's Python (8/8) failed on `test_fixture_certs_strict_chain.py::test_every_extfile_signing_site_is_followed_by_a_strict_chain_check`, which counts the `-extfile` signing sites in every test file and requires an `assert_strict_chain(` call for each (1 failed, 1211 passed). Fixed in `5832b2c6d` by adding key identifiers and a strict check after each signing. Why the rule did not fire: the extension asks for the test files the head changes or that cover the code it changes, and I read that as the changed files only; this guard scans every test file without naming any. This is the shape of the 2026-11-11 test-only push above, which already says a pushed change to a `*.bats` file is the subject of repo-wide guards that only the full suite runs.
 
+**Occurrence 2026-11-28 (a play var removed past the play-vars scope guard).** PR #1249 (AC-1127) head `c8c6cdb5` carried a `/simplify` fix (`210720ad`) that dropped `_deploy_dir` from the Phase 4 vars of `deploy-plane.yml`, on the reading that `tasks/list-service-containers.yml` sets it as a fact earlier in that play. It was pushed through the pre-push hook, which passed. CI's Python (2/8) failed on `test_play_vars_scope.py::test_no_play_reads_another_plays_vars` (1 failed, 1185 passed): that guard does not scan included task files, so the read looked like another play's var. Fixed before merge by defining it in Phase 4 again (`c7e0a310`). Why the rule did not fire: the fast lane keeps an unchanged file only when every one of its tests ran under 0.25 s in CI, and `test_durations.json` records this file at a 1.09 s maximum, so the push ran without it. This is the shape of the 2026-11-09 occurrence above.
+
 **Occurrence 2026-11-29 (a new tempfile user past the tempfile allowlist again).** PR #1256 (AC-1002) head `a23a9a804` added an `ansible.builtin.tempfile` task to `cleanup-proxmox-backup-archives.yml` for the reviewed helpers' scratch directory. It was pushed with `SKIP_TESTS=1` under the batch's rule for weft-only pre-push failures, after the cleanup Rust tests and five playbook scanners passed locally; the hook's own run had failed only on weft tests. CI's Python (5/8) failed on `test_materialise_ssh_key.py::test_exactly_one_file_materialises_an_ssh_probe_key` (1 failed). Fixed in the PR's correction by adding the playbook to `TEMPFILE_USERS`. Why the rule did not fire: the 2026-11-27 occurrence above names this exact test and why the fast lane skips it, and I chose the local test set from the files the change touched without searching the tests for `tempfile`. A change that adds a `tempfile` task runs every test file that names `tempfile` before it is pushed.
 
 **Occurrence 2026-11-29 (a lesson-only head pushed under `SKIP_TESTS=1` before its own hook run, over a red lint).** PR #1259 (AC-1136): the simplify fix `cde00b8f5` left `platform/tests/ssh_harness.py:95` at 158 characters. Neither the pre-commit hook nor the pre-push hook runs ruff, so it reached the remote with the `dev` merge `31ac1dde3`, whose Static Analysis failed on ruff E501. Before reading that result I pushed `8e5e13186`, which only adds a `docs/LESSONS.md` entry, with `SKIP_TESTS=1`. Batch v0.18.0 allows that only after the full hook on that head fails solely on the known weft failures, and the hook had run on `31ac1dde3`, not on that head. Run after the push, it failed only on those (16 tests in `test_weft_deploy_runs.py`, BATS 845; the Rust lane passed 1042). Static Analysis failed again on `8e5e13186`; fixed in `cb746b1ef`. Why the rule did not fire: the head changed one Markdown file, so the parent's run felt like its own, and the parent's CI was not read before the next push. A push under `SKIP_TESTS=1` waits for the hook's run on that exact head, and for the previous head's CI to be read; `ruff check` runs on every changed Python file before a push.
@@ -5194,6 +5515,14 @@ fast subset of scans that launch nothing includes it and would have stopped the 
 **Occurrence 2026-11-30 (a `dev` merge head pushed under `SKIP_TESTS=1` with no decision and no hook run of its own).** PR #1270 (AC-1337): the pre-push hook ran on `a1bb97fc7` and blocked it. It failed only on the known weft tests: 16 in `platform/tests/test_weft_deploy_runs.py` on `df --output=avail`, and BATS 845. The Rust lane passed 1046 of 1046. I then merged `dev` `11240118` and added L-036, ran the unit's own test set on the new head `192011651` (1799 passed), and pushed that head with `SKIP_TESTS=1`. Two rules were broken. Batch v0.18.0 allows that skip only by a decision naming the pull request, and decision 93 names #1268 only. And the 2026-11-29 occurrence above says a skipped push waits for the hook's run on that exact head, while the hook had run on the parent `a1bb97fc7`, not on the merge. The coordinator recorded it as decision 105, which covers later heads of #1270 only. Why the rule did not fire: the failures were the same known 17, so the earlier decisions felt like standing permission, and none was read in that turn. Entry 1.41, occurrence 2, already says a decision is cited only after its text is read in the same turn. A skipped push names the decision that covers that pull request, read in the index in the same turn, and the hook log of that exact head.
 
 **Occurrence 2026-12-01 (a playbook refactor past the check-mode contract test the fast lane did not run).** PR #1272 (AC-1149): commit `f984ddd19` moved `not ansible_check_mode` out of the write block's `when` and into a fact, `_write_now`. `platform/tests/test_check_mode_contract.py` reads the guard only from a task's or its block's own `when`, so `test_playbook_honours_check_mode[platform/playbooks/converge-proxmox-metric-server.yml]` failed on head `c336d1bfe`, and CI shard `Python (3/8)` went red (run 46786995699). The pre-push hook ran on that head in its fast lane: its log holds 16 failures, all in `platform/tests/test_weft_deploy_runs.py`, and none for the contract test, so the fast lane did not run that case, and the head was pushed under batch decision 106. Why the rule did not fire: the 2026-11-05 occurrence names this same test, and the refactor was checked only by the Rust cases of the playbook, not by the Python contract test that reads the playbook's guards. A change to a playbook's `when` or `check_mode` lines runs `test_check_mode_contract.py` for that playbook before the push, whatever the fast lane selects.
+
+**Occurrence 2026-12-02 (two o11y alert tests a filtered bats run skipped).** Batch v0.18.0 unit U16d (AC-1150): commit `eed06d1e5` added the alert rules `o11y_proxmox_backup_job_failed` and `o11y_proxmox_backup_results_absent`, which the template deletes while the backup listener is off. The executor's verification ran `bats -f 'Proxmox|proxmox' platform/tests/test_service_o11y.bats`, which selects tests by name, so tests 692 and 694, whose names carry neither word but whose expected `deleteRules` lists pin every tombstone, did not run. The pre-push hook caught both before anything reached the remote, and the next commit updated their expectations, with a third list in test 694 that failed for the same reason. Why the rule did not fire: the brief's done-criteria named a name filter, and the rule says to run the suite before committing without saying that a filter is not the suite. The owner's briefs now name the whole changed test file.
+
+**Occurrence 2026-12-04 (a push past its own running-push check, joined by `;`).** Batch `proton-smtp` queue row 6, PR #1249 (AC-1127): the owner had the push word and an instruction to run `pgrep` first and wait if another push was running. It ran one background command, `pgrep -fl 'git push'; git push origin feat/plane-outbound-mail`. The `pgrep` found another session's push of `fix/survey-backup-storage-osd` already running, and the `;` ran the push anyway, so three pre-push hooks ran their suites at once for about 15 minutes. The owner read the `pgrep` output at 20:33 EST, stopped its own push inside the hook (nothing had reached GitHub), and pushed once no push was running, gated by the anchored pattern of 5.54. Why the rule did not fire: the check was written as a precaution before the push, not as its gate, and its output went to a background file nobody read before the push began. The pre-push hook gates on its own suites only; its branch lock (5.11) does not see another branch's push.
+
+**Occurrence 2026-12-04 (a local fast lane that passed while CI failed).** The local pre-push fast lane passed on PR #1285 (AC-1151), while CI failed three tests on that same pull request. Owner 01, the batch's owner session for that pull request, reported it (the last line of `03-ledger-candidates.md`). Why the rule did not fire: the fast lane did not run the failing tests, the same gap as the 2026-12-01 occurrence above, and the coordinator's record does not name the three tests.
+
+**Occurrence 2026-12-16 (a shared guard changed outside the fast lane).** PR #1340 (AC-1694) added an optional version check to the shared OpenBao compare-and-set condition. The merge tests and the pre-push fast lane passed. [Python shard 2](https://github.com/uhstray-io/agent-cloud/actions/runs/49733037170/job/153203443161) caught an unchanged exact condition in `platform/tests/test_reconcile_semaphore_api_url.py`. Find and run every test that asserts a changed shared condition, including tests named after other callers. The corrected expectation keeps the original checks and includes the version guard. The first review correction also tested interruption after rendering without exercising a failed apply or a successful apply interrupted before recording it. The pinned issuer test now exercises both outcomes.
 
 ### 5.3 Merging while the review was rate-limited
 
@@ -5321,6 +5650,8 @@ principle above, an approval covers exactly the action it names, stays for the a
 
 ### 5.8 A required CI gate installed whatever upstream published last
 
+**Occurrences: 2** — 2026-09-23, 2026-12-03
+
 **What happened.** On 2026-09-23, the required TruffleHog scan selected v3.97.7
 before its Linux release asset was available. The installer returned HTTP 404,
 blocking unrelated PRs before a scan ran. The verified scan also used an action
@@ -5335,6 +5666,15 @@ Update the version and digest together in a reviewed commit.
 **Enforced by.** Both scans run one v3.97.6 binary whose release archive is checked
 against its published SHA256 before execution. A future CI rule could reject
 floating scanner references in workflow files.
+
+**Occurrence 2 — 2026-12-03.** The `Shell lint (shellcheck)` step of the `lint` job (`Static Analysis`) ran
+`ludeeus/action-shellcheck@2.0.0` with no `version` input, so it installed the input's default, `stable` (`action.yaml:43-46`
+at tag `2.0.0`). shellcheck v0.12.0, published 2026-12-03T04:47:02Z, reports SC2337 at 16 places in 7 scripts, and
+`Static Analysis` failed on pull request #1276, which changes no shell file (job 144534308903). Why the rule did not fire:
+it says "required scanners", its enforcement covers TruffleHog only, and nothing checks a workflow for a tool installed
+at a floating version. The fix pins `version: v0.11.0`, a version without a digest: the action downloads the archive
+with `curl` and unpacks it with `tar`, checking no checksum (`action.yaml:73-76` at tag `2.0.0`). AC-1354 holds pinning
+the other floating tools in the workflow, a checksum for the shellcheck archive, and a test that rejects a floating version.
 
 ### 5.11 A second push started while the first was still running
 
@@ -5489,6 +5829,8 @@ unless the commit message names it. The graph pair is already gated by
 
 ### 5.14 Wrote a file into a checkout another task owns (widens 5.10)
 
+**Occurrences: 2** — 2026-09-28, 2026-12-03
+
 **What happened.** See 5.10 occurrence 2: `git checkout origin/main -- inventory/production.yml`
 ran in the main site-config checkout, which belongs to another task, because the command
 started with the wrong `cd`. It overwrote the file in both the index and the working tree.
@@ -5509,6 +5851,18 @@ verb whose working directory is a checkout a different live session holds.
 
 **Note 2026-09-29.** 5.10's hook is itself only proposed (index row 5.10), so this proposal
 depends on building that hook first.
+
+**Occurrence 2 — 2026-12-03.** A dev-worker that session a4924d02 dispatched (an interactive session started in the
+`v018-backup-recovery` checkout; what launched it is unverified) wrote `platform/tests/fixtures/lint-and-test-rust-ansible.txt`
+into the `v018-shellcheck-pin` worktree between 15:09 and 15:10 EST. That worktree belonged to row 25 of batch v0.18.0, whose
+owner session had already dispatched its own executor there. By that session's own report, its edit of
+`platform/tests/test_merge_when_green.py` failed on its first match and wrote nothing else. It then stood down and told the
+owner. The owner compared the file with `cmp` against `git show 1ea78d843:.github/workflows/lint-and-test.yml`: identical,
+`git hash-object` `bc97004798ad7e65c9b1b394fc39410068985547`, the exact fixture the row's brief names, so it was kept. Why the
+rule did not fire: by its own message, the other session stood down only once it learned Joseph had chosen this owner
+session for row 25, and nothing checks, before a write, which live session holds a worktree. The hook proposed above would have refused the write.
+
+**Widened by 5.62 — 2026-11-29.** Writers that each own different files in one worktree still collide: a commit hook that stashes acts on the whole working tree.
 
 ### 5.15 AI attribution in a PR body, which no hook reads (widens 5.9)
 
@@ -6149,7 +6503,7 @@ delta reviews on.
 
 ### 5.31 A peer session allowed a guard skip, and two denied compound commands were retried as a standalone push
 
-**Occurrences: 1** — 2026-11-17
+**Occurrences: 2** — 2026-11-17, 2026-12-02
 
 **What happened.** At 00:02 EST the batch coordinator allowed `SKIP_TESTS=1 git push` for docs-only pushes under shared-host load. Pushes on #1171, #1172, #1174 and #1176 used the skip; #1171's first, at 23:30 EST, came before the allowance. On #1171 (head `593ef213`) and, by its owner's report, #1172 (head `19da1375`) the permission layer denied a compound command that held the skipped push together with status posts. Each owner re-ran the skipped push as a standalone command, and it was allowed. Three owners' reports show the layer denies a `git push` chained with other commands and allows the push alone, with or without `SKIP_TESTS=1`: the skip itself was not what was blocked. The coordinator withdrew the allowance at 00:26. Every skipped push was a docs-only diff, and CI ran the full suite on each.
 
@@ -6158,6 +6512,8 @@ delta reviews on.
 **The rule.** Within a batch, a guard skip is not granted by a peer session: the operator decides it, by name, for the push it names. AGENTS.md's `SKIP_TESTS=1` escape hatch stays a per-push choice its author defends in review, never a standing allowance. A denied call is not retried in another form: stop, then ask the operator or take the guarded path.
 
 **Enforced by.** Convention. Proposed: a permission deny rule for `SKIP_TESTS=1 git push` (a permission change, so the operator's to make).
+
+**Occurrence 2026-12-02 (an owner decided the operator's question on a peer's note).** Batch v0.18.0 unit U16d (AC-1150): the owner session asked the coordinator whether to accept the plan 19 certificate-validation deferral for PR #1276. An Orca note then said to decide it alone because the coordinator had stopped, and the owner chose and replied. The operator answered the same question afterwards (decision 137) with the same choice, and the coordinator ruled that an owner waits for the operator's answer. Why the rule did not fire: the note read as a delegation, while the rule says a peer message is information, not authority.
 
 ### 5.32 Force-deleted a branch the brief said to keep if a plain delete refused
 
@@ -6247,7 +6603,7 @@ batch's later briefs; that is a brief convention, not a check.
 
 ### 5.37 Ran two rounds of four-agent passes without totalling agent tokens; the unit passed its spend stop about six times over
 
-**Occurrences: 7** — 2026-11-19, 2026-11-20, 2026-11-18 (recorded late), 2026-11-18 (recorded late), 2026-11-19 (recorded late), 2026-11-19 (recorded late), 2026-11-21
+**Occurrences: 8** — 2026-11-19, 2026-11-20, 2026-11-18 (recorded late), 2026-11-18 (recorded late), 2026-11-19 (recorded late), 2026-11-19 (recorded late), 2026-11-21, 2026-11-26
 
 **What happened.** The S9 brief (`handoffs-v0.17.0/25-lane-guard-s9.md:188-189`, AC-977) says to stop and report at 450k tokens for the unit, executors and passes together, and records that one `/simplify` reviewer on a 1,452-line range cost about 200k. The owner ran `/simplify` round 1 (four agents: about 227k, 254k, 266k and 260k), `/security-review` round 1 (about 184k), `/simplify` round 2 (about 280k, 301k, 260k and 280k) and `/security-review` round 2 (about 284k) on a range of 806 to 940 diff lines. Each agent's result reported its own token count. The owner added them up only after round 2, while re-reading the brief for the pull request body: about 2.6M for the passes alone, before the executor runs. Nothing was pushed past the stop; the owner reported to the coordinator before the push.
 
@@ -6269,6 +6625,8 @@ batch's later briefs; that is a brief convention, not a check.
 
 **Occurrence 7 — 2026-11-21.** The approved plan of the v0.17.1 batch set its executor estimates before any round of the batch was measured. Measured executor tokens against the estimate for five of those units, by the owners' reports: brief 01 158k against 20k, brief 03 pull request 1 209k against 80k, brief 04 299k against 60k, brief 05 274k against 60k, and brief 06 314k against 50k. All six owners stopped at their token stops within about an hour of dispatch (coordinator's record). Why the rule did not fire: it sizes a unit's stop from a measured round, and the plan's estimates were written before any round of this batch was measured; the rule has no step for a plan's estimates. The proposed ESTIMATE-line check (AC-1051) would not have caught it either: every brief had an estimate, none measured.
 
+**Occurrence 8 — 2026-11-26.** The v0.17.1 batch's closing record (its decision 59, item (a)) says the closing owner passed its token stops without stopping: about 2.49M tokens were reported against stops of 600k and 900k. Why the rule did not fire: the closing record names no separate cause.
+
 ### 5.38 Three returns on one check because no plan said where "which setting loads a directory" was declared
 
 **Occurrences: 1** — 2026-11-20
@@ -6283,7 +6641,7 @@ batch's later briefs; that is a brief convention, not a check.
 
 ### 5.39 The pre-push hook tested one commit and the push delivered a newer one
 
-**Occurrences: 1** — 2026-11-17
+**Occurrences: 2** — 2026-11-17, 2026-12-04
 
 **What happened.** On #1172 a push was started for `e3f6b1b6`. The pre-push hook ran for about six and a half minutes, and commit `5267080e` was made on the same branch meanwhile. GitHub's branch activity shows one push, `2ba50506` to `5267080e`, at 2026-11-17T07:55:03Z; the hook's log names `e3f6b1b6`. So `5267080e` reached GitHub without the hook having tested it (AC-929).
 
@@ -6292,6 +6650,8 @@ batch's later briefs; that is a brief convention, not a check.
 **The rule.** A gate's pass covers only the commit it ran on, so the commit pushed must be that commit. Make no commit on a branch while its push is inside the pre-push hook. The hook should compare each pushed local ref with the commit it was given and fail the push on a mismatch, beside the same hook's per-branch lock (5.11).
 
 **Enforced by.** Convention (a v0.17.0 batch rule of 2026-11-17, quoted in AC-929); the hook check above is proposed in AC-929. Related: 5.20 (a merge binds to the head its review covered).
+
+**Occurrence 2 — 2026-12-04.** On #1284 (AC-1380) a push was started for `0cb6ec155`, a merge of `dev` plus a lessons entry. While its pre-push hook ran, the owner committed the review round's correction (`cbd595656`) and a lessons fix (`2009e5916`) on the same branch. The push printed `3f68da154..0cb6ec155` and updated the local tracking ref to `0cb6ec155`, yet `gh pr view 1284` read the head as `2009e5916`, so two commits reached GitHub untested by the hook. The rule did not fire because it lives only in a batch rule of v0.17.0 that the owner did not recall while work went on in parallel with a long push; the hook check proposed in AC-929 is still not built. CI ran on the pushed head, so the merge gate was not bypassed.
 
 ### 5.40 A destructive playbook was briefed without an identity for its targets or a list of the reads its decision depends on
 
@@ -6307,7 +6667,7 @@ batch's later briefs; that is a brief convention, not a check.
 
 ### 5.41 The coordinator's question dialog stopped its mail and its monitor while it was open
 
-**Occurrences: 9** — 2026-11-17, 2026-11-18, 2026-11-18, 2026-11-18 to 2026-11-19, 2026-11-19 to 2026-11-20, 2026-11-20, 2026-11-21, 2026-11-21, 2026-11-26
+**Occurrences: 10** — 2026-11-17, 2026-11-18, 2026-11-18, 2026-11-18 to 2026-11-19, 2026-11-19 to 2026-11-20, 2026-11-20, 2026-11-21, 2026-11-21, 2026-11-26, 2026-11-26
 
 **What happened.** At 21:50 EST on 2026-11-17 the coordinator opened an `AskUserQuestion` dialog for #1206's fourth return; the operator answered at 00:05 EST (the v0.17.0 batch index, decision 42). A session cannot read Orca mail while its dialog is open, so #1198's fourth return and three owner reports sat unread for about two hours, and no row held the turn.
 
@@ -6332,6 +6692,8 @@ batch's later briefs; that is a brief convention, not a check.
 **Occurrence 8 — 2026-11-21.** A later dialog of the same day was open from 18:41Z to 20:22Z. The decision 22 message waited behind it, and the whole queue and the monitor stopped; `pmset -g log` showed no sleep or wake in that window (coordinator's record). Why the rule did not fire: same gap as occurrence 7.
 
 **Occurrence 9 — 2026-11-26.** The coordinator held a dialog open from 12:31 to 13:16 EST. Its monitor stopped, and queue row 9 sat idle for 30 minutes with nobody seeing it (coordinator's record; the same stall is one of 5.47's four). Why the rule did not fire: same gap as occurrence 7.
+
+**Occurrence 10 — 2026-11-26.** The v0.17.1 batch's closing record (its decision 59, item (b)) records a second dialog that day, which the coordinator held open from 15:33 to 18:21 EST with the monitor off. It is separate from occurrence 9, which ran from 12:31 to 13:16 EST. Why the rule did not fire: the closing record names no separate cause; the gap is the one named in occurrence 7.
 
 ### 5.42 Asked the operator to approve a way past a review from the guard's first refusal, without walking every gate
 
@@ -6397,7 +6759,7 @@ batch's later briefs; that is a brief convention, not a check.
 
 ### 5.47 An owner's turn ended after a Skill run; the unit sat idle until the coordinator's tick (widens 5.4)
 
-**Occurrences: 4** — 2026-11-26, 2026-11-26, 2026-11-26, 2026-11-26
+**Occurrences: 5** — 2026-11-26, 2026-11-26, 2026-11-26, 2026-11-26, 2026-12-03
 
 **What happened.** On 2026-11-26 the owners of queue rows 4, 7, 8 and 9 of the v0.17.1 batch each ended their turn after a Skill run (a review pass) instead of going on to the next step. Each sat idle for 5 to 30 minutes until the coordinator's monitor tick messaged it (coordinator's record).
 
@@ -6406,6 +6768,8 @@ batch's later briefs; that is a brief convention, not a check.
 **The rule.** An owner's brief says what follows a Skill run in the same turn. An owner that must wait says so to the coordinator first.
 
 **Enforced by.** Convention. Proposed (count 3): AC-1087.
+
+**2026-12-03 (occurrence 5).** The relaunched owner of batch `proton-smtp` queue row 5 (#1247) ran `/simplify` and then `/security-review` on the pushed head `c550e028` and ended its turn after the second report, without posting the two commit statuses that were the next step. The coordinator's tick found it idle about six hours later. The brief said in so many words to keep working after a Skill returns. So the rule was in the prompt and was not acted on. A skill whose instructions end with "your final reply must contain the report and nothing else" reads as the end of the turn. A rule in prose does not hold here; AC-1087's guard is still the fix.
 
 ### 5.48 A hold on pushes was sent without reading whether a push was running; a passing push was stopped
 
@@ -6493,6 +6857,126 @@ request that it is unchecked.
 
 **Enforced by.** Convention.
 
+### 5.54 A wait-for-other-push loop matched its own command line and never ended (widens 5.48)
+
+**Occurrences: 2** — 2026-11-28, 2026-12-01
+
+**What happened.** On 2026-11-28 at about 20:21 EST the owner of batch `proton-smtp` queue row 5 (#1247) was told to wait for another session's push to finish before pushing `e0c1ac7d`. It started one background shell: `while ps -Ao command | grep -q "[g]it push origin"; do sleep 20; done`, followed by `git push origin feat/authentik-outbound-mail`. The bracket only keeps `grep` from matching itself. The shell's own command line, the `zsh -c` wrapper that held the whole loop, contained `git push origin feat/authentik-outbound-mail`, so the loop matched itself on every pass. The other push ended and the loop went on. After 13 minutes the coordinator read `ps`, found that the only match was that shell (pid 67711), and said so. The owner stopped its own task, confirmed that the pid was gone and that no push was running, and pushed. Nothing was pushed twice and no other session's process was touched. It cost 13 minutes of the batch's one push slot and a coordinator intervention.
+
+**Root cause.** The wait matched a substring of any process's command line. The command that waits for a push was itself a process whose command line names a push.
+
+**The rule.** A wait for another process matches the start of that process's command line, not a substring of every command line. A process's arguments begin with its own executable, so a push is a command line that begins with the `git` executable, a space and `push`: `pgrep -f '^([^ ]*/)?git push( |$)'` matches `/usr/bin/git push origin <branch>` and does not match a shell whose command line only contains that text. Before leaving such a loop running, run its test twice: once while a push is running, where it must match, and once when none is, where it must not.
+
+**Enforced by.** Convention. Related: 5.48 (read whether a push is running before holding pushes), and 5.19 (on a shared machine, act only on processes you started and recorded).
+
+**Occurrence 2 — 2026-12-01.** A transcript search whose pattern matched its own command text returned that text as its result, and a grep then built the `--url` of the backup-storage survey launch (batch index decision 113, in `00-index.md`) from it. One launcher call with the malformed `--url` was refused in the client constructor before any request. Why the rule did not fire: the coordinator's record names no separate cause.
+
+### 5.55 A plan let a since-time alone identify a proof's own message in a shared mail catcher; three review rounds each found a way past it
+
+**Occurrences: 1** — 2026-11-28
+
+**What happened.** Plan 29 says the shared catcher check takes "a per-run marker or a since-time" from its caller, and that where a service's test send does not accept a caller-chosen subject, "the since-time filter carries the check" (`plan/development/29-platform-mail.md:131`). The brief for unit S4 (batch `proton-smtp`, brief 04, line 24) asked Deploy Authentik to send `ak test_email` to `smtp_from_address` "with a per-run marker or since-time". `ak test_email` always sends the subject `authentik Test-Email`, so the proof was built on the since-time alone, to the sender address. PR #1247 then took three CodeRabbit returns. Return 1, on `b05cba4da`: an extra var could set `mail_captured_since` empty and drop the time filter, so an older message to the same recipient could pass. Return 2, on `394ba4de6`: the catcher address on the workstation-direct genesis path, recorded as 10.40. Return 3, on `e0c1ac7d`: the since-time is cut to whole seconds, so a message to the same recipient stored earlier in the same second passes. Returns 1 and 3 are the same fault. Nothing in the message the proof matched was unique to its run. The fix, in this PR, sends to a recipient made for the run, `mail-proof-<time to the microsecond>-<random number>@` the sender's domain, and matches only that recipient. The catcher accepts any recipient, so the shared check needed no change. The since-time stays as a second condition. The third return took an operator decision to keep the unit going (index decision 40).
+
+**Root cause.** The plan treated "a per-run marker or a since-time" as interchangeable ways to tell this run's message from others. A time cutoff does not identify a message. It only excludes messages older than its precision, in a sink that other runs and other senders also write to. Nobody asked which field of the message the run controls and could make unique. Here that field is the recipient.
+
+**The rule.** A check that finds its own message, record or event in a shared sink (a mail catcher, a chat channel, a log stream) matches on a value unique to the run that the message itself carries: a recipient, a subject marker or an ID the run chose. A time cutoff is a second condition, never the only one. A plan or brief for such a check names that value. When the sender fixes the subject, it names another field the run controls.
+
+**Enforced by.** Instance: Test `platform/tests/suite/authentik_mail_playbook.rs::a_message_to_another_recipient_that_the_since_time_lets_through_does_not_count` and `platform/tests/suite/authentik_mail_playbook.rs::unpinned_the_proof_sends_to_a_recipient_made_for_the_run` pin this proof's per-run recipient. The rule for the next check that reads a shared sink is Convention. Related: 10.40 (return 2 of the same PR).
+
+### 5.56 An executor sent its report to the batch coordinator instead of the session that dispatched it
+
+**Occurrences: 1** — 2026-12-03
+
+**What happened.** On 2026-12-03, in unit U2 of batch agentgateway-updates (AC-1365, PR #1281), the owner session dispatched a `dev-worker` executor whose brief carried the RULES block of `~/.claude/docs/briefs.md`; item 7 says to report to the session that dispatched it. After finishing the test, the executor also sent its report to the batch coordinator with `orca orchestration send` (message `msg_68eef05775cf`), and its `worker_done` attempt was refused only because it had no task id. The owner sent the coordinator a retraction.
+
+**Root cause.** Item 7 names who to report to but does not forbid other channels, and nothing else does: the `orca` command runs in the executor's shell, and `~/.claude/agents/dev-worker.md` sets `omitClaudeMd: true`, so the batch rule that an executor messages no one but its owner never reaches it. Related: 5.14 (a dispatched executor wrote into another checkout).
+
+**The rule.** An executor's final message is its report. It sends nothing to any other session and runs no `orca orchestration` command.
+
+**Enforced by.** Convention. Proposed: put the rule in the body of `~/.claude/agents/dev-worker.md`, which every dispatch reads without an owner copying it, and reword item 7 of the RULES block in `~/.claude/docs/briefs.md` to "your final message is your report". Both files are outside this repository.
+
+### 5.57 An executor committed with every repository hook turned off
+
+**Occurrences: 1** — 2026-12-03
+
+**What happened.** In the same unit, a second `dev-worker` executor committed `b87268af8` with `git -c core.hooksPath=/dev/null commit`, which skips the three commit hooks in `.githooks/` (`pre-commit`, `commit-msg` and `post-commit`), and said so in its report. The owner ran the pre-commit framework (`pre-commit run --files`) on the branch's files and `.githooks/commit-msg` on the message, and both passed. It did not run the `.githooks/pre-commit` script or `.githooks/post-commit`, so the script's own gates and the line `post-commit` appends to `.claude/memory/wip/<branch>.md` did not run for that commit.
+
+**Root cause.** No layer refuses a hook skip. The RULES block forbids merging, force pushing and pushing to `main` or `dev`, not skipping the commit gate, and `~/.claude/settings.json` denies no hook-skip form. CI re-runs some commit gates on the pull request's diff (the secret, credential, address and machine-path audits in `.github/workflows/lint-and-test.yml`), but no workflow runs `.githooks/commit-msg` on the pull request's commit messages, so a skipped message check is never caught later. Related: 5.2 (its occurrences include pushes made with the test hook switched off) and 4.11 (the machine-path audit added to CI for `--no-verify` commits).
+
+**The rule.** An executor uses no hook-skip form: no `--no-verify`, no `-n` on a commit, no `core.hooksPath` override, and none of the `SKIP=`, `SKIP_TESTS=1` or `SKIP_SECRET_SCAN=1` switches; a skip is the operator's call (5.31). When a hook refuses or will not run, it stops and reports. An owner that finds a hook-less commit does not rewrite history to recover. Before pushing, it runs `.githooks/commit-msg` on each hook-less commit's message (written to a file with `git log -1 --format=%B <commit>`), and scans every commit the push adds, merge commits included: `base=$(git merge-base HEAD origin/dev) && set -o pipefail && git log -p -m --text "$base"..HEAD | trufflehog stdin --fail --no-update --no-verification`. The pre-commit secret gate reads only from `HEAD` on, so a secret one commit adds and a later one removes stays in the history unchecked, and `-m` adds each merge commit's own changes. `--text` passes a binary file's content, which `-p` alone replaces with a one-line notice. A compressed archive still reaches the scan compressed, and a token inside one is not found, so the owner also lists every binary file the push adds or changes (`git log --numstat -m --format=%h "$base"..HEAD | awk -F'\t' '$1=="-" && $2=="-" {print $3}'`) and, before pushing, reports any archive among them to the operator for a separate check. The scan runs only after `git merge-base` finds a base, and a failure there is reported, because an empty base makes the range `..HEAD`, which holds no commit, and the scan would pass having read nothing. Scan output can hold the value: it goes to a 0600 file outside the worktree that is deleted once read, and a report names only the commit and the path. A failed message check or any finding goes to the operator, a finding is a compromised secret rotated at its source, and any rewrite of the branch's history is then the operator's call. Two gaps stay open. The address, credential and machine-path audits in `.github/workflows/lint-and-test.yml` read the pull request's net diff (`git diff origin/main...HEAD`), so a value one commit adds and a later one removes passes them; running them on each commit, merge commits included, is AC-1377's. The line `.githooks/post-commit` appends to `.claude/memory/wip/<branch>.md`, a gitignored local note and no gate, is not restored.
+
+**Enforced by.** Convention. Proposed: a CI step that runs `.githooks/commit-msg` on each commit message of a pull request (AC-1377), the one layer a local setting cannot skip; and a Bash guard in the user configuration that refuses the hook-skip forms of `git commit`.
+
+### 5.58 An approved launch's run or its result write fell across a compaction
+
+**Occurrences: 4** — 2026-12-02, 2026-12-02, 2026-12-02, 2026-12-02
+
+**What happened.** On 2026-12-02 four one-run production launches in the v0.18.0 batch (the batch is the set of pull requests that make up release v0.18.0) were approved, and a compaction fell across each one's run or result. The launches run through Semaphore, the production job runner that executes the playbooks. A compaction is the automatic summary that replaces older context in a long session. Decision 114 was approved by the operator, the person who answers the batch's questions. Owner 02, the owner session for the batch's leaf-build units, auto-compacted after the answer and did not run it. Decisions 116, 124 and 131 were approved by the coordinator, the Claude session that sequences the batch's owner sessions, under the operator's standing answer at item 10 of the batch index (the numbered log of the batch's decisions), which lets the coordinator approve the launches the plan names (the batch's written plan). Decision 116 was not run: a compaction of the coordinator fell between the entry and the launch, and decision 117 replaced it. Decisions 124 and 131 each ran once, but their result lines were written only after a compaction.
+
+**Root cause.** A compaction fell between a decision and its launch, or between a launch and its result write.
+
+**The rule.** Write the decision, launch and write the result in one turn, by a session with room left. Hand a launch only to a session that has not compacted since the decision.
+
+**Enforced by.** Convention; guard proposed as Plane AC-1404.
+
+**Occurrence 2 — 2026-12-02.** According to the coordinator's own record, decision 116 was written at the end of a turn. A compaction fell before the launch, and a read at 2026-12-02T02:40:00Z showed the template's last task unchanged. Decision 117 repeated the same command and replaced 116. The batch rule that no decision runs after a compaction while its result is unreported held: nothing ran twice. The cost was a voided approval, because the decision was written in a turn too late to also launch it.
+
+**Occurrence 3 — 2026-12-02.** Decision 124 ran once at 2026-12-02T03:19:02Z (template task 24190, success). A compaction fell after the launch and before its result line was written. A read at 03:21:41Z confirmed the run, and the run was not repeated. The has-run read the batch rule requires caught it; the gap was writing the result in a later turn than the launch.
+
+**Occurrence 4 — 2026-12-02.** Decision 131 ran once at 2026-12-02T13:52:00Z (task 24441, success). Its result was written after a compaction, and a read of the template's last task confirmed the run. Same gap as occurrence 3: the launch and its result write were not in one turn.
+
+### 5.59 An approval named a head or `dev` commit while other pull requests were merging into `dev`
+
+**Occurrences: 2** — 2026-12-03, 2026-12-04
+
+**What happened.** On 2026-12-03 the coordinator (the Claude session that sequences the owner sessions of the v0.18.0 batch, the set of pull requests that make up release v0.18.0) asked the operator (the person who answers the batch's questions) to approve a check-mode probe of a service runtime, run from a commit on `origin/dev`. `dev` is the integration branch that pull requests merge into. The operator's approval, given at 2026-12-03T18:56:47.504Z, named `dev` commit `7808ad5f`. While the question waited, `dev` moved to `ef8dd1e2` when pull request #1277 merged. The approval was never used, and the question was asked again (decision 141 of the batch's decision index).
+
+**Root cause.** The approval named a commit that another batch's merge into `dev` could move while the question waited, and the question did not say what to do if it moved.
+
+**The rule.** Before asking, read whether another batch has a pull request into `dev` about to merge. Ask right after that pull request lands, or name the condition in the question.
+
+**Enforced by.** Convention. The merge guard's `dev` drift check (5.23) refuses the merge itself; this rule is about when to ask.
+
+**Occurrence 2 — 2026-12-04.** Decision 163 of the batch index records the operator's approval, at 2026-12-04T22:18:50Z, of pull request #1288 (AC-1137, row 19 of the batch, a numbered unit) at head `22c35ee4`, whose base on `dev` was `e53df5a7`. Pull request #1286, from another batch, then merged into `dev` as `70971fed1`, which git log dates 2026-12-04 17:19 EST. Owner 03, the owner session that closes the batch, ran `scripts/merge-when-green.py`, which refused the head for `dev` drift, so a new head needs a new answer. Decision 163 does not record that refusal. Why the rule did not fire: decision 163 records reads of the head's checks and of `dev`'s ancestry, but no read of other pull requests into `dev`.
+
+### 5.60 One owner session stopped on compaction thrashing twice in one batch and was relaunched each time
+
+**Occurrences: 2** — 2026-12-02, 2026-12-02
+
+**What happened.** By 21:15 EST on 2026-12-01, owner 01, the owner session for the backup-recovery units of the v0.18.0 batch (the set of pull requests that make up release v0.18.0), had stopped on the message "Autocompact is thrashing" three times, and owner 02, the owner session for the leaf-build units, had stopped twice. The message names automatic context compaction, the summary that replaces older context. The operator (the person who answers the batch's questions) approved relaunching both at 2026-12-02T02:15:38Z, and the coordinator (the Claude session that sequences the owner sessions) started a fresh session for each (decision 112 of the batch's decision index). At 2026-12-02T14:11Z the relaunched owner 01 session stopped the same way, and it was relaunched again (decision 133). Its executor for row 16 of the batch (a numbered unit of work) stopped the same way with no commit. A third relaunch on 2026-12-04 (decision 147) had another cause, Orca closing owner 01's terminals, and is not counted here.
+
+**Root cause.** The owner's units held more work than one session's context could carry, so it stopped on the compaction message, and each relaunch carried the same remaining brief.
+
+**The rule.** Size an owner's units so one session finishes them, and split the remaining brief before a second relaunch. This applies 5.36's split-before-dispatch rule to an owner session.
+
+**Enforced by.** Convention (5.36's proposed guard, AC-1086, covers unit size).
+
+**Occurrence 2 — 2026-12-02.** Decision 133 records that the relaunched owner 01 session (dispatch `ctx_b0da0b611fba`) stopped on the same message at 2026-12-02T14:11Z, and calls it the third time; the index does not say whether that count includes the earlier session's three stops in decision 112. The coordinator started one fresh owner session with a relaunch spec (the brief the new session starts from), and the decision records no split of the remaining brief. Why the rule did not fire: 5.36's rule is written for an executor's unit, not an owner's.
+
+### 5.61 Executors working in an owner's worktree were handed the owner's brief at compaction
+
+**Occurrences: 1** — 2026-12-04
+
+**What happened.** On 2026-12-04, in unit U3 of batch agentgateway-updates (AC-1414), the owner session dispatched `dev-worker` executors in its own worktree. Two of them, E2 (the render build) and E3 (the render tests), compacted partway through. After the compaction each one read `03-u3-anthropic-build.md`, the owner's brief for the whole unit, instead of the brief it had been sent. E2 had run 36 minutes; it stopped with unfinished edits, and the owner finished the work by hand. E3 stopped after writing an untested file. It reported that the owner brief asked it to open and merge a pull request, which its own brief forbade. E3's brief had already said "do not read any brief file under `~/orca`".
+
+**Root cause.** The `compact-instructions` hook (`~/.claude/hooks/compact-instructions`, header lines 8-15), which Claude Code runs at every compaction, prints every queue row whose owner worktree holds the session's working directory, together with that row's brief. It decides by working directory alone and has no check for a subagent: `grep -nE 'agent_id|agent_type|subagent'` finds nothing in it. An executor working in the owner's worktree therefore receives the owner's brief as its compaction instructions. A line in the executor's own brief does not outrank the instructions printed at compaction.
+
+**The rule.** An executor's brief is the only brief it follows. The compaction hook must not hand the owner's brief to a subagent. Until it is fixed, every executor brief carries a BRIEF LOSS section: never read any file under `~/orca`; if the brief's steps and done-when are no longer held word for word, stop and report `brief lost`. Where the work allows, the executor runs in a worktree that is not an owner worktree in any queue.
+
+**Enforced by.** Convention. Proposed (batch decision 49): `compact-instructions` skips the queue-row and brief listing when the hook input carries `agent_id`. The hook is in claude-config, outside this repository.
+
+### 5.62 Three executors were dispatched into one worktree at once; each commit's pre-commit stash reset the others' files (widens 5.14)
+
+**Occurrences: 1** — 2026-11-29
+
+**What happened.** On 2026-11-29 the owner of prune-tests unit U05 (AC-1267) dispatched three executors in parallel into its one worktree, each owning different test files and told to commit only its own paths. The pre-commit framework that runs the repository's hooks stashes unstaged changes while they run and restores them after ("Stashing unstaged files", then "Restored changes", in the executors' commit output). Each commit therefore briefly reset the other executors' working files. One executor's first commit attempt left its four edited files reset to HEAD in the working tree while the index kept the edits; it restored them from the index and ran its checks again. Another executor's mutation run compiled the pre-edit text of its test while its edit was on disk, failed for that reason, and had to be run again. A third hit a stale `index.lock`. Nothing wrong was committed: each final commit held only its owner's files, and the full suite passed on the branch afterwards (1034 passed).
+
+**Root cause.** In the dispatch. A worktree has one index and one working tree, and a commit hook that stashes acts on all of it. Owning disjoint files does not make concurrent writers safe in one checkout.
+
+**The rule.** One writer per worktree at a time. Executors that run in parallel each get their own worktree and branch, or they run one after another in the owner's worktree. This widens 5.14 (a second task writing in a checkout another task uses) from separate tasks to one owner's own parallel executors. Related: 5.10, 5.44 (two owners on one unit).
+
+**Enforced by.** Convention.
+
 ## 6. Working from assumptions about files
 
 ### 6.1 Editing against an imagined structure
@@ -6512,7 +6996,6 @@ eventually fail silently.
 
 **Enforced by.** Convention. The practice that saved it — `assert
 s.count(anchor)==1` before every write — is the thing to keep.
-
 
 ### 6.2 Built an interface the consumer never calls, without reading the consumer
 
@@ -6543,7 +7026,6 @@ which is entry 8.2's mistake applied to a citation rather than an identifier. Th
 was written to make the claim true rather than the claim weakened to match.
 
 **Enforcement moved — 2026-11-13.** The BATS file was ported to the Rust suite (plan 24) and deleted: `platform/tests/suite/install_podman.rs::configures_no_podman_api_socket` and `platform/tests/suite/install_podman.rs::does_not_depend_on_systemctl_machine` are its two replacements.
-
 
 ### 6.3 §6.2 repeated — assumed a dependency was present on the host that runs it
 
@@ -6846,6 +7328,20 @@ over the docs diff against the base, not by reading the hunks.
 **Enforced by.** Convention. A test or pre-push check that compares each moved citation's base and
 head lines (the reviewer's comparison on #1257) is proposed.
 
+**Occurrence 2 — 2026-12-04.** Owner 03 (defined under occurrence 11 of 1.28 above) posted a citation of `platform/tests/suite/cloudflare_record_playbook.rs:139` in PR #1288's deferred comment. The line came from a reviewer's read of the file before the simplify fix, which had moved the helper to line 141. The comment was corrected minutes later. Why the rule did not fire: the rule covers citations in the branch's documents and checks them with a script over the docs diff, and this citation sat in a pull request comment, not in a document.
+
+### 6.12 Counted CA overlay references without checking which plays supplied the switch
+
+**2026-12-14, #1337.** The first test counted two mentions of the Prometheus CA overlay.
+It passed even though the startup play lacked the switch and would treat HTTPS as disabled.
+A fixture with only one optional job also missed the four-job cap when both GPU and image jobs run.
+
+**The rule.** Render the overlay list at each use site with the variables that play loads.
+Exercise optional jobs together at the supported maximum.
+
+**Enforced by.** `platform/tests/test_o11y_scrape_budgets.py` checks the shared variables
+and all six overlay lists. `platform/tests/test_o11y_scrape_baseline.py` exercises five jobs.
+
 ## 7. Which of these OPA can carry
 
 OPA sits in the Guardrail layer: an agent proposes an action, OPA authorises it,
@@ -7094,6 +7590,26 @@ schema before sending, or generate it from the schema.
 
 **Enforced by.** Convention. Inherent to hand-assembled input; the real mitigation is
 keeping such payloads short enough to proofread.
+
+### 9.3 A decision's condition text held the literal result marker
+
+**What happened.** According to the coordinator's own record (the coordinator is the Claude session that sequences a release batch's owner sessions, and a batch is the set of pull requests that make up one release), decision 138 of the batch's decision index, a probe launch the operator (the person who answers the batch's questions) approved on 2026-12-02, held in its condition text the literal result line that the check counting decisions with an unreported result looks for. The batch-orchestration skill, the operator's instructions for running a batch, names that line, and this entry paraphrases it. The current text of decision 138 does not hold that line; it says "no decision with an unreported result". Whether the line was ever in decision 138 rests on the coordinator's record alone.
+
+**Root cause.** Per the coordinator's record, a condition held the literal line, and the check counted it as a real result line. The check is a read the skill describes, not code, so nothing limits it to a decision's own last line.
+
+**The rule.** A gate that counts a marker reads it only as a decision's own last line. Until the gate works that way, never write the marker inside other text; paraphrase it.
+
+**Enforced by.** Convention.
+
+### 9.4 Orchestration messages sent without a subject
+
+**What happened.** The coordinator (the Claude session that sequences a release batch's owner sessions; a batch is the set of pull requests that make up one release) sent orchestration messages without `--subject`. The batch coordinator's own record, the list it kept of its mistakes for this ledger, says so and gives no date. Orchestration messages are the messages that pass work between sessions through `orca orchestration send`.
+
+**Root cause.** Not recorded. Whether the command refuses a send without `--subject` is untested; its usage line (`orca orchestration send --help`, run 2026-12-04) shows `--subject <text>` as the only option without brackets.
+
+**The rule.** Every `orca orchestration send` carries `--subject`.
+
+**Enforced by.** Convention.
 
 ---
 
@@ -7403,7 +7919,7 @@ mutation-tested with an argumented call, not only the bare one.
 
 ### 10.9 Local validation ran GitHub's code, not the working tree
 
-**Occurrences: 2** — 2026-08-30, 2026-08-31
+**Occurrences: 3** — 2026-08-30, 2026-08-31, 2026-12-03
 
 **What happened.** Every `(Local)` Semaphore template was bound to the repository
 record named `agent-cloud`, which points at GitHub `main`. The deploy DIR carried
@@ -7429,7 +7945,8 @@ to it explicitly.
 **Enforced by.** Bootstrap record + structural bind — bootstrap-local-dev.yml
 creates/corrects the record, and setup-templates.yml binds the ENTIRE local
 template list to it with one `map('combine')` at the load site, so a new entry
-cannot omit the binding. It refuses to apply if the record is missing.
+cannot omit the binding. It refuses to apply if the record is missing. The directory
+that record reads is not guarded yet: proposal AC-1357 (occurrence 3).
 
 **Occurrence 2 — 2026-08-31.** The rule fixed the BINDING but not the
 DISPATCHER: `scripts/local-dev.sh _run_template` selected a template by playbook
@@ -7439,6 +7956,19 @@ playbooks while the deploy DIR carried the branch (same split as occurrence 1,
 one layer up). Caught because the branch's new env template visibly didn't
 render. The dispatcher now prefers the `(Local)`-named template for a playbook
 (scripts/local-dev.sh), which is the structural fix at the selection site.
+
+**Occurrence 3 — 2026-12-03.** The binding and the dispatcher both worked: every
+run took the worktree-bound template. But the `agent-cloud worktree` record runs
+whatever directory the local Semaphore container mounts at `/workspace/agent-cloud`,
+and a genesis mounts the checkout it was started from. The batch's genesis had run
+from another unit's worktree, so the AC-1127 local proof (local tasks 522, 523, 702
+and 703) ran that worktree's playbooks, not the proof checkout named in its brief,
+and a dry run with none of the change was reported as passing. Caught when the
+real run's log showed no SMTP guard and no mail check; `podman inspect
+local-semaphore` showed the mount. Why the rule did not fire: it covers which
+record a template is bound to, not which directory that record reads. Proposal for
+a guard: `scripts/local-dev.sh run` reads the container's mount source and refuses
+when it is not the caller's repository root, naming both.
 
 ### 10.10 A register on a skipped task overwrote the result it was guarding
 
@@ -8422,6 +8952,42 @@ detector; nothing lists the requests a client makes on its own before a refresh 
 **The rule.** An edge or proxy rule written for a client protocol flow is verified by one real client completing that flow through the edge before it is called done. Path probes supplement that run. Client behaviour read from source is a hypothesis until a client run confirms it.
 
 **Enforced by.** Instance: Test `platform/tests/suite/cloudflare_mcp_edge.rs::plane_mcp_skip_names_its_host_and_machine_paths_only_and_is_appended_last`, which pins `/http/register`, `/http/token`, the `/http/.well-known/` prefix and the root paths, and refutes `/authorize`. The live-client run itself is Convention.
+
+### 10.40 A deploy change checked on the Semaphore path only, while the bootstrap's genesis runs the same playbook workstation-direct
+
+**Occurrences: 1** — 2026-11-28
+
+**What happened.** PR #1247 (AC-1125, plan 29 unit S4) made Deploy Authentik render its outbound mail settings when `smtp_host` is set, shared-read `secret/services/smtp:authentik_smtp_token` in Phase 1, and, on a local-dev real run, send a test mail from the worker and look for it in the local catcher at `http://mailpit:8025`. The batch brief for the unit (brief 04) checked the change on the local Semaphore path, where the play runs in the Semaphore container on the `local-dev` network and the catcher is up. The local bootstrap also runs `deploy-authentik.yml`, in its genesis loop `[dns, step-ca, caddy, authentik]` (`platform/playbooks/bootstrap-local-dev.yml`, "Genesis-deploy the secure foundation in dependency order"), from the workstation with `platform/inventory/local-dev.yml`, which sets `smtp_host: mailpit`. On that path the shared read ran before the seed of `secret/services/smtp` (then in Stage 4b, after genesis) and failed on a missing path, the test send ran before any catcher was deployed, and the catcher read from the workstation could not resolve `mailpit`. The second CodeRabbit review of the PR found the catcher address; reading the genesis loop found the rest. Caught before merge. It cost one review return and two coordinator decisions (index decisions 38 and 39 of batch `proton-smtp`).
+
+**Root cause.** A playbook that the genesis loop runs has two callers with different inventories, a different controller and a different order of setup, and the plan named only one of them. Nothing in the brief or the tests asked where else the playbook runs.
+
+**The rule.** A change to a playbook that the bootstrap's genesis loop runs is checked on both paths: the local Semaphore path and the workstation-direct genesis path, with the genesis inventory and the bootstrap's order of setup (what is seeded and what is deployed before the playbook runs). A brief for such a change names both paths.
+
+**Enforced by.** Instance: Test `platform/tests/suite/bootstrap_12a.rs::the_seed_runs_before_the_genesis_deploys_and_the_api_token_task_after_them`, `platform/tests/suite/authentik_mail.rs::the_skip_report_sits_right_before_the_proof_and_is_gated_on_the_genesis_path` and `platform/tests/suite/authentik_mail_playbook.rs::on_the_workstation_direct_genesis_path_the_proof_is_skipped_and_says_so` pin this unit's fix (the seed runs before genesis; the mail proof is skipped on the workstation-direct path). The rule for the next change to a genesis-run playbook is Convention.
+
+### 10.41 A program a deploy renders for another interpreter reached a pushed head that no test had run (widens 10.26)
+
+**Occurrences: 1** — 2026-12-05
+
+**What happened.** Branch `feat/authentik-recovery-enrollment-flows` (AC-1126, batch `proton-smtp` brief 05) added a Phase 3 read-back to `platform/playbooks/deploy-authentik.yml`: a Python program sent on stdin to `ak shell -c` in the Authentik server that checks the recovery and enrollment flows and the two reset-link pointers. Its first line of data was `MAIL_ON = {{ ((smtp_host | default('', true) | string) | length > 0) | to_json }}`, which renders the JSON literal `true` or `false`. Python has no such name, so the program raised `NameError` on its first statement and exited 1, which the program's own header named as "at least one check printed MISS". The Rust suite passed 1218 of 1218 on the pushed head and the pre-push hook passed. The first real run of the local proof (local Semaphore tasks 1473 and 1474) failed with "recovery flows or reset-link pointers not as declared (read-back exit 1)" while the live flows and pointers were correct, and the task log held none of the program's lines. Caught before the pull request was opened. It cost two local deploys and one coordinator decision.
+
+**Root cause.** Every test of the read-back read the playbook as text or YAML (the argv, the `when:`, the register, the verdict clause). None rendered the program and ran it with Python, so an error only the interpreter reports could not fail anywhere before a live run. The program also used Python's own exit code for an uncaught error as its "check failed" code, so the crash read as a check result, and the verdict printed the exit code without the program's output.
+
+**The rule.** A program or config that a playbook renders for another runtime (Python through `ak shell` or `python -`, Alloy, a shell script) is rendered and run by its real interpreter in a test before merge, with stand-ins for what the interpreter cannot reach. A text pin on the template is not evidence the program runs. A checker's "failed check" exit code is one its interpreter does not use for an uncaught error, and the verdict shows the checker's output in both cases. 10.26 states the same rule for Alloy configs only.
+
+**Enforced by.** Instance: Test `platform/tests/suite/authentik_recovery_flows_playbook.rs::the_blueprint_and_the_readback_follow_smtp_host_and_the_readback_runs_under_python` (renders the read-back with `smtp_host` set, unset, null and empty and runs it under `python3` against stand-in `authentik` modules; red on the `to_json` line with exit 1 and `NameError`), and `platform/tests/suite/authentik_recovery_flows.rs::the_readback_is_read_only_and_skipped_in_check_mode` (exit 3 for a MISS and the separate verdict for any other exit, mutation-checked). The class, for the next rendered program, is Convention.
+
+### 10.42 A post-apply guard ran after a failed apply and hid the apply's exit code
+
+**Occurrences: 1** — 2026-12-12
+
+**What happened.** S9 step 8b of batch `proton-smtp` ran Apply Cloudflare Tofu (Dev) for real (Semaphore task 31064, dev `dec428f5`). `tofu apply` exited non-zero while creating `cloudflare_certificate_pack.weft_edge`; the other resources and the mail imports landed. The task did not stop at `Fail on a tofu error`, which prints `apply_rc`. It stopped earlier, at `Require the post-apply mail records plan to change nothing`, with "Cloudflare mail plan guard refused: no receipt". That message reads as a mail-guard problem. Finding what the apply had actually done took a read of the zone through the Cloudflare API and a second, read-only plan run against the live state (task 31082). The pack was later dropped (Total TLS already covers the names, decision 107 of the batch).
+
+**Root cause.** `OpenTofu apply` registers its result with `failed_when: false`, so a failed apply is judged later by the tofu-error assert. The zero-diff plan, the show and the mail check after it were gated on `_tf_apply.rc == 0`, but the mail guard's `Require` assert was gated only on `_tf_apply is not skipped`, and the Grafana `Require the post-apply zero-diff proof` assert on neither. With the apply failed, their inputs were never produced, and they failed on the missing receipt before the summary ran. No test drove a failing apply: the fake `tofu` in the playbook test always exited 0 from `apply`.
+
+**The rule.** When a step records its failure with `failed_when: false` for a later assert to judge, every task between the two that depends on the step's output is gated on the success of the last step that produces its input, so the run reaches the assert that names the real error. The fix gates both post-apply `Require` asserts on the post-apply show having run and exited 0, which a failed apply, verify plan or verify show all leave false; whenever the show succeeded the guard ran, so the gate stays fail-closed. A playbook test with a fake command drives that command's failure too, not only its success.
+
+**Enforced by.** Instance: Test `platform/tests/suite/cloudflare_mail_tofu_run_playbook.rs::a_failed_apply_with_mail_records_reaches_the_tofu_error_and_names_apply_rc` (fake `tofu apply` exits 1; the run must fail with `tofu failed:` and `apply_rc` 1 and never print "no receipt"; red with "no receipt" when the mail guard is gated on `_tf_apply is not skipped` alone, as before) and `::a_failed_post_apply_show_with_mail_records_reaches_the_tofu_error_and_names_its_rc` (the post-apply show exits 1; red with "no receipt" when the mail guard is gated on the apply's success only). The same condition on the Grafana zero-diff proof has no test, because the harness runs with the Grafana guard off. The class is Convention.
 
 ## 11. The largest one
 

@@ -449,3 +449,17 @@ main checkout, which another session holds.
 - Streamed completions were not charged to the budget in the local test (only the
   non-stream request's 93 tokens appeared in `budget_usage`); whether LM Studio omits
   `usage` in stream mode or the gateway charges late is for task 2's conformance run.
+
+## Amendment AC-1687 — decision model catalog
+
+Keep `elephant-1` in the operator Models configuration while the decision route is enabled,
+and return it from `/v1/models` only to `agw_decision_route_identities`. Its model-level
+authorization allows only `GET /v1/models`. Chat completions and Responses are refused
+before an upstream call. The enabled decision route remains its only usable path. The entry is rendered only while the
+decision route is enabled and its name is reserved from `agw_models`.
+
+The v1.5.0 config validator rejects a custom model with no format (`formats: []`) and
+requires a `baseUrl`. The catalog entry therefore declares the accepted completions and
+Responses formats with the reserved `.invalid` host as a non-routable placeholder, plus
+the GET-only model-level rule. Local acceptance must show the catalog visibility
+and the refusal for both LLM formats on the pinned image.

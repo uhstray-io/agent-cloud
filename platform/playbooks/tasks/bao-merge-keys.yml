@@ -32,6 +32,9 @@
 #                    compared with the initial read before the version-CAS write.
 #                    When provided, this multi-key guard supersedes the single-key
 #                    form and is useful when preflight proved a related credential.
+#   _bm_guard_version optional positive KV-v2 version from a caller's preflight.
+#                    When set, require that exact existing version before a CAS
+#                    update. An unset or null guard preserves the normal merge.
 #   _bm_guard_absent_keys optional list of unique key names that must be absent
 #                    from the same fresh read used for the version-CAS write.
 #                    Presence is based on key membership, so null and false values
@@ -87,6 +90,17 @@
       {{ _bm_missing_msg | default('secret/' ~ _bm_path ~ ' does not exist and
       this caller refuses to create it.') }}
   when: (_bm_on_missing | default('create')) == 'fail'
+
+- name: "Require the exact existing OpenBao version checked by the caller"
+  ansible.builtin.assert:
+    that:
+      - _bm_existing.status == 200
+      - _bm_guard_version is integer and _bm_guard_version > 0
+      - _bm_existing.json.data.metadata.version is integer
+      - _bm_existing.json.data.metadata.version == _bm_guard_version
+    fail_msg: "The OpenBao version differs from the caller's preflight. Nothing was written."
+  when: _bm_guard_version | default(none) is not none
+  no_log: true
 
 - name: "Compute what this merge would change"
   # combine() changes nothing iff every key already holds its target value —
@@ -162,6 +176,7 @@
   when:
     - not ansible_check_mode
     - _bm_existing.status == 200
+    - _bm_guard_version | default(none) is none
     - _bm_guard_values is not defined
     - _bm_guard_key is not defined
     - (_bm_guard_absent_keys | default([]) | length) == 0
@@ -191,7 +206,9 @@
     status_code: [200, 400]
   when:
     - not ansible_check_mode
-    - _bm_guard_values is defined or _bm_guard_key is defined or (_bm_guard_absent_keys | default([]) | length) > 0
+    - >-
+      _bm_guard_version | default(none) is not none or _bm_guard_values is defined
+      or _bm_guard_key is defined or (_bm_guard_absent_keys | default([]) | length) > 0
     - _bm_existing.status == 200
     - _bm_guarded_data != _bm_current
   register: _bm_guarded
@@ -251,6 +268,7 @@
   when:
     - not ansible_check_mode
     - (_bm_create.status | default(0)) == 400
+    - _bm_guard_version | default(none) is none
     - _bm_guard_values is not defined
     - _bm_guard_key is not defined
     - (_bm_guard_absent_keys | default([]) | length) == 0
@@ -264,7 +282,9 @@
     that: _bm_create.status == 200
     fail_msg: "OpenBao rejected the version-guarded creation; retry after checking the live key."
   when:
-    - _bm_guard_values is defined or _bm_guard_key is defined or (_bm_guard_absent_keys | default([]) | length) > 0
+    - >-
+      _bm_guard_version | default(none) is not none or _bm_guard_values is defined
+      or _bm_guard_key is defined or (_bm_guard_absent_keys | default([]) | length) > 0
     - _bm_create is not skipped
   no_log: true
 

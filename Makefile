@@ -37,13 +37,15 @@ local-bootstrap: ## Genesis: OpenBao + secure foundation (dns,step-ca,caddy,auth
 #     OIDC-secured. Everything genesis stands up directly (it's the sanctioned
 #     Rule #1 bootstrap exemption — a service can't deploy through an
 #     orchestrator that isn't up yet).
-#   TIER 3 (here): o11y, OPA, ERPNext, NetBox — deployed THROUGH Semaphore,
-#     each needs Caddy routing + Authentik for SSO, so they come after genesis.
+#   TIER 3 (here), after genesis, deployed THROUGH Semaphore: the Mailpit mail
+#     catcher first, because o11y's local test mail reads from it; then o11y,
+#     OPA, ERPNext, NetBox, each needs Caddy routing + Authentik for SSO.
 # Host-only steps that need sudo (resolver / TLS-trust / :443 forwarder) are NOT
 # here so local-up stays sudo-free for CI/scripts — `make local-all` chains them
 # after the stack.
 local-up: ## Full stack: genesis (bootstrap) then Tier-3 services through Semaphore (idempotent)
 	@$(MAKE) --no-print-directory local-bootstrap
+	@$(MAKE) --no-print-directory local-deploy-mailpit
 	@$(MAKE) --no-print-directory local-deploy-o11y
 	@$(MAKE) --no-print-directory local-deploy-opa
 	@$(MAKE) --no-print-directory local-deploy-erpnext

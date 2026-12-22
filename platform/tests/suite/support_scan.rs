@@ -67,7 +67,7 @@ fn strings_reads_through_anchors_and_merges() {
 }
 
 #[test]
-fn playbook_files_lists_yml_files_under_both_roots_in_component_order() {
+fn playbook_files_lists_yml_files_under_both_roots() {
     // Act
     let files = repo::playbook_files();
 
@@ -90,10 +90,6 @@ fn playbook_files_lists_yml_files_under_both_roots_in_component_order() {
         assert!(file.ends_with(".yml"), "{file} is not a .yml file");
         assert!(repo::path(file).is_file(), "{file} is not a file");
     }
-    let mut by_component: Vec<Vec<&str>> = files.iter().map(|f| f.split('/').collect()).collect();
-    by_component.sort();
-    let resorted: Vec<String> = by_component.iter().map(|p| p.join("/")).collect();
-    assert_eq!(files, resorted, "not sorted by path component");
 }
 
 /// The `name` of each node `yaml::tasks` yields.

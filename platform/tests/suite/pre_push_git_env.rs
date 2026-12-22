@@ -1,6 +1,6 @@
 //! The pre-push hook runs its suites with a clean git environment (a cli-tier module in the
-//! security set). Its first case runs the hook; its other two checks are static assertions that
-//! read the hook and the helper and run neither.
+//! security set). Its first case runs the hook; its other check is one static assertion that
+//! reads the hook and the helper and runs neither.
 //!
 //! Git exports its repository variables (GIT_DIR and friends) to hooks. Left set, a test's
 //! scratch `git init` or `git config` writes the REAL repository's shared `.git/config`: on
@@ -18,7 +18,7 @@
 //! | BATS @test | Rust fn |
 //! | --- | --- |
 //! | pre-push: a suite's git commands cannot reach the pushing repository | `a_suites_git_commands_cannot_reach_the_pushing_repository` |
-//! | pre-push: the git environment is cleared before any suite runs | `the_git_environment_is_cleared_before_any_suite_runs` |
+//! | pre-push: the git environment is cleared before any suite runs | dropped: checked the source order of one line; `a_suites_git_commands_cannot_reach_the_pushing_repository` runs the hook with GIT_DIR set |
 //! | pre-push: assert_helpers clears exactly the git variables the hook clears | `assert_helpers_clears_exactly_the_git_variables_the_hook_clears` |
 
 use std::os::unix::fs::PermissionsExt;
@@ -112,19 +112,6 @@ fn a_suites_git_commands_cannot_reach_the_pushing_repository() {
     assert!(email.is_empty(), "the victim's user.email became {email:?}");
     let bare = local_config(home.path(), &victim, "core.bare");
     assert_eq!(bare, "false", "the victim's core.bare became {bare:?}");
-}
-
-#[test]
-fn the_git_environment_is_cleared_before_any_suite_runs() {
-    // Arrange
-    let hook = text::read(HOOK);
-
-    // Act + Assert: the first unset strictly before the first bats line; a missing one panics.
-    text::assert_precedes(
-        &hook,
-        r"^unset GIT_DIR GIT_WORK_TREE",
-        r"^[[:space:]]*bats ",
-    );
 }
 
 /// The git variables a bash file clears in its `unset GIT_DIR ...` statement, sorted. The

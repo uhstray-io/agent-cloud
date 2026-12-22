@@ -140,6 +140,43 @@ identical on every install. `env.j2` refuses to render if any of them comes out 
 equal to the shipped value. Note the RabbitMQ trap: Plane's Compose reads `RABBITMQ_PASSWORD`,
 not the `RABBITMQ_DEFAULT_PASS` its `variables.env` sets, so both are written.
 
+## Outbound mail
+
+With `smtp_host` set in the inventory, the deploy also sends Plane's mail through the platform SMTP
+service (AC-1127). It writes these instance settings, and only these: `ENABLE_SMTP` as `1`,
+`EMAIL_HOST` from `smtp_host`, `EMAIL_PORT` from `smtp_port`, `EMAIL_HOST_USER` from `smtp_username`,
+`EMAIL_HOST_PASSWORD` from the mail token, `EMAIL_USE_TLS` as `1` unless `smtp_starttls` is false,
+`EMAIL_USE_SSL` as `0`, and `EMAIL_FROM` from `smtp_from_address`. Every value is a string, so a rerun
+with the same inventory patches nothing.
+
+The token is read from `secret/services/smtp:plane_smtp_token` through `_shared_reads`, and only while
+mail is on. A listed read of a missing key fails the run before Phase 3 reaches the mail settings. The
+token goes on the stdin of the configuration task, which is `no_log`, as the OIDC secret does.
+
+With `smtp_host` unset, `false`, `0`, null or exactly the empty string, mail is off. A
+whitespace-only `smtp_host` is malformed: the SMTP guard refuses it rather than reading it as off. No mail key is sent, nothing is
+cleared, and Plane's disable endpoint is not called, so Plane keeps the settings it already has. The SMTP
+guard (`tasks/assert-smtp-settings.yml`) is the first task of Phases 1, 3 and 4.
+
+Local verification runs in Phase 4 on local-dev only, with mail on. It finds the one running Plane worker
+by its compose service label, sends a test mail from it to an address unique to the run (a
+`mail-proof-<time>-<random>` name at the domain of `smtp_from_address`) with
+`python manage.py test_email`, and requires the exact line `Email successfully sent`, because
+`test_email` exits 0 even when delivery fails. It then checks the Mailpit catcher for a message to that
+address with subject `Test email` created since just before the send, so an earlier run's message
+never matches. The worker joins `local-dev` in
+`compose.local.yml` so it can reach `mailpit:1025`.
+
+Production verification (AC-1486) runs in Phase 4 outside local-dev, with mail on, only when the
+run's survey field `mail_test_send` is true. It sends one test mail from the same worker to the
+inventory's `smtp_test_recipient` with `python manage.py test_email` and requires the same
+`Email successfully sent` line; arrival in the mailbox is checked by a person. A missing, null or
+blank recipient fails the run before any send, the SMTP guard refuses `smtp_test_recipient` as an
+extra var, and a dry run only reports the send it would make.
+
+Only outbound mail is covered here. The inbound `email` service stays disabled by its profile.
+Production values for these settings live in site-config.
+
 ## First run closes the instance
 
 Until the first admin signs up, **anyone who reaches `/god-mode/` claims the instance**. The

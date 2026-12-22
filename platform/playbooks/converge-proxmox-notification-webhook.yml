@@ -1,0 +1,580 @@
+---
+# converge-proxmox-notification-webhook.yml — hold one Proxmox notification webhook endpoint and one notification
+# matcher to the declaration in the inventory, so that every vzdump job notification (success and failure) is POSTed as
+# OTLP-JSON logs to the o11y receiver (AC-1150).
+#
+# Why: a backup job's outcome reaches the o11y stack only when Proxmox sends it there. Creating the webhook and its
+# matcher by hand leaves no record of what is sent where, so this playbook makes both objects code: the inventory names
+# them once, and the run makes Proxmox match them.
+#
+# Input: the inventory variable proxmox_notification_webhook (site-config; never an extra var). A mapping with EXACTLY
+# these four keys:
+#   - endpoint: the webhook target's name in Proxmox: a lowercase letter, then letters, digits, '_' or '-' (two
+#               characters or more)
+#   - matcher:  the notification matcher's name, with the same rule
+#   - server:   the receiver's DNS name: lowercase, two or more labels, the last label starting with a letter. No IP
+#               address.
+#   - port:     the receiver's listener port: a number (or a string of digits) from 1024 to 65535, not 4317 or 4318,
+#               which are the receiver's gRPC and plain conformance ports
+# A placeholder declaration, with every value a placeholder:
+#   proxmox_notification_webhook:
+#     endpoint: <webhook name>
+#     matcher: <matcher name>
+#     server: <receiver DNS name>
+#     port: <listener port>
+# Any other shape, or a value outside its rule, refuses the run before any request is sent.
+#
+# The managed settings, written by this play and never read from the declaration. The webhook endpoint: url is
+# https://<server>:<port>/v1/logs, method is post, header is one Content-Type: application/json entry, body is the
+# fixed OTLP-JSON logs template in _body_template (base64), disable is 0 and comment names this playbook. The matcher:
+# match-field is exact:type=vzdump, mode is all, target is the endpoint, disable is 0, comment names this playbook, and
+# it has no match-severity, match-calendar, invert-match or expression (_matcher_foreign_keys), so info and error
+# notifications both pass. The plan names differing settings by NAME only; no header, body or secret value is ever
+# printed. The endpoint and the matcher must have different names: Proxmox keeps notification targets and matchers in
+# one namespace (ensure_unique in proxmox-notify/src/api/mod.rs), so the run refuses equal names before any request.
+#
+# Plan: per object, create (absent: every managed setting is sent), update (some managed setting differs: only those
+# are sent) or none. Proxmox's webhook GET returns body and header (api/webhook.rs in proxmox-notify), so a missing
+# body or header is drift. A stored matcher that has any of _matcher_foreign_keys is drift too: the update PUT names
+# those settings in Proxmox's delete parameter, so the matcher matches on match-field alone. An existing notification
+# target with the endpoint's name whose type is not webhook refuses the run by name.
+#
+# Dry run and confirm: an empty confirm_apply is a dry run. It sends only GET requests, prints the plan and its sha256
+# (computed over the plan and both objects' desired settings, so a change of any desired value changes the sha256),
+# and writes nothing. The real run writes only when confirm_apply equals that sha256. A non-empty confirm_apply that
+# differs from the sha256 refuses the run. A plan of none for both objects writes nothing.
+#
+# Privileges: the token needs Mapping.Modify on /mapping/notifications, and either Sys.Audit and Sys.Modify on / or
+# Sys.AccessNetwork on /. The run reads the token's privileges (GET /access/permissions) on both paths and refuses
+# before any write, naming each missing privilege and its path. A privilege is held when its key is present, whatever
+# its value (L-007). A dry run reports a missing privilege and does not fail on it.
+#
+# Writes: the endpoint first, then the matcher. POST creates an object and PUT updates only its differing settings. Each
+# write is form-urlencoded and carries the token header, so it is no_log; a visible task prints only the HTTP status and
+# Proxmox's own message and errors text. Both objects are then read back and every compared managed setting must equal
+# the declaration, and the matcher must have none of _matcher_foreign_keys. The play sends no DELETE request; the only
+# settings it removes are the stored matcher's _matcher_foreign_keys, through the PUT's delete parameter.
+#
+# The connection test (L-037): Proxmox runs a test connection when a metric server is written. Whether it also does so
+# when a webhook endpoint is written is UNVERIFIED, so a real run MAY need the o11y listener deployed, trusted by the
+# nodes and admitted by the firewall first (platform/services/o11y/deployment/README.md).
+#
+# Verified in the proxmox-notify source: the webhook GET returns body and header and hides secret values
+# (api/webhook.rs); endpoint and matcher names share one namespace (ensure_unique in src/api/mod.rs).
+#
+# UNVERIFIED (not proven against a real Proxmox): whether a webhook write runs a connection test; how
+# {{ json fields.[job-id] }} renders when the field is absent; how the matcher's array settings are encoded
+# (match-field and target are sent as single values); whether the vzdump field is type=vzdump; whether the handlebars
+# renderer HTML-escapes; which privileges a matcher write needs.
+#
+# TLS: the Proxmox API requests verify the certificate only when proxmox_validate_certs is true. The default is false, the
+# same switch the other Proxmox plays use.
+#
+# Check mode (a dry run) sends only GET requests and writes nothing.
+#
+# Stub runs prove the Jinja and the requests this play makes, not privilege: a fake API grants whatever a test sets, and
+# the play has no `become` (L-021).
+
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+
+# The run writes cluster-wide Proxmox configuration with the Proxmox token, so it runs only at the exact commit a review
+# approved (expected_repository_sha).
+- name: Require the exact reviewed checkout
+  ansible.builtin.import_playbook: require-reviewed-checkout.yml
+  vars:
+    _reviewed_checkout_payload_paths:
+      - platform/playbooks/converge-proxmox-notification-webhook.yml
+      - platform/semaphore/templates.yml
+
+- name: Converge a Proxmox notification webhook to the inventory declaration
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  module_defaults:
+    ansible.builtin.uri:
+      validate_certs: "{{ proxmox_validate_certs | default(false) | bool }}"
+      follow_redirects: none
+  vars:
+    _bao_url: "{{ openbao_addr | default('') }}"
+    _bao_role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
+    _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
+    # Every pattern ends in \Z, not $: Python's $ also matches before a final newline.
+    _webhook_field_rules:
+      - {key: endpoint, re: &_webhook_name_re '^[a-z][a-z0-9_-]+\Z', msg: 'endpoint must be a lowercase letter, then letters, digits, underscores or hyphens (two characters or more)'}
+      - {key: matcher, re: *_webhook_name_re, msg: 'matcher must be a lowercase letter, then letters, digits, underscores or hyphens (two characters or more)'}
+      - key: server
+        re: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]([a-z0-9-]*[a-z0-9])?\Z'
+        msg: 'server must be a lowercase DNS name of two or more labels, its last label starting with a letter (no IP address)'
+    # The four keys the declaration has, in the order the refusal names them.
+    _webhook_keys: [endpoint, matcher, server, port]
+    # The managed settings of each object: the play writes each and compares each with the stored object.
+    _endpoint_managed_keys: [url, method, header, body, disable, comment]
+    _matcher_managed_keys: [match-field, mode, target, disable, comment]
+    # Matcher predicates this play never sets. Any of them stored narrows or widens what the matcher sends, so each is
+    # drift and the update PUT deletes it (origin is read-only and never named).
+    _matcher_foreign_keys: [match-severity, match-calendar, invert-match, expression]
+    _managed_comment: "Managed by platform/playbooks/converge-proxmox-notification-webhook.yml"
+    # The OTLP-JSON logs body Proxmox renders (handlebars) for each notification. The raw block keeps Jinja from
+    # reading the handlebars braces (the suite's playbook loader refuses !unsafe).
+    # A space separates every handlebars close from a JSON close so no "}}}" appears.
+    _body_template: >-
+      {% raw %}{"resourceLogs":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"proxmox-notifications"} }]},
+      "scopeLogs":[{"logRecords":[{"body":{"stringValue":{{ json title }} },"attributes":[
+      {"key":"proxmox_job_id","value":{"stringValue":{{ json fields.[job-id] }} } },
+      {"key":"proxmox_hostname","value":{"stringValue":{{ json fields.hostname }} } },
+      {"key":"proxmox_severity","value":{"stringValue":{{ json severity }} } }]}]}]}]}{% endraw %}
+  tasks:
+    - name: Require the declared notification webhook
+      ansible.builtin.assert:
+        that: >-
+          (proxmox_notification_webhook | default(none)) is mapping
+        fail_msg: "proxmox_notification_webhook must be a mapping with exactly the keys endpoint, matcher, server, port."
+
+    - name: Refuse the notification webhook declaration as an extra var
+      ansible.builtin.assert:
+        that: "'proxmox_notification_webhook' not in ('' | extra_var_names)"
+        fail_msg: "proxmox_notification_webhook is declared in inventory only (site-config), never as an extra var."
+
+    # Every malformed field is named before any request is sent. The port may be a number or a string of digits.
+    - name: Collect every malformed field of the notification webhook declaration before any request
+      ansible.builtin.set_fact:
+        _webhook_problems: >-
+          {%- set ns = namespace(out=[]) -%}
+          {%- set d = proxmox_notification_webhook -%}
+          {%- if not (d.keys() | list | sort == _webhook_keys | sort) -%}
+          {%- set ns.out = ns.out + ['proxmox_notification_webhook must have exactly the keys ' ~ (_webhook_keys | join(', '))] -%}
+          {%- else -%}
+          {%- for r in _webhook_field_rules -%}
+          {%- if not ((d[r.key] is string) and (d[r.key] is match(r.re))) -%}
+          {%- set ns.out = ns.out + ['proxmox_notification_webhook ' ~ r.msg] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- if d.endpoint == d.matcher -%}
+          {%- set ns.out = ns.out + ['proxmox_notification_webhook endpoint and matcher must have different names (Proxmox keeps notification targets and matchers in one namespace)'] -%}
+          {%- endif -%}
+          {%- set p = d.port | string -%}
+          {%- if not ((d.port is integer or d.port is string) and (p is match('^[0-9]+\Z'))
+              and ((p | int) >= 1024) and ((p | int) <= 65535) and ((p | int) not in [4317, 4318])) -%}
+          {%- set ns.out = ns.out + ['proxmox_notification_webhook port must be a number from 1024 to 65535, not 4317 or 4318'] -%}
+          {%- endif -%}
+          {%- endif -%}
+          {{ ns.out | join('; ') }}
+
+    - name: Require the notification webhook declaration to be well formed
+      ansible.builtin.assert:
+        that: _webhook_problems | length == 0
+        fail_msg: "Refused before any request: {{ _webhook_problems }}."
+
+    - name: Keep the declared notification webhook with the port in its canonical form
+      ansible.builtin.set_fact:
+        _webhook:
+          endpoint: "{{ proxmox_notification_webhook.endpoint }}"
+          matcher: "{{ proxmox_notification_webhook.matcher }}"
+          server: "{{ proxmox_notification_webhook.server }}"
+          port: "{{ proxmox_notification_webhook.port | string | int | string }}"
+
+    - name: Keep the confirm value
+      ansible.builtin.set_fact:
+        _confirm: "{{ confirm_apply | default('') | string }}"
+
+    - name: Require confirm_apply to be empty or a sha256
+      ansible.builtin.assert:
+        that: _confirm is match('^([0-9a-f]{64})?\Z')
+        fail_msg: "confirm_apply must be empty (dry run) or the 64-character sha256 a dry run printed."
+
+    - name: Refuse public cleartext OpenBao transport
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ _bao_url }}"
+
+    - name: Read Proxmox API credentials from OpenBao
+      ansible.builtin.set_fact:
+        _pve_data: "{{ lookup('community.hashi_vault.hashi_vault',
+          'secret/data/services/proxmox', url=_bao_url, auth_method='approle',
+          role_id=_bao_role_id, secret_id=_bao_secret_id) }}"
+      no_log: true
+
+    - name: Derive Proxmox API connection values
+      ansible.builtin.set_fact:
+        _pve_host: "{{ _pve_data.url | default('') }}"
+        _pve_token_id: "{{ _pve_data.token_id | default('') }}"
+        _pve_secret: "{{ _pve_data.api_token }}"
+      no_log: true
+
+    - name: Require Proxmox API over HTTPS
+      ansible.builtin.assert:
+        that: _pve_host is match('^https://')
+        fail_msg: "The Proxmox API URL from OpenBao must use HTTPS."
+
+    - name: Require the stored Proxmox token id
+      ansible.builtin.assert:
+        that: _pve_token_id | length > 0
+        fail_msg: >-
+          secret/services/proxmox has no token_id. Store the Proxmox API token id
+          (<user>@<realm>!<token-name>) beside api_token; there is no built-in default.
+
+    - name: Read the Proxmox version
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/version"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _version_read
+      no_log: true
+      check_mode: false
+
+    - name: Report the Proxmox version
+      ansible.builtin.debug:
+        msg: "Proxmox VE {{ _version_read.json.data.version }} (release {{ _version_read.json.data.release }}, repoid {{ _version_read.json.data.repoid }})"
+
+    # The list gives each target's name and type, across every target type.
+    - name: Read the notification targets
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/cluster/notifications/targets"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _targets_read
+      no_log: true
+      check_mode: false
+
+    - name: Keep the type of the target named like the declared endpoint
+      ansible.builtin.set_fact:
+        _endpoint_target_types: >-
+          {{ (_targets_read.json.data | default([], true)) | selectattr('name', 'defined')
+             | selectattr('name', 'equalto', _webhook.endpoint) | map(attribute='type') | map('string') | list }}
+
+    # Before any plan: a target of another type with the endpoint's name is refused. Only its name and type are named.
+    - name: Refuse a notification target with the endpoint's name that is not a webhook
+      ansible.builtin.assert:
+        that: (_endpoint_target_types | reject('equalto', 'webhook') | list | length) == 0
+        fail_msg: >-
+          The notification target {{ _webhook.endpoint }} exists with type
+          {{ _endpoint_target_types | reject('equalto', 'webhook') | join(', ') }}, not webhook. Remove or rename that
+          target by hand, then run again.
+
+    - name: Read the webhook endpoint
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/cluster/notifications/endpoints/webhook/{{ _webhook.endpoint | urlencode }}"
+        method: GET
+        status_code: [200, 404, 500]
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _endpoint_read
+      no_log: true
+      check_mode: false
+      when: _endpoint_target_types | length > 0
+
+    - name: Read the notification matchers
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/cluster/notifications/matchers"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _matchers_read
+      no_log: true
+      check_mode: false
+
+    - name: Find whether the declared matcher exists
+      ansible.builtin.set_fact:
+        _matcher_present: >-
+          {{ _webhook.matcher in ((_matchers_read.json.data | default([], true)) | selectattr('name', 'defined')
+             | map(attribute='name') | list) }}
+
+    - name: Read the matcher
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/cluster/notifications/matchers/{{ _webhook.matcher | urlencode }}"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _matcher_read
+      no_log: true
+      check_mode: false
+      when: _matcher_present | bool
+
+    # The stored endpoint may hold a header or secret value. These facts keep it, and no visible task prints it.
+    - name: Keep the stored objects for the plan
+      ansible.builtin.set_fact:
+        _endpoint_present: "{{ (_endpoint_read.status | default(-1)) == 200 }}"
+        _stored_endpoint: >-
+          {{ (_endpoint_read.json.data | default({}, true))
+             if ((_endpoint_read.status | default(-1)) == 200) else {} }}
+        _stored_matcher: "{{ (_matcher_read.json.data | default({}, true)) if (_matcher_present | bool) else {} }}"
+      no_log: true
+
+    - name: Build the desired settings of both objects
+      ansible.builtin.set_fact:
+        _desired_endpoint:
+          url: "https://{{ _webhook.server }}:{{ _webhook.port }}/v1/logs"
+          method: post
+          header: "name=Content-Type,value={{ 'application/json' | b64encode }}"
+          body: "{{ _body_template | b64encode }}"
+          disable: "0"
+          comment: "{{ _managed_comment }}"
+        _desired_matcher:
+          match-field: "exact:type=vzdump"
+          mode: all
+          target: "{{ _webhook.endpoint }}"
+          disable: "0"
+          comment: "{{ _managed_comment }}"
+      no_log: true
+
+    # The plan holds key NAMES only. A stored list (header, match-field, target) is compared joined by commas.
+    - name: Compute the plan
+      ansible.builtin.set_fact:
+        _plan: >-
+          {%- set ep = namespace(keys=[]) -%}
+          {%- set se = _stored_endpoint | default({}, true) -%}
+          {%- for k in _endpoint_managed_keys -%}
+          {%- set v = se[k] if k in se else none -%}
+          {%- set v = (v | join(',')) if (v is iterable and v is not string and v is not mapping and v is not none) else v -%}
+          {%- if _endpoint_present | bool -%}
+          {%- if not (k in se and (v | string) == (_desired_endpoint[k] | string)) -%}
+          {%- set ep.keys = ep.keys + [k] -%}
+          {%- endif -%}
+          {%- else -%}
+          {%- set ep.keys = ep.keys + [k] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- set mt = namespace(keys=[]) -%}
+          {%- set sm = _stored_matcher | default({}, true) -%}
+          {%- for k in _matcher_managed_keys -%}
+          {%- set v = sm[k] if k in sm else none -%}
+          {%- set v = (v | join(',')) if (v is iterable and v is not string and v is not mapping and v is not none) else v -%}
+          {%- if (_matcher_present | bool) and (k in sm) and ((v | string) == (_desired_matcher[k] | string)) -%}
+          {%- else -%}
+          {%- set mt.keys = mt.keys + [k] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- set mt_delete = (_matcher_foreign_keys | select('in', sm) | list) if (_matcher_present | bool) else [] -%}
+          {%- set ea = ('update' if ep.keys | length > 0 else 'none') if (_endpoint_present | bool) else 'create' -%}
+          {%- set ma = ('update' if (mt.keys + mt_delete) | length > 0 else 'none') if (_matcher_present | bool) else 'create' -%}
+          {{ {'endpoint': {'name': _webhook.endpoint, 'action': ea, 'keys': ep.keys},
+              'matcher': {'name': _webhook.matcher, 'action': ma, 'keys': mt.keys, 'delete': mt_delete}} }}
+      no_log: true
+
+    # The sha256 covers the desired settings too, so confirm_apply approves the values written, not only the key names.
+    # no_log: the desired endpoint holds the header.
+    - name: Keep the sha256 of the plan and the desired settings
+      ansible.builtin.set_fact:
+        _plan_sha: >-
+          {{ {'plan': _plan, 'endpoint': _desired_endpoint, 'matcher': _desired_matcher}
+             | to_json(sort_keys=True) | hash('sha256') }}
+      no_log: true
+
+    - name: Report the plan and its sha256
+      ansible.builtin.debug:
+        msg:
+          - "Webhook endpoint {{ _plan.endpoint.name }}: plan {{ _plan.endpoint.action }}; settings it sends (names only): {{ _plan.endpoint['keys'] | join(', ') if _plan.endpoint['keys'] | length > 0 else 'none' }}"
+          - "Matcher {{ _plan.matcher.name }}: plan {{ _plan.matcher.action }}; settings it sends (names only): {{ _plan.matcher['keys'] | join(', ') if _plan.matcher['keys'] | length > 0 else 'none' }}"
+          - "Matcher {{ _plan.matcher.name }}: stored settings it deletes: {{ _plan.matcher['delete'] | join(', ') if _plan.matcher['delete'] | length > 0 else 'none' }}"
+          - "Plan sha256: {{ _plan_sha }}"
+
+    - name: Read the privileges the token holds on the root
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/access/permissions?path=/"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _permission_root_read
+      no_log: true
+      check_mode: false
+
+    - name: Read the privileges the token holds on the notification mappings
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/access/permissions?path={{ '/mapping/notifications' | urlencode }}"
+        method: GET
+        status_code: 200
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _permission_mapping_read
+      no_log: true
+      check_mode: false
+
+    # A privilege is held when its key is present, whatever its value (L-007).
+    - name: Name each missing privilege
+      ansible.builtin.set_fact:
+        _missing_privileges: >-
+          {%- set root = ((_permission_root_read.json.data | default({}, true)).get('/') | default({}, true)).keys() | list -%}
+          {%- set mapping = ((_permission_mapping_read.json.data | default({}, true)).get('/mapping/notifications') | default({}, true)).keys() | list -%}
+          {%- set ns = namespace(out=[]) -%}
+          {%- if 'Mapping.Modify' not in mapping -%}
+          {%- set ns.out = ns.out + ['Mapping.Modify on /mapping/notifications'] -%}
+          {%- endif -%}
+          {%- if not (('Sys.AccessNetwork' in root) or ('Sys.Audit' in root and 'Sys.Modify' in root)) -%}
+          {%- set ns.out = ns.out + ['Sys.AccessNetwork on / (or Sys.Audit and Sys.Modify on /)'] -%}
+          {%- endif -%}
+          {{ ns.out | join('; ') }}
+      no_log: true
+
+    - name: Report a missing privilege
+      ansible.builtin.debug:
+        msg: "The token lacks: {{ _missing_privileges }}. A real run that writes is refused; this dry run does not fail on it."
+      when: _missing_privileges | length > 0
+
+    - name: Refuse a confirm_apply that is not the sha256 of this plan
+      ansible.builtin.assert:
+        that: (_confirm | length == 0) or (_confirm == _plan_sha)
+        fail_msg: "confirm_apply is not the sha256 this plan prints. Run the dry run again and pass the sha256 it prints."
+
+    - name: Refuse a real run without the needed privileges
+      ansible.builtin.assert:
+        that: _missing_privileges | length == 0
+        fail_msg: "Refused before any write: the Proxmox token lacks {{ _missing_privileges }}."
+      when: ((_plan.endpoint.action != 'none') or (_plan.matcher.action != 'none')) and (_confirm | length > 0)
+
+    - name: Keep whether this run writes
+      ansible.builtin.set_fact:
+        _write_now: >-
+          {{ ((_plan.endpoint.action != 'none') or (_plan.matcher.action != 'none')) and (_confirm | length > 0)
+             and (_confirm == _plan_sha) and (not ansible_check_mode) }}
+
+    - name: Write the change and read it back
+      # `not ansible_check_mode` stays on the block itself, not only inside _write_now: the check-mode contract
+      # (platform/tests/test_check_mode_contract.py) reads the guard from the task, not from a fact.
+      when:
+        - _write_now | bool
+        - not ansible_check_mode
+      block:
+        # The task is no_log: it sends the token header and the header and body values.
+        - name: Write the webhook endpoint change
+          ansible.builtin.uri:
+            url: >-
+              {{ _pve_host }}/api2/json/cluster/notifications/endpoints/webhook{{ ('/' ~ (_webhook.endpoint | urlencode))
+              if _plan.endpoint.action == 'update' else '' }}
+            method: "{{ 'POST' if _plan.endpoint.action == 'create' else 'PUT' }}"
+            body_format: form-urlencoded
+            body: >-
+              {{ (_desired_endpoint | combine({'name': _webhook.endpoint})) if _plan.endpoint.action == 'create'
+                 else (_desired_endpoint | dict2items | selectattr('key', 'in', _plan.endpoint['keys']) | items2dict) }}
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _endpoint_write
+          failed_when: false
+          no_log: true
+          when: _plan.endpoint.action != 'none'
+
+        - name: Keep the webhook endpoint write's status and Proxmox's message
+          ansible.builtin.set_fact:
+            _endpoint_write_status: "{{ _endpoint_write.status | default(200 if _plan.endpoint.action == 'none' else -1) }}"
+            _endpoint_write_report: >-
+              HTTP {{ _endpoint_write.status | default('none') }}:
+              {{ (_endpoint_write.json | default({})).message | default('no message') | string }}
+              {{ ((_endpoint_write.json | default({})).errors | to_json) if (_endpoint_write.json | default({})).errors is defined else '' }}
+          no_log: true
+
+        - name: Require Proxmox to accept the webhook endpoint write
+          ansible.builtin.assert:
+            that: _endpoint_write_status | int == 200
+            fail_msg: >-
+              Proxmox refused the write to webhook endpoint {{ _plan.endpoint.name }}: {{ _endpoint_write_report }}.
+              A connection test to the receiver (UNVERIFIED for webhooks) or a setting it rejects may be the cause; see
+              the header of this playbook. The matcher was not written.
+            success_msg: "Write to webhook endpoint {{ _plan.endpoint.name }}: {{ _endpoint_write_report }}"
+
+        - name: Write the matcher change
+          ansible.builtin.uri:
+            url: >-
+              {{ _pve_host }}/api2/json/cluster/notifications/matchers{{ ('/' ~ (_webhook.matcher | urlencode))
+              if _plan.matcher.action == 'update' else '' }}
+            method: "{{ 'POST' if _plan.matcher.action == 'create' else 'PUT' }}"
+            body_format: form-urlencoded
+            body: >-
+              {{ (_desired_matcher | combine({'name': _webhook.matcher})) if _plan.matcher.action == 'create'
+                 else ((_desired_matcher | dict2items | selectattr('key', 'in', _plan.matcher['keys']) | items2dict)
+                       | combine({'delete': _plan.matcher['delete'] | join(',')} if _plan.matcher['delete'] | length > 0 else {})) }}
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _matcher_write
+          failed_when: false
+          no_log: true
+          when: _plan.matcher.action != 'none'
+
+        - name: Keep the matcher write's status and Proxmox's message
+          ansible.builtin.set_fact:
+            _matcher_write_status: "{{ _matcher_write.status | default(200 if _plan.matcher.action == 'none' else -1) }}"
+            _matcher_write_report: >-
+              HTTP {{ _matcher_write.status | default('none') }}:
+              {{ (_matcher_write.json | default({})).message | default('no message') | string }}
+              {{ ((_matcher_write.json | default({})).errors | to_json) if (_matcher_write.json | default({})).errors is defined else '' }}
+          no_log: true
+
+        - name: Require Proxmox to accept the matcher write
+          ansible.builtin.assert:
+            that: _matcher_write_status | int == 200
+            fail_msg: "Proxmox refused the write to matcher {{ _plan.matcher.name }}: {{ _matcher_write_report }}."
+            success_msg: "Write to matcher {{ _plan.matcher.name }}: {{ _matcher_write_report }}"
+
+        - name: Read the webhook endpoint back
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/cluster/notifications/endpoints/webhook/{{ _webhook.endpoint | urlencode }}"
+            method: GET
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _endpoint_readback
+          failed_when: false
+          no_log: true
+
+        - name: Read the matcher back
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/cluster/notifications/matchers/{{ _webhook.matcher | urlencode }}"
+            method: GET
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _matcher_readback
+          failed_when: false
+          no_log: true
+
+        # The managed settings that do not equal the declaration after the writes, by name only, and any matcher
+        # predicate of _matcher_foreign_keys still stored.
+        - name: Name each managed setting that does not match the declaration after the writes
+          ansible.builtin.set_fact:
+            _readback_problems: >-
+              {%- set ns = namespace(out=[]) -%}
+              {%- if (_endpoint_readback.status | default(-1)) != 200 -%}
+              {%- set ns.out = ns.out + ['webhook endpoint read-back HTTP ' ~ (_endpoint_readback.status | default(-1) | string)] -%}
+              {%- else -%}
+              {%- set se = _endpoint_readback.json.data | default({}, true) -%}
+              {%- for k in _endpoint_managed_keys -%}
+              {%- set v = se[k] if k in se else none -%}
+              {%- set v = (v | join(',')) if (v is iterable and v is not string and v is not mapping and v is not none) else v -%}
+              {%- if not (k in se and (v | string) == (_desired_endpoint[k] | string)) -%}
+              {%- set ns.out = ns.out + ['webhook endpoint ' ~ k] -%}
+              {%- endif -%}
+              {%- endfor -%}
+              {%- endif -%}
+              {%- if (_matcher_readback.status | default(-1)) != 200 -%}
+              {%- set ns.out = ns.out + ['matcher read-back HTTP ' ~ (_matcher_readback.status | default(-1) | string)] -%}
+              {%- else -%}
+              {%- set sm = _matcher_readback.json.data | default({}, true) -%}
+              {%- for k in _matcher_managed_keys -%}
+              {%- set v = sm[k] if k in sm else none -%}
+              {%- set v = (v | join(',')) if (v is iterable and v is not string and v is not mapping and v is not none) else v -%}
+              {%- if not (k in sm and (v | string) == (_desired_matcher[k] | string)) -%}
+              {%- set ns.out = ns.out + ['matcher ' ~ k] -%}
+              {%- endif -%}
+              {%- endfor -%}
+              {%- for k in _matcher_foreign_keys if k in sm -%}
+              {%- set ns.out = ns.out + ['matcher ' ~ k ~ ' still stored'] -%}
+              {%- endfor -%}
+              {%- endif -%}
+              {{ ns.out | join(', ') }}
+          no_log: true
+
+        - name: Require the read-back to match the declaration
+          ansible.builtin.assert:
+            that: _readback_problems | length == 0
+            fail_msg: "The read-back does not match the declaration. Settings that differ or are absent (names only): {{ _readback_problems }}."
+
+    - name: Report the convergence
+      ansible.builtin.debug:
+        msg: >-
+          Webhook endpoint {{ _plan.endpoint.name }}: plan {{ _plan.endpoint.action }};
+          matcher {{ _plan.matcher.name }}: plan {{ _plan.matcher.action }};
+          {{ 'written and read back' if (_write_now | bool) else 'nothing written' }}.

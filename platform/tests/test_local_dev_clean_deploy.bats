@@ -8,7 +8,6 @@ load assert_helpers
 setup() {
   REPO_ROOT=$(git rev-parse --show-toplevel)
   SCRIPT="$REPO_ROOT/scripts/local-dev.sh"
-  MF="$REPO_ROOT/Makefile"
 }
 
 # The clean_deploy function alone, so it can run against stubs instead of a live Semaphore.
@@ -61,6 +60,33 @@ PY
 }
 
 @test "Makefile: local-clean-deploy-% hands CONFIRM_RESET to the dispatcher" {
-  run awk -v t='local-clean-deploy-%:' 'f && !/^\t/ {exit} f {print} index($0, t) == 1 {f = 1}' "$MF"
-  assert_contains "$output" 'clean-deploy $* "$(CONFIRM_RESET)"'
+  # A stub dispatcher records each argument on its own line. make runs the real
+  # local-clean-deploy-% recipe with the stub in place of scripts/local-dev.sh, so the test sees
+  # what the dispatcher would receive: the service name, then the confirmation exactly as given,
+  # and an empty confirmation when none is given (the dispatcher refuses it; make never fills one in).
+  stub="$BATS_TEST_TMPDIR/dispatch"
+  args="$BATS_TEST_TMPDIR/args"
+  expected="$BATS_TEST_TMPDIR/expected"
+  cat > "$stub" <<EOF
+#!/bin/bash
+printf '%s\n' "\$@" > "$args"
+EOF
+  chmod +x "$stub"
+  # A hyphenated service name, so a recipe that rewrites the name changes it. The value carries a
+  # double space and a single quote, so a recipe that quotes it any other way, or passes it through
+  # $(strip), splits or changes it.
+  confirm="step-ca-local  x'y"
+  printf '%s\n' clean-deploy step-ca "$confirm" > "$expected"
+  run make -s -C "$REPO_ROOT" LOCAL_DEV="$stub" local-clean-deploy-step-ca CONFIRM_RESET="$confirm"
+  [ "$status" -eq 0 ]
+  diff "$expected" "$args"
+  # A confirmation equal to the service name is passed on as given, never rewritten to <svc>-local.
+  printf '%s\n' clean-deploy dns dns > "$expected"
+  run make -s -C "$REPO_ROOT" LOCAL_DEV="$stub" local-clean-deploy-dns CONFIRM_RESET=dns
+  [ "$status" -eq 0 ]
+  diff "$expected" "$args"
+  printf '%s\n' clean-deploy dns '' > "$expected"
+  run env -u CONFIRM_RESET make -s -C "$REPO_ROOT" LOCAL_DEV="$stub" local-clean-deploy-dns
+  [ "$status" -eq 0 ]
+  diff "$expected" "$args"
 }

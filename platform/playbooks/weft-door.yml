@@ -8,6 +8,9 @@
 # proxies, and it is deployed FIRST in every rollout, because it must keep accepting the
 # previous release's boards while the workspaces move one at a time.
 #
+#   Phase 0  take the host's lock (tasks/weft-host-lock.yml), held through Phase 3 and released
+#            however the run ends, so a second deploy or a rollback of the door is refused before
+#            it updates the checkout this run executes
 #   Phase 1  place the repo; the signing key (generated once into OpenBao, 0600 file on the VM)
 #            and its public half (stored beside it for the workspaces' deploys to read)
 #   Phase 2  the edge (weft-edge.yml): weft's Caddy fragment for this environment
@@ -81,37 +84,8 @@
     - name: "Resolve the sudo password (host may not be hardened yet)"
       ansible.builtin.include_tasks: tasks/resolve-become-password.yml
 
-    - name: "Place the monorepo + ensure podman/compose"
-      ansible.builtin.include_tasks: tasks/place-monorepo.yml
-
-    # compose.yml puts the front door on pasta, so it sees the Caddy host's address (weft #580).
-    - name: "Refuse a host whose podman has no pasta, before anything stops"
-      ansible.builtin.include_tasks: tasks/assert-podman-pasta.yml
-      vars:
-        _app_for: "weft's front door"
-
-    - name: "Make the records' directory on the VM's own disk"
-      ansible.builtin.file:
-        path: "{{ _weft_door_dir }}"
-        state: directory
-        owner: "{{ ansible_user }}"
-        mode: "0700"
-      become: true
-
-    # The door's scheduled backups (WEFT_FRONT_DOOR_BACKUPS, compose.yml). The deploy user is the
-    # container's uid 10001 under keep-id, so owning it is what lets the door write there; the door
-    # makes `scheduled/` inside it 0700 itself, and a backup set holds every company's password
-    # hashes, so this is 0700 as well.
-    - name: "Make the scheduled backups' directory beside the records"
-      ansible.builtin.file:
-        path: "{{ _weft_door_dir }}/backups"
-        state: directory
-        owner: "{{ ansible_user }}"
-        mode: "0700"
-      become: true
-
-    # The deploy's record of how its last run here ended (tasks/weft-deploy.yml): root's, mounted
-    # by no container.
+    # The deploy's record of how its last run here ended (tasks/weft-deploy.yml) and the host's
+    # lock: root's, mounted by no container. Made before the lock, which is a file in it.
     - name: "Make the deploy's state directory, root's"
       ansible.builtin.file:
         path: "{{ _weft_door_state_dir }}"
@@ -121,38 +95,102 @@
         mode: "0755"
       become: true
 
-    - name: "The signing key (generated once, reused forever) as a 0600 file"
-      # Generated once: a new key makes every workspace's [front_door] public_key wrong, and
-      # every sign-in fails at once.
-      ansible.builtin.include_tasks: tasks/manage-secrets.yml
+    # Before the monorepo is placed: the checkout is the one every run on this host executes
+    # deploy.sh from, so a second run must not update it under a run that holds the host. Held
+    # through the edge play and the deploy play below, whose `always` releases it; a failure here
+    # or in the edge play releases it on the way out (tasks/weft-host-lock.yml).
+    - name: "Take the host's lock: front door"
+      ansible.builtin.include_tasks: tasks/weft-host-lock.yml
       vars:
-        service_name: "{{ _weft_secrets }}/door"
-        monorepo_deploy_path: "{{ _weft_service_dir_by_role.door }}"
-        _templates_src: "{{ playbook_dir }}/../services/weft-door/deployment/templates"
-        _secret_definitions:
-          - { name: signing_key, type: hex, length: 64 }
-        _env_templates:
-          - { src: door.key.j2, dest: door.key, mode: "0600" }
+        _weft_lock_action: take
+        _weft_state_dir: "{{ _weft_door_state_dir }}"
+        _weft_label: front door
 
-    - name: "Derive the public key on the controller (key on stdin)"
-      ansible.builtin.command:
-        argv: [python3, "{{ playbook_dir }}/../services/weft-door/deployment/lib/door_public_key.py"]
-        stdin: "{{ _resolved.signing_key }}"
-      register: _weft_door_public
-      changed_when: false
-      check_mode: false
-      delegate_to: localhost
-      no_log: true
+    - name: "Under the host's lock"
+      block:
+        - name: "Place the monorepo + ensure podman/compose"
+          ansible.builtin.include_tasks: tasks/place-monorepo.yml
 
-    - name: "Store the public key beside it, for the workspaces' weft.toml"
-      ansible.builtin.include_tasks: tasks/bao-merge-keys.yml
-      vars:
-        _bm_url: "{{ _bao_url }}"
-        _bm_token: "{{ _bao_auth.json.auth.client_token }}"
-        _bm_path: "services/{{ _weft_secrets }}/door"
-        _bm_data:
-          public_key: "{{ _weft_door_public.stdout | trim }}"
-      no_log: true
+        # Placement can be slow (a clone, package installs); the writes after it start on a fresh lease.
+        - name: "Renew the host's lock after placement"
+          ansible.builtin.include_tasks: tasks/weft-host-lock.yml
+          vars:
+            _weft_lock_action: renew
+            _weft_state_dir: "{{ _weft_door_state_dir }}"
+            _weft_label: front door
+
+        # compose.yml puts the front door on pasta, so it sees the Caddy host's address (weft #580).
+        - name: "Refuse a host whose podman has no pasta, before anything stops"
+          ansible.builtin.include_tasks: tasks/assert-podman-pasta.yml
+          vars:
+            _app_for: "weft's front door"
+
+        - name: "Make the records' directory on the VM's own disk"
+          ansible.builtin.file:
+            path: "{{ _weft_door_dir }}"
+            state: directory
+            owner: "{{ ansible_user }}"
+            mode: "0700"
+          become: true
+
+        # The door's scheduled backups (WEFT_FRONT_DOOR_BACKUPS, compose.yml). The deploy user is the
+        # container's uid 10001 under keep-id, so owning it is what lets the door write there; the door
+        # makes `scheduled/` inside it 0700 itself, and a backup set holds every company's password
+        # hashes, so this is 0700 as well.
+        - name: "Make the scheduled backups' directory beside the records"
+          ansible.builtin.file:
+            path: "{{ _weft_door_dir }}/backups"
+            state: directory
+            owner: "{{ ansible_user }}"
+            mode: "0700"
+          become: true
+
+        - name: "The signing key (generated once, reused forever) as a 0600 file"
+          # Generated once: a new key makes every workspace's [front_door] public_key wrong, and
+          # every sign-in fails at once.
+          ansible.builtin.include_tasks: tasks/manage-secrets.yml
+          vars:
+            service_name: "{{ _weft_secrets }}/door"
+            monorepo_deploy_path: "{{ _weft_service_dir_by_role.door }}"
+            _templates_src: "{{ playbook_dir }}/../services/weft-door/deployment/templates"
+            _secret_definitions:
+              - { name: signing_key, type: hex, length: 64 }
+            _env_templates:
+              - { src: door.key.j2, dest: door.key, mode: "0600" }
+
+        - name: "Derive the public key on the controller (key on stdin)"
+          ansible.builtin.command:
+            argv: [python3, "{{ playbook_dir }}/../services/weft-door/deployment/lib/door_public_key.py"]
+            stdin: "{{ _resolved.signing_key }}"
+          register: _weft_door_public
+          changed_when: false
+          check_mode: false
+          delegate_to: localhost
+          no_log: true
+
+        - name: "Store the public key beside it, for the workspaces' weft.toml"
+          ansible.builtin.include_tasks: tasks/bao-merge-keys.yml
+          vars:
+            _bm_url: "{{ _bao_url }}"
+            _bm_token: "{{ _bao_auth.json.auth.client_token }}"
+            _bm_path: "services/{{ _weft_secrets }}/door"
+            _bm_data:
+              public_key: "{{ _weft_door_public.stdout | trim }}"
+          no_log: true
+
+      rescue:
+        - name: "Release the host's lock: front door"
+          ansible.builtin.include_tasks: tasks/weft-host-lock.yml
+          vars:
+            _weft_lock_action: release
+            _weft_state_dir: "{{ _weft_door_state_dir }}"
+            _weft_label: front door
+
+        - name: "Fail: the front door was not prepared"
+          ansible.builtin.fail:
+            msg: >-
+              The front door was not deployed: '{{ ansible_failed_task.name | default('unknown step') }}'
+              failed before anything was stopped: {{ ansible_failed_result.msg | default('no message') }}
 
 - name: "Front door: the edge"
   ansible.builtin.import_playbook: weft-edge.yml
@@ -182,10 +220,19 @@
     _weft_health_argv: [bash, deploy.sh, health]
 
   tasks:
-    - name: "Refuse a cleartext OpenBao endpoint"
-      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
-      vars:
-        _assert_bao_url: "{{ _bao_url }}"
+    # The lock was taken in the first play, before the monorepo was placed.
+    - name: "Under the host's lock"
+      block:
+        - name: "Refuse a cleartext OpenBao endpoint"
+          ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+          vars:
+            _assert_bao_url: "{{ _bao_url }}"
 
-    - name: "One deploy"
-      ansible.builtin.include_tasks: tasks/weft-deploy.yml
+        - name: "One deploy"
+          ansible.builtin.include_tasks: tasks/weft-deploy.yml
+
+      always:
+        - name: "Release the host's lock: {{ _weft_label }}"
+          ansible.builtin.include_tasks: tasks/weft-host-lock.yml
+          vars:
+            _weft_lock_action: release

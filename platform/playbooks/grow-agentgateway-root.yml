@@ -1,0 +1,50 @@
+---
+# grow-agentgateway-root.yml: grow the agentgateway host's root filesystem into its virtual disk, online.
+#
+# Why this exists: the agentgateway VM's virtual disk was grown by hand in the Proxmox UI, from 20G to
+# 60G, on 2026-12-05. Resize VM grows only the Proxmox disk, and the guest root logical volume, its
+# partition, the physical volume and the ext4 filesystem keep the template's size (about 9.2 GiB), so
+# the guest sees a small root on a large disk. No guest-side grow existed for this host until this
+# playbook. Same cause and same shared steps as grow-console-root.yml (tasks/grow-root-lvm.yml); see
+# that file's header.
+#
+# Order: the site-config disk declaration for this host must match the live 60G disk before Resize VM
+# is run for it, so that Resize VM does not change the disk. Run this playbook after that.
+#
+# The general fix, growing the root at provision time inside Provision VM, is a tracked follow-up.
+#
+# Online and bounded: partition -> PV -> root LV and its ext4 filesystem, with no reboot, no unmount and
+# no container restart. Ansible's remote temp lives on tmpfs because the root may be full. Safe under
+# --check (growpart -N); every step is idempotent. Bound to the reviewed commit through
+# require-reviewed-checkout.yml. `--tags verify` changes nothing and fails unless the root is fully grown.
+
+# An extra var outranks every value this playbook computes, so refuse any that sets an
+# internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+
+- name: "Pre-flight"
+  ansible.builtin.import_playbook: preflight-target-group.yml
+  vars:
+    preflight_group: agentgateway_svc
+    preflight_group_expected: agentgateway_svc
+  # Under --tags verify too: a verify run over no hosts would otherwise pass (MISTAKES 2.21).
+  tags: [always]
+
+- name: "Reviewed checkout"
+  ansible.builtin.import_playbook: require-reviewed-checkout.yml
+
+- name: "Grow the agentgateway root filesystem"
+  hosts: agentgateway_svc
+  gather_facts: false
+  become: false
+  environment:
+    TMPDIR: /dev/shm/ansible-tmp
+  vars:
+    ansible_remote_tmp: /dev/shm/ansible-tmp
+    _helper: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/files/grow-root-lvm.py') }}"
+  tasks:
+    # Shared with the other grow-*-root.yml wrappers.
+    # A static import, so `--tags verify` reaches each task.
+    - name: "Grow the root filesystem"
+      ansible.builtin.import_tasks: tasks/grow-root-lvm.yml

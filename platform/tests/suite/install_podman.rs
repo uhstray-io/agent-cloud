@@ -14,7 +14,6 @@
 //!
 //! | BATS @test | Rust fn |
 //! |---|---|
-//! | install-podman: exists and is a playbook | exists_and_is_a_playbook |
 //! | install-podman: configures no podman API socket | configures_no_podman_api_socket |
 //! | install-podman: does not depend on systemctl --machine | does_not_depend_on_systemctl_machine |
 //! | install-podman: the Docker CLI shim and the Docker CLI client are opt-in and default OFF | the_docker_options_are_opt_in_and_default_off |
@@ -269,21 +268,6 @@ fn shim_tasks() -> (usize, Vec<String>) {
         }
     }
     (touched, ungated)
-}
-
-#[test]
-fn exists_and_is_a_playbook() {
-    // Arrange / Act
-    let playbook = doc(PB);
-
-    // Assert
-    let plays = playbook
-        .as_seq()
-        .expect("the playbook is a sequence of plays");
-    assert!(
-        plays.iter().any(|p| p.get("name").is_some()),
-        "no play in {PB} has a name"
-    );
 }
 
 #[test]

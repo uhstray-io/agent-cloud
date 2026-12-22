@@ -31,6 +31,7 @@ from semaphore_seed import (  # noqa: E402
     API,
     Refusal,
     declaration,
+    one_line,
     preflight,
     seed_target,
     stage_and_seed,
@@ -47,11 +48,7 @@ def read_inputs(pairs, allowed):
             raise Refusal(f"Input must be NAME=FILE with NAME in {sorted(allowed)}")
         if name in values:
             raise Refusal(f"Duplicate input: {name}")
-        text = Path(path).read_text()
-        value = text[:-1] if text.endswith("\n") else text
-        if not value or "\n" in value or "\r" in value or "\x00" in value:
-            raise Refusal(f"Input {name} must be one non-empty line")
-        values[name] = value
+        values[name] = one_line(Path(path).read_text(), f"Input {name}")
     return values
 
 

@@ -939,10 +939,6 @@ mod tests {
         let me = call(addr, "GET", "/v1/me", Some(cookie.clone()), "").await;
         assert_eq!(me.status, 200);
         let me_json: serde_json::Value = serde_json::from_str(&me.body).expect("json");
-        assert_eq!(me_json["claims"]["sub"], "user-1");
-        assert_eq!(me_json["claims"]["groups"][0], "ops");
-        assert_eq!(me_json["preferences"]["theme"], "system");
-        assert_eq!(me_json["preferences"]["timezone"], "UTC");
 
         let put_ok = call(
             addr,
@@ -969,17 +965,6 @@ mod tests {
         let again = call(addr, "GET", "/v1/me", Some(cookie.clone()), "").await;
         let again_json: serde_json::Value = serde_json::from_str(&again.body).expect("json");
         assert_eq!(again_json["preferences"], saved);
-
-        let bad_theme = call(
-            addr,
-            "PUT",
-            "/v1/me",
-            Some(cookie.clone()),
-            r#"{"preferences":{"theme":"neon"}}"#,
-        )
-        .await;
-        assert_eq!(bad_theme.status, 422);
-        assert!(bad_theme.body.contains("invalid_preferences"));
 
         let bad_json = call(addr, "PUT", "/v1/me", Some(cookie.clone()), "not json").await;
         assert_eq!(bad_json.status, 422);

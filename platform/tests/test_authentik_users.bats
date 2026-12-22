@@ -212,16 +212,28 @@ PY_DEF
   # the declared usernames join the collision guard's ACTIVE set explicitly (env.j2 no longer lists them)
   assert_grep -q "_platform_admins | map(attribute='username')" "$DEPLOY"
   # both list validations sit BEFORE the repo is placed or anything is written
-  local order
   local shared="${BATS_TEST_DIRNAME}/../playbooks/tasks/validate-platform-admins.yml"
-  order=$(grep -nE 'name: "(Validate the declared administrator list|Place the monorepo)' "$DEPLOY" | cut -d: -f1 | tr '\n' ' ')
-  set -- $order
-  [ "$#" -eq 2 ] && [ "$1" -lt "$2" ]
   # and BEFORE the task that reads the administrators' usernames into the collision guard's active set
-  local v_line s_line
-  v_line=$(grep -n 'name: "Validate the declared administrator list"' "$DEPLOY" | cut -d: -f1)
-  s_line=$(grep -n 'name: "Split them into the accounts being kept' "$DEPLOY" | cut -d: -f1)
-  [ -n "$v_line" ] && [ -n "$s_line" ] && [ "$v_line" -lt "$s_line" ]
+  python3 - "$DEPLOY" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[2] / "platform/tests"))
+import playbook_yaml
+plays = [p for p in playbook_yaml.load(Path(sys.argv[1])) if str(p.get("name", "")).startswith("Phase 1")]
+assert len(plays) == 1, [p.get("name") for p in plays]
+tasks = plays[0]["tasks"]
+def only(pred, label):
+    hits = [i for i, t in enumerate(tasks) if pred(t)]
+    assert len(hits) == 1, (label, hits)
+    return hits[0]
+def include(path):
+    return lambda t: t.get("ansible.builtin.include_tasks") == path
+validate = only(include("tasks/validate-platform-admins.yml"), "validate")
+place = only(include("tasks/place-monorepo.yml"), "place")
+active = only(lambda t: "_active_usernames" in (t.get("ansible.builtin.set_fact") or {})
+              and "_platform_admins" in str(t["ansible.builtin.set_fact"]["_active_usernames"]), "active")
+assert validate < place and validate < active, (validate, place, active)
+PY
   assert_grep -q 'tasks/validate-platform-admins.yml' "$DEPLOY"
   # the credential print does NOT read the (launcher-controllable) list: its allow-list is a
   # committed constant, so it neither includes the validation nor mentions platform_admins
@@ -456,9 +468,11 @@ for i, line in enumerate(lines):
             break
         body.append(nxt)
     # set_fact writes nothing; the shared list validation is assert-only and must run first,
-    # because the next set_fact reads the administrators' usernames.
+    # because the next set_fact reads the administrators' usernames. The SMTP settings guard is
+    # assert-only too: it refuses a mail setting that would send the token astray before anything runs.
     pure = any(re.match(r'^      ansible\.builtin\.set_fact:', b) for b in body) or \
-        any(re.match(r'^      ansible\.builtin\.include_tasks: tasks/validate-platform-admins\.yml\s*$', b) for b in body)
+        any(re.match(r'^      ansible\.builtin\.include_tasks: tasks/validate-platform-admins\.yml\s*$', b) for b in body) or \
+        any(re.match(r'^      ansible\.builtin\.include_tasks: tasks/assert-smtp-settings\.yml\s*$', b) for b in body)
     if not pure:
         print(m.group(1))
 PY_ORDER
@@ -511,14 +525,13 @@ PY_ORDER
   local ver="${BATS_TEST_DIRNAME}/../services/authentik/deployment/templates/verify-users.py.j2"
   [ -f "$ver" ]
   # Rendered and executed inside the container, the same way as the OIDC check.
-  assert_grep -q 'templates/verify-users.py.j2' "$dep"
-  assert_grep -qE 'exec -i authentik-server python - < /tmp/verify-users\.py' "$dep"
-  # NOT gated on prod. The render and run tasks carry no `when:` — a local deploy
+  # On stdin, rendered by a template lookup: no /tmp hand-off a dry run would skip (AC-1159).
+  assert_grep -qF "stdin: \"{{ lookup('ansible.builtin.template', playbook_dir ~ '/../services/authentik/deployment/templates/verify-users.py.j2') }}\"" "$dep"
+  refute_grep -q '/tmp/verify-users.py' "$dep"
+  # NOT gated on prod. The run task carries no `when:` — a local deploy
   # that creates nobody is just as wrong as a prod one.
   local blk
-  blk=$(awk '/^    - name: "Blueprint verify: render the live-state checker"/ { f = 1 }
-             f && /^    - name: "Blueprint verify: result"/ { exit }
-             f { print }' "$dep")
+  blk=$(task_block "$dep" "Blueprint verify: custom blueprints applied, declared accounts present/absent")
   [ -n "$blk" ]
   refute_grep -qE '^      when:' <<<"$blk"
   # A non-zero exit fails the deploy; it is not advisory. It is judged after the run (so the

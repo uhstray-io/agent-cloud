@@ -395,3 +395,12 @@ def test_a_target_cannot_be_built_without_both_bindings():
     with pytest.raises(TypeError):
         core.Target(301, 9, "Seed OpenBao Key (Dev)", "OpenBao key seed inputs (Dev)",
                     "platform/playbooks/seed-openbao-key.yml", 5)
+
+
+def test_a_template_that_keeps_persistent_inputs_is_refused_before_any_api_call():
+    # api is None: any call the target resolver makes would fail with a different error.
+    decl = {"name": "Seed fixture", "playbook": "platform/playbooks/seed-fixture.yml",
+            "repository": "agent-cloud", "isolated_environment": "Fixture inputs",
+            "persistent_inputs": ["FIXTURE_KEEP"]}
+    with pytest.raises(core.Refusal, match="semaphore-persistent-input.py"):
+        core.seed_target(None, decl, "main", 2)

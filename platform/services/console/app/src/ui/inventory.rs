@@ -706,6 +706,19 @@ mod tests {
     }
 
     #[test]
+    fn a_printable_character_in_a_name_never_joins_two_row_keys() {
+        // A name can hold any printable ASCII character ("pve-01"); a key separator that one of them could be
+        // would let two rows share a key.
+        for c in ' '..='~' {
+            assert_ne!(
+                node_key(&format!("x{c}y"), "z", "b", 0),
+                node_key("x", &format!("y{c}z"), "b", 0),
+                "{c:?}"
+            );
+        }
+    }
+
+    #[test]
     fn two_vms_of_one_name_in_one_cluster_are_distinct_rows() {
         // Two VMs named "postiz" in pve-prod: different IDs, different RAGs.
         let mut first = vm("postiz", "red");
@@ -813,7 +826,7 @@ mod tests {
 
     #[test]
     fn picks_of_different_kinds_are_different_rows() {
-        let site = site_pick("dc1");
+        // Two picks alike in every field but the kind are two rows.
         let cluster = Pick {
             kind: Kind::Cluster,
             site: "dc1".into(),
@@ -822,7 +835,11 @@ mod tests {
             ordinal: 0,
             vmid: None,
         };
-        assert_ne!(site, cluster);
+        let node = Pick {
+            kind: Kind::Node,
+            ..cluster.clone()
+        };
+        assert!(!same_row(&cluster, &node));
     }
 
     #[test]

@@ -53,6 +53,11 @@
     - name: Refuse an unverified profile pilot operation before o11y cleanup
       ansible.builtin.include_tasks: tasks/assert-o11y-profile-pilot-operation.yml
 
+    # The imported deploy runs this check too, but only after the teardown below; a bad SMTP
+    # setting must stop the run while the existing stack and its volumes are still there.
+    - name: Refuse SMTP settings that would send the mail token to the wrong host before o11y cleanup
+      ansible.builtin.include_tasks: tasks/assert-smtp-settings.yml
+
     - name: "Decide whether this destroy is on a local-dev host"
       # Waived only when the connection is local (spelled as the local plugin's own names) AND
       # every host of the play is named <service>-local, as the local-dev inventories name theirs.

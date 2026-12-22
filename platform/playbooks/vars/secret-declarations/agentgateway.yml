@@ -12,7 +12,8 @@
 # rotation is a deliberate separate run, never implicit in a deploy.
 # Identities: one personal identity per declared platform admin (`_platform_admins`, the list the
 # Authentik admin entries are rendered from: vars/platform-admins.yml, loaded by
-# tasks/load-platform-admins.yml), merged with the service identities in `agw_clients` into `agw_identities`.
+# tasks/load-platform-admins.yml), plus one per `agw_group_members` entry (below), merged with the service
+# identities in `agw_clients` into `agw_identities`.
 # It is computed HERE, once, and every reader takes it from here: the declaration below,
 # deploy-agentgateway.yml's name checks and render check, the key loop in config.yaml.j2 and
 # manage-agentgateway-client-key.yml. An identity's name is the entry's `agw_identity` when set,
@@ -21,7 +22,8 @@
 #
 # GATED by `agw_admin_identities_enabled` (default false): the list is non-empty by default, so a
 # gateway deploy would otherwise mint a key for every admin before the operator rollout. Off,
-# `agw_identities` equals `agw_clients` exactly and the render is what it was before. On, every
+# no admin identity is derived and, with no group member declared (members have no gate), the render
+# is what it was before. On, every
 # list entry gets an identity (service accounts included) and a bad name is refused. With the
 # shared file absent, an inventory `platform_admins` is what the file would have resolved to.
 # With the gate on, `platform_admins` MUST be declared for the gateway host: the shared file's own
@@ -39,6 +41,34 @@ _agw_admin_identities: >-
                        'name': (a['agw_identity'] | default(a['username'] | default('', true), true)) | string}) -%}{%- endif -%}
   {%- endfor -%}
   {{ out }}
+# Group members (AC-1666): `agw_group_members` gives each member of an Authentik group one personal gateway identity.
+# An entry is {username (required), group (required, a key of _agw_member_tiers), agw_identity (optional name override),
+# key (optional, used only in messages)}. Its name is agw_identity else username, as for an admin. The group sets the
+# budget tier. Unlike admins it has no enable switch (an empty or absent list changes nothing) and is not gated by
+# agw_admin_identities_enabled. Built from mapping entries only: a non-mapping entry is refused in _agw_identity_problems,
+# never read as a name. Every field is coerced to a string before use. `label` names the entry in messages: its key, else
+# its position in the raw list. Read by agw_identities, _agw_identity_problems, _agw_tier_problems and
+# _agw_image_identities (agw_image_members).
+# The budget tier of each Authentik group (platform/services/authentik/deployment/blueprints/platform-groups.yaml).
+_agw_member_tiers:
+  platform-developers: developer
+  platform-user: business
+  platform-business: business
+_agw_member_identities: >-
+  {%- set out = [] -%}
+  {%- set gm = agw_group_members if agw_group_members is defined else [] -%}
+  {%- if gm is sequence and gm is not string and gm is not mapping -%}
+    {%- for m in gm -%}
+      {%- set k = (m['key'] | default('', true)) | string if m is mapping else '' -%}
+      {%- set g = (m['group'] | default('', true)) | string if m is mapping else '' -%}
+      {%- if m is mapping and out.append({'label': 'agw_group_members entry ' ~ (k if k else '#' ~ loop.index),
+                         'username': (m['username'] | default('', true)) | string,
+                         'name': (m['agw_identity'] | default(m['username'] | default('', true), true)) | string,
+                         'group': g,
+                         'tier': _agw_member_tiers.get(g, '')}) -%}{%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {{ out }}
 agw_identities: >-
   {%- set out = [] -%}
   {%- for c in agw_clients | default([]) -%}
@@ -46,6 +76,9 @@ agw_identities: >-
   {%- endfor -%}
   {%- for a in _agw_admin_identities -%}
     {%- if a['name'] not in out and out.append(a['name']) -%}{%- endif -%}
+  {%- endfor -%}
+  {%- for m in _agw_member_identities -%}
+    {%- if m['name'] != '' and m['name'] not in out and out.append(m['name']) -%}{%- endif -%}
   {%- endfor -%}
   {{ out }}
 # Derived names that are also service identities: merged once, reported by name (never refused).
@@ -71,6 +104,41 @@ _agw_identity_problems: >-
     {%- if not (a['name'] is match('^[a-z0-9][a-z0-9-]*$'))
            and out.append(who ~ ': the gateway identity "' ~ a['name']
                           ~ '" is outside ^[a-z0-9][a-z0-9-]*$; set agw_identity to a name that matches') -%}{%- endif -%}
+  {%- endfor -%}
+  {%- set gm = agw_group_members if agw_group_members is defined else [] -%}
+  {%- if gm is not sequence or gm is string or gm is mapping -%}
+    {%- if out.append('agw_group_members must be a list of entries (a YAML sequence), not a string, a mapping or a number') -%}{%- endif -%}
+  {%- else -%}
+    {%- for m in gm -%}
+      {%- if m is not mapping and out.append('agw_group_members entry #' ~ loop.index ~ ': the entry is not a mapping; it needs username and group') -%}{%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {#- Names read once here, so the member loop below stays linear. -#}
+  {%- set member_names = _agw_member_identities | map(attribute='name') | list -%}
+  {%- set admin_names = _agw_admin_identities | map(attribute='name') | list -%}
+  {%- set pool_names = _agw_pool_identities -%}
+  {%- for m in _agw_member_identities -%}
+    {%- set who = m['label'] -%}
+    {%- set nm = m['name'] -%}
+    {%- if m['username'] == '' and out.append(who ~ ': username is missing or empty') -%}{%- endif -%}
+    {%- if m['group'] not in _agw_member_tiers
+           and out.append(who ~ ': group "' ~ m['group'] ~ '" is not one of ' ~ (_agw_member_tiers.keys() | sort | join(', '))) -%}{%- endif -%}
+    {%- if nm != '' -%}
+      {%- if not (nm is match('^[a-z0-9][a-z0-9-]*$'))
+             and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is outside ^[a-z0-9][a-z0-9-]*$; set agw_identity to a name that matches') -%}{%- endif -%}
+      {%- if nm in ['legacy-shared', 'mcp-self']
+             and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is reserved for an internal identity; set agw_identity') -%}{%- endif -%}
+      {%- if (member_names | select('equalto', nm) | list | length) > 1
+             and out.append(who ~ ': the gateway identity "' ~ nm ~ '" is used by more than one agw_group_members entry') -%}{%- endif -%}
+      {#- A name another key already holds: one sentence, the first that applies. -#}
+      {%- if nm in pool_names -%}
+        {%- if out.append(who ~ ': the gateway identity "' ~ nm ~ '" is already a shared pool identity (agw_models pool_identity)') -%}{%- endif -%}
+      {%- elif nm in (agw_clients | default([])) -%}
+        {%- if out.append(who ~ ': the gateway identity "' ~ nm ~ '" is already an agw_clients entry') -%}{%- endif -%}
+      {%- elif nm in admin_names -%}
+        {%- if out.append(who ~ ': the gateway identity "' ~ nm ~ '" is already derived from a platform_admins entry') -%}{%- endif -%}
+      {%- endif -%}
+    {%- endif -%}
   {%- endfor -%}
   {{ out }}
 # The MCP surface (agentgateway-mcp tasks 3.2, 3.7, 3.8, 4.2). What is wrong with an MCP declaration, one
@@ -166,6 +234,15 @@ _agw_tier_problems: >-
              and out.append('agw_client_policies.' ~ name ~ '.tier names ' ~ pol.get('tier')
                             ~ ', which has no figure in agw_tier_tokens_per_hour') -%}{%- endif -%}
     {%- endfor -%}
+    {%- for m in _agw_member_identities -%}
+      {%- set lab = m['label'] -%}
+      {%- set pol = (agw_client_policies | default({})).get(m['name']) -%}
+      {%- if pol is mapping and pol.get('tier') is not none
+             and out.append(lab ~ ': agw_client_policies.' ~ m['name'] ~ '.tier is set on a group member, whose tier comes from its group ("'
+                            ~ m['group'] ~ '"); use tokens_per_hour to override it') -%}{%- endif -%}
+      {%- if tiers | length > 0 and m['tier'] != '' and m['tier'] not in tiers
+             and out.append(lab ~ ': its tier "' ~ m['tier'] ~ '" (group "' ~ m['group'] ~ '") has no figure in agw_tier_tokens_per_hour') -%}{%- endif -%}
+    {%- endfor -%}
   {%- endif -%}
   {{ out }}
 # Shared model pools (config.yaml.j2): an agw_models entry with `pool_identity` is capped for every caller
@@ -196,6 +273,8 @@ _agw_pool_problems: >-
              and out.append(who ~ ' is reserved for an internal identity') -%}{%- endif -%}
       {%- if p in (agw_openrouter_identities | default([]))
              and out.append(who ~ ' must not be in agw_openrouter_identities') -%}{%- endif -%}
+      {%- if p in _agw_anthropic_identities
+             and out.append(who ~ ' must not be in agw_anthropic_identities (or admins when agw_anthropic_admins is true)') -%}{%- endif -%}
       {%- if p == verify_id
              and out.append(who ~ ' is the identity the deploy verifies with; list it after a caller identity in agw_clients or set agw_verify_client') -%}{%- endif -%}
       {%- if not ((pol.get('tokens_per_hour', '') | string) is match('^[1-9][0-9]*$'))
@@ -243,13 +322,45 @@ _agw_skynet_route_problems: >-
     {%- endif -%}
   {%- endif -%}
   {{ out }}
+# The decision route: `/v1/decide` on the `default` gateway, proxied to the decision server, admitted only to
+# the declared route identities by a strict key policy, with backendAuth swapping the caller's key for the
+# decision server's own key (`decision_api_key`). Same rules as the skynet route above: what is wrong with the
+# declaration, one sentence per problem. Route-specific checks are skipped while `agw_decision_route_enabled` is
+# false, but the `elephant-1` name is always reserved from the regular model list. Names and backend address only.
+_agw_decision_problems: >-
+  {%- set out = [] -%}
+  {%- if agw_models | default([]) | selectattr('name', 'equalto', 'elephant-1') | list
+         and out.append('agw_models reserves "elephant-1" for the decision server catalog, remove that model entry') -%}{%- endif -%}
+  {%- if agw_decision_route_enabled | default(false) | bool -%}
+    {%- set backend = (agw_decision_backend | default('', true)) | string -%}
+    {%- if not (backend is match('^[A-Za-z0-9.-]+:[0-9]{1,5}$'))
+           and out.append('agw_decision_backend must be host:port (the decision server the route proxies to), not "' ~ backend ~ '"') -%}{%- endif -%}
+    {%- set ids = agw_decision_route_identities | default([]) -%}
+    {%- if ids is string or ids is mapping or ids is not sequence -%}
+      {%- if out.append('agw_decision_route_identities must be a list of identity names') -%}{%- endif -%}
+    {%- elif ids | length == 0 -%}
+      {%- if out.append('agw_decision_route_identities must name at least one identity: an enabled route with no identity admits nobody') -%}{%- endif -%}
+    {%- else -%}
+      {%- for i in ids -%}
+        {%- if i in _agw_internal_identities
+               and out.append('agw_decision_route_identities names "' ~ i ~ '", an internal identity that is never admitted to the decision route') -%}{%- endif -%}
+        {%- if i not in agw_identities and i not in _agw_internal_identities
+               and out.append('agw_decision_route_identities names "' ~ i ~ '", which is not a declared gateway identity') -%}{%- endif -%}
+        {%- if (ids[:loop.index0] | select('equalto', i) | list | length) > 0
+               and out.append('agw_decision_route_identities names "' ~ i ~ '" more than once') -%}{%- endif -%}
+      {%- endfor -%}
+    {%- endif -%}
+  {%- endif -%}
+  {{ out }}
 # A native LIST, built in a statement block whose only output is the list itself (no
 # community.general, which is not a declared dependency). Text-built JSON broke on ansible-core
 # 2.19+ (PR 213; MISTAKES 10.16).
 _client_defs: >-
   {%- set out = [] -%}
   {%- for c in agw_identities -%}
-    {%- if out.append({'name': 'client_' ~ c, 'type': 'random', 'length': 48}) -%}{%- endif -%}
+    {%- if out.append({'name': 'client_' ~ c,
+                       'type': 'existing' if (_agw_personal_sso.enabled and c in (_agw_personal_sso.subjects | map(attribute='identity') | list)) else 'random',
+                       'length': 48}) -%}{%- endif -%}
   {%- endfor -%}
   {{ out }}
 # legacy_shared_key_sha256 lives at this path too but is deliberately NOT declared here: a declared
@@ -286,6 +397,30 @@ _agw_openrouter_identities: >-
     {%- endfor -%}
   {%- endif -%}
   {{ out }}
+# Anthropic models (agentgateway-anthropic task 2.4): an `agw_models` entry with `provider: anthropic` is served by the
+# gateway's built-in `anthropic` provider, named by the Anthropic model id. Entries without it are untouched.
+_agw_anthropic_models: >-
+  {%- set out = [] -%}
+  {%- for m in agw_models | default([]) -%}
+    {%- if (m['provider'] | default('', true)) == 'anthropic' and out.append(m) -%}{%- endif -%}
+  {%- endfor -%}
+  {{ out }}
+# Who may call Anthropic models: the explicit `agw_anthropic_identities` list, plus, when `agw_anthropic_admins` is
+# true (default false), every admin-derived identity. The same union shape as the OpenRouter one, each name once.
+_agw_anthropic_identities: >-
+  {%- set out = [] -%}
+  {%- if agw_anthropic_identities is defined and agw_anthropic_identities is sequence
+         and agw_anthropic_identities is not string and agw_anthropic_identities is not mapping -%}
+    {%- for i in agw_anthropic_identities -%}
+      {%- if i not in out and out.append(i) -%}{%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {%- if agw_anthropic_admins | default(false) | bool -%}
+    {%- for a in _agw_admin_identities -%}
+      {%- if a['name'] not in out and out.append(a['name']) -%}{%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {{ out }}
 # Identities the gateway renders for itself, never as a person or a client: `legacy-shared` (the shared
 # vLLM key, config.yaml.j2) and `mcp-self` (the MCP target's own call), plus every shared-pool identity
 # (`_agw_pool_identities`: an agw_clients entry the gateway presents to itself, never handed out). OpenRouter
@@ -293,6 +428,38 @@ _agw_openrouter_identities: >-
 # `_internal_ids`, and a test pins that this list covers it.
 _agw_pool_identities: "{{ agw_models | default([]) | selectattr('pool_identity', 'defined') | map(attribute='pool_identity') | unique | list }}"
 _agw_internal_identities: "{{ ['legacy-shared', 'mcp-self'] + _agw_pool_identities }}"
+# What is wrong with an agw_models entry's effort_map (AC-1364; platform/services/agentgateway/context/architecture.md,
+# "Reasoning effort map"), one sentence per entry, empty when nothing is. deploy-agentgateway.yml refuses a non-empty
+# list before anything is rendered. Names only.
+_agw_effort_map_problems: >-
+  {%- set out = [] -%}
+  {%- set efforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'off'] -%}
+  {%- for m in agw_models | default([]) if m['effort_map'] is defined -%}
+    {%- set em = m['effort_map'] -%}
+    {%- set who = 'agw_models entry "' ~ (m['name'] | default('', true)) ~ '"' -%}
+    {%- if (m['provider'] | default('', true)) in ['openrouter', 'anthropic', 'image'] -%}
+      {%- if (m['provider'] | string) == 'openrouter'
+             and out.append(who ~ ': effort_map is refused on an OpenRouter model (OpenRouter is billed per token, and no one asked to change those requests); remove effort_map') -%}{%- endif -%}
+      {%- if (m['provider'] | string) == 'anthropic'
+             and out.append(who ~ ': effort_map is refused on an Anthropic model (it is billed per token, and no one asked to change those requests); remove effort_map') -%}{%- endif -%}
+      {%- if (m['provider'] | string) == 'image'
+             and out.append(who ~ ': effort_map is refused on an image model (the image server takes no reasoning effort); remove effort_map') -%}{%- endif -%}
+    {%- elif em is not mapping -%}
+      {%- if out.append(who ~ ': effort_map must be a mapping from the client value to the value sent') -%}{%- endif -%}
+    {%- elif em | length == 0 -%}
+      {%- if out.append(who ~ ': effort_map must not be empty') -%}{%- endif -%}
+    {%- else -%}
+      {%- set bad = [] -%}
+      {%- for k, v in em.items() -%}
+        {%- if (k | string) not in efforts and bad.append(k | string) -%}{%- endif -%}
+        {%- if (v | string) not in efforts and bad.append(v | string) -%}{%- endif -%}
+      {%- endfor -%}
+      {%- if bad and out.append(who ~ ': effort_map has values that are not one of ' ~ (efforts | join(', '))
+                                ~ ' (' ~ (bad | unique | join(', ')) ~ "); a YAML 1.1 off must be quoted as the string 'off'"
+                                ~ ' in inventory, since an unquoted off loads as false') -%}{%- endif -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {{ out }}
 # What is wrong with the OpenRouter declaration, one sentence per problem, empty when nothing is.
 # deploy-agentgateway.yml refuses a non-empty list before any restart or store write. Names only.
 _agw_openrouter_problems: >-
@@ -303,11 +470,11 @@ _agw_openrouter_problems: >-
     {%- set u = (m['upstream_model'] | default('', true)) | string -%}
     {%- set who = 'agw_models entry "' ~ n ~ '"' -%}
     {#- A glob character in ANY served name is refused: a model name is a literal, and a pattern in it would
-        be read as one by whatever matches names against allow-lists. -#}
-    {%- if p != 'openrouter' and (n is search('[*?\\[\\]]'))
+        be read as one by whatever matches names against allow-lists (OpenRouter and Anthropic names have their own). -#}
+    {%- if p not in ['openrouter', 'anthropic'] and (n is search('[*?\\[\\]]'))
            and out.append(who ~ ': a model name must not contain a glob character (* ? [ ])') -%}{%- endif -%}
-    {%- if p not in ['', 'openrouter']
-           and out.append(who ~ ': provider "' ~ p ~ '" is not supported; the only value is openrouter, omit it for the vLLM upstream') -%}{%- endif -%}
+    {%- if p not in ['', 'openrouter', 'anthropic', 'image']
+           and out.append(who ~ ': provider "' ~ p ~ '" is not supported; the values are openrouter, anthropic and image, omit it for the vLLM upstream') -%}{%- endif -%}
     {%- if p == 'openrouter' -%}
       {%- if ('*' in n or '*' in u)
              and out.append(who ~ ': an OpenRouter model must be named explicitly, never a wildcard (it is billed per token)') -%}{%- endif -%}
@@ -335,15 +502,312 @@ _agw_openrouter_problems: >-
     {%- endif -%}
   {%- endif -%}
   {{ out }}
+# What is wrong with the Anthropic declaration (agentgateway-anthropic task 2.4), one sentence per problem, empty when
+# nothing is. deploy-agentgateway.yml refuses a non-empty list before any restart or store write. Names only. An
+# Anthropic model takes no upstream_model (its name is the model id sent as declared), is named once, sits behind a
+# shared pool that every Anthropic model names (pool_identity, batch decision 45; design.md D3), and needs at least
+# one identity allowed to call it.
+_agw_anthropic_problems: >-
+  {%- set out = [] -%}
+  {%- for m in _agw_anthropic_models -%}
+    {%- set n = (m['name'] | default('', true)) | string -%}
+    {%- set who = 'agw_models entry "' ~ n ~ '"' -%}
+    {%- if not (n is match('^[A-Za-z0-9][A-Za-z0-9._:-]*$'))
+           and out.append(who ~ ': the name must match ^[A-Za-z0-9][A-Za-z0-9._:-]*$ (an Anthropic model id)') -%}{%- endif -%}
+    {%- if (m['upstream_model'] | default('', true)) | string != ''
+           and out.append(who ~ ': an Anthropic model takes no upstream_model; its name is sent to Anthropic as declared') -%}{%- endif -%}
+    {%- if m['pool_identity'] is not defined
+           and out.append(who ~ ': an Anthropic model must name a pool_identity, so every call is charged to one shared hourly cap') -%}{%- endif -%}
+    {%- if (agw_models | selectattr('name', 'equalto', n) | list | length) > 1
+           and out.append(who ~ ': the name is declared more than once') -%}{%- endif -%}
+  {%- endfor -%}
+  {%- if (_agw_anthropic_models | selectattr('pool_identity', 'defined') | map(attribute='pool_identity') | unique | list | length) > 1
+         and out.append('every Anthropic model must name the same pool_identity, so one shared hourly cap bounds their spend') -%}{%- endif -%}
+  {%- if _agw_anthropic_models | length > 0 -%}
+    {%- if _agw_anthropic_identities | length == 0
+           and out.append('no identity may call the Anthropic models: declare agw_anthropic_identities and/or set '
+                          ~ 'agw_anthropic_admins with admin identities enabled (agw_admin_identities_enabled)') -%}{%- endif -%}
+    {%- if agw_anthropic_identities is defined and (agw_anthropic_identities is string or agw_anthropic_identities is mapping or agw_anthropic_identities is not sequence)
+           and out.append('agw_anthropic_identities must be a list of identity names') -%}{%- endif -%}
+    {%- if agw_anthropic_identities is defined and agw_anthropic_identities is sequence and agw_anthropic_identities is not string and agw_anthropic_identities is not mapping -%}
+      {%- for i in agw_anthropic_identities -%}
+        {%- if i in _agw_internal_identities
+               and out.append('agw_anthropic_identities names "' ~ i ~ '", an internal identity that is never granted Anthropic models') -%}{%- endif -%}
+        {%- if i not in agw_identities and i not in _agw_internal_identities
+               and out.append('agw_anthropic_identities names "' ~ i ~ '", which is not a declared gateway identity') -%}{%- endif -%}
+      {%- endfor -%}
+    {%- endif -%}
+  {%- endif -%}
+  {{ out }}
+# Image models (U4a, AC-787): an `agw_models` entry with `provider: image` is served by a second upstream, the image
+# server (agw_image_base_url, origin only), with its own key (image_api_key). Entries without it are untouched, so with
+# none declared everything below is empty and the render, the secret declaration and the required list are what they
+# were before. The entry's name is sent to the image server as declared.
+_agw_image_models: >-
+  {%- set out = [] -%}
+  {%- for m in agw_models | default([]) -%}
+    {%- if (m['provider'] | default('', true)) == 'image' and out.append(m) -%}{%- endif -%}
+  {%- endfor -%}
+  {{ out }}
+# Whether the image models need a key of their own: yes unless the inventory says the image server checks the vLLM
+# key (`agw_image_uses_vllm_key: true`); then the env renders IMAGE_API_KEY from vllm_api_key and image_api_key is
+# neither declared nor required, so nothing is copied or seeded for it.
+_agw_image_own_key: "{{ _agw_image_models | length > 0 and not (agw_image_uses_vllm_key | default(false) | bool) }}"
+# Who may call image models: the explicit `agw_image_identities` list, plus, when `agw_image_admins` is true (default
+# false), every admin-derived identity. The same union shape as the Anthropic one, each name once.
+_agw_image_identities: >-
+  {%- set out = [] -%}
+  {%- if agw_image_identities is defined and agw_image_identities is sequence
+         and agw_image_identities is not string and agw_image_identities is not mapping -%}
+    {%- for i in agw_image_identities -%}
+      {%- if i not in out and out.append(i) -%}{%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {%- if agw_image_admins | default(false) | bool -%}
+    {%- for a in _agw_admin_identities -%}
+      {%- if a['name'] not in out and out.append(a['name']) -%}{%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {%- if agw_image_members | default(false) | bool -%}
+    {%- for m in _agw_member_identities -%}
+      {%- if m['name'] != '' and m['name'] not in out and out.append(m['name']) -%}{%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {{ out }}
+# What is wrong with the image declaration (U4a), one sentence per problem, empty when nothing is. deploy-agentgateway.yml
+# refuses a non-empty list before anything is rendered. Names only. An image model takes no upstream_model and no
+# pool_identity (its name is sent as declared, and it is not charged to a shared pool), is named once, and needs the base
+# URL of the image server as an origin only (proof: platform/services/agentgateway/deployment/templates/config.yaml.j2
+# comment on the image branch), a non-empty caller union, and an optional shared provider name that is well formed and
+# differs from agw_own_provider_name. agw_image_uses_vllm_key is refused while the vLLM key may be empty
+# (agw_upstream_requires_key false). effort_map is refused in _agw_effort_map_problems.
+_agw_image_problems: >-
+  {%- set out = [] -%}
+  {%- for m in _agw_image_models -%}
+    {%- set n = (m['name'] | default('', true)) | string -%}
+    {%- set who = 'agw_models entry "' ~ n ~ '"' -%}
+    {%- if not (n is match('^[A-Za-z0-9][A-Za-z0-9._:-]*$'))
+           and out.append(who ~ ': the name must match ^[A-Za-z0-9][A-Za-z0-9._:-]*$ (an image model id)') -%}{%- endif -%}
+    {%- if (m['upstream_model'] | default('', true)) | string != ''
+           and out.append(who ~ ': an image model takes no upstream_model; its name is sent to the image server as declared') -%}{%- endif -%}
+    {%- if m['pool_identity'] is defined
+           and out.append(who ~ ': an image model takes no pool_identity; it is not charged to a shared pool') -%}{%- endif -%}
+    {%- if (agw_models | selectattr('name', 'equalto', n) | list | length) > 1
+           and out.append(who ~ ': the name is declared more than once') -%}{%- endif -%}
+  {%- endfor -%}
+  {%- if _agw_image_models | length > 0 -%}
+    {%- set base = (agw_image_base_url | default('', true)) | string -%}
+    {%- if not (base is match('^https?://[^/?#@\\s]+/?$'))
+           and out.append('agw_image_base_url must be the image server origin only (http or https, a host and an optional port, '
+                          ~ 'no path, query or userinfo; for example http://host:port)') -%}{%- endif -%}
+    {%- if (agw_image_uses_vllm_key | default(false) | bool) and not (agw_upstream_requires_key | default(true) | bool)
+           and out.append('agw_image_uses_vllm_key needs the vLLM key, but agw_upstream_requires_key is false, so it may be '
+                          ~ 'empty; set agw_upstream_requires_key to true or give the image server its own image_api_key') -%}{%- endif -%}
+    {%- if _agw_image_identities | length == 0
+           and out.append('no identity may call the image models: declare agw_image_identities and/or set '
+                          ~ 'agw_image_admins with admin identities enabled (agw_admin_identities_enabled) '
+                          ~ 'and/or set agw_image_members to true (group members)') -%}{%- endif -%}
+    {%- if agw_image_identities is defined and (agw_image_identities is string or agw_image_identities is mapping or agw_image_identities is not sequence)
+           and out.append('agw_image_identities must be a list of identity names') -%}{%- endif -%}
+    {%- if agw_image_identities is defined and agw_image_identities is sequence and agw_image_identities is not string and agw_image_identities is not mapping -%}
+      {%- for i in agw_image_identities -%}
+        {%- if i in _agw_internal_identities
+               and out.append('agw_image_identities names "' ~ i ~ '", an internal identity that is never granted image models') -%}{%- endif -%}
+        {%- if i not in agw_identities and i not in _agw_internal_identities
+               and out.append('agw_image_identities names "' ~ i ~ '", which is not a declared gateway identity') -%}{%- endif -%}
+      {%- endfor -%}
+    {%- endif -%}
+  {%- endif -%}
+  {#- The shared provider name is optional: unset, empty or null means unset. A non-string is refused before default(). -#}
+  {%- set pn = agw_image_provider_name | default(none) -%}
+  {%- if pn is not none
+         and ((pn is not string) or not (pn is match('^([a-z0-9][a-z0-9-]{0,62})?$')))
+         and out.append('agw_image_provider_name must be unset, empty or null, or a string matching ^[a-z0-9][a-z0-9-]{0,62}$') -%}{%- endif -%}
+  {%- if pn is string and pn != ''
+         and (agw_own_provider_name | default('', true) | string) == pn
+         and out.append('agw_image_provider_name must differ from agw_own_provider_name (both would name one llm.providers entry)') -%}{%- endif -%}
+  {{ out }}
+# Personal SSO is opt-in and only maps identities that already have a budgeted client key.
+_agw_personal_sso: >-
+  {%- if agw_personal_sso is defined -%}
+    {{ agw_personal_sso | agw_personal_sso({
+      'raw_admins': _agw_admins,
+      'admin_identities': _agw_admin_identities,
+      'raw_members': agw_group_members | default([]),
+      'member_identities': _agw_member_identities,
+      'member_tiers': _agw_member_tiers,
+      'clients': agw_clients | default([]),
+      'pools': _agw_pool_identities,
+      'policies': agw_client_policies | default({}),
+      'tier_budgets': agw_tier_tokens_per_hour | default({}),
+      'global_budget': agw_rate_tokens_per_hour | default(2000000),
+      'plaintext_keys': agw_plaintext_keys | default(false)
+    }) }}
+  {%- else -%}{{ {'enabled': false} }}{%- endif -%}
+_agw_personal_sso_problems: >-
+  {%- set out = [] -%}
+  {%- if _agw_personal_sso.enabled -%}
+    {%- set port = agw_loopback_port | default(4002) | string -%}
+    {%- set fixed_listeners = [4000, 4001, 15000, 19001, 19002, 4004, 4005] + ([4003] if agw_unified_provider_enabled | default(false) else []) -%}
+    {%- if port is not match('^[1-9][0-9]{3,4}\\Z') or port | int < 1024 or port | int > 65535
+           or port | int in fixed_listeners -%}
+      {%- if out.append('agw_loopback_port must be unprivileged and avoid existing and private SSO listeners') -%}{%- endif -%}
+    {%- endif -%}
+  {%- endif -%}
+  {{ out }}
+# Deployment, key management and both templates use the same opt-in checks.
+_agw_unified_problems: >-
+  {%- set out = [] -%}
+  {%- set enabled = agw_unified_provider_enabled | default(false) -%}
+  {%- if enabled is not boolean -%}
+    {%- if out.append('agw_unified_provider_enabled must be a native boolean') -%}{%- endif -%}
+  {%- elif enabled -%}
+    {%- set pn = agw_own_provider_name | default('') -%}
+    {%- if not (pn is string and pn is match('^[a-z0-9][a-z0-9-]{0,62}\\Z'))
+           and out.append('agw_own_provider_name must be a non-empty safe provider name') -%}{%- endif -%}
+    {%- if agw_image_provider_name is defined
+           and out.append('agw_image_provider_name must be unset in unified provider mode') -%}{%- endif -%}
+    {%- set models = agw_models | default([]) -%}
+    {#- The OpenRouter guard also checks every served name for glob characters. -#}
+    {%- if _agw_openrouter_problems and out.extend(_agw_openrouter_problems) -%}{%- endif -%}
+    {%- if not (models | rejectattr('provider', 'defined') | rejectattr('pool_identity', 'defined') | list)
+           and out.append('unified provider mode requires at least one unpooled first-party text model') -%}{%- endif -%}
+    {%- for m in models -%}
+      {%- if m.provider is defined and m.provider not in ['image', 'openrouter', 'anthropic']
+             and out.append('agw_models contains an unsupported provider') -%}{%- endif -%}
+      {%- if m.provider is not defined and not (m.name is defined and m.name is string and m.name | trim | length > 0)
+             and out.append('every first-party model needs a name') -%}{%- endif -%}
+    {%- endfor -%}
+    {%- if not _agw_image_models and out.append('unified provider mode requires at least one image model') -%}{%- endif -%}
+    {%- if _agw_image_problems and out.extend(_agw_image_problems) -%}{%- endif -%}
+    {%- if not (agw_decision_route_enabled | default(false) | bool) or _agw_decision_problems -%}
+      {%- if out.append('enable the decision catalog with a valid backend and authorized identities') -%}{%- endif -%}
+    {%- endif -%}
+    {%- if not (agw_upstream_requires_key | default(true) | bool)
+           and out.append('unified provider upstreams must be keyed') -%}{%- endif -%}
+    {%- set lb = agw_loopback_port | default(4002) | string -%}
+    {%- set loopback_used = agw_mcp_enabled | default(false) | bool or (models | selectattr('pool_identity', 'defined') | list | length > 0) -%}
+    {%- set listeners = [4000, 4001, 15000, 19001, 19002] + ([4003] if enabled else []) + ([4004, 4005] if _agw_personal_sso.enabled else []) -%}
+    {%- if lb is not match('^[1-9][0-9]{3,4}\\Z') or lb | int < 1024 or lb | int > 65535 or lb | int in listeners -%}
+      {%- if out.append('agw_loopback_port must be unprivileged and avoid existing listeners and the fixed unified provider listener port 4003') -%}{%- endif -%}
+    {%- endif -%}
+    {#- Match assert-bao-transport.yml, with an explicit port and the exact path consumed by each route. -#}
+    {%- set octet = '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])' -%}
+    {%- set private = '(?:localhost|(?:127|10)(?:[.]' ~ octet ~ '){3}|(?:192[.]168|172[.](?:1[6-9]|2[0-9]|3[01]))(?:[.]' ~ octet ~ '){2})' -%}
+    {%- set local = '(?:[A-Za-z][A-Za-z0-9-]*|host[.]containers[.]internal)' -%}
+    {%- set endpoints = [
+      ('agw_upstream_base_url', agw_upstream_base_url | default(''), '/v1/?'),
+      ('agw_image_base_url', agw_image_base_url | default(''), '/?'),
+      ('agw_decision_backend', 'http://' ~ (agw_decision_backend | default('')), '')
+    ] -%}
+    {%- for label, url, suffix in endpoints -%}
+      {%- if url is not string or url is not match('^http://[A-Za-z0-9.-]+:[1-9][0-9]{0,4}' ~ suffix ~ '\\Z') -%}
+        {%- if out.append(label ~ ' must use private HTTP with host:port, text /v1 or image origin only, no userinfo, query or fragment') -%}{%- endif -%}
+      {%- else -%}
+        {#- The shape is known. urlsplit would raise on an out-of-range port before we can report it. -#}
+        {%- set host, port = url.split('/')[2].split(':') -%}
+        {%- if not (host is match('^' ~ private ~ '$') or (groups['all'] | local_dev_inventory and host is match('^' ~ local ~ '$')))
+               and out.append(label ~ ' must use a private HTTP host') -%}{%- endif -%}
+        {%- if port | int > 65535 and out.append(label ~ ' port must be from 1 to 65535') -%}{%- endif -%}
+        {%- if (host is match('^127[.]') or host is match('^' ~ local ~ '$')) and port | int in listeners + ([lb | int] if loopback_used else [])
+               and out.append(label ~ ' must not target a gateway listener') -%}{%- endif -%}
+      {%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {{ out }}
+# Resolve secrets checks the stored values before writing. Only a missing hop key may be generated.
+# Direct renders must already have a complete key set. Never include values in an error.
+_agw_unified_keys_valid: >-
+  {%- set keys = secrets | default(_existing | default({})) -%}
+  {%- set hop = keys.agw_unified_hop_key | default('') -%}
+  {%- set required = ['vllm_api_key', 'decision_api_key'] + (['image_api_key'] if _agw_image_own_key else []) -%}
+  {%- set invalid = [] -%}
+  {%- for name in required -%}
+    {%- set value = keys[name] | default('') -%}
+    {%- if (value is not string or value is not match('^\\S+\\Z')) and invalid.append(name) -%}{%- endif -%}
+  {%- endfor -%}
+  {%- set distinct = hop is string and hop is match('^[A-Za-z0-9._~-]+\\Z') and
+      hop not in (keys | dict2items | rejectattr('key', 'equalto', 'agw_unified_hop_key') | map(attribute='value') | list) -%}
+  {{ not invalid and ((secrets is not defined and hop == '') or distinct) }}
+# Check stored values before declarations can generate keys and resolved values again at render time.
+_agw_personal_sso_keys_valid: >-
+  {%- set stores = [] -%}
+  {%- if _existing is defined and stores.append(_existing) -%}{%- endif -%}
+  {%- if secrets is defined and stores.append(secrets) -%}{%- endif -%}
+  {%- set invalid = [] -%}
+  {%- if not _agw_personal_sso.enabled -%}true
+  {%- else -%}
+    {%- for keys in stores -%}
+      {%- if keys is not mapping -%}
+        {%- if invalid.append(true) -%}{%- endif -%}
+      {%- else -%}
+        {%- for row in _agw_personal_sso.subjects -%}
+          {%- set key_name = 'client_' ~ row.identity -%}
+          {%- set value = keys.get(key_name) -%}
+          {%- set other_values = keys | dict2items | rejectattr('key', 'equalto', key_name) | map(attribute='value') | list -%}
+          {%- if value is not string or value is not match('^[A-Za-z0-9._~-]+\\Z') or value in other_values -%}
+            {%- if invalid.append(true) -%}{%- endif -%}
+          {%- endif -%}
+        {%- endfor -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {{ stores | length > 0 and invalid | length == 0 }}
+  {%- endif -%}
+# What is wrong with an identity's allowed_models (agw_client_policies.<name>.allowed_models): each is a list of literal
+# model names, so a value that is not a list is refused, and so is a glob character (* ? [ ]) in one, as it is in a served
+# name. One sentence per problem, empty when nothing is. The deploy refuses a non-empty list before anything is rendered.
+_agw_allowed_models_problems: >-
+  {%- set out = [] -%}
+  {%- for name, pol in (agw_client_policies | default({})).items() -%}
+    {%- set am = pol.get('allowed_models') if pol is mapping else none -%}
+    {#- A string or mapping is refused outright: config.yaml.j2 renders the string "*" as the list ["*"], a wildcard
+        (test_agw_anthropic.py, refusal case allowed-models-not-a-list). -#}
+    {%- if am is not none and (am is string or am is mapping or am is not sequence)
+           and out.append('agw_client_policies.' ~ name ~ '.allowed_models must be a list of model names') -%}{%- endif -%}
+    {%- if am is not none and am is sequence and am is not string and am is not mapping -%}
+      {%- for n in am -%}
+        {%- if (n | string) is search('[*?\\[\\]]')
+               and out.append('agw_client_policies.' ~ name ~ '.allowed_models names "' ~ (n | string) ~ '", a glob pattern; list model names literally (no * ? [ ])') -%}{%- endif -%}
+      {%- endfor -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {{ out }}
+# A name in an identity's allowed_models that agw_models does not declare: the verify drops it silently and the render
+# still writes it into config.yaml, so the deploy refuses it. One sentence per name, empty when none is. A value that is
+# not a list is left to _agw_allowed_models_problems, which already refuses it.
+_agw_allowed_models_undeclared: >-
+  {%- set out = [] -%}
+  {%- set declared = agw_models | default([]) | map(attribute='name') | map('string') | list -%}
+  {%- for name, pol in (agw_client_policies | default({})).items() -%}
+    {%- set am = pol.get('allowed_models') if pol is mapping else none -%}
+    {%- if am is not none and am is sequence and am is not string and am is not mapping -%}
+      {%- for n in am -%}
+        {%- if (n | string) not in declared
+               and out.append('agw_client_policies.' ~ name ~ '.allowed_models names "' ~ (n | string) ~ '", which agw_models does not declare') -%}{%- endif -%}
+      {%- endfor -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {{ out }}
 # agw_db_password: the gateway's own Postgres (budget usage only) — generated
 # once, reused; a new value would orphan the existing data directory.
 # agw_oidc_cookie_seed: random seed the env template hashes into the 64-hex
 # OIDC session cookie key — stable so UI sessions survive a redeploy.
 _secret_definitions: >-
+  {%- if _agw_personal_sso.enabled and (_agw_personal_sso_problems or (_existing is defined and not _agw_personal_sso_keys_valid)) -%}
+    {{ undef() | mandatory('Invalid personal SSO declaration or stored client keys') }}
+  {%- endif -%}
+  {%- if agw_unified_provider_enabled | default(false) is sameas true and _existing is defined and not _agw_unified_keys_valid -%}
+    {{ undef() | mandatory('Invalid unified provider credentials') }}
+  {%- endif -%}
   {{ [{'name': 'vllm_api_key', 'type': 'existing'},
       {'name': 'agw_db_password', 'type': 'random', 'length': 32},
       {'name': 'agw_oidc_cookie_seed', 'type': 'random', 'length': 48}]
      + ([{'name': 'openrouter_api_key', 'type': 'existing'}] if _agw_openrouter_models | length > 0 else [])
+     + ([{'name': 'anthropic_api_key', 'type': 'existing'}] if _agw_anthropic_models | length > 0 else [])
+     + ([{'name': 'image_api_key', 'type': 'existing'}] if _agw_image_own_key | bool else [])
+     + ([{'name': 'decision_api_key', 'type': 'existing'}] if agw_decision_route_enabled | default(false) | bool else [])
+     + ([{'name': 'agw_unified_hop_key', 'type': 'random', 'length': 48}]
+        if agw_unified_provider_enabled | default(false) is sameas true else [])
      + _client_defs }}
 # The upstream key must be present unless the inventory declares an upstream that takes none
 # (agw_upstream_requires_key: false, LM Studio without authentication). The OpenRouter key
@@ -353,4 +817,10 @@ _secret_definitions: >-
 # this list at deploy time and check-secrets reads it, so both agree with the deploy's own assert.
 _required_existing_secrets: >-
   {{ (['vllm_api_key'] if agw_upstream_requires_key | default(true) | bool else [])
-     + (['openrouter_api_key'] if _agw_openrouter_models | length > 0 else []) }}
+     + (['openrouter_api_key'] if _agw_openrouter_models | length > 0 else [])
+     + (['anthropic_api_key'] if _agw_anthropic_models | length > 0 else [])
+     + (['image_api_key'] if _agw_image_own_key | bool else [])
+     + (['decision_api_key'] if agw_decision_route_enabled | default(false) | bool else [])
+     + (_client_defs | selectattr('type', 'equalto', 'existing')
+        | map(attribute='name') | list
+        if _agw_personal_sso.enabled else []) }}

@@ -329,6 +329,8 @@ TEMPFILE_USERS = {
     "management public key, contains no SSH private key, removed in an always: block",
     "cleanup-proxmox-backup-archives.yml": "the reviewed helpers' per-run scratch directory, contains no SSH key, "
     "removed in an always: block",
+    "bootstrap-proxmox-node-trust.yml": "per-run known_hosts scratch holding the recorded public host key, contains "
+    "no SSH private key, removed in an always: block",
 }
 
 

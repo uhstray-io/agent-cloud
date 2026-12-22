@@ -1257,7 +1257,6 @@ def test_production_render_refuses_missing_scrape_budget_inventory():
             local_mode=False,
             _o11y_forbidden_metric_label_names_regex=POLICY,
         )
-
     with pytest.raises(ValueError, match="production scrape budgets must be declared"):
         _render_yaml(
             "prometheus.yml.j2",
@@ -1269,6 +1268,87 @@ def test_production_render_refuses_missing_scrape_budget_inventory():
             _o11y_forbidden_metric_label_names_regex=POLICY,
         )
 
+
+def test_dgx_image_scrape_is_optional_bounded_and_verifies_internal_tls():
+    common = {
+        "o11y_scrape_limits": LIMITS,
+        "o11y_scrape_limits_reviewed": True,
+        "dgx_spark_nodes": [{"name": "spark-1", "address": "192.0.2.11"}],
+        "dgx_spark_node_exporter_port": 9100,
+        "dgx_spark_head_address": "192.0.2.11",
+        "dgx_spark_head_name": "spark-1",
+        "dgx_spark_api_port": 8000,
+        "_o11y_forbidden_metric_label_names_regex": POLICY,
+    }
+    without_image = _render_yaml("scrape-dgx-spark.yml.j2", **common)["scrape_configs"]
+    assert [job["job_name"] for job in without_image] == ["dgx-spark-node", "dgx-spark-vllm"]
+
+    host = {
+        "image_bind": "192.0.2.12",
+        "image_port": 8091,
+        "image_server_tls": False,
+    }
+    context = {
+        **common,
+        "groups": {"image_primary_svc": ["image-node"]},
+        "hostvars": {"image-node": host},
+    }
+    image = _render_yaml("scrape-dgx-spark.yml.j2", **context)["scrape_configs"][-1]
+    assert image["job_name"] == "dgx-spark-image"
+    assert image["metrics_path"] == "/metrics"
+    assert image["scheme"] == "http"
+    assert image["static_configs"][0]["targets"] == ["192.0.2.12:8091"]
+    assert image["static_configs"][0]["labels"] == {
+        "service": "image-server",
+        "component": "image-server",
+        "cluster": "dgx-spark",
+        "environment": "prod",
+        "node": "image-node",
+    }
+    _assert_bounded(image)
+    assert image["metric_relabel_configs"][0]["regex"] == POLICY
+
+    tls_context = {
+        **context,
+        "hostvars": {
+            "image-node": {
+                **host,
+                "image_server_tls": True,
+                "dns_site": "site",
+                "dns_zone": "example.test",
+            }
+        },
+    }
+    tls_image = _render_yaml("scrape-dgx-spark.yml.j2", **tls_context)["scrape_configs"][-1]
+    assert tls_image["scheme"] == "https"
+    assert tls_image["tls_config"] == {
+        "ca_file": "/etc/prometheus/step-ca-bundle.crt",
+        "server_name": "image-primary.site.example.test",
+    }
+    assert "cert_file" not in tls_image["tls_config"]
+    assert "key_file" not in tls_image["tls_config"]
+
+
+def test_deploy_o11y_gates_the_image_scrape_and_mounts_only_public_ca():
+    deploy_source = (ROOT / "platform/playbooks/deploy-o11y.yml").read_text(encoding="utf-8")
+    deploy = yaml.safe_load(deploy_source)
+    phase_one = next(play for play in deploy if play.get("name") == "Phase 1: Place repo + manage o11y secrets")
+    tasks = {task["name"]: task for task in phase_one["tasks"] if "name" in task}
+    target_guard = tasks["Require one complete image server scrape target when declared"]
+    assert target_guard["when"] == [
+        "dgx_spark_scrape_enabled | default(false) | bool",
+        "_o11y_image_primary_hosts | length > 0",
+    ]
+    assert "_o11y_image_tls_scrape_enabled | bool" in str(
+        tasks["Place the public CA bundle for internal-CA scrapes and availability when OTLP mTLS is off"]["when"]
+    )
+    assert deploy_source.count("compose.prometheus-ca.yml") == 2
+
+    overlay = yaml.safe_load((DEPLOY / "compose.prometheus-ca.yml").read_text(encoding="utf-8"))
+    [volume] = overlay["services"]["prometheus"]["volumes"]
+    assert volume["source"] == "./certs/step-ca-bundle.crt"
+    assert volume["target"] == "/etc/prometheus/step-ca-bundle.crt"
+    assert volume["read_only"] is True
 
 def test_production_validator_accepts_documented_upper_bounds():
     maximums = {
@@ -1677,8 +1757,23 @@ def test_proxmox_listener_overlay_follows_the_tls_overlay_in_every_site_under_it
         "_o11y_availability": {"enabled": False, "targets": []},
         "_expected_source_availability": {"enabled": False, "targets": []},
     }
+    image_vars = "vars/o11y-image-scrape.yml"
+    for source in {path for path, _ in sites if "/tasks/" not in path}:
+        plays = yaml.safe_load((ROOT / source).read_text(encoding="utf-8"))
+        for play in plays:
+            if play.get("hosts") == "o11y_svc":
+                assert image_vars in play.get("vars_files", []), (source, play["name"])
+
+    expressions = yaml.safe_load((playbooks / image_vars).read_text(encoding="utf-8"))
     for path, overlays in sites:
         assert term in overlays, path
+        for enabled, tls, expected in [(True, True, True), (True, False, False), (False, True, False)]:
+            context = dict(base, dgx_spark_scrape_enabled=enabled, groups={"image_primary_svc": ["spark"]},
+                           hostvars={"spark": {"image_server_tls": tls}})
+            for name, expression in expressions.items():
+                context[name] = env.compile_expression(expression.strip()[2:-2])(**context)
+            files = env.from_string(overlays).render(**context).split()
+            assert ("compose.prometheus-ca.yml" in files) is expected, path
         on = env.from_string(overlays).render(**base, o11y_otlp_http_tls_enabled=True).split()
         off = env.from_string(overlays).render(**base, o11y_otlp_http_tls_enabled=False).split()
         assert "compose.otlp-http-tls.yml" in on, path
@@ -1730,6 +1825,7 @@ PROXMOX_OVERLAY = ["compose.otlp-http-tls.yml"]
 
 def test_verifier_admits_the_proxmox_port_only_with_its_overlay(monkeypatch, tmp_path):
     assert _effective_outcome(monkeypatch, tmp_path, PUBLISHED_RECEIVERS, []) == "o11y"
+    assert _effective_outcome(monkeypatch, tmp_path, PUBLISHED_RECEIVERS, ["compose.prometheus-ca.yml"]) == "o11y"
     assert _effective_outcome(
         monkeypatch, tmp_path, PUBLISHED_RECEIVERS + ["127.0.0.1:4319:4319"], PROXMOX_OVERLAY,
     ) == "o11y"
