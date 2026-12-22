@@ -82,7 +82,7 @@ and why.
 | 2.2 | Test pinned the vulnerable form of a security check in place | False-green test | 1 | Test |
 | 2.3 | Negative assertion aborted under `set -e` because a no-match grep exits 1 | False-green test | 1 | Convention |
 | 2.4 | Test asserted state that lived on a different branch | False-green test | 1 | CI |
-| 2.5 | Safety guard specified without ever being evaluated against the declarations it judges | False-green test | 1 | Test |
+| 2.5 | Safety guard specified without ever being evaluated against the declarations it judges; pilot subject publication rechecked the account but not the linked provider mode | False-green test | 2 | Test (pinned provider-mode mutation and refusal) |
 | 2.6 | Test windows sized by line count, breaking when a line was added inside the construct | False-green test | 1 | Test (`test_no_line_window_assertions.bats` + ratchet) |
 | 2.7 | A test's own quoting terminated its pattern; the subject was correct | False-green test | 1 | Convention |
 | 2.8 | Repeated 2.6 twice more — assertions forbidding the comment that documents the hazard | False-green test | 3 | Test (`test_no_line_window_assertions.bats` + ratchet) |
@@ -2368,6 +2368,8 @@ to what this branch owns and note where the rest is covered.
 
 
 ### 2.5 A guard specified but never evaluated against what it would judge
+
+**Occurrence 2 — 2026-12-20.** AC-1723's pilot subject query read the same account before and after verification, but the linked inference application/provider and `sub_mode` were only checked in the earlier preflight. A later provider-mode change could therefore pass the subject publication gate. The shared query now checks the unique linked application and provider on both reads; the pinned synthetic fixture changes `sub_mode` after initial success and requires a distinct refusal without a UUID.
 
 **What happened.** A new egress-denial option for the shared firewall playbook was
 specified with a safety guard: reject any denial that "covers a `firewall_ssh_cidrs`

@@ -602,6 +602,17 @@ templates:
         type: string
         required: false
         default_value: "false"
+      - name: authentik_inference_subject_check
+        title: "Check the approved inference pilot subject"
+        description: "Check mode only. Match the declared pilot by username and email. The operator task output retains the verified user UUID."
+        type: string
+        required: false
+        default_value: "false"
+      - name: expected_repository_sha
+        title: "Reviewed controller commit SHA"
+        description: "Required for the inference pilot check. Exact 40-character lowercase commit SHA reviewed for this run."
+        type: string
+        required: false
 
   - name: Audit Authentik Retirements
     playbook: platform/playbooks/audit-authentik-retirements.yml

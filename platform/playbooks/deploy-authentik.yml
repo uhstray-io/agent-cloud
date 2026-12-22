@@ -290,6 +290,72 @@
         fail_msg: "authentik_inference_oauth must be omitted or inventory must declare state: present with distinct safe existing human usernames, or state: absent with the exact application_pk and provider_pk identifiers."
         quiet: true
 
+    - name: "Validate the inference subject survey value"
+      ansible.builtin.assert:
+        that:
+          - authentik_inference_subject_check | default('false') in ['true', 'false']
+        quiet: true
+
+    - name: "Select the single declared inference pilot"
+      when: authentik_inference_subject_check | default('false') == 'true'
+      vars:
+        _pilot_rows: "{{ platform_admins | selectattr('username', 'equalto', _inference_oauth_usernames | first) | list }}"
+      block:
+        - name: "Require an explicit check of one inventory-owned human"
+          ansible.builtin.assert:
+            that:
+              - ansible_check_mode
+              - "'authentik_inference_subject_check' in ('' | extra_var_names)"
+              - "'expected_repository_sha' in ('' | extra_var_names)"
+              - expected_repository_sha is string and expected_repository_sha is match('^[0-9a-f]{40}\\Z')
+              - service_branch | default('main') == 'dev'
+              - "'platform_admins' not in ('' | extra_var_names)"
+              - groups['authentik_svc'] | length == 1
+              - _inference_oauth_state == 'present'
+              - authentik_inference_oauth_recovery_record is not defined
+              - _inference_oauth_usernames | length == 1
+              - platform_admins is defined
+              - _pilot_rows | length == 1
+              - _pilot_rows[0].type | default('user') == 'user'
+              - _pilot_rows[0].email is string and _pilot_rows[0].email | trim | length > 0
+              - _pilot_rows[0].email == _pilot_rows[0].email | trim
+              - platform_admins | selectattr('email', 'defined') | selectattr('email', 'equalto', _pilot_rows[0].email) | list | length == 1
+            quiet: true
+            fail_msg: "Pilot lookup requires check mode and one unambiguous human in the managed inventory."
+
+        - name: "Read the reviewed controller checkout revision"
+          ansible.builtin.command:
+            argv: [git, rev-parse, HEAD]
+            chdir: "{{ playbook_dir | dirname | dirname }}"
+          delegate_to: localhost
+          register: _pilot_controller_revision
+          changed_when: false
+          check_mode: false
+
+        - name: "Read reviewed controller checkout changes"
+          ansible.builtin.command:
+            argv: [git, status, --porcelain, --untracked-files=all]
+            chdir: "{{ playbook_dir | dirname | dirname }}"
+          delegate_to: localhost
+          register: _pilot_controller_changes
+          changed_when: false
+          check_mode: false
+
+        - name: "Require the clean reviewed controller checkout"
+          ansible.builtin.assert:
+            that:
+              - _pilot_controller_revision.stdout == expected_repository_sha
+              - _pilot_controller_changes.stdout | length == 0
+            quiet: true
+            fail_msg: "Pilot lookup requires the clean controller checkout at the reviewed revision."
+
+        - name: "Retain only the pilot identity fields for the private lookup"
+          ansible.builtin.set_fact:
+            _inference_pilot:
+              username: "{{ _pilot_rows[0].username }}"
+              email: "{{ _pilot_rows[0].email }}"
+          no_log: true
+
     # Omission never silently drops a previously managed file. The persistent absent
     # declaration is the retirement record and remains in inventory after convergence.
     - name: "Check whether an inference OAuth blueprint was previously managed"
@@ -359,7 +425,7 @@
 
     - name: "Preflight managed inference OAuth ownership and collisions"
       ansible.builtin.command: &inference_oauth_probe
-        argv:
+        argv: &inference_orm_argv
           - "{{ container_engine | default('podman') }}"
           - exec
           - -i
@@ -384,6 +450,7 @@
           import os
           import yaml
 
+          CHECK_PILOT = {{ 'True' if (_inference_pilot | default(false)) else 'False' }}
           STATE = {{ _inference_oauth_state | to_json }}
           APPLICATION_PK = {{ _inference_oauth_application_pk | string | to_json }}
           PROVIDER_PK = {{ _inference_oauth_provider_pk | int | to_json }}
@@ -459,8 +526,8 @@
           if RECOVERY_DISCOVERY and (not has_registration or not paired or not record):
               refuse("read-only recovery discovery found no unique linked registration")
 
-          def require_exact_recovery_state():
-              if (not SOURCE_FILE_EXISTS or RECORD_EXISTS or PENDING_EXISTS or not successful
+          def require_exact_registration(*, owned=False):
+              if (not SOURCE_FILE_EXISTS or RECORD_EXISTS != owned or PENDING_EXISTS or not successful
                       or not previous_is_present or not previous_hash
                       or previous_hash != applied_hash or applied_hash != PROPOSED_HASH
                       or not paired or len(helpers) != 4 or not all(helpers)):
@@ -570,21 +637,25 @@
           # owner and the exact applied outcome. Never use it for first placement.
           staged = bool(RECORD_CHECKSUM and successful and previous_hash == applied_hash == PROPOSED_HASH
                         and digest(f"inference-pending:{RECORD_CHECKSUM}:{record}") == PENDING_CHECKSUM)
-          if CONFIRM:
+          if CHECK_PILOT:
+              if not matched or STATE != "present" or CONFIRM or RECOVERY_RECORD or RECOVERY_DISCOVERY:
+                  refuse("pilot lookup requires the current ownership receipt")
+              require_exact_registration(owned=True)
+          elif CONFIRM:
               if not successful or previous_hash != applied_hash or applied_hash != PROPOSED_HASH or previous_is_present != (STATE == "present"):
                   refuse("the requested blueprint has not been successfully applied")
               if paired != (STATE == "present"):
                   refuse("the registration presence does not match the applied declaration")
               if RECOVERY_RECORD:
-                  require_exact_recovery_state()
+                  require_exact_registration()
                   if RECOVERY_RECORD != record:
                       refuse("the separately reviewed recovery record no longer matches the verified registration")
           elif has_registration or any(helpers):
               if RECOVERY_DISCOVERY:
-                  require_exact_recovery_state()
+                  require_exact_registration()
                   print("inference-recovery-candidate:" + record)
               elif RECOVERY_RECORD:
-                  require_exact_recovery_state()
+                  require_exact_registration()
                   if RECOVERY_RECORD != record:
                       refuse("the separately reviewed recovery record does not match the verified registration")
               elif not previous_hash or not (matched or staged):
@@ -1104,6 +1175,44 @@
         var: _oidc_verify.stdout_lines
       when: _do_oidc_verify | bool
 
+    - name: "Capture the pilot subject before account verification"
+      ansible.builtin.command: &pilot_subject_query
+        argv: *inference_orm_argv
+        stdin: |
+          import sys
+          import django
+          django.setup()
+          from authentik.core.models import Application, User
+          from authentik.providers.oauth2.models import OAuth2Provider
+          from django.db.models import Exists, Q
+
+          applications = Application.objects.filter(slug="inference")
+          providers = OAuth2Provider.objects.filter(
+              name="agentgateway-inference", client_id="agentgateway-inference"
+          )
+          pilot = {{ _inference_pilot | to_json }}
+          rows = list(User.objects.filter(
+              Q(username__iexact=pilot["username"]) | Q(email__iexact=pilot["email"])
+          ).annotate(
+              _registered=Exists(applications.filter(
+                  provider_id__in=providers.filter(sub_mode="user_uuid").values("pk")
+              ))
+                  & ~Exists(applications[1:]) & ~Exists(providers[1:]),
+          ).only("username", "email", "type", "is_active", "uuid")[:2])
+          if len(rows) == 1 and not rows[0]._registered:
+              sys.exit(4)
+          if (len(rows) != 1 or rows[0].username != pilot["username"] or rows[0].email != pilot["email"]
+                  or not rows[0].is_active or rows[0].type != "internal" or not rows[0].uuid.int):
+              sys.exit(3)
+          print("inference-pilot:" + str(rows[0].uuid))
+      register: _pilot_initial
+      no_log: true
+      check_mode: false
+      changed_when: false
+      failed_when: false
+      timeout: 45
+      when: authentik_inference_subject_check | default('false') == 'true'
+
     # ── Blueprint + account verify (every environment) ───────────────────────
     # Blueprint application is asynchronous in the worker. Placing the files and
     # seeing a healthy server proves the files landed — not that a single account
@@ -1417,6 +1526,61 @@
       ansible.builtin.debug:
         msg: "No caddy_svc host in inventory (or local_mode) — skipping central-Caddy fragment distribution."
       when: not (_has_caddy | bool)
+
+    # Keep the selected subject out of step results consumed by the conformance collector.
+    - name: "Publish the verified inference pilot subject only to the operator"
+      when: authentik_inference_subject_check | default('false') == 'true'
+      vars:
+        _pilot_subjects: >-
+          {{ _pilot_lookup.stdout_lines | default([]) | select('match', '^inference-pilot:') | list }}
+      block:
+        - name: "Require complete verification before the private lookup"
+          ansible.builtin.assert:
+            that:
+              - ansible_check_mode and _inference_pilot is defined
+              - ansible_play_hosts_all | length == 1
+              - _inference_oauth_collision_preflight.rc == 0
+              - _users_verify.rc == 0 and _oidc_redirect_verified is sameas true
+            quiet: true
+
+        - name: "Recheck the stable subject for the declared pilot"
+          ansible.builtin.command: *pilot_subject_query
+          register: _pilot_lookup
+          no_log: true
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          timeout: 45
+
+        - name: "Require a unique active account and one canonical subject"
+          ansible.builtin.assert:
+            that:
+              - _pilot_initial.rc | default(-1) == 0
+              - _pilot_lookup.rc | default(-1) == 0
+              - _pilot_subjects | length == 1
+              - _pilot_subjects[0] is match('^inference-pilot:[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z')
+              - _pilot_subjects[0] != 'inference-pilot:00000000-0000-0000-0000-000000000000'
+            fail_msg: >-
+              {{ 'The inference application is no longer linked to its registered user_uuid provider.'
+                 if 4 in [_pilot_initial.rc | default(-1), _pilot_lookup.rc | default(-1)] else
+                 ('Pilot identity did not match one active internal user.'
+                  if 3 in [_pilot_initial.rc | default(-1), _pilot_lookup.rc | default(-1)] else
+                  'Pilot lookup failed to return a single valid subject. Check the Authentik runtime.') }}
+            quiet: true
+
+        - name: "Refuse a pilot account replacement during verification"
+          ansible.builtin.assert:
+            that:
+              - (_pilot_initial.stdout_lines | default([]) | select('match', '^inference-pilot:') | list) == _pilot_subjects
+            fail_msg: "The inference pilot changed during verification. No subject was published."
+            quiet: true
+
+        - name: "Record the stable subject for private enrollment review"
+          ansible.builtin.set_stats:
+            data:
+              inference_oauth_pilot_subject: "{{ _pilot_subjects[0].split(':')[1] }}"
+            aggregate: false
+          no_log: true
 
     # Last: Phase 3 passed on every host (a failure recorded its result and stopped there).
     - name: "Record the step result"

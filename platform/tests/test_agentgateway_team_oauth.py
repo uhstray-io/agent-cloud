@@ -167,26 +167,78 @@ def _task_slice(first, last):
     return tasks[names.index(first): names.index(last) + 1]
 
 
-def _ansible(tmp_path, play, extra=None, inventory=None, *, check=False):
-    playbooks = tmp_path / "playbooks"
-    playbooks.mkdir(exist_ok=True)
+def _ansible(tmp_path, play, extra=None, inventory=None, *, check=False, pilot=False,
+             pilot_sha="fixture", dirty_controller=False):
+    controller = tmp_path / "controller" if pilot else tmp_path
+    playbooks = controller / "platform" / "playbooks" if pilot else controller / "playbooks"
+    playbooks.mkdir(parents=True, exist_ok=True)
     for link, target in (("vars", PLAYBOOKS / "vars"), ("tasks", PLAYBOOKS / "tasks")):
         if not (playbooks / link).exists():
             (playbooks / link).symlink_to(target)
-    if not (tmp_path / "services").exists():
-        (tmp_path / "services").symlink_to(REPO / "platform/services")
+    services_link = controller / "platform" / "services" if pilot else controller / "services"
+    services_link.parent.mkdir(parents=True, exist_ok=True)
+    if not services_link.exists():
+        services_link.symlink_to(REPO / "platform/services")
     play_path = playbooks / "play.yml"
     play_path.write_text(yaml.safe_dump([play]))
+    if pilot:
+        git_env = {key: value for key, value in harness_sandbox.env_for(tmp_path).items()
+                   if not key.startswith("GIT_")}
+        subprocess.run(["git", "init", "-q", str(controller)], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(controller), "add", "-A"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(controller), "-c", "core.hooksPath=/dev/null", "-c",
+                        "commit.gpgsign=false", "-c", "user.name=fixture", "-c",
+                        "user.email=fixture@example.invalid", "commit", "-qm", "fixture"],
+                       check=True, env=git_env)
+        extra = {**(extra or {}), "service_branch": "dev"}
+        if pilot_sha != "omit":
+            extra["expected_repository_sha"] = (
+                subprocess.check_output(["git", "-C", str(controller), "rev-parse", "HEAD"],
+                                        text=True, env=git_env).strip()
+                if pilot_sha == "fixture" else pilot_sha)
+        if dirty_controller:
+            (controller / "uncommitted").write_text("dirty\n")
     inventory_path = tmp_path / "inventory.yml"
-    inventory_path.write_text(yaml.safe_dump({"all": {"hosts": {"localhost": {}}, "vars": inventory or {}}}))
+    group = "authentik_svc" if pilot else "all"
+    inventory_path.write_text(yaml.safe_dump({group: {"hosts": {"localhost": {}}, "vars": inventory or {}}}))
     env = harness_sandbox.env_for(tmp_path)
+    env = {key: value for key, value in env.items() if not key.startswith("GIT_")}
     env["ANSIBLE_FILTER_PLUGINS"] = str(PLAYBOOKS / "filter_plugins")
+    if pilot:
+        env["ANSIBLE_SHOW_CUSTOM_STATS"] = "true"
     command = ["ansible-playbook", "-i", str(inventory_path), str(play_path)]
     if extra:
         command.extend(("-e", json.dumps(extra)))
     if check:
         command.append("--check")
     return harness_sandbox.run(command, tmp_path, cwd=tmp_path, env=env)
+
+
+@pytest.mark.parametrize("case", ["omitted", "malformed", "different", "inventory", "dirty"])
+def test_pilot_selector_refuses_an_unreviewed_controller(tmp_path, case):
+    all_tasks = _phase_one_tasks()
+    selected = next(task for task in all_tasks if task.get("name") == "Select the single declared inference pilot")
+    tasks = [selected]
+    play = {"hosts": "localhost", "connection": "local", "gather_facts": False,
+            "vars": {"_inference_oauth_state": "present", "_inference_oauth_usernames": ["pilot"]},
+            "tasks": tasks}
+    inventory = {"platform_admins": [{"username": "pilot", "email": "pilot@example.invalid"}]}
+    extra = {"authentik_inference_subject_check": "true"}
+    kwargs = {}
+    if case == "omitted":
+        kwargs["pilot_sha"] = "omit"
+    elif case == "malformed":
+        kwargs["pilot_sha"] = "A" * 40
+    elif case == "different":
+        kwargs["pilot_sha"] = "0" * 40
+    elif case == "inventory":
+        kwargs["pilot_sha"] = "omit"
+        inventory["expected_repository_sha"] = "a" * 40
+    elif case == "dirty":
+        kwargs["dirty_controller"] = True
+    done = _ansible(tmp_path, play, extra=extra, inventory=inventory, check=True, pilot=True, **kwargs)
+    assert done.returncode != 0, done.stdout + done.stderr
+    assert "Read the reviewed controller checkout revision" not in done.stdout or case in ("different", "dirty")
 
 
 def _oauth_guard(tmp_path, declaration=None, *, include_declaration=True, recovery_record=None, check=False):
@@ -425,7 +477,7 @@ def test_opt_in_placement_is_idempotent_and_retirement_is_explicit(tmp_path):
     assert "previously managed" in forgotten.stdout
 
 
-def _render_verify(tmp_path, state=None, *, check=False, recovery_discovery=False, recovery_record=None):
+def _render_verify(tmp_path, state=None, *, check=False, recovery_discovery=False, recovery_record=None, pilot=False):
     tmp_path.mkdir(parents=True, exist_ok=True)
     vars = {
         "_shared_blueprints": ["platform-groups.yaml"],
@@ -438,6 +490,9 @@ def _render_verify(tmp_path, state=None, *, check=False, recovery_discovery=Fals
         "_retired_usernames": [],
         "_retired_blueprints": [],
     }
+    if pilot:
+        vars.update(authentik_inference_subject_check="true", _enabled_apps=["console"],
+                    authentik_app_catalog={"console": {"file": "console-oidc.yaml"}})
     if recovery_record is not None:
         vars["authentik_inference_oauth_recovery_record"] = recovery_record
     destination = tmp_path / "verify-users.py"
@@ -463,7 +518,7 @@ def _render_verify(tmp_path, state=None, *, check=False, recovery_discovery=Fals
 
 def _render_preflight(
     state, *, application_pk="", provider_pk=0, source_file_exists=False,
-    recovery_discovery=False, recovery_record="", check_mode=False,
+    recovery_discovery=False, recovery_record="", check_mode=False, pilot=None,
 ):
     task = next(
         task for task in _phase_one_tasks()
@@ -481,7 +536,7 @@ def _render_preflight(
         _inference_oauth_recovery_record=recovery_record,
         _inference_oauth_record={"stat": {"exists": False}},
         _inference_oauth_pending={"stat": {"exists": False}},
-        _inference_oauth_proposed_hash="", ansible_check_mode=check_mode,
+        _inference_oauth_proposed_hash="", ansible_check_mode=check_mode, _inference_pilot=pilot,
     )
 
 
@@ -897,6 +952,97 @@ def test_verify_tracks_only_managed_registration_and_skips_first_check_mode(tmp_
     assert '"matching_mode": "strict"' in state
 
 
+def test_pilot_verifier_keeps_console_reads_without_writes(tmp_path):
+    source = _render_verify(tmp_path, "present", check=True, pilot=True)
+    compile(source, "pilot-verify.py", "exec")
+    assert "custom/inference-oauth.yaml" in source
+    assert 'call("GET"' in source
+    assert 'call("POST"' not in source and 'call("DELETE"' not in source
+
+
+@pytest.mark.parametrize("case", [
+    "selected", "off", "inventory", "boolean", "real", "override", "multiple", "service", "no-email",
+    "recovery", "redirect", "users", "missing", "duplicate", "zero", "invalid", "mismatch", "registration",
+    "runtime", "replaced",
+])
+def test_pilot_selector_and_operator_only_publication(tmp_path, case):
+    subject = "123e4567-e89b-42d3-a456-426614174123"
+    selector = "authentik_inference_subject_check"
+    admin = {"username": "pilot", "email": "pilot@example.invalid"}
+    inventory = {"platform_admins": [admin]}
+    extra = {selector: "true"}
+    lines = ["inference-pilot:" + subject]
+    if case == "off":
+        extra[selector] = "false"
+    elif case == "inventory":
+        inventory[selector] = extra.pop(selector)
+    elif case == "boolean":
+        extra[selector] = True
+    elif case == "override":
+        extra["platform_admins"] = [admin]
+    elif case == "service":
+        admin["type"] = "service_account"
+    elif case == "no-email":
+        del admin["email"]
+    elif case == "recovery":
+        inventory["authentik_inference_oauth_recovery_record"] = "synthetic"
+    elif case == "missing":
+        lines.clear()
+    elif case == "duplicate":
+        lines *= 2
+    elif case == "zero":
+        lines = ["inference-pilot:" + str(uuid.UUID(int=0))]
+    elif case == "invalid":
+        lines = ["inference-pilot:invalid"]
+    tasks = _task_slice("Validate the inference subject survey value", "Select the single declared inference pilot")
+    publish = next(t for play in yaml.safe_load(DEPLOY.read_text()) for t in play.get("tasks", [])
+                   if t.get("name") == "Publish the verified inference pilot subject only to the operator")
+    initial = next(t for play in yaml.safe_load(DEPLOY.read_text()) for t in play.get("tasks", [])
+                   if t.get("register") == "_pilot_initial")
+    # Replace only the private container command. Exercise the real result checks and publication.
+    lookup = publish["block"][1]
+    probe = next(t for t in _phase_one_tasks() if t.get("register") == "_inference_oauth_collision_preflight")
+    assert not probe.get("no_log")
+    assert lookup["ansible.builtin.command"]["argv"] == probe["ansible.builtin.command"]["argv"]
+    assert initial["ansible.builtin.command"] == lookup["ansible.builtin.command"]
+    for task in (initial, lookup):
+        assert task["no_log"] is True and task["check_mode"] is False
+    initial["ansible.builtin.command"] = {
+        "argv": [sys.executable, "-c", "import sys; print(sys.argv[1])",
+                 "inference-pilot:" + (subject[:-1] + "4" if case == "replaced" else subject)],
+    }
+    rc = {"mismatch": 3, "registration": 4, "runtime": 1}.get(case, 0)
+    lookup["ansible.builtin.command"] = {
+        "argv": [sys.executable, "-c", "import sys; print(sys.argv[1]); sys.exit(int(sys.argv[2]))",
+                 "\n".join(lines), str(rc)],
+    }
+    play = {
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": {
+            "_inference_oauth_state": "present",
+            "_inference_oauth_usernames": ["pilot", "other"] if case == "multiple" else ["pilot"],
+            "_users_verify": {"rc": 2 if case == "users" else 0},
+            "_oidc_redirect_verified": case != "redirect",
+            "_inference_oauth_collision_preflight": {"rc": 0},
+        },
+        "tasks": [*tasks, initial, publish],
+    }
+    done = _ansible(tmp_path, play, extra=extra, inventory=inventory, check=case != "real", pilot=True)
+    assert (done.returncode == 0) == (case in ("selected", "off")), done.stdout + done.stderr
+    if case == "replaced":
+        assert "changed during verification" in done.stdout
+        assert subject[:-1] + "4" not in done.stdout + done.stderr
+    if case == "mismatch":
+        assert "Pilot identity did not match" in done.stdout
+    if case == "registration":
+        assert "no longer linked to its registered user_uuid provider" in done.stdout
+    if case == "runtime":
+        assert "Check the Authentik runtime" in done.stdout
+    assert ("inference_oauth_pilot_subject" in done.stdout) == (case == "selected")
+    assert done.stdout.count(subject) == int(case == "selected")
+    assert "pilot@example.invalid" not in done.stdout + done.stderr
+
+
 def test_recovery_verifier_suppresses_account_and_policy_details(tmp_path, monkeypatch, capsys):
     source = _render_verify(tmp_path / "recovery", "present", check=True, recovery_discovery=True)
     code, captured = _run_rendered_verifier(source, monkeypatch, capsys, mutation="missing-binding")
@@ -1102,6 +1248,18 @@ def test_pinned_authentik_imports_and_enforces_the_public_client(rendered_bluepr
     )
     preflight_initial = _render_preflight("present")
     preflight_active = _render_preflight("present", source_file_exists=True)
+    pilot_source = _render_preflight(
+        "present", source_file_exists=True, check_mode=True,
+        pilot={"username": "offline-inference-proof", "email": "proof@example.invalid"},
+    )
+    publication = next(t for play in yaml.safe_load(DEPLOY.read_text()) for t in play.get("tasks", [])
+                       if t.get("name") == "Publish the verified inference pilot subject only to the operator")
+    env = Environment(undefined=StrictUndefined)
+    env.filters["to_json"] = json.dumps
+    lookup_source = env.from_string(publication["block"][1]["ansible.builtin.command"]["stdin"]).render(
+        _inference_pilot={"username": "offline-inference-proof", "email": "proof@example.invalid"},
+    )
+    assert "proof@example.invalid" not in pilot_source
     preflight_discovery = _render_preflight(
         "present", source_file_exists=True, recovery_discovery=True, check_mode=True,
     )
@@ -1251,7 +1409,8 @@ try:
     from authentik.flows.models import FlowStageBinding
     from authentik.policies.expression.models import ExpressionPolicy
     from authentik.policies.models import PolicyBinding
-    from django.db import transaction
+    from django.db import connection, transaction
+    from django.test.utils import CaptureQueriesContext
     from authentik.policies.denied import AccessDeniedResponse
     from authentik.policies.types import PolicyRequest
     import jwt
@@ -1724,6 +1883,62 @@ try:
     assert scopes == {{"openid", "offline_access", "inference"}}
     stage = "synthetic user session"
     user = User.objects.create(username="offline-inference-proof", email="proof@example.invalid", is_active=True)
+    stage = "read-only pilot subject"
+    pilot_probe = {pilot_source!r}.replace("RECORD_EXISTS = False", "RECORD_EXISTS = True")
+    assert retry_preflight(pilot_probe) == (0, "")
+    assert retry_preflight({pilot_source!r})[0] == 3
+    assert retry_preflight(pilot_probe.replace("PENDING_EXISTS = False", "PENDING_EXISTS = True"))[0] == 3
+    status, failure = retry_preflight(pilot_probe, checksum="0" * 128)
+    assert status == 3 and "current ownership receipt" in failure
+    lookup = {lookup_source!r}
+    with CaptureQueriesContext(connection) as lookup_queries:
+        code, result = run_preflight(lookup)
+    assert code == 0 and result.strip() == "inference-pilot:" + str(user.uuid)
+    assert len(lookup_queries) == 1
+    lookup_sql = lookup_queries[0]["sql"].lower()
+    assert lookup_sql.lstrip().startswith("select")
+    assert all(table in lookup_sql for table in (
+        User._meta.db_table.lower(), Application._meta.db_table.lower(), OAuth2Provider._meta.db_table.lower(),
+    ))
+    try:
+        with transaction.atomic():
+            alternate_provider = OAuth2Provider.objects.get(pk=provider.pk)
+            alternate_provider.pk = None
+            alternate_provider.name = "synthetic alternate inference provider"
+            alternate_provider.client_id = "synthetic-alternate-inference"
+            alternate_provider.save()
+            Application.objects.filter(pk=app.pk).update(provider=alternate_provider)
+            assert run_preflight(lookup) == (4, "")
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    assert run_preflight(lookup) == (code, result)
+    try:
+        with transaction.atomic():
+            OAuth2Provider.objects.filter(pk=provider.pk).update(sub_mode="user_username")
+            assert run_preflight(lookup) == (4, "")
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    assert run_preflight(lookup) == (code, result)
+    assert run_preflight(lookup.replace("proof@example.invalid", "different@example.invalid")) == (3, "")
+    assert run_preflight(lookup.replace("offline-inference-proof", "missing-pilot")) == (3, "")
+    for change in ({{"is_active": False}}, {{"type": "service_account"}}):
+        try:
+            with transaction.atomic():
+                User.objects.filter(pk=user.pk).update(**change)
+                assert run_preflight(lookup) == (3, "")
+                raise RollbackSyntheticChange
+        except RollbackSyntheticChange:
+            pass
+    try:
+        with transaction.atomic():
+            User.objects.create(username="duplicate-email", email=user.email)
+            assert run_preflight(lookup) == (3, "")
+            raise RollbackSyntheticChange
+    except RollbackSyntheticChange:
+        pass
+    stage = "synthetic user session"
     client = Client()
     client.force_login(user)
     host = "authentik.example.test"

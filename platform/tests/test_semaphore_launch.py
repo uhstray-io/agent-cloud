@@ -7,6 +7,7 @@ from pathlib import Path
 
 import harness_sandbox
 import pytest
+import yaml
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/semaphore-launch.py"
 SPEC = importlib.util.spec_from_file_location("semaphore_launch", SCRIPT)
@@ -207,6 +208,31 @@ def test_enum_values_remain_strings():
     typed_template(api)
     launcher.launch(api, "Deploy agentgateway (Dev)", {"mode": "fast"}, dry_run=False)
     assert json.loads(api.created["environment"]) == {"event_limit": 3, "mode": "fast"}
+
+
+def test_authentik_subject_survey_is_opt_in_and_only_on_deploy_template():
+    templates_path = Path(__file__).resolve().parents[1] / "semaphore" / "templates.yml"
+    templates = yaml.safe_load(templates_path.read_text())["templates"]
+    deploy = next(t for t in templates if t["name"] == "Deploy Authentik")
+    clean = next(t for t in templates if t["name"] == "Clean Deploy Authentik")
+    deploy["id"] = 1234
+    field = "authentik_inference_subject_check"
+    reviewed_sha = "a" * 40
+    assert sum(v["name"] == field for t in templates for v in t.get("survey_vars", [])) == 1
+    assert "expected_repository_sha" in {v["name"] for v in deploy.get("survey_vars", [])}
+    assert "expected_repository_sha" not in {v["name"] for v in clean.get("survey_vars", [])}
+
+    omitted = launcher.build_task(deploy, 123, {}, dry_run=True, message="survey test")
+    assert json.loads(omitted["environment"])[field] == "false"
+    assert omitted["params"] == {"dry_run": True, "diff": True}
+
+    selected = launcher.build_task(deploy, 123, {field: "true"}, dry_run=True, message="survey test")
+    assert json.loads(selected["environment"])[field] == "true"
+    assert selected["params"] == {"dry_run": True, "diff": True}
+    pinned = launcher.build_task(deploy, 123, {field: "true", "expected_repository_sha": reviewed_sha},
+                                 dry_run=True, message="survey test")
+    assert json.loads(pinned["environment"])["expected_repository_sha"] == reviewed_sha
+    assert field not in {v["name"] for v in clean.get("survey_vars", [])}
 
 
 @pytest.mark.parametrize("default", [["dev"], {"values": ["dev"]}, 3])

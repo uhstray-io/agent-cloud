@@ -101,6 +101,8 @@ Agentgateway can group first-party models under one provider and let enrolled pe
 
 For a failed first Authentik placement that left registration objects without the local ownership record, follow the [Semaphore first-record recovery runbook](platform/semaphore/README.md#recover-the-first-authentik-ownership-record).
 
+For the approved single-subject pilot after registration, see the [inference subject check-mode survey](platform/semaphore/README.md#verify-the-inference-pilot-subject-after-registration).
+
 ## Platform Services
 
 For current service purposes, status, and owning records, see the

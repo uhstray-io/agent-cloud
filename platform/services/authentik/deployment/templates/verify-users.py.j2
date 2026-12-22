@@ -21,7 +21,8 @@ import http.client, json, os, sys, time, urllib.parse
 
 {% set inference_recovery_preview = (ansible_check_mode | default(false) | bool)
                                     and ((_inference_oauth_recovery_discovery | default(false) | bool)
-                                         or authentik_inference_oauth_recovery_record is defined) %}
+                                         or authentik_inference_oauth_recovery_record is defined
+                                         or authentik_inference_subject_check | default('false') == 'true') %}
 
 # Effective usernames, resolved in Phase 1 against the inventory AND the env.j2
 # defaults (the same lists the create/delete collision guard compared).
