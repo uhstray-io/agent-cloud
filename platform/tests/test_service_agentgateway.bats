@@ -427,23 +427,30 @@ tasks = [task for play in plays for task in walk(play.get('tasks'))]
 # The pinned-image validation lives in the task file the deploy and the rollback share.
 shared = os.path.join(os.path.dirname(sys.argv[1]), 'tasks', 'agw-validate-config.yml')
 tasks += list(walk(yaml.safe_load(open(shared, encoding='utf-8'))))
+for name in ('agw-personal-inputs.yml', 'agw-personal-keys.yml'):
+    shared = os.path.join(os.path.dirname(sys.argv[1]), 'tasks', name)
+    tasks += list(walk(yaml.safe_load(open(shared, encoding='utf-8'))))
 validation = next(task for task in tasks if task.get('name', '').startswith('Validate the rendered config'))
 no_log_tasks = {task.get('name') for task in tasks if task.get('no_log') is True}
 sso_preflight = next(task for task in tasks if task.get('name') ==
                      'Validate enrolled personal SSO keys before gateway placement')
-assert sso_preflight.get('no_log') is True
-assert [task.get('name') for task in sso_preflight.get('block', [])] == [
+assert sso_preflight.get('ansible.builtin.include_tasks') == 'tasks/agw-personal-keys.yml'
+sso_block = next(task for task in walk(yaml.safe_load(open(
+    os.path.join(os.path.dirname(sys.argv[1]), 'tasks', 'agw-personal-keys.yml'), encoding='utf-8')))
+    if task.get('name') == sso_preflight.get('name'))
+assert sso_block.get('no_log') is True
+assert [task.get('name') for task in sso_block.get('block', [])] == [
     'Authenticate to OpenBao for personal SSO key preflight',
     'Read stored gateway keys for personal SSO key preflight',
     'Require enrolled personal keys before gateway placement',
 ]
-assert all('no_log' not in task for task in walk(sso_preflight['block']))
+assert all('no_log' not in task for task in walk(sso_block['block']))
 assert no_log_tasks == {
     'Require the rendered Compose image to match the reviewed pin',
     validation.get('name'),
     'Classify the validator result without exposing its output',
     'Normalize validator diagnostics to a protected allowlisted category',
-    sso_preflight.get('name'),
+    sso_block.get('name'),
 }
 PY
   refute_grep -qE "secrets\['client_" "$PLAYBOOK"

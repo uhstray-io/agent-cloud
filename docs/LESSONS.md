@@ -480,3 +480,11 @@ Superseded by L-033
 - **DERIVED:** Separate reads can combine the application link from one registration state with the subject mode from another. Each lookup uses one database statement to check the application link, client identifier, UUID subject mode and account. The test verifies the statement count and the tables read.
 - **DERIVED:** A check-mode pilot lookup must require an explicit reviewed controller commit and verify the clean controller checkout before querying the subject. Check mode has no newly placed target checkout to compare.
 - **APPLIES TO:** Check-mode publication of an Authentik `user_uuid` subject for the agentgateway inference pilot.
+
+### L-080 · 2026-12-23 · agentgateway
+
+- **ACCEPTED:** AC-1727 records the protected gateway workflow launch contract and the check-mode failure in Semaphore task 39965.
+- **DERIVED:** A declared `isolated_environment` does not provision or bind a live environment. The existing Dev catalog entries can be read by the seed task directly, so separate template publication is not required to provision them. Full-catalog publication is separate and can bind empty environments.
+- **DERIVED:** Keep `openbao_addr` in inventory. Passing it with the OpenBao role and secret identifiers as environment extra vars triggers the personal SSO guard.
+- **DERIVED:** Clean Deploy agentgateway authenticates to OpenBao before cleanup regardless of personal SSO state. It reads stored keys only when personal SSO is enabled. Use the ordinary Deploy agentgateway (Dev) workflow for check-mode verification.
+- **APPLIES TO:** Agentgateway workflow publication, isolated environment provisioning and personal SSO preflight.

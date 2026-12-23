@@ -18,11 +18,41 @@
 
 - name: "Clean agentgateway deployment"
   hosts: agentgateway_svc
+  any_errors_fatal: true
   gather_facts: false
   become: false
+  vars_files:
+    - vars/secret-declarations/agentgateway.yml
   vars:
     _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
+    _bao_url: "{{ openbao_addr | default('') }}"
+    _bao_role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
+    _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
   tasks:
+    - name: "Confirm the gateway reset"
+      ansible.builtin.include_tasks: tasks/assert-reset-confirmed.yml
+
+    - name: "Guard personal SSO inputs"
+      ansible.builtin.include_tasks: tasks/agw-personal-inputs.yml
+
+    - name: "Load the shared platform admin list"
+      ansible.builtin.include_tasks: tasks/load-platform-admins.yml
+      when: agw_personal_sso is defined and agw_personal_sso is mapping and agw_personal_sso.get('enabled') is sameas true
+
+    - name: "Refuse malformed personal SSO declaration"
+      ansible.builtin.assert:
+        that: _agw_personal_sso_problems | length == 0
+        fail_msg: "The personal SSO declaration cannot be rendered."
+        quiet: true
+
+    - name: "Refuse a cleartext OpenBao endpoint"
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ _bao_url }}"
+
+    - name: "Validate enrolled personal SSO keys before cleanup"
+      ansible.builtin.include_tasks: tasks/agw-personal-keys.yml
+
     - name: "Destroy existing deployment"
       ansible.builtin.include_tasks: tasks/clean-service.yml
 

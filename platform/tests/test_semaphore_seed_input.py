@@ -34,7 +34,7 @@ def test_catalog_declares_the_openbao_seed_as_isolated():
 
 def test_a_template_without_isolation_is_refused():
     with pytest.raises(cli.Refusal):
-        cli.declaration("Deploy agentgateway")
+        cli.declaration("Deploy Authentik")
 
 
 def test_inputs_are_allowlisted_single_lines(tmp_path):

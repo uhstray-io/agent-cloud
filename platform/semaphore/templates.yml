@@ -850,6 +850,7 @@ templates:
 
   - name: Deploy agentgateway
     playbook: platform/playbooks/deploy-agentgateway.yml
+    isolated_environment: Deploy agentgateway inputs
     # Introduced on dev (PR #191); main has no agentgateway code until promotion, so
     # the main-bound template cannot run. The "(Dev)" variant can, launched with
     # service_branch=dev so the VM checkout matches the playbook.
@@ -961,6 +962,7 @@ templates:
 
   - name: Manage agentgateway Client Key
     playbook: platform/playbooks/manage-agentgateway-client-key.yml
+    isolated_environment: Manage agentgateway Client Key inputs
     # Introduced on dev (PR #191); main has no agentgateway code until promotion, so
     # the main-bound template cannot run. The "(Dev)" variant can, launched with
     # service_branch=dev so the VM checkout matches the playbook.
@@ -1463,6 +1465,7 @@ templates:
 
   - name: Clean Deploy agentgateway
     playbook: platform/playbooks/clean-deploy-agentgateway.yml
+    isolated_environment: Clean Deploy agentgateway inputs
     # Introduced on dev (PR #191); main has no agentgateway code until promotion, so
     # the main-bound template cannot run. The "(Dev)" variant can, launched with
     # service_branch=dev so the VM checkout matches the playbook.

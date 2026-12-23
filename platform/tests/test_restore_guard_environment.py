@@ -31,27 +31,37 @@ def _resolve(name, including):
     return None
 
 
-def runs_restore_preflight(path, seen=None):
-    """True when the playbook, or anything it imports or includes, reaches the preflight or guard."""
+def reaches_playbook(path, target, seen=None):
+    """True when a playbook, or anything it imports or includes, reaches target."""
     seen = seen if seen is not None else set()
     if path is None or path in seen or not path.is_file():
         return False
     seen.add(path)
-    # A playbook named for the preflight is the protected workflow itself.
-    if GUARDED.fullmatch(path.name):
+    if target(path.name):
         return True
     # Only executed imports and includes count: a filename in a comment or a data value (a
     # reviewed-payload list, say) runs nothing. Comment lines are dropped before matching.
     text = "\n".join(line for line in path.read_text().splitlines() if not line.lstrip().startswith("#"))
     targets = IMPORT.findall(text)
-    if any(GUARDED.fullmatch(Path(name).name) for name in targets):
+    if any(target(Path(name).name) for name in targets):
         return True
-    return any(runs_restore_preflight(_resolve(name, path), seen) for name in targets)
+    return any(reaches_playbook(_resolve(name, path), target, seen) for name in targets)
+
+
+def runs_restore_preflight(path, seen=None):
+    """True when the playbook reaches the o11y restore-target preflight or guard."""
+    return reaches_playbook(path, lambda name: GUARDED.fullmatch(name), seen)
 
 
 def guarded_templates():
     declared = yaml.safe_load(TEMPLATES.read_text())["templates"]
     return [t for t in declared if runs_restore_preflight(REPO / t["playbook"])]
+
+
+def runs_gateway_workflow(path):
+    """True when a playbook reaches a guarded agentgateway entry point."""
+    return reaches_playbook(
+        path, lambda name: name in {"deploy-agentgateway.yml", "manage-agentgateway-client-key.yml"})
 
 
 def test_the_five_vm_writers_are_found():
@@ -65,6 +75,37 @@ def test_every_template_running_the_restore_preflight_declares_an_isolated_envir
         "These templates run the o11y restore-target preflight, which refuses the shared "
         "environment's credential extra vars; declare isolated_environment and run Provision "
         "Seed Environment (Dev) for each:\n" + "\n".join(missing))
+
+
+def test_gateway_workflows_declare_unique_isolated_environments():
+    declared = yaml.safe_load(TEMPLATES.read_text())["templates"]
+    gateway = [t for t in declared if runs_gateway_workflow(REPO / t["playbook"])]
+    names = {t["name"] for t in gateway}
+    assert {"Deploy agentgateway", "Manage agentgateway Client Key", "Clean Deploy agentgateway"} <= names
+    assert all(t.get("dev_variant") is True for t in gateway)
+    environments = [t.get("isolated_environment") for t in gateway]
+    assert all(environments), f"Gateway templates missing isolated_environment: {names}"
+    gateway_environments = environments + [f"{environment} (Dev)" for environment in environments]
+    published_environments = []
+    for template in declared:
+        if template.get("isolated_environment"):
+            published_environments.append(template["isolated_environment"])
+            if template.get("dev_variant"):
+                published_environments.append(template["isolated_environment"] + " (Dev)")
+    for environment in gateway_environments:
+        assert published_environments.count(environment) == 1, (
+            f"Gateway environment {environment!r} must be unique across the catalog")
+    forbidden = {"bao_role_id", "bao_secret_id", "openbao_addr"}
+    for template in gateway:
+        survey_names = {v["name"] for v in template.get("survey_vars", [])}
+        assert not forbidden & survey_names, f"{template['name']} exposes protected inputs as survey vars"
+
+
+def test_gateway_detector_follows_nested_wrappers(tmp_path):
+    (tmp_path / "deploy-agentgateway.yml").write_text("- hosts: localhost\n")
+    (tmp_path / "middle.yml").write_text("- ansible.builtin.import_playbook: deploy-agentgateway.yml\n")
+    (tmp_path / "outer.yml").write_text("- ansible.builtin.import_playbook: middle.yml\n")
+    assert runs_gateway_workflow(tmp_path / "outer.yml")
 
 
 def test_the_detector_follows_imports_and_includes_and_ignores_unguarded_playbooks(tmp_path):

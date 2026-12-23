@@ -21,6 +21,7 @@ import playbook_yaml
 import pytest
 import yaml
 from ansible_python import needs_ansible
+from test_agw_personal_sso import _fake_openbao
 from test_executor_internal_overrides import (
     PLAYBOOKS,
     REPO,
@@ -46,10 +47,10 @@ IDS = [p.stem.removeprefix("clean-deploy-") for p in INCLUDERS]
 
 # The gate is one shared task, tasks/assert-reset-confirmed.yml. Every clean-deploy reaches it
 # through tasks/clean-service.yml (composition: test_every_clean_deploy_playbook_composes_clean_service
-# below); o11y and step-ca include it directly and earlier. The full forgery product runs on those
-# two and on one clean-service includer (the first that is neither); every other includer keeps
-# the plain forgery only, which the same gate must refuse.
-DIRECT_GATE_IDS = ("o11y", "step-ca")
+# below); o11y, step-ca and agentgateway include it directly and earlier. The full forgery product
+# runs on those three and on one clean-service includer (the first that is neither); every other
+# includer keeps the plain forgery only, which the same gate must refuse.
+DIRECT_GATE_IDS = ("agentgateway", "o11y", "step-ca")
 assert set(DIRECT_GATE_IDS) <= set(IDS), "the direct gate includers moved: update DIRECT_GATE_IDS"
 FULL_GATE_IDS = {*DIRECT_GATE_IDS, next(i for i in IDS if i not in DIRECT_GATE_IDS)}
 
@@ -101,11 +102,11 @@ def _gate_path_is_the_shared_one(path: Path) -> list[str]:
 
 def test_every_plain_only_includer_reaches_the_gate_the_same_way():
     # The cut matrix rests on this: a clean-deploy that gains its own gate path must join FULL_GATE_IDS.
-    # The representative (agentgateway) is held to the same shape, or it would stop representing.
+    # A non-direct representative is held to the same shape, or it would stop representing.
     shaped = {service: _gate_path_is_the_shared_one(path) for path, service in zip(INCLUDERS, IDS, strict=True)
               if service not in DIRECT_GATE_IDS}
     assert shaped and {s: p for s, p in shaped.items() if p} == {}, shaped
-    # The two direct includers really do differ, which is why they keep the full matrix.
+    # The direct includers really do differ, which is why they keep the full matrix.
     for service in DIRECT_GATE_IDS:
         assert _gate_path_is_the_shared_one(PLAYBOOKS / f"clean-deploy-{service}.yml"), service
 
@@ -139,6 +140,9 @@ def _destroy_only(path: Path, tmp_path: Path) -> tuple[Path, str, str]:
     the task-library paths made absolute, for a playbook that lives elsewhere. Returns the
     playbook, the first play's inventory group and the service's inventory line."""
     plays = [p for p in playbook_yaml.load(path) if "hosts" in p]
+    for play in plays:
+        play["vars_files"] = [str(PLAYBOOKS / value) if not Path(value).is_absolute() else value
+                              for value in play.get("vars_files", [])]
     text = yaml.safe_dump(plays, width=10**6)
     text = re.sub(r"(?<![\w/.-])tasks/([\w-]+\.yml)", lambda m: f"{PLAYBOOKS}/tasks/{m[1]}", text)
     out = tmp_path / "destroy-only.yml"
@@ -154,9 +158,12 @@ def _local_inventory(tmp_path: Path, group: str, service_vars: str, *hosts: str)
     return str(inv)
 
 
-def _launch(path: Path, tmp_path: Path, *extra: str, hosts: tuple[str, ...] = ()):
+def _launch(path: Path, tmp_path: Path, *extra: str, hosts: tuple[str, ...] = (), openbao=None):
     playbook, group, service_vars = _destroy_only(path, tmp_path)
     host = f"{_service(path)}-local"
+    if openbao is not None:
+        url, _requests, role_id, secret_id = openbao
+        service_vars += f" openbao_addr={url} bao_role_id={role_id} bao_secret_id={secret_id}"
     inv = _local_inventory(tmp_path, group, service_vars, *(hosts or (host,)))
     return host, _run(playbook, tmp_path, "--check", *extra, inventory=inv)
 
@@ -217,7 +224,13 @@ def test_a_forged_internal_fact_cannot_satisfy_the_confirmation(forge_hosts, for
 @needs_ansible
 @pytest.mark.parametrize("path", INCLUDERS, ids=IDS)
 def test_a_launch_naming_the_host_gets_past_the_confirmation(path, tmp_path):
-    host, proc = _launch(path, tmp_path, "-e", json.dumps({"confirm_reset": f"{_service(path)}-local"}))
+    if _service(path) == "agentgateway":
+        with _fake_openbao({}) as openbao:
+            host, proc = _launch(path, tmp_path, "-e", json.dumps({"confirm_reset": f"{_service(path)}-local"}),
+                                 openbao=openbao)
+            assert openbao[1] == [("/v1/auth/approle/login", True)]
+    else:
+        host, proc = _launch(path, tmp_path, "-e", json.dumps({"confirm_reset": f"{_service(path)}-local"}))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert REFUSAL not in proc.stdout, proc.stdout
     assert "TASK [Verify clean]" in proc.stdout, proc.stdout

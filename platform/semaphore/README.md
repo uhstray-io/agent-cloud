@@ -615,6 +615,18 @@ shared environment until then, and every one of them would then refuse to run. A
 publication likewise creates the base templates' own environments empty and binds them: run the
 provisioner for those before using a `main`-bound copy.
 
+## Isolate agentgateway workflow environments
+
+The `Deploy agentgateway`, `Manage agentgateway Client Key`, and `Clean Deploy agentgateway` templates each declare a distinct `isolated_environment`. Their protected personal input checks refuse the shared environment OpenBao values when they arrive as extra vars. Do not add those values as survey variables. Keep the shared environment and provisioner intact.
+
+Semaphore task 39965 failed in check mode before personal-key validation or placement because the shared environment supplied `bao_role_id`, `bao_secret_id` and `openbao_addr` as extra vars. The task made no changes and did not verify the stored-key preflight.
+
+Merging the source into `dev`, template publication and environment provisioning are separate operations. The existing Dev template entries are read directly from the Dev catalog by `Provision Seed Environment (Dev)`, which validates each existing template before creating or reusing its dedicated environment. Separate template publication is not required to provision these entries. A full-catalog publication is a separate operation and can bind isolated environments while they are empty.
+
+Provision one Dev environment at a time with `Provision Seed Environment (Dev)`. Set `seed_template` to the exact base name `Deploy agentgateway`, `Manage agentgateway Client Key`, or `Clean Deploy agentgateway`, and set `seed_variant=dev`. Before promoting `dev` to `main`, provision the production environment for each same base name with `seed_variant=main`. The OpenBao address comes from private inventory. Do not pass `openbao_addr` as a run extra var.
+
+After provisioning, verify the dedicated Dev environment with an approved check-mode run of the ordinary `Deploy agentgateway (Dev)` template. Do not use `Manage agentgateway Client Key` or `Clean Deploy agentgateway` for this check. Clean deploy authenticates to OpenBao before calling `tasks/clean-service.yml` whether personal SSO is enabled or not. It reads and validates stored personal keys only when personal SSO is enabled. It removes the existing deployment before redeploying it.
+
 ## Publish the local observability alert destination
 
 [`sync-local-o11y-alert-inventory.py`](../../scripts/sync-local-o11y-alert-inventory.py)
