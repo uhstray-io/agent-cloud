@@ -617,24 +617,15 @@ provisioner for those before using a `main`-bound copy.
 
 ## Isolate agentgateway workflow environments
 
-The `Deploy agentgateway`, `Manage agentgateway Client Key`, and `Clean Deploy agentgateway`
-templates each declare a distinct `isolated_environment`. Their guarded deploy entry points
-reject the shared environment's OpenBao authentication and address extra vars. Do not add those
-values as survey variables. Keep the existing shared environment and provisioner intact.
+The `Deploy agentgateway`, `Manage agentgateway Client Key`, and `Clean Deploy agentgateway` templates each declare a distinct `isolated_environment`. Their protected personal input checks refuse the shared environment OpenBao values when they arrive as extra vars. Do not add those values as survey variables. Keep the shared environment and provisioner intact.
 
-After these declarations are published as code, provision the Dev environments first with
-`Provision Seed Environment (Dev)` and `seed_template` set to each exact base name, using
-`seed_variant=dev`. Before promoting `dev` to `main`, provision the production environments for
-the same base names with `seed_variant=main`. The provisioner creates or reuses each dedicated
-environment, stores the AppRole inputs encrypted there, and binds only the selected template.
-The source environment's inputs remain the provisioner's controller credentials, and
-`openbao_addr` must match the private inventory endpoint. Environment declarations are code;
-the provisioning run activates their bindings. Full-catalog publication can also create and
-bind these environments empty, so provision each environment before its template is used.
+Semaphore task 39965 failed in check mode before personal-key validation or placement because the shared environment supplied `bao_role_id`, `bao_secret_id` and `openbao_addr` as extra vars. The task made no changes and did not verify the stored-key preflight.
 
-After provisioning, recheck each non-destructive gateway workflow with an approved check-mode
-run, using the normal template inputs and the dedicated environment. Do not use Clean Deploy
-agentgateway as a test: it removes the deployed containers before redeploying them.
+Merging the source into `dev`, template publication and environment provisioning are separate operations. The existing Dev template entries are read directly from the Dev catalog by `Provision Seed Environment (Dev)`, which validates each existing template before creating or reusing its dedicated environment. Separate template publication is not required to provision these entries. A full-catalog publication is a separate operation and can bind isolated environments while they are empty.
+
+Provision one Dev environment at a time with `Provision Seed Environment (Dev)`. Set `seed_template` to the exact base name `Deploy agentgateway`, `Manage agentgateway Client Key`, or `Clean Deploy agentgateway`, and set `seed_variant=dev`. Before promoting `dev` to `main`, provision the production environment for each same base name with `seed_variant=main`. The OpenBao address comes from private inventory. Do not pass `openbao_addr` as a run extra var.
+
+After provisioning, verify the dedicated Dev environment with an approved check-mode run of the ordinary `Deploy agentgateway (Dev)` template. Do not use `Manage agentgateway Client Key` or `Clean Deploy agentgateway` for this check. Clean deploy validates personal inputs and stored keys before calling `tasks/clean-service.yml`, but it removes the existing deployment before redeploying it.
 
 ## Publish the local observability alert destination
 

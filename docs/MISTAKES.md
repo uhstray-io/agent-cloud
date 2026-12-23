@@ -277,7 +277,7 @@ and why.
 | 10.29 | Fixed the container hooks' HOME failure with a `docker` wrapper that patched the CLI path, while the design named the API socket and its open spike would have shown the CLI path was the cause; the wrapper never reached the process that runs jobs, so the runners kept failing | Mechanism never exercised | 1 | Playbook (requires Docker's CLI client, `DOCKER_HOST` probe) + local smoke harness (`hooks-smoke/`, must reproduce the shim failure) + test (`test_service_github_runner.bats`, `test_install_podman.bats`, mutation-checked) |
 | 10.30 | Recorded issue #604's fix as built when it merged; its `(Dev)` template had never been published, so the second operator stayed without access for nine days | Mechanism never exercised | 1 | Convention (catalog-drift check proposed; widened 2026-11-17 by 1.29 occurrence 14) |
 | 10.31 | A token rotation updated one workstation's copy and left site-config's recovery copy stale; the second operator used it, got 401, and the runner deploy stalled two more days | Mechanism never exercised | 1 | Convention |
-| 10.32 | The restore-target guard, proven only with an isolated environment, was attached to five VM writers bound to the shared one; every production launch failed (widens 10.17) | Mechanism never exercised | 1 | Test (`test_restore_guard_environment.py`) |
+| 10.32 | Guards proven outside the shared launch environment fail before their protected work begins, first on five VM writers and again on agentgateway (widens 10.17) | Mechanism never exercised | 2 | Test (`test_restore_guard_environment.py`, `test_agw_personal_sso.py`) |
 | 10.33 | Production OPA loaded its policies as a plain path; any caller the firewall admits could rewrite or delete the running policy through the REST API, because a read-only mount was taken for an immutable policy | Mechanism never exercised | 1 | Test (`test_service_opa.bats`) + deploy verify (each Deploy OPA sends one write and requires the refusal) + a test refusing data files bundle mode would skip |
 | 10.34 | The o11y liveness watcher named every non-OK datasource health answer "prometheus datasource unhealthy" and paged on one sample; the repeated pages were Grafana-side 500s (cause unconfirmed; lock contention in Grafana's SQLite store suspected) while Prometheus served no errors | Mechanism never exercised | 1 | Test (`test_check_o11y_liveness.py`: 500 named Grafana-side, one blip posts nothing, persistent failure probed three times; mutation-checked against the old playbook) |
 | 10.35 | Merged a tag-pushing workflow whose push path no run had exercised; GitHub refused its first tag because the job token lacked the `workflows` permission | Mechanism never exercised | 1 | Convention (pre-merge write probe with the real credential) |
@@ -8736,7 +8736,7 @@ recovery copy is for recovery only.
 
 ### 10.32 A guard proven in a test environment production's templates do not run in (widens 10.17)
 
-**Occurrences: 1** — 2026-10-30
+**Occurrences: 2** — 2026-10-30, 2026-12-23
 
 **What happened.** PR #728 (merged 2026-10-24) put the o11y restore-target preflight and guard in
 front of the five general VM writers (Provision, Resize, Destroy, Snapshot VM and Create VM
@@ -8762,6 +8762,10 @@ checked like one.
 reaches the restore-target preflight or guard, through imports or task includes, must declare
 `isolated_environment`. The five writers now do; their environments come from `Provision Seed
 Environment (Dev)`.
+
+**Occurrence 2 — 2026-12-23.** Semaphore task 39965 ran in check mode and stopped before personal-key validation or placement because the shared environment supplied `bao_role_id`, `bao_secret_id` and `openbao_addr` as extra vars. The task made no changes. The deploy and client-key workflows retain the personal input guard, which is shared with the clean-deploy path. Clean Deploy agentgateway checks enrolled keys before `tasks/clean-service.yml`. The three existing templates need dedicated environments provisioned from their existing Dev catalog entries. Separate template publication is not required for this provisioning step.
+
+**Enforced by.** `platform/tests/test_agw_personal_sso.py` covers refusal of shared extra vars and checks stored keys before cleanup. The general isolated-environment provisioner is covered by `platform/tests/test_semaphore_seed_input.py` and `platform/semaphore/tests/test_scoped_publication.py`. These offline tests do not prove that a live template has the correct environment binding.
 
 ### 10.33 Deployed the guardrail with its write API open; a read-only mount was taken for an immutable policy
 

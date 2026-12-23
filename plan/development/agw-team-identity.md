@@ -40,6 +40,14 @@ Only GET `models` and POST `chat/completions`, `responses`, `images/generations`
 2. Render the opt-in routes and protected environment file. Reject invalid configuration before deployment or key changes. Refuse personal SSO during plaintext local bootstrap. The enabled render must use the existing key policy and the disabled render must preserve the current routes.
 3. Keep activation blocked pending complete runtime verification and an independently authorized rollout. The runtime checks below must pass before activation.
 
+## AC-1727 Workflow Environment and Cleanup Contract
+
+The three existing gateway templates have distinct `isolated_environment` declarations. Semaphore task 39965 failed in check mode before key validation or placement because the shared environment supplied `bao_role_id`, `bao_secret_id` and `openbao_addr` as extra vars. It made no changes and did not verify the stored-key preflight.
+
+The personal input guard remains on the ordinary deploy and client-key paths and is shared with Clean Deploy agentgateway. The clean deploy validates stored personal keys before `tasks/clean-service.yml`. Since that workflow removes the existing deployment before redeploying it, use only the ordinary `Deploy agentgateway (Dev)` in approved check mode to verify the dedicated Dev environment. See the [Semaphore environment instructions](../../platform/semaphore/README.md#isolate-agentgateway-workflow-environments) for the merge, template publication and provisioning boundary.
+
+The existing Dev templates can be read and validated directly by `Provision Seed Environment (Dev)`. Separate template publication is not required to seed them. The OpenBao address comes from inventory. Offline checks passed for the source changes, but do not establish a live environment binding or personal sign-in.
+
 ## Validation Criteria
 
 | Check | Pass condition |
@@ -48,6 +56,7 @@ Only GET `models` and POST `chat/completions`, `responses`, `images/generations`
 | Existing gateway behavior | `bats platform/tests/test_service_agentgateway.bats` passes. |
 | Source checks | `ruff check platform/tests/test_agw_personal_sso.py platform/playbooks/filter_plugins/agw_personal_sso.py` and the scoped diff checks pass. |
 | Runtime before activation | Reject missing and unambiguously expired synthetic token claims; prove a shared budget across renewed tokens and direct keys, grant isolation, denied paths, private listener isolation, and absence of credential or subject leakage. Exact expiry tolerance and live activation remain open. |
+| Protected workflow launch | Guarded gateway templates use their own provisioned environments. The guard rejects injected OpenBao variables before key checks or placement. Check-mode verification uses `Deploy agentgateway (Dev)` with its dedicated environment. |
 
 On 2026-12-15, the draft against the pinned Agentgateway v1.5.0 image returned HTTP 200 for synthetic model discovery one second after the signed expiration time and HTTP 401 two minutes after it. These two observations do not establish the cutoff. Joseph deferred investigation of exact expiration tolerance to AC-1695; AC-1694 checks only missing expiry and a token expired by five minutes. **The exact cutoff and live activation remain unresolved.**
 
@@ -75,3 +84,4 @@ For rollback, render the last approved source with current enrollment and curren
 | Date | Summary |
 |---|---|
 | 2026-12-15 | Recorded the offline enrollment design, configuration checks, rollback constraints and unresolved runtime boundaries; AC-1694 adds synthetic pinned-image coverage while AC-1695 owns exact expiry tolerance. |
+| 2026-12-23 | AC-1727 records the shared-environment check-mode failure, guarded clean-deploy ordering and offline source verification at the recorded local source head. |
