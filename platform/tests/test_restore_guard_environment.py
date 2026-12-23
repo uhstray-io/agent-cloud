@@ -85,7 +85,16 @@ def test_gateway_workflows_declare_unique_isolated_environments():
     assert all(t.get("dev_variant") is True for t in gateway)
     environments = [t.get("isolated_environment") for t in gateway]
     assert all(environments), f"Gateway templates missing isolated_environment: {names}"
-    assert len(environments) == len(set(environments)), "Gateway templates must use unique environments"
+    gateway_environments = environments + [f"{environment} (Dev)" for environment in environments]
+    published_environments = []
+    for template in declared:
+        if template.get("isolated_environment"):
+            published_environments.append(template["isolated_environment"])
+            if template.get("dev_variant"):
+                published_environments.append(template["isolated_environment"] + " (Dev)")
+    for environment in gateway_environments:
+        assert published_environments.count(environment) == 1, (
+            f"Gateway environment {environment!r} must be unique across the catalog")
     forbidden = {"bao_role_id", "bao_secret_id", "openbao_addr"}
     for template in gateway:
         survey_names = {v["name"] for v in template.get("survey_vars", [])}

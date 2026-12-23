@@ -622,14 +622,15 @@ templates each declare a distinct `isolated_environment`. Their guarded deploy e
 reject the shared environment's OpenBao authentication and address extra vars. Do not add those
 values as survey variables. Keep the existing shared environment and provisioner intact.
 
-After these declarations are published as code, provision an environment for each template with
-`Provision Seed Environment (Dev)` and `seed_template` set to its exact base name. Use
-`seed_variant=dev` for the generated `(Dev)` template, then repeat with `seed_variant=main` for
-the base production template. The provisioner creates or reuses each dedicated environment,
-stores the AppRole inputs encrypted there, and binds only the selected template. The source
-environment's inputs remain the provisioner's controller credentials; the private inventory's
-`openbao_svc.service_url` remains the endpoint authority. Environment declarations in code do
-not activate those bindings until the provisioner runs.
+After these declarations are published as code, provision the Dev environments first with
+`Provision Seed Environment (Dev)` and `seed_template` set to each exact base name, using
+`seed_variant=dev`. Before promoting `dev` to `main`, provision the production environments for
+the same base names with `seed_variant=main`. The provisioner creates or reuses each dedicated
+environment, stores the AppRole inputs encrypted there, and binds only the selected template.
+The source environment's inputs remain the provisioner's controller credentials, and
+`openbao_addr` must match the private inventory endpoint. Environment declarations are code;
+the provisioning run activates their bindings. Full-catalog publication can also create and
+bind these environments empty, so provision each environment before its template is used.
 
 After provisioning, recheck each non-destructive gateway workflow with an approved check-mode
 run, using the normal template inputs and the dedicated environment. Do not use Clean Deploy
