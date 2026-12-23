@@ -21,6 +21,7 @@ import playbook_yaml
 import pytest
 import yaml
 from ansible_python import needs_ansible
+from test_agw_personal_sso import _fake_openbao
 from test_executor_internal_overrides import (
     PLAYBOOKS,
     REPO,
@@ -157,9 +158,12 @@ def _local_inventory(tmp_path: Path, group: str, service_vars: str, *hosts: str)
     return str(inv)
 
 
-def _launch(path: Path, tmp_path: Path, *extra: str, hosts: tuple[str, ...] = ()):
+def _launch(path: Path, tmp_path: Path, *extra: str, hosts: tuple[str, ...] = (), openbao=None):
     playbook, group, service_vars = _destroy_only(path, tmp_path)
     host = f"{_service(path)}-local"
+    if openbao is not None:
+        url, _requests, role_id, secret_id = openbao
+        service_vars += f" openbao_addr={url} bao_role_id={role_id} bao_secret_id={secret_id}"
     inv = _local_inventory(tmp_path, group, service_vars, *(hosts or (host,)))
     return host, _run(playbook, tmp_path, "--check", *extra, inventory=inv)
 
@@ -220,7 +224,13 @@ def test_a_forged_internal_fact_cannot_satisfy_the_confirmation(forge_hosts, for
 @needs_ansible
 @pytest.mark.parametrize("path", INCLUDERS, ids=IDS)
 def test_a_launch_naming_the_host_gets_past_the_confirmation(path, tmp_path):
-    host, proc = _launch(path, tmp_path, "-e", json.dumps({"confirm_reset": f"{_service(path)}-local"}))
+    if _service(path) == "agentgateway":
+        with _fake_openbao({}) as openbao:
+            host, proc = _launch(path, tmp_path, "-e", json.dumps({"confirm_reset": f"{_service(path)}-local"}),
+                                 openbao=openbao)
+            assert openbao[1] == [("/v1/auth/approle/login", True)]
+    else:
+        host, proc = _launch(path, tmp_path, "-e", json.dumps({"confirm_reset": f"{_service(path)}-local"}))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert REFUSAL not in proc.stdout, proc.stdout
     assert "TASK [Verify clean]" in proc.stdout, proc.stdout

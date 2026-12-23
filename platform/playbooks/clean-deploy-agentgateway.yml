@@ -49,11 +49,9 @@
       ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
       vars:
         _assert_bao_url: "{{ _bao_url }}"
-      when: _agw_personal_sso.enabled
 
     - name: "Validate enrolled personal SSO keys before cleanup"
       ansible.builtin.include_tasks: tasks/agw-personal-keys.yml
-      when: _agw_personal_sso.enabled
 
     - name: "Destroy existing deployment"
       ansible.builtin.include_tasks: tasks/clean-service.yml

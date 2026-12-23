@@ -625,7 +625,7 @@ Merging the source into `dev`, template publication and environment provisioning
 
 Provision one Dev environment at a time with `Provision Seed Environment (Dev)`. Set `seed_template` to the exact base name `Deploy agentgateway`, `Manage agentgateway Client Key`, or `Clean Deploy agentgateway`, and set `seed_variant=dev`. Before promoting `dev` to `main`, provision the production environment for each same base name with `seed_variant=main`. The OpenBao address comes from private inventory. Do not pass `openbao_addr` as a run extra var.
 
-After provisioning, verify the dedicated Dev environment with an approved check-mode run of the ordinary `Deploy agentgateway (Dev)` template. Do not use `Manage agentgateway Client Key` or `Clean Deploy agentgateway` for this check. Clean deploy validates personal inputs and stored keys before calling `tasks/clean-service.yml`, but it removes the existing deployment before redeploying it.
+After provisioning, verify the dedicated Dev environment with an approved check-mode run of the ordinary `Deploy agentgateway (Dev)` template. Do not use `Manage agentgateway Client Key` or `Clean Deploy agentgateway` for this check. Clean deploy authenticates to OpenBao before calling `tasks/clean-service.yml` whether personal SSO is enabled or not. It reads and validates stored personal keys only when personal SSO is enabled. It removes the existing deployment before redeploying it.
 
 ## Publish the local observability alert destination
 

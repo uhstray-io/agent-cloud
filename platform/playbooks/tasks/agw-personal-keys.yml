@@ -9,10 +9,16 @@
         body_format: json
         body: { role_id: "{{ _bao_role_id }}", secret_id: "{{ _bao_secret_id }}" }
         status_code: [200]
+        follow_redirects: none
       register: _agw_personal_sso_preflight_auth
       delegate_to: localhost
       changed_when: false
       check_mode: false
+      failed_when: >-
+        _agw_personal_sso_preflight_auth is failed or
+        (_agw_personal_sso_preflight_auth.status | default(-1)) != 200 or
+        (_agw_personal_sso_preflight_auth.json.auth.client_token | default(none)) is not string or
+        (_agw_personal_sso_preflight_auth.json.auth.client_token | default('') | trim | length) == 0
 
     - name: "Read stored gateway keys for personal SSO key preflight"
       ansible.builtin.uri:
@@ -26,6 +32,7 @@
       register: _agw_personal_sso_preflight
       delegate_to: localhost
       check_mode: false
+      when: _agw_personal_sso.enabled
 
     - name: "Require enrolled personal keys before gateway placement"
       ansible.builtin.assert:
@@ -33,3 +40,4 @@
         quiet: true
       vars:
         _existing: "{{ _agw_personal_sso_preflight.json.data.data }}"
+      when: _agw_personal_sso.enabled

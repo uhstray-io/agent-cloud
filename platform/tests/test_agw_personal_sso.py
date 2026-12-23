@@ -238,7 +238,7 @@ def _valid_sso_inventory(**extra):
 
 
 @contextmanager
-def _fake_openbao(stored):
+def _fake_openbao(stored, *, login_status=200, login_payload=None):
     requests = []
     token = "synthetic-openbao-token"
     role_id = "synthetic-openbao-role"
@@ -248,9 +248,9 @@ def _fake_openbao(stored):
         def log_message(self, *_args):
             pass
 
-        def _json(self, payload):
+        def _json(self, payload, status=200):
             data = json.dumps(payload).encode()
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -258,11 +258,16 @@ def _fake_openbao(stored):
 
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            requests.append((self.path, payload == {"role_id": role_id, "secret_id": secret_id}))
+            matched = payload == {"role_id": role_id, "secret_id": secret_id}
+            requests.append((self.path, matched))
             if self.path != "/v1/auth/approle/login":
                 self.send_error(404)
                 return
-            self._json({"auth": {"client_token": token}})
+            if not matched:
+                self._json({"errors": ["synthetic rejection"]}, status=403)
+                return
+            self._json(login_payload if login_payload is not None else {"auth": {"client_token": token}},
+                       status=login_status)
 
         def do_GET(self):
             requests.append((self.path, self.headers.get("X-Vault-Token") == token))
@@ -334,22 +339,54 @@ def test_clean_preflight_checks_synthetic_stored_keys_before_cleanup(tmp_path, s
                                                                          "synthetic-openbao-token"))
 
 
-def test_clean_preflight_disabled_skips_openbao_and_reaches_cleanup(tmp_path):
+def test_clean_preflight_disabled_logs_in_without_reading_keys(tmp_path):
     with _fake_openbao({"client_alice": ALICE_KEY}) as (url, requests, role_id, secret_id):
         result, sentinel = _clean_preflight(
             tmp_path, {"agw_personal_sso": {"enabled": False}, "openbao_addr": url},
             role_id=role_id, secret_id=secret_id, extra_vars={"confirm_reset": "agentgateway-local"})
     assert result.returncode == 0, result.stdout + result.stderr
-    assert sentinel.exists() and not requests
+    assert sentinel.exists()
+    assert [path for path, _ in requests] == ["/v1/auth/approle/login"]
+    assert all(matched for _, matched in requests)
 
 
-def test_clean_preflight_omitted_sso_skips_openbao_and_reaches_cleanup(tmp_path):
+def test_clean_preflight_omitted_sso_logs_in_without_reading_keys(tmp_path):
     with _fake_openbao({"client_alice": ALICE_KEY}) as (url, requests, role_id, secret_id):
         result, sentinel = _clean_preflight(
             tmp_path, {"openbao_addr": url}, role_id=role_id, secret_id=secret_id,
             extra_vars={"confirm_reset": "agentgateway-local"})
     assert result.returncode == 0, result.stdout + result.stderr
-    assert sentinel.exists() and not requests
+    assert sentinel.exists()
+    assert [path for path, _ in requests] == ["/v1/auth/approle/login"]
+    assert all(matched for _, matched in requests)
+
+
+@pytest.mark.parametrize("status,payload", [
+    (403, {"errors": ["synthetic rejection"]}),
+    (200, {}),
+    (200, {"auth": {"client_token": "   "}}),
+    (200, {"auth": {"client_token": 42}}),
+], ids=["rejected", "missing-token", "blank-token", "non-string-token"])
+def test_clean_preflight_requires_login_before_cleanup_even_without_personal_sso(tmp_path, status, payload):
+    with _fake_openbao({}, login_status=status, login_payload=payload) as (url, requests, role_id, secret_id):
+        result, sentinel = _clean_preflight(
+            tmp_path, {"agw_personal_sso": {"enabled": False}, "openbao_addr": url},
+            role_id=role_id, secret_id=secret_id, extra_vars={"confirm_reset": "agentgateway-local"})
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert not sentinel.exists()
+    assert [path for path, _ in requests] == ["/v1/auth/approle/login"]
+    assert all(value not in result.stdout + result.stderr for value in (role_id, secret_id, "synthetic-openbao-token"))
+
+
+def test_clean_preflight_rejects_unmatched_approle_credentials_before_cleanup(tmp_path):
+    with _fake_openbao({}) as (url, requests, role_id, secret_id):
+        result, sentinel = _clean_preflight(
+            tmp_path, {"agw_personal_sso": {"enabled": False}, "openbao_addr": url},
+            role_id="synthetic-wrong-role", secret_id=secret_id,
+            extra_vars={"confirm_reset": "agentgateway-local"})
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert not sentinel.exists()
+    assert requests == [("/v1/auth/approle/login", False)]
 
 
 def test_clean_preflight_requires_confirmation_before_openbao_or_cleanup(tmp_path):

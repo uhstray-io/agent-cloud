@@ -486,5 +486,5 @@ Superseded by L-033
 - **ACCEPTED:** AC-1727 records the protected gateway workflow launch contract and the check-mode failure in Semaphore task 39965.
 - **DERIVED:** A declared `isolated_environment` does not provision or bind a live environment. The existing Dev catalog entries can be read by the seed task directly, so separate template publication is not required to provision them. Full-catalog publication is separate and can bind empty environments.
 - **DERIVED:** Keep `openbao_addr` in inventory. Passing it with the OpenBao role and secret identifiers as environment extra vars triggers the personal SSO guard.
-- **DERIVED:** Clean Deploy agentgateway validates stored personal keys before cleanup. Use the ordinary Deploy agentgateway (Dev) workflow for check-mode verification.
+- **DERIVED:** Clean Deploy agentgateway authenticates to OpenBao before cleanup regardless of personal SSO state. It reads stored keys only when personal SSO is enabled. Use the ordinary Deploy agentgateway (Dev) workflow for check-mode verification.
 - **APPLIES TO:** Agentgateway workflow publication, isolated environment provisioning and personal SSO preflight.
