@@ -615,6 +615,26 @@ shared environment until then, and every one of them would then refuse to run. A
 publication likewise creates the base templates' own environments empty and binds them: run the
 provisioner for those before using a `main`-bound copy.
 
+## Isolate agentgateway workflow environments
+
+The `Deploy agentgateway`, `Manage agentgateway Client Key`, and `Clean Deploy agentgateway`
+templates each declare a distinct `isolated_environment`. Their guarded deploy entry points
+reject the shared environment's OpenBao authentication and address extra vars. Do not add those
+values as survey variables. Keep the existing shared environment and provisioner intact.
+
+After these declarations are published as code, provision an environment for each template with
+`Provision Seed Environment (Dev)` and `seed_template` set to its exact base name. Use
+`seed_variant=dev` for the generated `(Dev)` template, then repeat with `seed_variant=main` for
+the base production template. The provisioner creates or reuses each dedicated environment,
+stores the AppRole inputs encrypted there, and binds only the selected template. The source
+environment's inputs remain the provisioner's controller credentials; the private inventory's
+`openbao_svc.service_url` remains the endpoint authority. Environment declarations in code do
+not activate those bindings until the provisioner runs.
+
+After provisioning, recheck each non-destructive gateway workflow with an approved check-mode
+run, using the normal template inputs and the dedicated environment. Do not use Clean Deploy
+agentgateway as a test: it removes the deployed containers before redeploying them.
+
 ## Publish the local observability alert destination
 
 [`sync-local-o11y-alert-inventory.py`](../../scripts/sync-local-o11y-alert-inventory.py)
