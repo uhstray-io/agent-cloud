@@ -200,25 +200,8 @@
       ansible.builtin.set_fact:
         _agw_today: "{{ agw_today | default(now(utc=true).strftime('%Y-%m-%d')) | string }}"
 
-    - name: "Refuse agw_personal_sso as a command-line extra var"
-      ansible.builtin.assert:
-        that: "'agw_personal_sso' not in ('' | extra_var_names)"
-        fail_msg: "agw_personal_sso must be declared in inventory, not supplied as an extra var."
-        quiet: true
-
-    - name: "Refuse extra vars that can override enrolled personal SSO inputs"
-      ansible.builtin.assert:
-        that: >-
-          agw_personal_sso is not defined
-          or not (agw_personal_sso is mapping and agw_personal_sso.get('enabled') is sameas true)
-          or _agw_personal_sso_extra_names | length == 0
-        fail_msg: "Personal SSO enrollment, budget, model and key inputs must come from inventory and OpenBao."
-      vars:
-        _agw_personal_sso_extra_names: >-
-          {{ ('' | extra_var_names | select('match', '^agw_') | reject('equalto', 'agw_verify_allow_unproven') | list)
-             + (['bao_role_id', 'bao_secret_id', 'openbao_addr', 'platform_admins', 'secrets',
-                 'service_name', 'vault_secret_prefix', 'vllm_api_key'] | intersect('' | extra_var_names))
-             + ('' | extra_var_names | select('match', '^client_') | list) }}
+    - name: "Guard personal SSO inputs"
+      ansible.builtin.include_tasks: tasks/agw-personal-inputs.yml
 
     - name: "Refuse to render a gateway with no upstream or no served model"
       ansible.builtin.assert:
@@ -593,40 +576,8 @@
         _assert_bao_url: "{{ _bao_url }}"
 
     - name: "Validate enrolled personal SSO keys before gateway placement"
+      ansible.builtin.include_tasks: tasks/agw-personal-keys.yml
       when: _agw_personal_sso.enabled
-      no_log: true
-      block:
-        - name: "Authenticate to OpenBao for personal SSO key preflight"
-          ansible.builtin.uri:
-            url: "{{ _bao_url }}/v1/auth/approle/login"
-            method: POST
-            body_format: json
-            body: { role_id: "{{ _bao_role_id }}", secret_id: "{{ _bao_secret_id }}" }
-            status_code: [200]
-          register: _agw_personal_sso_preflight_auth
-          delegate_to: localhost
-          changed_when: false
-          check_mode: false
-
-        - name: "Read stored gateway keys for personal SSO key preflight"
-          ansible.builtin.uri:
-            url: "{{ _bao_url }}/v1/secret/data/services/{{ service_name }}"
-            method: GET
-            follow_redirects: none
-            unredirected_headers: [X-Vault-Token]
-            headers:
-              X-Vault-Token: "{{ _agw_personal_sso_preflight_auth.json.auth.client_token }}"
-            status_code: 200
-          register: _agw_personal_sso_preflight
-          delegate_to: localhost
-          check_mode: false
-
-        - name: "Require enrolled personal keys before gateway placement"
-          ansible.builtin.assert:
-            that: _agw_personal_sso_keys_valid
-            quiet: true
-          vars:
-            _existing: "{{ _agw_personal_sso_preflight.json.data.data }}"
 
     - name: "Place the monorepo + ensure podman/compose"
       ansible.builtin.include_tasks: tasks/place-monorepo.yml

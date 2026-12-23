@@ -275,14 +275,149 @@ def _fake_openbao(stored):
         yield url, requests, role_id, secret_id
 
 
+def _clean_preflight(tmp_path, inventory, *, extra_vars=None, role_id="synthetic-openbao-role",
+                     secret_id="synthetic-openbao-secret"):
+    clean = FILTER_PATH.parents[1] / "clean-deploy-agentgateway.yml"
+    play = copy.deepcopy(next(item for item in yaml.safe_load(clean.read_text())
+                              if item.get("name") == "Clean agentgateway deployment"))
+    sentinel = tmp_path / "cleanup-reached"
+    play["vars_files"] = [str(clean.parent / path) for path in play.get("vars_files", [])]
+    tasks = []
+    for task in play["tasks"]:
+        include = task.get("ansible.builtin.include_tasks", "")
+        if include == "tasks/clean-service.yml":
+            tasks.append({"ansible.builtin.file": {"path": str(sentinel), "state": "touch"}})
+        else:
+            if include.startswith("tasks/"):
+                task["ansible.builtin.include_tasks"] = str(clean.parent / include)
+            tasks.append(task)
+    play["tasks"] = tasks
+    play_path = tmp_path / "clean-preflight.yml"
+    inventory_path = tmp_path / "inventory.yml"
+    play_path.write_text(yaml.safe_dump([play]))
+    inventory_path.write_text(yaml.safe_dump({"all": {"children": {"agentgateway_svc": {"hosts": {
+        "agentgateway-local": {
+        "ansible_connection": "local", "service_name": "agentgateway", "agw_admin_identities_enabled": False,
+        **inventory,
+    }}}}}}))
+    argv = ["ansible-playbook", "-i", str(inventory_path), str(play_path)]
+    if extra_vars is not None:
+        extras = tmp_path / "extra-vars.yml"
+        extras.write_text(yaml.safe_dump(extra_vars))
+        argv += ["-e", f"@{extras}"]
+    env = harness_sandbox.env_for(tmp_path)
+    env.update(BAO_ROLE_ID=role_id, BAO_SECRET_ID=secret_id)
+    return harness_sandbox.run(argv, tmp_path, cwd=FILTER_PATH.parents[3], env=env), sentinel
+
+
+@pytest.mark.parametrize("stored,accepted", [
+    ({"client_alice": ALICE_KEY}, True),
+    ({}, False),
+], ids=["valid-key", "missing-key"])
+def test_clean_preflight_checks_synthetic_stored_keys_before_cleanup(tmp_path, stored, accepted):
+    with _fake_openbao(stored) as (url, requests, role_id, secret_id):
+        inventory = {**_valid_sso_inventory(), "openbao_addr": url}
+        result, sentinel = _clean_preflight(
+            tmp_path, inventory, role_id=role_id, secret_id=secret_id,
+            extra_vars={"confirm_reset": "agentgateway-local", "service_branch": "dev"},
+        )
+
+    assert (result.returncode == 0) is accepted, result.stdout + result.stderr
+    assert sentinel.exists() is accepted
+    if not accepted:
+        assert "TASK [Validate enrolled personal SSO keys before cleanup]" in result.stdout
+    assert [path for path, _ in requests] == [
+        "/v1/auth/approle/login", "/v1/secret/data/services/agentgateway"
+    ]
+    assert all(matched for _, matched in requests)
+    assert all(value not in result.stdout + result.stderr for value in (ALICE_KEY, role_id, secret_id,
+                                                                         "synthetic-openbao-token"))
+
+
+def test_clean_preflight_disabled_skips_openbao_and_reaches_cleanup(tmp_path):
+    with _fake_openbao({"client_alice": ALICE_KEY}) as (url, requests, role_id, secret_id):
+        result, sentinel = _clean_preflight(
+            tmp_path, {"agw_personal_sso": {"enabled": False}, "openbao_addr": url},
+            role_id=role_id, secret_id=secret_id, extra_vars={"confirm_reset": "agentgateway-local"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sentinel.exists() and not requests
+
+
+def test_clean_preflight_omitted_sso_skips_openbao_and_reaches_cleanup(tmp_path):
+    with _fake_openbao({"client_alice": ALICE_KEY}) as (url, requests, role_id, secret_id):
+        result, sentinel = _clean_preflight(
+            tmp_path, {"openbao_addr": url}, role_id=role_id, secret_id=secret_id,
+            extra_vars={"confirm_reset": "agentgateway-local"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sentinel.exists() and not requests
+
+
+def test_clean_preflight_requires_confirmation_before_openbao_or_cleanup(tmp_path):
+    with _fake_openbao({"client_alice": ALICE_KEY}) as (url, requests, role_id, secret_id):
+        result, sentinel = _clean_preflight(
+            tmp_path, {**_valid_sso_inventory(), "openbao_addr": url}, role_id=role_id, secret_id=secret_id)
+    assert result.returncode != 0
+    assert "Refusing: pass -e confirm_reset=agentgateway-local" in result.stdout + result.stderr
+    assert not requests and not sentinel.exists()
+
+
+def test_clean_preflight_rejects_shared_extra_vars_before_cleanup(tmp_path):
+    result, sentinel = _clean_preflight(
+        tmp_path, {**_valid_sso_inventory(), "openbao_addr": "https://bao.invalid"},
+        extra_vars={"confirm_reset": "agentgateway-local", "bao_role_id": "injected"})
+    assert result.returncode != 0
+    assert not sentinel.exists()
+    assert "Personal SSO enrollment" in result.stdout + result.stderr
+
+
+def test_clean_preflight_rejects_injected_declaration_before_cleanup(tmp_path):
+    result, sentinel = _clean_preflight(
+        tmp_path, {}, extra_vars={"confirm_reset": "agentgateway-local", "agw_personal_sso": {"enabled": False}})
+    assert result.returncode != 0
+    assert not sentinel.exists()
+    assert "agw_personal_sso must be declared in inventory" in result.stdout + result.stderr
+
+
+def test_clean_preflight_rejects_malformed_declaration_before_cleanup(tmp_path):
+    with _fake_openbao({"client_alice": ALICE_KEY}) as (url, requests, role_id, secret_id):
+        result, sentinel = _clean_preflight(
+            tmp_path, {"agw_personal_sso": {"enabled": True, "issuer": "invalid"}, "openbao_addr": url},
+            role_id=role_id, secret_id=secret_id, extra_vars={"confirm_reset": "agentgateway-local"})
+    assert result.returncode != 0
+    assert not sentinel.exists() and not requests
+    assert "personal SSO declaration cannot be rendered" in result.stdout + result.stderr
+
+
+def test_clean_preflight_rejects_unsafe_transport_before_cleanup(tmp_path):
+    result, sentinel = _clean_preflight(
+        tmp_path, {**_valid_sso_inventory(), "openbao_addr": "http://public.invalid"},
+        extra_vars={"confirm_reset": "agentgateway-local"})
+    assert result.returncode != 0
+    assert not sentinel.exists()
+    assert "Refusing to send secret material" in result.stdout + result.stderr
+
+
 def _named_task(path, task_name, play_name=None):
     plays = yaml.safe_load(path.read_text())
     for play in plays:
         if play_name is not None and play.get("name") != play_name:
             continue
-        for task in play.get("tasks", []):
+        tasks = list(play.get("tasks", []))
+        while tasks:
+            task = tasks.pop(0)
             if task.get("name") == task_name:
+                include = task.get("ansible.builtin.include_tasks")
+                if include:
+                    nested = yaml.safe_load((path.parent / include).read_text()) or []
+                    result = copy.deepcopy(nested[0])
+                    if task.get("when"):
+                        result["when"] = task["when"]
+                    return result
                 return copy.deepcopy(task)
+            include = task.get("ansible.builtin.include_tasks")
+            if include in {"tasks/agw-personal-inputs.yml", "tasks/agw-personal-keys.yml"}:
+                included = path.parent / include
+                tasks[0:0] = yaml.safe_load(included.read_text()) or []
     raise AssertionError(f"task not found: {task_name}")
 
 
@@ -1690,7 +1825,7 @@ def test_enrolled_sso_keys_are_checked_before_placement_with_synthetic_stored_da
     tasks = play["tasks"]
     guard = next(task for task in tasks
                  if task.get("name") == "Validate enrolled personal SSO keys before gateway placement")
-    nested = guard["block"]
+    nested = yaml.safe_load((deploy.parent / guard["ansible.builtin.include_tasks"]).read_text())[0]["block"]
     assertion = next(task for task in nested
                      if task.get("name") == "Require enrolled personal keys before gateway placement")
     names = [task.get("name") for task in tasks]

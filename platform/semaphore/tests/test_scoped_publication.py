@@ -560,7 +560,7 @@ class ScopedPublicationTests(unittest.TestCase):
 
     def test_provisioner_refuses_a_template_without_isolated_environment(self):
         self.prepare_seed_template()
-        code, output = self.run_play(provision=True, seed_template="Deploy agentgateway")
+        code, output = self.run_play(provision=True, seed_template="Deploy Authentik")
         self.assertNotEqual(code, 0)
         self.assertIn("seed_template must name a templates.yml entry that declares", output)
         self.assertEqual(self.writes, [])

@@ -1,0 +1,35 @@
+---
+- name: "Validate enrolled personal SSO keys before gateway placement"
+  no_log: true
+  block:
+    - name: "Authenticate to OpenBao for personal SSO key preflight"
+      ansible.builtin.uri:
+        url: "{{ _bao_url }}/v1/auth/approle/login"
+        method: POST
+        body_format: json
+        body: { role_id: "{{ _bao_role_id }}", secret_id: "{{ _bao_secret_id }}" }
+        status_code: [200]
+      register: _agw_personal_sso_preflight_auth
+      delegate_to: localhost
+      changed_when: false
+      check_mode: false
+
+    - name: "Read stored gateway keys for personal SSO key preflight"
+      ansible.builtin.uri:
+        url: "{{ _bao_url }}/v1/secret/data/services/{{ service_name }}"
+        method: GET
+        follow_redirects: none
+        unredirected_headers: [X-Vault-Token]
+        headers:
+          X-Vault-Token: "{{ _agw_personal_sso_preflight_auth.json.auth.client_token }}"
+        status_code: 200
+      register: _agw_personal_sso_preflight
+      delegate_to: localhost
+      check_mode: false
+
+    - name: "Require enrolled personal keys before gateway placement"
+      ansible.builtin.assert:
+        that: _agw_personal_sso_keys_valid
+        quiet: true
+      vars:
+        _existing: "{{ _agw_personal_sso_preflight.json.data.data }}"
