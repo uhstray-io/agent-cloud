@@ -124,6 +124,9 @@ def log_summary(raw):
         source = next((name for name in SOURCES if name in message.lower().replace("-", "_")), "unattributed")
         for reason, pattern in SIGNALS.items():
             if re.search(pattern, message, re.IGNORECASE):
+                # A healthy SNMP cycle logs "Error finding mapping entry" at WARN; the agent logs its failures at ERROR.
+                if reason == "error" and '"level":"WARN"' in message:
+                    reason = "warning"
                 key = (source, reason)
                 record = signals.setdefault(
                     key, {"source": source, "signal": reason, "count": 0, "first": recorded, "last": recorded}

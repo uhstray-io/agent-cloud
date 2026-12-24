@@ -639,9 +639,9 @@ The fix is an upgrade, not a permission change. The image in use is 2.7.0 (2026-
 newer one, because it runs the `latest` tag that is already on the host. A pinned version and digest ends that: the
 engine pulls an image the host does not hold. Upstream made the agent log in again when its
 token ends in netboxlabs/orb-agent#793 (2026-11-09), first released in 2.18.0 (2026-12-03). Operator's decision,
-2026-12-24: pin 2.18.0, test it on local-dev, then grow the NetBox root filesystem (`Grow NetBox Root (Dev)`: it was 95%
-full, too little room for a new image), then deploy the agent. Local-dev has no NetBox stack, so the test was the
-throwaway one below. Until the deploy, do not run `Provision AppRole - Orb Agent` as it stands:
+2026-12-24: pin 2.18.0, test it (the throwaway test below, because local-dev has no NetBox stack), then grow the NetBox
+root filesystem (`Grow NetBox Root (Dev)`: it was 95% full, too little room for a new image), then deploy the agent.
+Until the deploy, do not run `Provision AppRole - Orb Agent` as it stands:
 `tasks/manage-approle.yml` would give the token a 2-hour maximum and 25 uses, which is shorter still.
 
 Throwaway test, 2026-12-24 (a local OpenBao 2.5.4 with a fake AppRole whose token lives 20 seconds and at most 60
@@ -709,12 +709,12 @@ October, and it tags its records `discovery:auto` as well, so a new tagged IP ad
    signals per source.
 2. Each of the three must show a `submission_message` of its own whose `last` time is recent: inside the last 15-minute
    cycle for `pfsense_sync` and `proxmox_discovery`, and since the latest scheduled run for `snmp_discovery`, which
-   runs every six hours. An older one does not count, so read SNMP at least 10 minutes after a scheduled run. Its
-   first proof can come up to six hours after the start.
+   runs every six hours. Read SNMP at least 10 minutes after a scheduled run: its first proof can come up to six hours
+   after the start.
 3. None of the three may show `authentication_rejected`, `credential_missing`, `partial_collection`, `transport_error`
-   or `error` in the window, with one exception: a healthy SNMP cycle logs `Error finding mapping entry` warnings (read
-   in the October container's log), so an `error` from `snmp_discovery` alone proves nothing either way. Read the
-   `unattributed` source too: a failed secret read can be logged without the collector's name.
+   or `error` in the window. A `warning` is allowed: a healthy SNMP cycle logs `Error finding mapping entry` at that
+   level (read in the October container's log). Read the `unattributed` source too: a failed secret read can be logged
+   without the collector's name.
 4. In NetBox, a `discovery`-tagged record that only a collector writes (a Proxmox guest or a pfSense lease) has a
    `last_updated` inside the last cycle. Without a token, the NetBox Django shell on the NetBox host answers this.
    `netbox-allocate-ip.yml` in report mode (`reserve=false`) needs `secret/services/netbox:automation_api_token`, so
