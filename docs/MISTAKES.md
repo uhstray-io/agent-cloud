@@ -140,7 +140,7 @@ and why.
 | 3.11 | Made a deploy stop recreating containers without auditing a step that relied on it; a directory reset under a live bind mount emptied Authentik's custom blueprints in prod | Live state | 1 | Test (`test_no_bind_mount_dir_delete.py` + FORCE_RECREATE case in `test_compose_up_if_changed.bats`); widened by 3.24 |
 | 3.12 | Launched two `(Dev)` deploys through the API without `service_branch`; Semaphore applies survey defaults only in its form, so both hosts checked out `main` under Dev playbooks | Live state | 1 | Playbook guard (`assert-placement-branch.yml`) + launcher default fill + tests (`test_placement_branch_guard.py`, `test_semaphore_launch.py`, mutation-checked) |
 | 3.13 | The `dev` -> `main` promotion merge let the repo's delete-head-branch-on-merge setting delete `dev`, the long-lived integration branch; the main -> dev sync then failed | Live state | 1 | Ruleset (`protect-dev.json`, deletion rule) + test (`test_ruleset_protect_dev.py`); live since 2026-10-08 |
-| 3.14 | Ran a real rollback drill on the strength of a dry run that skips the step that failed; the gateway came up broken and stayed down ~6 minutes | Live state | 1 | Test (`test_rollback_inference_route.py`: validation before recreate, auto-restore on a failed readiness) |
+| 3.14 | **x2** — Ran a real rollback drill on the strength of a dry run that skips the step that failed; the gateway came up broken and stayed down ~6 minutes (x2: 2026-12-24, told the operator an o11y deploy would restart no containers, from a dry run that skips the container step; it recreated seven and Grafana answered 502 for about a minute) | Live state | 2 | Test (`test_rollback_inference_route.py`: validation before recreate, auto-restore on a failed readiness); reading a dry run's change list Convention |
 | 3.15 | **x2** — A real `(Dev)` deploy carried `dev` changes no real run had loaded: o11y telemetry down ~1h45m (2026-10-13); the Dispatch Console crash-looped on a `flows.json` contract split across two PRs (2026-10-30) | Live state | 2 | Convention + contract test for the console case (launcher refusal on unproven changes proposed) |
 | 3.16 | A local Semaphore container recreate minted a new encryption key while its database lived on; every encrypted environment input became undecryptable and the next seed failed | Live state | 1 | Bootstrap (config on the data volume + carry-forward before any recreate) + test (`test_local_semaphore_config_persistence.py`, mutation-checked) |
 | 3.17 | A dry-run-then-real shell loop launched the real Semaphore run after the dry run failed (local; the real run failed at the same check and changed nothing) | Process | 1 | Convention |
@@ -4501,7 +4501,7 @@ unverified: that it blocks the automatic head-branch deletion in practice; the n
 
 ### 3.14 Ran a real rollback drill on the strength of a dry run that skips the step that failed
 
-**Occurrences: 1** — 2026-10-09
+**Occurrences: 2** — 2026-10-09, 2026-12-24
 
 **What happened.** On 2026-10-09 the `gateway-config` mode of "Rollback Inference Route (Dev)" was
 run for real on production (Semaphore task 3844) after its dry run (task 3843) passed. The run
@@ -4537,6 +4537,13 @@ gateway was recreated without `compose.tls.yml` and its `./certs` mount and exit
 watch configured file paths: /certs/agw-server/current/cert.pem" (see 1.23). Validating the previous
 config first and restoring the replaced one are kept as defence, but neither addressed this failure:
 the previous config was not the problem, and the restore failed the same way.
+
+**Occurrence 2 — 2026-12-24.** Restoring a host mapping after a power outage, I ran `Deploy o11y (Dev)` in check mode
+(Semaphore task 41220). It listed two changes, a checkout and the mapping, and I told the operator that no containers would
+restart. The real run (task 41226) recreated seven containers in its `deploy.sh` step, which check mode skips, and Grafana
+answered 502 from about 17:35:53 to 17:36:31 UTC. The deploy was needed and nothing was lost. Why the rule did not fire: I read
+the list of changed tasks and did not list the skipped ones. "The dry run shows no restart" is not evidence for a deploy that
+runs `deploy.sh` through a `shell` task, because check mode skips that task.
 
 ### 3.15 A proof run deployed unproven `dev` merges to production
 
