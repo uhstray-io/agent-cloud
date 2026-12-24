@@ -117,7 +117,7 @@
 
     - name: "Install the container retry service and timer"
       ansible.builtin.copy:
-        src: "{{ item }}"
+        src: "{{ playbook_dir }}/files/{{ item }}"
         dest: "{{ _unit_dir }}/{{ item }}"
         mode: "0644"
       loop:
@@ -148,10 +148,15 @@
       failed_when: false
       check_mode: false
 
+    # Retried: on a new host linger was enabled a moment ago and the user manager may still be starting.
     - name: "Reload the user manager after the container retry unit changed"
       ansible.builtin.command: "systemctl --user daemon-reload"
       environment:
         XDG_RUNTIME_DIR: "/run/user/{{ _unit_uid }}"
+      register: _retry_reload
+      retries: 5
+      delay: 2
+      until: _retry_reload.rc == 0
       when:
         - not ansible_check_mode
         - _retry_units is changed
