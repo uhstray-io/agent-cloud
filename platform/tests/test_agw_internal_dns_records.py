@@ -247,10 +247,11 @@ def test_interim_mode_keeps_exactly_one_marker_line(tmp_path):
 
 
 def test_authoritative_mode_removes_every_marker_line_and_only_those(tmp_path):
-    r, text = _resolve(tmp_path, {"agw_internal_dns_authoritative": True, "_agwr_name": "localhost"})
+    r, text = _resolve(tmp_path, {"agw_internal_dns_authoritative": True, "_agwr_name": "localhost"},
+                       cloud=CLOUD + f"192.0.2.1 old.name {MARKER}\n")
     assert r.returncode == 0, r.stdout + r.stderr
     assert MARKER not in text
-    assert text == KEEP
+    assert (text, (tmp_path / "hosts.debian.tmpl").read_text()) == (KEEP, CLOUD)
 
 
 def test_authoritative_mode_in_check_mode_writes_nothing(tmp_path):
@@ -311,15 +312,6 @@ def test_interim_mode_writes_the_line_to_both_files_and_a_second_run_changes_not
     assert r2.returncode == 0, r2.stdout + r2.stderr
     assert (text2, (tmp_path / "hosts.debian.tmpl").read_text()) == (text, cloud)
     assert "changed=0" in r2.stdout, r2.stdout
-
-
-def test_authoritative_mode_removes_the_marker_line_from_both_files_and_only_those(tmp_path):
-    cloud = CLOUD + f"192.0.2.1 old.name {MARKER}\n"
-    r, text = _resolve(tmp_path, {"agw_internal_dns_authoritative": True, "_agwr_name": "localhost"},
-                       hosts=HOSTS, cloud=cloud)
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert text == KEEP
-    assert (tmp_path / "hosts.debian.tmpl").read_text() == CLOUD
 
 
 def test_interim_mode_in_check_mode_writes_neither_file(tmp_path):

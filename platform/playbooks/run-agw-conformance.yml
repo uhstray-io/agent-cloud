@@ -134,7 +134,6 @@
         - _agwr_ip
         - _agwr_expect
         - _agwr_hosts_file
-        - _agwr_cloud_template
         - _agwp_base
         - _agwp_path
         - _agwp_status
@@ -251,7 +250,6 @@
             # Any address the internal zone answers: the published bind may be loopback here.
             _agwr_expect: ""
             _agwr_hosts_file: /etc/hosts
-            _agwr_cloud_template: /etc/cloud/templates/hosts.debian.tmpl
           when: _tls and agw_verify_base_url is not defined
 
         # Keyless, before any key is read or any completion is spent: 401 is the gateway's key

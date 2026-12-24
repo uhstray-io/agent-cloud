@@ -1,7 +1,7 @@
 # Starts rootless `restart: always` containers that podman 4.9.3 leaves stopped after a
 # crash (docs/LESSONS.md L-082). Interim: it goes when each service gets its own Quadlet or
 # systemd unit (plan/architecture/01-automation-model.md, section 7, item 6).
-# It selects by `podman inspect` State.Status: `stopped` means podman never finished
+# It selects by the State that `podman ps` prints: `stopped` means podman never finished
 # handling the exit, while `exited` means a deliberate `podman stop`. The filter
 # `podman ps --filter status=stopped` cannot tell the two apart.
 # It runs `podman start` in its own scope, so conmon and rootlessport outlive the
@@ -9,8 +9,11 @@
 # ExecStart returns, and the published port would die with them.
 # A container must be seen stopped on two checks 5 s apart, so a container that is
 # mid-restart is left alone.
+# The log levels keep systemd's own two lines a minute out of the journal, not podman's.
 [Unit]
 Description=Start restart=always containers that podman left stopped
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'left() { podman ps -aq --filter restart-policy=always --filter status=exited | xargs -r podman inspect --format "{{.State.Status}} {{.Id}}" | sed -n "s/^stopped //p"; }; first=$(left); [ -n "$first" ] || exit 0; sleep 5; for c in $(left); do case "$first" in *"$c"*) systemd-run --user --scope --quiet podman start "$c" ;; esac; done'
+LogLevelMax=notice
+SyslogLevel=notice
+ExecStart=/bin/sh -c 'left() { podman ps -a --filter restart-policy=always --format "{{.State}} {{.ID}}" | sed -n "s/^stopped //p"; }; first=$(left); [ -n "$first" ] || exit 0; sleep 5; for c in $(left); do case "$first" in *"$c"*) systemd-run --user --scope --quiet podman start "$c" ;; esac; done'

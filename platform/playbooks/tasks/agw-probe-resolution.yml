@@ -73,7 +73,8 @@
   become: false
   when: not (_agwr_check_only | default(false) | bool)
 
-# Set in check-only mode too: a skipped task still needs its loop to be a list.
+# A fact, set in check-only mode too: the refusal above leaves its probe string in this name, which
+# outranks a block var, and a skipped task still needs its loop to be a list.
 - name: "Probe resolution: list the files that carry the interim line"
   ansible.builtin.set_fact:
     _agwr_files: >-

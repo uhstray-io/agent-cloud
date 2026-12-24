@@ -1453,7 +1453,6 @@ def test_with_listener_tls_a_name_the_deploy_has_not_mapped_stops_the_run_before
 # Every input the two shared includes take (refused by this playbook), and every name the shared
 # tasks write (refused inside them, for every caller).
 PROBE_INPUTS = ["_agwr_check_only", "_agwr_name", "_agwr_ip", "_agwr_expect", "_agwr_hosts_file",
-                "_agwr_cloud_template",
                 "_agwp_base", "_agwp_path", "_agwp_status", "_agwp_key", "_agwp_method", "_agwp_timeout",
                 "_agwp_leaf_dir", "_agwp_ca"]
 # The one gateway URL the gate probes and the cases use, set after the refusal.
@@ -1479,7 +1478,8 @@ def test_an_extra_var_cannot_aim_or_forge_the_keyless_gate(tmp_path, stubs, name
     pytest.param(n, f.values[0], id=f"{n}-{f.id}")
     for n, value in [("_agwr_hosts", {"content": "MTI3LjAuMC4xIGdhdGV3YXk="}),
                      ("_agwr_getent", {"rc": 0, "stdout_lines": ["127.0.0.1"]}),
-                     ("_agwr_cloud", {"stat": {"exists": False}})]
+                     ("_agwr_cloud", {"stat": {"exists": False}}),
+                     ("_agwr_files", [])]
     for f in forgeries.by_name(n, "__override_probe__", value)
 ])
 def test_an_extra_var_cannot_forge_the_resolution_verdict(tmp_path, stubs, name, forge):
@@ -1509,8 +1509,7 @@ def test_with_listener_tls_the_keyless_probe_names_the_san_and_presents_the_veri
     res = next(t for t in run if t.get("ansible.builtin.include_tasks") == "tasks/agw-probe-resolution.yml")
     probe = next(t for t in run if t.get("ansible.builtin.include_tasks") == "tasks/agw-probe.yml")
     assert res["vars"] == {"_agwr_check_only": True, "_agwr_name": "{{ _server_name }}", "_agwr_ip": "{{ _probe_ip }}",
-                           "_agwr_expect": "", "_agwr_hosts_file": "/etc/hosts",
-                           "_agwr_cloud_template": "/etc/cloud/templates/hosts.debian.tmpl"}
+                           "_agwr_expect": "", "_agwr_hosts_file": "/etc/hosts"}
     assert res["when"] == "_tls and agw_verify_base_url is not defined"
     assert probe["vars"] == {"_agwp_base": "{{ _gateway_base }}", "_agwp_path": "/v1/models", "_agwp_status": [401],
                              "_agwp_key": "", "_agwp_method": "GET", "_agwp_timeout": 10,

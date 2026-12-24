@@ -185,6 +185,9 @@
           {{ ('enabled' if (_boot_unit.stat.exists | default(false)) else 'disabled') if (_boot_unit is not skipped)
              else ((('enabled' if (_system_unit.stdout | default('') | trim) == 'enabled' else 'disabled'))
                    if ((_system_unit | default({'skipped': true})) is not skipped) else 'not-applicable') }}
+        _retry_timer_state: >-
+          {{ 'not-applicable' if (_retry_timer is skipped)
+             else ('enabled' if (_retry_timer.stat.exists | default(false)) else 'disabled') }}
 
     - name: "Decide the failures"
       ansible.builtin.set_fact:
@@ -205,7 +208,7 @@
                  ~ ': containers will not start at boot']
                 if _boot_unit_state == 'disabled' else [])
              + (['agent-cloud-container-retry.timer is not enabled for the deploying user: a container podman leaves stopped after a crash will not be started again (run Ensure Service Persistence)']
-                if (_retry_timer is not skipped and not (_retry_timer.stat.exists | default(false))) else []) }}
+                if _retry_timer_state == 'disabled' else []) }}
 
     - name: "Report"
       ansible.builtin.debug:
@@ -213,7 +216,7 @@
           containers: "{{ _restart_policies }}"
           linger: "{{ _linger_state }}"
           boot_unit: "{{ _boot_unit_state }}"
-          retry_timer: "{{ 'not-applicable' if (_retry_timer is skipped) else ('enabled' if _retry_timer.stat.exists else 'disabled') }}"
+          retry_timer: "{{ _retry_timer_state }}"
           container_units: "{{ _unit_started }}"
           errors: "{{ _persistence_errors }}"
 

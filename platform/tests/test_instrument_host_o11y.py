@@ -656,24 +656,25 @@ def _production_inventory(estate, binds=None, fake_alpha=False) -> Path:
 
 
 @needs_ansible
-@pytest.mark.parametrize("persisted", [False, True])
-def test_check_mode_counts_a_pending_boot_persistence_change(estate, persisted):
+@pytest.mark.parametrize("missing", ["linger", "podman-restart.service", "agent-cloud-container-retry.timer", None])
+def test_check_mode_counts_a_pending_boot_persistence_change(estate, missing):
     # A production inventory (plan 24): the linger and boot-unit checks are production-only. alpha is rootless podman,
-    # its exporter already current, so only linger and podman's user boot unit can differ. Both hosts bind an unrouted
+    # its exporter already current, so only linger and the two user unit links can differ. Both hosts bind an unrouted
     # private address, so the receiver's probe cannot reach them: a dry run that would change persistence verifies
     # nothing live and records skip; one with nothing to change runs the probe and fails.
     tmp = estate["tmp"]
     bindir, home = tmp / "bin", tmp / "home"
     bindir.mkdir()
     (bindir / "podman").write_text(FAKE_ENGINE)
-    (bindir / "loginctl").write_text(f"#!/bin/sh\necho Linger={'yes' if persisted else 'no'}\n")
+    (bindir / "loginctl").write_text(f"#!/bin/sh\necho Linger={'no' if missing == 'linger' else 'yes'}\n")
     (bindir / "getent").write_text(f'#!/bin/sh\necho "$2:x:501:20::{home}:/bin/sh"\n')
     for tool in bindir.iterdir():
         tool.chmod(0o755)
-    if persisted:
-        wants = home / ".config/systemd/user/default.target.wants"
-        wants.mkdir(parents=True)
-        (wants / "podman-restart.service").write_text("")
+    for target, unit in (("default", "podman-restart.service"), ("timers", "agent-cloud-container-retry.timer")):
+        path = home / f".config/systemd/user/{target}.target.wants" / unit
+        path.parent.mkdir(parents=True)
+        if path.name != missing:
+            path.write_text("")
     (bindir / "podman.state").write_text(
         json.dumps({"agent-cloud-node-exporter": _spec_hash(PRIVATE_UNROUTED, PRODUCTION_PORTS["alpha"])})
     )
@@ -713,7 +714,7 @@ def test_check_mode_counts_a_pending_boot_persistence_change(estate, persisted):
     proc = _run_inventory(inventory, "--check", "-e", json.dumps(PRODUCTION_BUDGETS), path_prefix=bindir)
     result = _result(proc)
     assert result["evidence"]["exporter_running"] == {"alpha": True, "beta": True}, proc.stdout[-4000:]
-    if persisted:
+    if missing is None:
         assert proc.returncode != 0
         assert result["status"] == "fail"
         assert "The receiver got no HTTP 200 from alpha" in result["error"]

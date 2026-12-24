@@ -260,18 +260,20 @@ def test_validate_address_reaches_a_verdict(tmp_path, records, errors):
 
 
 @pytest.mark.skipif(shutil.which("ansible-playbook") is None, reason="needs ansible-playbook")
-@pytest.mark.parametrize("enabled,expect_error", [(True, False), (False, True)])
-def test_persistence_requires_the_podman_user_boot_unit(tmp_path, enabled, expect_error):
+@pytest.mark.parametrize("missing", [None, "podman-restart.service", "agent-cloud-container-retry.timer"])
+def test_persistence_requires_the_user_boot_unit_and_the_retry_timer(tmp_path, missing):
     # PR 195 Codex review: linger without podman-restart.service passed, and the containers stay
-    # down after a reboot.
+    # down after a reboot. Without the retry timer a crashed container stays down (L-082).
     path = PLAYBOOKS / "verify-service-persistence.yml"
     tasks = [_named(path, "Decide the result"), _named(path, "Decide the failures")]
     variables = {"_policies": {"results": [{"item": "c1", "stdout": "always"}]},
-                 "_linger": {"stdout": "Linger=yes"}, "_boot_unit": {"stat": {"exists": enabled}},
+                 "_linger": {"stdout": "Linger=yes"},
+                 "_boot_unit": {"stat": {"exists": missing != "podman-restart.service"}},
+                 "_retry_timer": {"stat": {"exists": missing != "agent-cloud-container-retry.timer"}},
                  "_lsc": {"stdout_lines": ["c1"], "rc": 0, "stderr": ""},
                  "_restart_ok": ["always", "unless-stopped"], "_deploy_dir": "/d"}
     got, _ = _run_tasks(tmp_path, tasks, variables, "_persistence_errors")
-    assert any("podman-restart.service" in e for e in got) is expect_error, got
+    assert [e.split()[0] for e in got] == ([missing] if missing else []), got
 
 
 @pytest.mark.skipif(shutil.which("ansible-playbook") is None, reason="needs ansible-playbook")
@@ -288,7 +290,7 @@ def test_persistence_accepts_only_what_boots(tmp_path):
                  "g": "no exited 0 "}  # g: exited 0 but never declared one-shot (PR 253 Codex review)
     variables = {**play["vars"], "_engine": "podman", "podman_rootful": True, "_deploy_dir": "/d",
                  "_policies": {"results": [{"item": k, "stdout": v} for k, v in inspected.items()]},
-                 "_linger": {"skipped": True}, "_boot_unit": {"skipped": True},
+                 "_linger": {"skipped": True}, "_boot_unit": {"skipped": True}, "_retry_timer": {"skipped": True},
                  "_lsc": {"stdout_lines": list(inspected), "rc": 0, "stderr": ""}}
     got, _ = _run_tasks(tmp_path, tasks, variables, "[_persistence_errors, _restart_policies]")
     errors, policies = got
@@ -321,7 +323,7 @@ def test_persistence_accepts_a_rootful_container_named_by_the_enabled_service_un
                      "_service_unit_enabled": {"stdout": enabled},
                      "_service_unit_file": {"content": base64.b64encode(unit.encode()).decode()},
                      "_system_unit": {"stdout": system_unit},
-                     "_linger": {"skipped": True}, "_boot_unit": {"skipped": True},
+                     "_linger": {"skipped": True}, "_boot_unit": {"skipped": True}, "_retry_timer": {"skipped": True},
                      "_lsc": {"stdout_lines": list(inspected), "rc": 0, "stderr": ""}}
         return _run_tasks(tmp_path, tasks, variables, "[_persistence_errors, _unit_started]")[0]
 

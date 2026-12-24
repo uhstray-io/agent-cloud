@@ -210,6 +210,18 @@ fn the_shared_preamble_includes_the_linger_task() {
     );
 }
 
+/// The block that holds `task`: it sets the container user and the unit directories.
+fn block_of<'a>(tasks: &'a [Node], task: &Node) -> &'a Node {
+    tasks
+        .iter()
+        .find(|t| {
+            t.get("block")
+                .and_then(Node::as_seq)
+                .is_some_and(|b| b.contains(task))
+        })
+        .expect("the task sits in a block")
+}
+
 #[test]
 fn the_linger_task_links_podmans_user_boot_unit_as_the_container_user() {
     // Linger alone starts an empty user manager: the unit ships disabled.
@@ -223,14 +235,7 @@ fn the_linger_task_links_podmans_user_boot_unit_as_the_container_user() {
                 == Some("/usr/lib/systemd/user/podman-restart.service")
         })
         .expect("a file task linking /usr/lib/systemd/user/podman-restart.service");
-    let block = tasks
-        .iter()
-        .find(|t| {
-            t.get("block")
-                .and_then(Node::as_seq)
-                .is_some_and(|b| b.contains(link))
-        })
-        .expect("the link task sits in a block that sets the user and the wants directory");
+    let block = block_of(&tasks, link);
 
     let file = link.get("ansible.builtin.file").unwrap();
     assert_eq!(file.get("state").and_then(Node::as_str), Some("link"));
@@ -258,7 +263,7 @@ fn the_linger_task_links_podmans_user_boot_unit_as_the_container_user() {
 const RETRY_UNIT: &str = "platform/playbooks/files/agent-cloud-container-retry.service";
 
 /// Runs the unit's own shell command against fake `podman`, `sleep` and `systemd-run`, and
-/// returns the commands `systemd-run` was given. `states` is what `podman inspect` prints on the
+/// returns the commands `systemd-run` was given. `states` is what `podman ps` prints on the
 /// first and on the second check.
 fn retry_starts(states: [&str; 2]) -> Vec<String> {
     let unit = text::read(RETRY_UNIT);
@@ -277,20 +282,19 @@ fn retry_starts(states: [&str; 2]) -> Vec<String> {
         &[
             (
                 "podman",
-                "if [ \"$1\" = ps ]; then echo any; exit; fi\n\
+                "case \"$*\" in 'ps -a --filter restart-policy=always '*) ;; *) exit 9 ;; esac\n\
                  cat \"$FAKE/state0\"; mv \"$FAKE/state1\" \"$FAKE/state0\" 2>/dev/null; :\n",
             ),
             ("sleep", "exit 0\n"),
             ("systemd-run", "echo \"$*\" >> \"$FAKE/starts\"\n"),
         ],
     );
-    let status = std::process::Command::new("/bin/sh")
+    process::scrubbed("/bin/sh", dir.path())
         .args(["-c", command])
         .env("PATH", path)
         .env("FAKE", dir.path())
-        .status()
-        .unwrap();
-    assert!(status.success(), "the retry command exited with {status}");
+        .assert()
+        .success();
     std::fs::read_to_string(dir.path().join("starts"))
         .unwrap()
         .lines()
@@ -368,31 +372,11 @@ fn the_linger_task_installs_links_and_starts_the_retry_timer_as_the_container_us
         Some("not ansible_check_mode")
     );
     for task in [install, link, start] {
-        let block = tasks
-            .iter()
-            .find(|t| {
-                t.get("block")
-                    .and_then(Node::as_seq)
-                    .is_some_and(|b| b.contains(task))
-            })
-            .expect("the retry tasks sit in the block that sets the container user");
         assert_eq!(
-            block.get("become_user").and_then(Node::as_str),
+            block_of(&tasks, task)
+                .get("become_user")
+                .and_then(Node::as_str),
             Some("{{ linger_user | default(ansible_user) }}")
         );
     }
-}
-
-#[test]
-fn verify_fails_when_the_retry_timer_is_not_linked() {
-    let verify = "platform/playbooks/verify-service-persistence.yml";
-    text::assert_text(
-        verify,
-        "timers.target.wants/agent-cloud-container-retry.timer",
-    );
-    text::assert_text(verify, "_retry_timer.stat.exists | default(false)");
-    text::assert_text(
-        verify,
-        "agent-cloud-container-retry.timer is not enabled for the deploying user",
-    );
 }
