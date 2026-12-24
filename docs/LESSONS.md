@@ -494,3 +494,9 @@ Superseded by L-033
 - **ACCEPTED:** AC-1728, which adds per-user model discovery for the gateway's Codex-compatible clients.
 - **DERIVED:** Client catalogs have distinct contracts: the OpenAI `data[]` list carries visible models, Codex `models[]` lists only Responses-capable models, and `chat_models[]` lists models that support chat. Derive each from the caller-filtered data and keep image and decision models outside both text catalogs. The isolated Codex CLI fixture confirmed that the catalog fields and refresh behavior were accepted; this is local fixture evidence, not a live client or service claim.
 - **APPLIES TO:** Agentgateway model-discovery transformations and fixtures that expose model catalogs to clients with different endpoint capabilities.
+
+### L-082 · 2026-12-24 · playbooks
+
+- **ACCEPTED:** this pull request, proven on a throwaway Ubuntu 24.04 container with rootless podman 4.9.3 under systemd: a `restart: always` container with a published port and `keep-id` stayed stopped after one restart attempt, and a retry unit recovered it.
+- **DERIVED:** Podman 4.9.3 does not restart a rootless `keep-id` container that publishes a port; it makes one attempt and leaves the container `stopped`. Check `podman inspect --format '{{.State.Status}}'`, where `stopped` means podman never finished handling the exit, because `podman ps --filter status=stopped` also matches `exited`. `running` in `podman inspect` does not prove the port is served. A unit that starts a container must run `podman start` in its own scope (`systemd-run --user --scope`), or systemd stops conmon and rootlessport when the unit's `ExecStart` returns.
+- **APPLIES TO:** Rootless podman container persistence in `platform/playbooks/tasks/enable-linger.yml`, the retry unit under `platform/playbooks/files/` and the compose stacks that combine `restart: always` with `keep-id`.

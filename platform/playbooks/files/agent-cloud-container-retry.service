@@ -1,0 +1,16 @@
+# Starts rootless `restart: always` containers that podman 4.9.3 leaves stopped.
+# Podman does not restart a container that uses keep-id and a published port after
+# its process exits (measured in docs/LESSONS.md); this unit starts it again.
+# It selects by `podman inspect` State.Status: `stopped` means podman never finished
+# handling the exit, while `exited` means a deliberate `podman stop`. The filter
+# `podman ps --filter status=stopped` cannot tell the two apart.
+# It runs `podman start` in its own scope, so conmon and rootlessport outlive the
+# oneshot unit. Started from the unit's own cgroup, systemd would kill them when
+# ExecStart returns, and the published port would die with them.
+# A container must be seen stopped on two checks 5 s apart, so a container that is
+# mid-restart is left alone.
+[Unit]
+Description=Start restart=always containers that podman left stopped
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'left() { podman ps -aq --filter restart-policy=always --filter status=exited | xargs -r podman inspect --format "{{.State.Status}} {{.Id}}" | sed -n "s/^stopped //p"; }; first=$(left); [ -n "$first" ] || exit 0; sleep 5; for c in $(left); do case "$first" in *"$c"*) systemd-run --user --scope --quiet podman start "$c" ;; esac; done'

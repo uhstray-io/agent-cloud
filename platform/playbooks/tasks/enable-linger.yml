@@ -24,6 +24,11 @@
 # the task needs no live user bus and runs the same under --check. Skipped when
 # the host has no podman user unit (a Docker-only host).
 #
+# The container retry (agent-cloud-container-retry.service + .timer, files/) starts
+# a restart: always container that podman 4.9.3 leaves stopped after a crash. It is
+# installed and linked the same way, then started on the live user bus outside check
+# mode, so it protects the host before the next reboot.
+#
 # Idempotent: reads the current Linger property first and only enables when off.
 # Requires privilege escalation (become) to set linger for another user.
 #
@@ -85,8 +90,10 @@
   become_user: "{{ linger_user | default(ansible_user) }}"
   vars:
     # getent_passwd[<user>] = [password, uid, gid, gecos, home, shell]
-    _unit_wants_dir: >-
-      {{ ansible_facts.getent_passwd[linger_user | default(ansible_user)][4] }}/.config/systemd/user/default.target.wants
+    _unit_dir: >-
+      {{ ansible_facts.getent_passwd[linger_user | default(ansible_user)][4] }}/.config/systemd/user
+    _unit_wants_dir: "{{ _unit_dir }}/default.target.wants"
+    _unit_uid: "{{ ansible_facts.getent_passwd[linger_user | default(ansible_user)][1] }}"
   block:
     - name: "Ensure the user unit wants directory exists"
       ansible.builtin.file:
@@ -99,3 +106,62 @@
         src: /usr/lib/systemd/user/podman-restart.service
         dest: "{{ _unit_wants_dir }}/podman-restart.service"
         state: link
+
+    # The retry unit starts a container podman 4.9.3 left stopped (keep-id + published port).
+    # Installed as a plain file, so Jinja never reads the `{{.State.Status}}` in it.
+    - name: "Ensure the user unit directory exists"
+      ansible.builtin.file:
+        path: "{{ _unit_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: "Install the container retry service and timer"
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "{{ _unit_dir }}/{{ item }}"
+        mode: "0644"
+      loop:
+        - agent-cloud-container-retry.service
+        - agent-cloud-container-retry.timer
+      register: _retry_units
+
+    - name: "Ensure the user timers wants directory exists"
+      ansible.builtin.file:
+        path: "{{ _unit_dir }}/timers.target.wants"
+        state: directory
+        mode: "0755"
+
+    - name: "Link the container retry timer into timers.target"
+      ansible.builtin.file:
+        src: "{{ _unit_dir }}/agent-cloud-container-retry.timer"
+        dest: "{{ _unit_dir }}/timers.target.wants/agent-cloud-container-retry.timer"
+        state: link
+
+    # Live start, so the retry runs before the next reboot too. XDG_RUNTIME_DIR points systemctl
+    # at the user's bus (without it: "Failed to connect to bus").
+    - name: "Read whether the container retry timer is active"
+      ansible.builtin.command: "systemctl --user is-active agent-cloud-container-retry.timer"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ _unit_uid }}"
+      register: _retry_timer_state
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: "Reload the user manager after the container retry unit changed"
+      ansible.builtin.command: "systemctl --user daemon-reload"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ _unit_uid }}"
+      when:
+        - not ansible_check_mode
+        - _retry_units is changed
+      changed_when: true
+
+    - name: "Start or restart the container retry timer"
+      ansible.builtin.command: "systemctl --user {{ 'restart' if (_retry_units is changed) else 'start' }} agent-cloud-container-retry.timer"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ _unit_uid }}"
+      when:
+        - not ansible_check_mode
+        - _retry_units is changed or (_retry_timer_state.stdout | default('')) != 'active'
+      changed_when: true

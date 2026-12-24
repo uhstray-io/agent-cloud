@@ -237,18 +237,135 @@ fn the_linger_task_links_podmans_user_boot_unit_as_the_container_user() {
         file.get("dest").and_then(Node::as_str),
         Some("{{ _unit_wants_dir }}/podman-restart.service")
     );
-    let wants = block
+    let unit_dir = block
         .get("vars")
-        .and_then(|v| v.get("_unit_wants_dir"))
+        .and_then(|v| v.get("_unit_dir"))
         .and_then(Node::as_str)
         .unwrap_or_default();
     assert!(
-        wants.ends_with("/.config/systemd/user/default.target.wants"),
-        "_unit_wants_dir = {wants:?}"
+        unit_dir.ends_with("/.config/systemd/user"),
+        "_unit_dir = {unit_dir:?}"
     );
     // Owned by the container user, not root, so their systemd reads it.
     assert_eq!(
         block.get("become_user").and_then(Node::as_str),
         Some("{{ linger_user | default(ansible_user) }}")
+    );
+}
+
+/// Podman 4.9.3 does not restart a keep-id container with a published port after it exits, so
+/// a unit must start it again (docs/LESSONS.md). The unit is a plain file, not a template.
+const RETRY_UNIT: &str = "platform/playbooks/files/agent-cloud-container-retry.service";
+const RETRY_TIMER: &str = "platform/playbooks/files/agent-cloud-container-retry.timer";
+
+#[test]
+fn the_retry_unit_starts_containers_in_their_own_scope() {
+    // A `podman start` run from the oneshot's own cgroup is killed when ExecStart returns, and
+    // the published port dies with it.
+    text::assert_text(
+        RETRY_UNIT,
+        "systemd-run --user --scope --quiet podman start \"$c\"",
+    );
+}
+
+#[test]
+fn the_retry_unit_selects_by_inspect_state_not_the_filter() {
+    // `podman ps --filter status=stopped` also matches a deliberate `podman stop` (State exited).
+    text::assert_text(RETRY_UNIT, "--format \"{{.State.Status}} {{.Id}}\"");
+    text::assert_text(RETRY_UNIT, "sed -n \"s/^stopped //p\"");
+    text::assert_text(RETRY_TIMER, "OnUnitInactiveSec=60s");
+}
+
+#[test]
+fn the_linger_task_installs_links_and_starts_the_retry_timer_as_the_container_user() {
+    let tasks = repo::tasks("platform/playbooks/tasks/enable-linger.yml");
+    let names = |t: &Node| -> Vec<String> {
+        t.get("loop")
+            .and_then(Node::as_seq)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|n| n.as_str().map(str::to_owned))
+            .collect()
+    };
+    let block = tasks
+        .iter()
+        .find(|t| {
+            t.get("block").and_then(Node::as_seq).is_some_and(|b| {
+                b.iter().any(|x| {
+                    x.get("ansible.builtin.file")
+                        .and_then(|f| f.get("dest"))
+                        .and_then(Node::as_str)
+                        .is_some_and(|d| d.ends_with("agent-cloud-container-retry.timer"))
+                })
+            })
+        })
+        .expect("a block links the container retry timer");
+    let inner = block
+        .get("block")
+        .and_then(Node::as_seq)
+        .unwrap_or_default();
+
+    let install = inner
+        .iter()
+        .find(|t| t.get("ansible.builtin.copy").is_some())
+        .expect("a copy task installs the retry files");
+    let installed = names(install);
+    assert!(
+        installed.contains(&"agent-cloud-container-retry.service".to_owned())
+            && installed.contains(&"agent-cloud-container-retry.timer".to_owned()),
+        "copy loop = {installed:?}"
+    );
+
+    let link = inner
+        .iter()
+        .find_map(|t| {
+            t.get("ansible.builtin.file").filter(|f| {
+                f.get("dest")
+                    .and_then(Node::as_str)
+                    .is_some_and(|d| d.ends_with("agent-cloud-container-retry.timer"))
+            })
+        })
+        .expect("the timer link task");
+    assert_eq!(
+        link.get("dest").and_then(Node::as_str),
+        Some("{{ _unit_dir }}/timers.target.wants/agent-cloud-container-retry.timer")
+    );
+    assert_eq!(link.get("state").and_then(Node::as_str), Some("link"));
+
+    // The live start runs outside check mode, on the user's bus.
+    let started = inner.iter().any(|t| {
+        t.get("ansible.builtin.command")
+            .and_then(Node::as_str)
+            .is_some_and(|c| {
+                c.contains("agent-cloud-container-retry.timer")
+                    && (c.contains("start") || c.contains("restart"))
+            })
+            && t.get("when").and_then(Node::as_seq).is_some_and(|w| {
+                w.iter()
+                    .any(|x| x.as_str() == Some("not ansible_check_mode"))
+            })
+    });
+    assert!(
+        started,
+        "no live start of the retry timer outside check mode"
+    );
+
+    assert_eq!(
+        block.get("become_user").and_then(Node::as_str),
+        Some("{{ linger_user | default(ansible_user) }}")
+    );
+}
+
+#[test]
+fn verify_fails_when_the_retry_timer_is_not_linked() {
+    let verify = "platform/playbooks/verify-service-persistence.yml";
+    text::assert_text(
+        verify,
+        "timers.target.wants/agent-cloud-container-retry.timer",
+    );
+    text::assert_text(verify, "_retry_timer.stat.exists | default(false)");
+    text::assert_text(
+        verify,
+        "agent-cloud-container-retry.timer is not enabled for the deploying user",
     );
 }
