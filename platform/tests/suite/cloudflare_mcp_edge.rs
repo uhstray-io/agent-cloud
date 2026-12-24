@@ -296,10 +296,6 @@ fn managed_firewall_adoption_preserves_and_guards_existing_rules() {
         managed.contains(r#"id = "zones/${var.zone_id}/${local.managed_firewall_entrypoint.id}""#)
     );
     assert!(managed.contains("prevent_destroy = true"));
-    assert!(
-        managed
-            .contains("rule.action == \"execute\" && rule.enabled && rule.expression == \"true\"")
-    );
     assert!(managed.contains("length(local.managed_firewall_execute_rules) == 2"));
     assert!(
         managed.contains(
@@ -319,6 +315,21 @@ fn managed_firewall_adoption_preserves_and_guards_existing_rules() {
         actual_order.ends_with(&expected_order),
         "execute order: {actual_order:?}"
     );
+    let expected_execute_condition = "condition = length(local.managed_firewall_execute_rules) == 2 && alltrue([ for rule in local.managed_firewall_execute_rules : rule.action == \"execute\" && rule.enabled && rule.expression == \"true\" ])";
+    let actual_execute_precondition = normalized_execute_precondition(&managed);
+    assert_eq!(
+        actual_execute_precondition, expected_execute_condition,
+        "the complete execute-rule precondition must remain exact"
+    );
+    let weakened = managed.replace(
+        r#"rule.expression == "true""#,
+        r#"rule.expression == "true" || true"#,
+    );
+    assert_ne!(
+        normalized_execute_precondition(&weakened),
+        expected_execute_condition,
+        "a widened execute predicate must not satisfy the exact precondition check"
+    );
     for projection in [
         r"^\s*action\s*=\s*rule\.action$",
         r"^\s*ref\s*=\s*rule\.ref$",
@@ -334,6 +345,20 @@ fn managed_firewall_adoption_preserves_and_guards_existing_rules() {
         );
     }
     assert!(managed.contains("if rule.ref != local.inference_chat_exception.ref"));
+}
+
+fn normalized_execute_precondition(managed: &str) -> String {
+    let condition = managed
+        .split("precondition {")
+        .skip(1)
+        .filter_map(|block| {
+            block
+                .split_once("error_message")
+                .map(|(condition, _)| condition)
+        })
+        .find(|condition| condition.contains("length(local.managed_firewall_execute_rules)"))
+        .expect("execute-rule precondition");
+    condition.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[test]

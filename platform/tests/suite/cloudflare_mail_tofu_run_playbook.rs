@@ -58,10 +58,17 @@ case "$1" in
     mkdir -p "$d/providers" && touch "$d/terraform.tfstate"
     exit 0 ;;
   plan)
+    plan_rc="${FAKE_PLAN_RC:-0}"
+    plan_stdout="${FAKE_PLAN_STDOUT:-No changes.}"
+    case "$*" in
+      *edge-dns-verify.tfplan*)
+        plan_rc="${FAKE_VERIFY_PLAN_RC:-0}"
+        plan_stdout="${FAKE_VERIFY_PLAN_STDOUT:-No changes.}" ;;
+    esac
     for a in "$@"; do case "$a" in -out=*) out="${a#-out=}" ;; esac; done
     mkdir -p "$(dirname "$out")" && echo saved > "$out"
-    printf '%s\n' "${FAKE_PLAN_STDOUT:-No changes.}"
-    exit "${FAKE_PLAN_RC:-0}" ;;
+    printf '%s\n' "$plan_stdout"
+    exit "$plan_rc" ;;
   show)
     j="$FAKE_SHOW_JSON"
     rc="${FAKE_SHOW_RC:-0}"
@@ -154,6 +161,8 @@ struct Opts {
     stale: bool,
     plan_rc: i32,
     plan_stdout: String,
+    verify_plan_rc: i32,
+    verify_plan_stdout: String,
     show_rc: i32,
     apply_rc: i32,
     verify_show_rc: Option<i32>,
@@ -276,6 +285,8 @@ fn tofu_run(tmp: &Path, opts: &Opts) -> Run {
         .env("FAKE_SHOW_JSON", &opts.show)
         .env("FAKE_PLAN_RC", opts.plan_rc.to_string())
         .env("FAKE_PLAN_STDOUT", &opts.plan_stdout)
+        .env("FAKE_VERIFY_PLAN_RC", opts.verify_plan_rc.to_string())
+        .env("FAKE_VERIFY_PLAN_STDOUT", &opts.verify_plan_stdout)
         .env("FAKE_SHOW_RC", opts.show_rc.to_string())
         .env("FAKE_APPLY_RC", opts.apply_rc.to_string());
     if let Some(rc) = opts.verify_show_rc {
@@ -337,6 +348,8 @@ fn opts(check: bool, action: &'static str, mail: bool, show: String) -> Opts {
         stale: false,
         plan_rc: 0,
         plan_stdout: "No changes.".to_owned(),
+        verify_plan_rc: 0,
+        verify_plan_stdout: "No changes.".to_owned(),
         show_rc: 0,
         apply_rc: 0,
         verify_show_rc: None,
@@ -401,6 +414,7 @@ fn a_no_mail_apply_uses_the_saved_plan_for_isolated_managed_import() {
         ]
     );
     assert!(!run.out.contains("synthetic-private-import-id"));
+    assert_edge_dns_status(&run, "pass");
 }
 
 #[test]
@@ -462,6 +476,36 @@ fn an_unrelated_no_mail_plan_may_still_change_resources() {
     assert!(run.success, "{}", run.out);
     assert!(run.calls.iter().any(|call| call.command == "apply"));
     assert!(!args(&run).iter().any(|arg| arg.contains("-auto-approve")));
+    assert_edge_dns_status(&run, "pass");
+}
+
+#[test]
+fn a_nonconverged_post_apply_plan_records_edge_dns_failure() {
+    let tmp = TempDir::new().unwrap();
+    let dns_update = json!({
+        "address": "cloudflare_dns_record.platform[\"example\"]",
+        "change": {"actions": ["update"], "before": {}, "after": {}},
+    });
+    let mut o = opts(false, "apply", false, show_json(vec![]));
+    o.verify_plan_rc = 2;
+    o.verify_plan_stdout = "Plan: 0 to add, 1 to change, 0 to destroy.".to_owned();
+    o.verify_show = Some(show_json(vec![dns_update]));
+    let run = tofu_run(tmp.path(), &o);
+    assert!(
+        run.success,
+        "the step result reports nonconvergence: {}",
+        run.out
+    );
+    assert_edge_dns_status(&run, "fail");
+}
+
+fn assert_edge_dns_status(run: &Run, expected: &str) {
+    assert!(run.out.contains("\"step\": \"edge-dns\""), "{}", run.out);
+    assert!(
+        run.out.contains(&format!("\"status\": \"{expected}\"")),
+        "expected edge-dns status {expected}: {}",
+        run.out
+    );
 }
 
 #[test]
