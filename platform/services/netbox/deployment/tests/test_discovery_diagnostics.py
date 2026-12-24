@@ -137,18 +137,18 @@ def test_an_snmp_ingestion_is_a_submission_of_its_own_collector():
     assert {r["signal"] for r in result["signals"] if r["source"] == "snmp_discovery"} == {
         "submission_message",
         "success_message",
-        "warning",
+        "snmp_mapping_missing",
     }
 
 
-def test_an_error_level_line_stays_an_error():
+def test_any_other_warning_that_reports_a_failure_stays_an_error():
     result = MODULE["log_summary"](
-        b'2026-10-15T12:00:00Z {"level":"ERROR","msg":"failed to get policy","backend":"snmp_discovery"}\n'
-        b"2026-10-15T12:00:01Z pfsense_sync failed without a level\n"
+        b'2026-10-15T12:00:00Z {"level":"WARN","msg":"failed to fetch secret","backend":"snmp_discovery"}\n'
+        b'2026-10-15T12:00:01Z {"level":"WARN","msg":"error reading policy","backend":"network_discovery"}\n'
     )
     assert {(r["source"], r["signal"]) for r in result["signals"]} == {
         ("snmp_discovery", "error"),
-        ("pfsense_sync", "error"),
+        ("network_discovery", "error"),
     }
 
 

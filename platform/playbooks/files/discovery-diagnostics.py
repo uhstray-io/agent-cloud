@@ -55,7 +55,9 @@ SIGNALS = {
     "partial_collection": r"skipping .*offline|partial collection|pagination.*failed",
     # The worker collectors log the first form, the agent's own SNMP and network backends the second.
     "submission_message": r"Policy .*Successfully ingested \d+ entities|entities ingested successfully",
-    "error": r"\berror\b|\bexception\b|\bfailed\b",
+    # A healthy SNMP cycle logs this one too, so it is a signal of its own and not an error.
+    "snmp_mapping_missing": r"\berror finding mapping entry\b",
+    "error": r"\berror\b(?! finding mapping entry)|\bexception\b|\bfailed\b",
     "success_message": r"\bsuccess(?:ful|fully)?\b|\bcompleted\b",
 }
 
@@ -124,9 +126,6 @@ def log_summary(raw):
         source = next((name for name in SOURCES if name in message.lower().replace("-", "_")), "unattributed")
         for reason, pattern in SIGNALS.items():
             if re.search(pattern, message, re.IGNORECASE):
-                # A healthy SNMP cycle logs "Error finding mapping entry" at WARN; the agent logs its failures at ERROR.
-                if reason == "error" and '"level":"WARN"' in message:
-                    reason = "warning"
                 key = (source, reason)
                 record = signals.setdefault(
                     key, {"source": source, "signal": reason, "count": 0, "first": recorded, "last": recorded}
