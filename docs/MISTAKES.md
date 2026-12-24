@@ -146,9 +146,9 @@ and why.
 | 3.17 | A dry-run-then-real shell loop launched the real Semaphore run after the dry run failed (local; the real run failed at the same check and changed nothing) | Process | 1 | Convention |
 | 3.18 | Knew the Semaphore root was at its limit and routed the guest grow through a review cycle; the root filled and Postgres crashed about 1.5h before an operator-side grow was authorized | Live state | 1 | Convention (root-disk alert proposed, plan 18 Phase 4) |
 | 3.19 | Grew the down Semaphore root, then ran an unbounded diagnostic before restarting it; the restart came ~11.5h later | Live state | 1 | Convention |
-| 3.20 | **x3** — Launched production Semaphore tasks at the top of the hour, into the scheduled burst; the shared inventory file was removed mid-parse, failing my task; the same race may have caused the four scheduled tasks that started with it to fail (inferred, not proven) (x2: three more launches in forbidden minutes, no failure; x3: 2026-12-04, two launches in forbidden minutes, one failed on the empty inventory) | Live state | 3 | Launcher guard proposed as Plane AC-1393; per-task inventory proposed; widened by 3.22 |
+| 3.20 | **x4** — Launched production Semaphore tasks at the top of the hour, into the scheduled burst; the shared inventory file was removed mid-parse, failing my task; the same race may have caused the four scheduled tasks that started with it to fail (inferred, not proven) (x2: three more launches in forbidden minutes, no failure; x3: 2026-12-04, two launches in forbidden minutes, one failed on the empty inventory; x4: 2026-12-24, a launch 40 s after the :15 slot failed on the empty inventory, and the five-minute unseal schedule leaves no minute the rule allows) | Live state | 4 | Launcher guard proposed as Plane AC-1393; per-task inventory proposed; widened by 3.22 |
 | 3.21 | Merged and synced two shared-inventory switches for a mode never run in production (availability probes on, Alloy self-source declared native) before any proof run read them; every `Deploy o11y` refused until both were reverted (related: 3.15) | Live state | 1 | Convention (merge such a switch off; prove it first); read-only pre-enable gate run proposed |
-| 3.22 | **x4** — A manual launch in a minute 3.20 allows ran into the next schedule slot; the scheduled liveness check that started there failed on an empty shared inventory (link inferred from timing, not proven); widens 3.20 (x2: a check-mode run estimated from older runs ended 21 s into the next slot; that slot's task passed; x4: 2026-12-07, a launch went ahead while the read before it showed a scheduled task still running; that task passed) | Live state | 4 | Convention (finish before the next slot, or accept and check); launcher duration check proposed; Plane AC-1402 |
+| 3.22 | **x5** — A manual launch in a minute 3.20 allows ran into the next schedule slot; the scheduled liveness check that started there failed on an empty shared inventory (link inferred from timing, not proven); widens 3.20 (x2: a check-mode run estimated from older runs ended 21 s into the next slot; that slot's task passed; x4: 2026-12-07, a launch went ahead while the read before it showed a scheduled task still running; that task passed; x5: 2026-12-24, a dry run ended three seconds into an OpenBao unseal run, which failed on the empty inventory) | Live state | 5 | Convention (finish before the next slot, or accept and check); launcher duration check proposed; Plane AC-1402 |
 | 3.23 | Ran an 18-minute production drill whose second deploy clones the moving `dev` head against a SHA pinned at launch; three merges landed mid-drill and the restore refused, leaving the drilled projection live | Live state | 1 | Convention |
 | 3.24 | A deploy placed files OPA reads only at startup and never restarted it; production OPA served its 2026-11-01 policies until 2026-11-12, twelve policy commits not live (widens 3.11) | Live state | 1 | Test for OPA (`opa:` cases in `test_compose_up_if_changed.bats`); general form Convention; verify gap AC-845 |
 | 3.25 | A read-only survey reported the latest node-wide Proxmox backup task failing for lack of space on 2026-10-14; it was filed as evidence for an o11y gate, not raised as an incident, and the nightly backups kept failing almost every night for four more weeks | Live state | 1 | Convention; backup-failure and backup-storage alert proposed |
@@ -260,7 +260,7 @@ and why.
 | 10.12 | A numeric id crossed the Ansible→JSON boundary as a string, so an `!==` guard fired on every issue it checked | Silent type coercion | 1 | Test |
 | 10.13 | `tofu validate` + `plan` passed a ruleset attribute the Cloudflare API rejects on create | Schema ≠ API acceptance | 1 | Convention |
 | 10.14 | A source-address allowlist was proven only where it could not fail, then failed closed in prod | Test that cannot fail | 1 | Convention |
-| 10.15 | Reboot survival was asserted for podman containers and never exercised; the boot unit starts only `restart: always`, and its rootless half was never enabled — OpenBao sat down three days | Mechanism never exercised | 1 | Test (restart policy + boot unit, mutation-proven) |
+| 10.15 | **x2** — Reboot survival was asserted for podman containers and never exercised; the boot unit starts only `restart: always`, and its rootless half was never enabled — OpenBao sat down three days (x2: 2026-12-24, the NetBox orb agent had been down 17 days: its playbook runs it with no restart policy, which the test does not refuse) | Mechanism never exercised | 2 | Test (restart policy + boot unit, mutation-proven); a `run -d` with no `--restart` is not covered |
 | 10.16 | The agentgateway deploy was proven only on ansible-core 2.16, which hid a list-concatenation failure on 2.19+ | Test that cannot fail | 2 | Test (real evaluation, current ansible-core) |
 | 10.17 | A task read `secrets`, which exists only inside manage-secrets' template task: the agentgateway key guard (task 1177) and the step-ca issuer add (task 1971) (widened by 10.32) — **x2** — **x3** (2026-11-09: deploy-console.yml's verify play read a flag defined only in Phase 1's `vars:`, so console deploys after #934 would fail; found by check-mode task 14234) — **x4** (2026-11-09: the console deploy's launch-gate probe sent a bodiless POST, which the gate answers 400 before authenticating, so it could never get its 401; production task 14248) | Mechanism never exercised | 4 | Test (`test_manage_secrets_scope.py`, `test_play_vars_scope.py`, `test_console_gate_probe.py`) |
 | 10.18 | Dry runs of five production playbooks could never pass; a register from a task check mode skips was read later, and nothing had ever run them — **x3** (a dry run reading state it never creates, twice more) | Mechanism never exercised | 3 | Test for #308/#313/#314/#319 and for each later fix; class Convention, **a guard is now owed** (count 3) |
@@ -4702,7 +4702,7 @@ every remote command in a recovery with `timeout`.
 
 ### 3.20 Launched production tasks into the scheduled burst and broke the shared inventory
 
-**Occurrences: 3** — 2026-11-07, 2026-11-10, 2026-12-04
+**Occurrences: 4** — 2026-11-07, 2026-11-10, 2026-12-04, 2026-12-24
 
 **What happened.** On 2026-11-07, running the journal collector rollout (2.3b.5), I launched
 `Deploy o11y Journal Collector (Dev)` at 21:00:10 UTC (task 13410) and its dry-run apply at 22:00:36
@@ -4756,6 +4756,14 @@ nor 19:53. The rule did not fire because it was not recalled: the first approval
 carried a timing condition that was taken as complete. Three occurrences retire `Convention`; the launcher guard this
 entry proposes is now Plane AC-1393.
 
+**Occurrence 4 — 2026-12-24.** Restoring the inference gateway after a power outage, I launched `Deploy agentgateway
+(Dev)` in check mode at 17:15:40 UTC (task 41212), 40 seconds after the :15 slot. It failed at 17:15:45 on "The inventory
+could not be parsed or contained no hosts". The launch printed the clock but nothing acted on it. The rule could not have been
+followed anyway: `Unseal OpenBao (Dev)` runs at `4-59/5 * * * *`, so with the other schedules a slot falls at least every
+five minutes, and no free minute is five minutes after the last one. The minutes listed in the rule above predate that schedule
+and are wrong today (:09, :29, :39 and :59 are unseal slots). Until the per-task inventory copy exists, launch 25 seconds or
+more after a slot, once no other task is running.
+
 ### 3.21 Shared-inventory switches merged and synced before any run had read them
 
 **What happened.** For observability task 2.3c (endpoint availability probes), site-config PR 157
@@ -4788,7 +4796,7 @@ switch can be proven before it is merged. Related: 3.15 (unproven `dev` changes 
 
 ### 3.22 A launch in an allowed minute ran into the next schedule slot; the liveness check there failed on the shared inventory (link inferred)
 
-**Occurrences: 4** — 2026-11-10, 2026-11-27, 2026-12-02, 2026-12-07
+**Occurrences: 5** — 2026-11-10, 2026-11-27, 2026-12-02, 2026-12-07, 2026-12-24
 
 **What happened.** On 2026-11-10 I launched `Provision VM` at 23:08:00 UTC (task 14728) and `Resize VM` at
 23:09:41 UTC (task 14729), both in check mode, both in minutes 3.20's rule allows (:05 to :09). Each ran past
@@ -4833,6 +4841,14 @@ recent durations, which closes it.
 **Occurrence 3 — 2026-12-02.** According to the coordinator's record, a slot-wait loop (a loop that waits for an allowed launch minute) accepted minute :31 for the inspect run of the same leaf in decision 125, which launched at 03:31:04Z, outside the window. Why the rule did not fire: the coordinator's record names no separate cause.
 
 **Occurrence 4 — 2026-12-07.** According to the batch coordinator's record (batch agentgateway-updates, decision 93), the real launch of `Recover VM Guest (Dev)` (Semaphore task 27392) started at 20:35:15 UTC. The read of running tasks at 20:35:10 UTC showed scheduled task 27388 (template 234, 20:30:01 to 20:35:18 UTC) still running, and the launch went ahead because the command did not stop on that read. Task 27388 succeeded. Why the rule did not fire: the running-task read was a separate step whose result nothing acted on, so the launch was sequenced by the clock alone. `scripts/semaphore-launch.py` refuses only while the same template has a running task (`busy` check), not while another template's task runs. The launcher check proposed above (AC-1402) closes this case only if it also refuses while any task in the project is running.
+
+**Occurrence 5 — 2026-12-24.** The first check-mode launch of `Deploy agentgateway (Dev)` after the power outage was created at
+17:13:22 UTC (task 41208) and ended at 17:14:03. `Unseal OpenBao (Dev)` had started at 17:14:01 (task 41209); at 17:14:04 it
+logged "Unable to parse /tmp/semaphore/project_1/inventory_2.yml as an inventory source" and failed. That 41208's finish removed the
+file is inferred from the timing. OpenBao was already unsealed by task 41205 at 17:09:11, and the next unseal run passed (41215,
+17:19), so nothing was lost. It could have been: the job this race broke is the one that brings OpenBao back after an outage, which is
+also when someone is most likely to be launching repairs by hand. Why the rule did not fire: I did not read the schedules in
+`templates.yml` before launching.
 
 ### 3.23 A long drill pinned a SHA at launch but cloned the moving branch for its restore
 
@@ -8115,6 +8131,8 @@ precondition to the deploy playbook when the route carries a source-address matc
 
 ### 10.15 Reboot survival was asserted for podman containers and never exercised
 
+**Occurrences: 2** — 2026-09-22, 2026-12-24
+
 **What happened.** The production OpenBao host rebooted on 2026-09-19. Its container came
 back `Created`, not running, and stayed that way until an operator-authorized SSH session
 started it on 2026-09-22. Every Semaphore deploy that reads OpenBao was blocked for those
@@ -8154,6 +8172,14 @@ include the linger task, and requires that task to link the user unit into
 test of a service host is still not exercised by any automation.
 
 **Enforcement moved — 2026-11-12.** The BATS file was ported to the Rust suite (plan 24) and deleted: `platform/tests/suite/restart_policy.rs::every_services_effective_policy_is_always_or_a_labelled_one_shot_no`, `platform/tests/suite/restart_policy.rs::no_container_is_started_with_restart_unless_stopped`, `platform/tests/suite/restart_policy.rs::the_shared_preamble_includes_the_linger_task` and `platform/tests/suite/restart_policy.rs::the_linger_task_links_podmans_user_boot_unit_as_the_container_user` are its four replacements.
+
+**Occurrence 2 — 2026-12-24.** Checking services after a power outage, I found the NetBox discovery agent (`netbox-orb-agent`)
+stopped since 2026-12-07 20:58 UTC, when its VM was powered down. Discovery and the pfSense sync had not run for 17 days, and
+nothing alerted. `platform/playbooks/tasks/deploy-orb-agent.yml` starts the container with `docker run -d` and no `--restart`
+flag, so its policy is `no`. The 2026-09-22 fix corrected the flag in `platform/services/netbox/deployment/lib/common.sh`, but
+the playbook starts the agent with its own command. The test did not catch it because it refuses `--restart unless-stopped`
+and reads compose files; a `run -d` with no flag passes. Not yet fixed: add `--restart always` to that task, and make the
+test refuse a long-running `run -d` that names no policy.
 
 ### 10.16 The agentgateway deploy was proven only on an executor where its bug could not show
 
