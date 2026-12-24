@@ -8181,8 +8181,9 @@ test of a service host is still not exercised by any automation.
 **Enforcement moved — 2026-11-12.** The BATS file was ported to the Rust suite (plan 24) and deleted: `platform/tests/suite/restart_policy.rs::every_services_effective_policy_is_always_or_a_labelled_one_shot_no`, `platform/tests/suite/restart_policy.rs::no_container_is_started_with_restart_unless_stopped`, `platform/tests/suite/restart_policy.rs::the_shared_preamble_includes_the_linger_task` and `platform/tests/suite/restart_policy.rs::the_linger_task_links_podmans_user_boot_unit_as_the_container_user` are its four replacements.
 
 **Occurrence 2 — 2026-12-24.** Checking services after a power outage, I found the NetBox discovery agent (`netbox-orb-agent`)
-stopped since 2026-12-07 20:58 UTC, when its VM was powered down. Discovery and the pfSense sync had not run for 17 days, and
-nothing alerted. `platform/playbooks/tasks/deploy-orb-agent.yml` started the container with `docker run -d` and no `--restart`
+stopped since 2026-12-07 20:58 UTC, when its VM was powered down. The network scan had not run for 17 days, and nothing
+alerted. (The pfSense, Proxmox and SNMP collectors had stopped earlier, on 2026-10-15, for another reason:
+`plan/development/04-netbox-discovery.md`, "Correction, 2026-12-24". A restart policy does not fix that.) `platform/playbooks/tasks/deploy-orb-agent.yml` started the container with `docker run -d` and no `--restart`
 flag, so its policy was `no`. The 2026-09-22 fix corrected the flag in `platform/services/netbox/deployment/lib/common.sh`, but
 the playbook started the agent with its own command. The test did not catch it because it refuses `--restart unless-stopped`
 and read compose files; a `run -d` with no flag passed. Fixed in the same change as this entry: the task names

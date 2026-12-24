@@ -618,6 +618,23 @@ So the six paths above hold no readable value. With their policies unresolvable,
 agent reports `unknown policy ID` and the scanner exits 1 — which is why `pfsense_sync`,
 `proxmox_discovery` and `snmp_discovery` have all been silently inert.
 
+### Correction, 2026-12-24: the agent's OpenBao token expires, and it does not log in again
+
+The diagnosis above does not fit the logs of the container deployed on 2026-10-14 (read on the NetBox host,
+2026-12-24). That container started at 13:09 UTC and read every secret: the Proxmox and pfSense collectors
+produced entities until 14:00 UTC on 2026-10-15. Its last "Token renewed" line is 12:13 UTC that day, about 23 hours
+after the start. From 14:00 UTC every read answered `403 permission denied`, `secret/services/netbox` included, a path
+`orb-agent.hcl` grants. The agent logs in once, renews that token, and does not log in again when the token reaches its
+maximum lifetime. The network scan went on until the container stopped on 2026-12-07.
+
+The outage above has the same shape: Deploy Orb Agent ran on 2026-04-22 (Semaphore task 167) and the last
+discovery-tagged write is 2026-04-23. So a redeploy restores the three collectors for about a day.
+
+Not verified: the live AppRole's `token_max_ttl` (24 hours is inferred from the times above). Not fixed: the likely
+fix is a periodic token (`token_period`) on the `orb-agent` AppRole, which the agent's own renewals keep alive. Do not
+run `Provision AppRole - Orb Agent` as it stands: `tasks/manage-approle.yml` would give it a 2-hour maximum and
+25 uses, which is shorter still.
+
 ## Scope of impact
 
 - **IPAM is stale as an authority.** Anything that trusts NetBox to know what addresses

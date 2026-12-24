@@ -182,8 +182,9 @@ policy. A re-run changes nothing; `DRY_RUN=1 ./scripts/local-dev.sh run stop-loc
     when its image lacks it (`bootstrap-local-dev.yml`), so the version is not recorded
     in the repo.
   - **Extra containers are not restarted by the service's Deploy.** `netbox-orb-agent`
-    was never part of the compose project; it comes back only through `Deploy Orb Agent
-    (Local)`. The playbook's report says so whenever `stop_extra_containers` is set.
+    was never part of the compose project; it comes back through `Deploy Orb Agent
+    (Local)`, or at the next machine boot. The playbook's report names the containers
+    whenever `stop_extra_containers` is set.
 - **Known ceiling.** The containers keep `restart: always`. Per podman-run(1), a policy
   does not take effect after `podman stop`, but `always` is restarted after a machine
   reboot by `podman-restart.service` even if the user stopped it. After a reboot, run
