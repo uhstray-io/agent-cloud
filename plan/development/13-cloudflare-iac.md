@@ -88,6 +88,32 @@ flowchart TD
 - **Phase 3 — Zone settings + future.** Bring settings (security level, SBFM
   config, etc.) under tofu as needs arise. New CF work starts here by default.
 
+### Managed WAF exception for Freehand SSO chat
+
+Adopt the existing `http_request_firewall_managed` zone entrypoint into the
+Cloudflare OpenTofu root without changing its current managed rules or order.
+The adoption stage emits no exception rule, so import must plan as one import
+and zero resource changes. A later reviewed source change may prepend an
+exact-match exception for the confirmed Freehand `POST
+/v1/sso/chat/completions` request; its match requires the inference host, one
+Bearer Authorization header, and JSON content type. The exception skips only
+the confirmed managed ruleset and rule, not the whole phase or other managed
+rules. Its lifecycle prevents destruction.
+
+Acceptance: the import plan preserves the entrypoint's two existing execute
+rules and has no unrelated drift. The plan must return exit code 2 with only the
+sanitized import action, then a verify plan must return exit code 0 with no
+changes. Focused tests reject a changed execute shape or order and verify the
+exception scope, import ID, and disabled rollout stage.
+Then use **Apply Cloudflare Tofu** through Semaphore for the reviewed adoption,
+verify a zero-diff follow-up, and make any enabling change separately. Plan
+output must not expose the import ID, and the plan and verify action summaries
+must retain any simultaneous update or delete actions. Rollback
+is a reviewed source change that disables the exception; never remove the
+adopted entrypoint or restore the false positive through a console edit. Stop
+before apply if the plan contains anything beyond the expected import or the
+explicit later exception change.
+
 ## 4. Guardrails
 
 - **Adopt with zero-diff.** Every existing resource is imported; `plan` must show

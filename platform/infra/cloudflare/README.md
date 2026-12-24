@@ -39,6 +39,31 @@ This is not an automatic PR-plan/merge-apply pipeline.
 For any future adoption, declare imports and verify the plan preserves existing
 objects before applying; do not recreate live DNS or WAF objects to gain ownership.
 
+### Managed firewall adoption and Freehand exception
+
+`managed-waf.tf` adopts the existing zone entrypoint for
+`http_request_firewall_managed`. Its data-source preconditions fail closed unless
+the entrypoint still contains the two active execute rules in Cloudflare-then-OWASP
+order. The resource projects those existing rule fields, including action
+parameters and logging, and has `prevent_destroy = true`.
+
+The first reviewed plan imports the entrypoint and must return exit code 2 with
+only `<address>: import` in the sanitized action summary; it must not show any
+other action. The import count is not parsed as `plan_changes`, so that evidence
+remains `null` until the resource is adopted. The `inference_chat_exception_enabled` local is
+deliberately `false`, so the exception is not part of the adopted ruleset. After
+the import is applied, its post-apply verify plan must return exit code 0 with
+zero changes. Enabling the exception requires a separate reviewed source change
+and plan. That rule is limited to the exact Freehand POST path on the inference
+host with one nonempty Bearer-shaped Authorization header, JSON content type, and
+no query. The gateway performs authentication. The rule skips the one identified
+Cloudflare managed rule and does not skip the managed phase or OWASP. Rollback is a reviewed
+source change that disables the exception, followed by **Apply Cloudflare Tofu**
+through Semaphore. Stop if adoption or enablement plans any unrelated change.
+After this resource is adopted into the shared R2 state, do not run an older
+checkout of this root against that state; it does not declare this entrypoint and
+could plan to remove it.
+
 ## Mail records
 
 `mail.tf` adopts the zone's existing mail records (MX, TXT, CNAME, none proxied). Plan 29

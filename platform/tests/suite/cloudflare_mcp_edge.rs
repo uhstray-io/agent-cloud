@@ -32,6 +32,7 @@ use agent_cloud_tests::text::{any_line, read};
 const WAF: &str = "platform/infra/cloudflare/waf.tf";
 const RATELIMIT: &str = "platform/infra/cloudflare/ratelimit.tf";
 const DNS: &str = "platform/infra/cloudflare/dns.tf";
+const MANAGED_WAF: &str = "platform/infra/cloudflare/managed-waf.tf";
 
 /// `grep -E pattern`: the matching lines of `text`, in order. Split at each `\n` as grep does, so a
 /// `\r` before it stays part of its line (agent_cloud_tests::text).
@@ -282,4 +283,123 @@ fn mcp_record_is_a_proxied_platform_subdomain() {
         &record,
         r#"^[[:space:]]*name[[:space:]]*=[[:space:]]*"\$\{each\.key\}\.\$\{var\.zone_name\}"$"#
     ));
+}
+
+#[test]
+fn managed_firewall_adoption_preserves_and_guards_existing_rules() {
+    let managed = read(MANAGED_WAF);
+    assert!(managed.contains(r#"data "cloudflare_rulesets" "zone""#));
+    assert!(managed.contains(r#"ruleset.phase == "http_request_firewall_managed""#));
+    assert!(managed.contains(r#"data "cloudflare_ruleset" "current""#));
+    assert!(managed.contains(r#"resource "cloudflare_ruleset" "managed_firewall""#));
+    assert!(
+        managed.contains(r#"id = "zones/${var.zone_id}/${local.managed_firewall_entrypoint.id}""#)
+    );
+    assert!(managed.contains("prevent_destroy = true"));
+    assert!(
+        managed
+            .contains("rule.action == \"execute\" && rule.enabled && rule.expression == \"true\"")
+    );
+    assert!(managed.contains("length(local.managed_firewall_execute_rules) == 2"));
+    assert!(
+        managed.contains(
+            "for rule in local.managed_firewall_execute_rules : rule.action_parameters.id"
+        )
+    );
+    let expected_order = [
+        "efb7b8c949ac4650a09736fc376e9aee",
+        "4814384a9e5d4991b9815dcfc25d2f1f",
+    ];
+    let actual_order = matching_lines(&managed, r#"^        "[0-9a-f]{32}",$"#)
+        .into_iter()
+        .map(|line| line.trim().trim_matches(','))
+        .map(|line| line.trim_matches('"'))
+        .collect::<Vec<_>>();
+    assert!(
+        actual_order.ends_with(&expected_order),
+        "execute order: {actual_order:?}"
+    );
+    for projection in [
+        r"^\s*action\s*=\s*rule\.action$",
+        r"^\s*ref\s*=\s*rule\.ref$",
+        r"^\s*expression\s*=\s*rule\.expression$",
+        r"^\s*enabled\s*=\s*rule\.enabled$",
+        r"^\s*description\s*=\s*rule\.description$",
+        r"^\s*action_parameters\s*=\s*rule\.action_parameters$",
+        r"^\s*logging\s*=\s*try\(rule\.logging, null\)$",
+    ] {
+        assert!(
+            any_line(&managed, projection),
+            "missing rule projection: {projection}"
+        );
+    }
+    assert!(managed.contains("if rule.ref != local.inference_chat_exception.ref"));
+}
+
+#[test]
+fn freehand_exception_skips_one_rule_for_the_exact_bearer_shaped_json_post() {
+    let managed = read(MANAGED_WAF);
+    let exception = sed_range(
+        &managed,
+        |line| line.starts_with("  inference_chat_exception = {"),
+        |line| line == "  }",
+    );
+    assert!(
+        !exception.is_empty(),
+        "{MANAGED_WAF}: no Freehand exception"
+    );
+    assert!(exception.contains("action      = \"skip\""));
+    let expressions = matching_lines(&exception, r"^\s*expression\s*=");
+    assert_eq!(expressions.len(), 1);
+    let actual_expression = expressions[0].split_once('=').unwrap().1.trim();
+    let expected_expression = r#""(http.host eq \"${local.inference_host}\" and http.request.method eq \"POST\" and http.request.uri.path eq \"/v1/sso/chat/completions\" and http.request.uri.query eq \"\" and len(http.request.headers[\"authorization\"]) eq 1 and starts_with(lower(http.request.headers[\"authorization\"][0]), \"bearer \") and len(http.request.headers[\"authorization\"][0]) > 7 and len(http.request.headers[\"content-type\"]) eq 1 and lower(http.request.headers[\"content-type\"][0]) eq \"application/json\")""#;
+    assert_eq!(actual_expression, expected_expression);
+
+    let parameters = sed_range(
+        &exception,
+        |line| line.trim_start().starts_with("action_parameters = {"),
+        |line| line == "    }",
+    );
+    let parameters = parameters.lines().map(str::trim).collect::<Vec<_>>();
+    assert_eq!(
+        parameters,
+        [
+            "action_parameters = {",
+            "rules = {",
+            "\"efb7b8c949ac4650a09736fc376e9aee\" = [\"64fa151963064ea09fc8a7df851d2f71\"]",
+            "}",
+            "}",
+        ]
+    );
+    assert!(exception.contains("logging = {"));
+    assert!(exception.contains("enabled = true"));
+    assert!(
+        !exception.contains("phases"),
+        "the rule must not skip a phase"
+    );
+
+    let concat = sed_range(
+        &managed,
+        |line| line.trim_start().starts_with("rules = concat("),
+        |line| line.trim() == ")",
+    );
+    let concat = concat.lines().map(str::trim).collect::<Vec<_>>();
+    assert_eq!(
+        concat,
+        [
+            "rules = concat(",
+            "local.inference_chat_exception_enabled ? [local.inference_chat_exception] : [],",
+            "local.managed_firewall_existing_rules,",
+            ")",
+        ]
+    );
+    assert!(any_line(
+        &managed,
+        r"^  inference_chat_exception_enabled = (true|false)$"
+    ));
+    assert!(managed.contains("local.managed_firewall_rules[0].action == \"skip\""));
+    assert!(
+        managed
+            .contains("local.managed_firewall_rules[0].ref == local.inference_chat_exception.ref")
+    );
 }

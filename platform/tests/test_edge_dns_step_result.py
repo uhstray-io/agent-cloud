@@ -152,6 +152,57 @@ def test_the_post_apply_plan_is_listed_the_same_way(tmp_path):
     assert '"cloudflare_record.app: update"' in _run.stdout and SECRET_ORIGIN not in _run.stdout
 
 
+MANAGED_IMPORT_ID = "zones/11111111111111111111111111111111/22222222222222222222222222222222"
+
+
+def _managed_import_plan(actions):
+    return json.dumps({"resource_changes": [{
+        "address": "cloudflare_ruleset.managed_firewall",
+        "change": {"actions": actions, "importing": {"id": MANAGED_IMPORT_ID}},
+    }]})
+
+
+@needs_ansible
+def test_import_only_plan_reports_import_without_its_id(tmp_path):
+    res = _run(
+        tmp_path,
+        {"rc": 2, "stdout": "Plan: 1 to import, 0 to add, 0 to change, 0 to destroy.\n"},
+        SKIPPED,
+        "plan",
+        show_plan={"rc": 0, "stdout": _managed_import_plan(["no-op"])},
+    )
+    assert res["status"] == "fail" and res["evidence"] == {"plan_changes": None}
+    assert '"cloudflare_ruleset.managed_firewall: import"' in _run.stdout
+    assert MANAGED_IMPORT_ID not in _run.stdout
+
+
+@needs_ansible
+def test_import_and_update_are_both_reported_in_plan_and_verify(tmp_path):
+    res = _run(
+        tmp_path,
+        {"rc": 2, "stdout": "Plan: 1 to import, 0 to add, 1 to change, 0 to destroy.\n"},
+        SKIPPED,
+        "plan",
+        show_plan={"rc": 0, "stdout": _managed_import_plan(["update"])},
+    )
+    assert res["status"] == "fail"
+    assert '"cloudflare_ruleset.managed_firewall: import"' in _run.stdout
+    assert '"cloudflare_ruleset.managed_firewall: update"' in _run.stdout
+    assert MANAGED_IMPORT_ID not in _run.stdout
+
+    res = _run(
+        tmp_path,
+        SKIPPED,
+        {"rc": 2, "stdout": "Plan: 1 to import, 0 to add, 0 to change, 1 to destroy.\n"},
+        "apply",
+        show_verify={"rc": 0, "stdout": _managed_import_plan(["delete"])},
+    )
+    assert res["status"] == "fail" and "after apply" in res["error"]
+    assert '"cloudflare_ruleset.managed_firewall: import"' in _run.stdout
+    assert '"cloudflare_ruleset.managed_firewall: delete"' in _run.stdout
+    assert MANAGED_IMPORT_ID not in _run.stdout
+
+
 # A fake tofu that writes what the real one would: init fills the data directory
 # (TF_DATA_DIR, else .terraform/ in the working directory) and rewrites the lock file unless
 # -lockfile=readonly; plan saves its -out file. It logs each call with the data directory.

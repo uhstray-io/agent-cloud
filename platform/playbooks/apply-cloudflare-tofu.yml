@@ -680,6 +680,9 @@
             {%- if (_show_plan is skipped) or (_show_plan.rc | default(1)) != 0 -%}{{ none }}
             {%- else -%}{%- set out = [] -%}
             {%- for rc in ((_show_plan.stdout | from_json).resource_changes | default([])) -%}
+            {%- if rc.change.importing is defined and rc.change.importing is not none -%}
+            {%- set _ = out.append(rc.address ~ ': import') -%}
+            {%- endif -%}
             {%- if rc.change.actions != ['no-op'] -%}
             {%- set _ = out.append(rc.address ~ ': ' ~ (rc.change.actions | join('/'))) -%}
             {%- endif -%}{%- endfor -%}{{ out }}{%- endif -%}
@@ -687,6 +690,9 @@
             {%- if (_tf_show_verify is skipped) or (_tf_show_verify.rc | default(1)) != 0 -%}{{ none }}
             {%- else -%}{%- set out = [] -%}
             {%- for rc in ((_tf_show_verify.stdout | from_json).resource_changes | default([])) -%}
+            {%- if rc.change.importing is defined and rc.change.importing is not none -%}
+            {%- set _ = out.append(rc.address ~ ': import') -%}
+            {%- endif -%}
             {%- if rc.change.actions != ['no-op'] -%}
             {%- set _ = out.append(rc.address ~ ': ' ~ (rc.change.actions | join('/'))) -%}
             {%- endif -%}{%- endfor -%}{{ out }}{%- endif -%}
