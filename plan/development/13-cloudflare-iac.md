@@ -93,8 +93,11 @@ flowchart TD
 Adopt the existing `http_request_firewall_managed` zone entrypoint into the
 Cloudflare OpenTofu root without changing its current managed rules or order.
 The adoption stage emits no exception rule, so import must plan as one import
-and zero resource changes. A later reviewed source change may prepend an
-exact-match exception for the confirmed Freehand `POST
+and zero resource changes. An adoption-only precondition refuses any existing
+leading skip, including this configuration's future exception. A later reviewed
+activation change must remove that temporary precondition and enable the
+exception together; changing the flag alone is insufficient. The exception is
+an exact-match skip for the confirmed Freehand `POST
 /v1/sso/chat/completions` request; its match requires the inference host, one
 Bearer Authorization header, and JSON content type. The exception skips only
 the confirmed managed ruleset and rule, not the whole phase or other managed
@@ -104,7 +107,9 @@ Acceptance: the import plan preserves the entrypoint's two existing execute
 rules and has no unrelated drift. The plan must return exit code 2 with only the
 sanitized import action, then a verify plan must return exit code 0 with no
 changes. Focused tests reject a changed execute shape or order and verify the
-exception scope, import ID, and disabled rollout stage.
+exception scope, import ID, disabled rollout stage, and adoption-only refusal of
+an already-present leading exception. The later activation change removes only
+that temporary refusal after the imported resource is established.
 Then use **Apply Cloudflare Tofu** through Semaphore for the reviewed adoption,
 verify a zero-diff follow-up, and make any enabling change separately. Plan
 output must not expose the import ID, and the plan and verify action summaries

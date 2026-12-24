@@ -81,6 +81,9 @@ def _run(tmp_path, tf_plan, tf_verify, action, show_plan=None, show_verify=None,
                                               "rule_ref": plan_guard.RULE_REF, "position": plan_guard.RULE_INDEX,
                                               "actions": ["no-op"], "digest_matches": False,
                                               "root_field_changes": []},
+                         "_managed_import_guard_script": str(
+                             REPO / "platform/playbooks/files/cloudflare_managed_import_guard.py"
+                         ),
                          "tofu_action": action},
                 "tasks": tail}]
     (tmp_path / "p.yml").write_text(json.dumps(harness))
@@ -250,6 +253,9 @@ def _tofu_run(tmp_path, check, plan_rc=0, plan_stdout="No changes.", init_rc=0, 
                          "_cloudflare_grafana_guard": grafana_guard,
                          "_tf_guard_script": str(
                              guard_script or REPO / "platform/playbooks/files/cloudflare_grafana_plan_guard.py"
+                         ),
+                         "_managed_import_guard_script": str(
+                             REPO / "platform/playbooks/files/cloudflare_managed_import_guard.py"
                          ),
                          "_caddy_ip": SECRET_ORIGIN,
                          "_cf": {"r2_access_key_id": "a", "r2_secret_access_key": "b", "api_token": "c"}},

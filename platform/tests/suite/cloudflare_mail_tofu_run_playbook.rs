@@ -21,6 +21,7 @@ const PLAYBOOK: &str = "platform/playbooks/apply-cloudflare-tofu.yml";
 const EMIT: &str = "platform/playbooks/tasks/emit-step-result.yml";
 const GRAFANA_GUARD: &str = "platform/playbooks/files/cloudflare_grafana_plan_guard.py";
 const MAIL_GUARD: &str = "platform/playbooks/files/cloudflare_mail_plan_guard.py";
+const MANAGED_IMPORT_GUARD: &str = "platform/playbooks/files/cloudflare_managed_import_guard.py";
 const COMMENT_BEFORE: &str = "note-before-4711";
 const COMMENT_AFTER: &str = "note-after-4712";
 
@@ -59,8 +60,8 @@ case "$1" in
   plan)
     for a in "$@"; do case "$a" in -out=*) out="${a#-out=}" ;; esac; done
     mkdir -p "$(dirname "$out")" && echo saved > "$out"
-    echo "No changes."
-    exit 0 ;;
+    printf '%s\n' "${FAKE_PLAN_STDOUT:-No changes.}"
+    exit "${FAKE_PLAN_RC:-0}" ;;
   show)
     j="$FAKE_SHOW_JSON"
     rc="${FAKE_SHOW_RC:-0}"
@@ -118,6 +119,16 @@ fn show_json(changes: Vec<Value>) -> String {
     json!({"applyable": true, "errored": false, "resource_changes": changes}).to_string()
 }
 
+fn managed_import_entry() -> Value {
+    json!({
+        "address": "cloudflare_ruleset.managed_firewall",
+        "change": {
+            "actions": ["no-op"],
+            "importing": {"id": "synthetic-private-import-id"},
+        },
+    })
+}
+
 fn noop_show() -> String {
     show_json(vec![
         mail_entry(
@@ -141,6 +152,8 @@ struct Opts {
     mail: bool,
     show: String,
     stale: bool,
+    plan_rc: i32,
+    plan_stdout: String,
     show_rc: i32,
     apply_rc: i32,
     verify_show_rc: Option<i32>,
@@ -229,6 +242,10 @@ fn tofu_run(tmp: &Path, opts: &Opts) -> Run {
             "_mail_guard_script",
             json!(repo::path(MAIL_GUARD).display().to_string()),
         ),
+        (
+            "_managed_import_guard_script",
+            json!(repo::path(MANAGED_IMPORT_GUARD).display().to_string()),
+        ),
         ("_caddy_ip", json!("203.0.113.77")),
         (
             "_cf",
@@ -257,6 +274,8 @@ fn tofu_run(tmp: &Path, opts: &Opts) -> Run {
         .env("ANSIBLE_SHOW_CUSTOM_STATS", "1")
         .env("FAKE_TOFU_LOG", &log)
         .env("FAKE_SHOW_JSON", &opts.show)
+        .env("FAKE_PLAN_RC", opts.plan_rc.to_string())
+        .env("FAKE_PLAN_STDOUT", &opts.plan_stdout)
         .env("FAKE_SHOW_RC", opts.show_rc.to_string())
         .env("FAKE_APPLY_RC", opts.apply_rc.to_string());
     if let Some(rc) = opts.verify_show_rc {
@@ -316,6 +335,8 @@ fn opts(check: bool, action: &'static str, mail: bool, show: String) -> Opts {
         mail,
         show,
         stale: false,
+        plan_rc: 0,
+        plan_stdout: "No changes.".to_owned(),
         show_rc: 0,
         apply_rc: 0,
         verify_show_rc: None,
@@ -332,7 +353,9 @@ fn a_run_with_no_mail_records_calls_tofu_as_before() {
             "apply",
             vec![
                 INIT,
-                "apply -input=false -no-color -auto-approve",
+                PLAN,
+                SHOW,
+                "apply -input=false -no-color .terraform/edge-dns.tfplan",
                 VERIFY,
                 VERIFY_SHOW,
             ],
@@ -347,8 +370,98 @@ fn a_run_with_no_mail_records_calls_tofu_as_before() {
             assert!(!call.ac_mail, "{action}: {}", call.args);
             assert!(!call.imports, "{action}: {}", call.args);
         }
+        assert!(!args(&run).iter().any(|arg| arg.contains("-auto-approve")));
         assert!(!tmp.path().join("tf/mail-imports.tf").exists());
     }
+}
+
+#[test]
+fn a_no_mail_apply_uses_the_saved_plan_for_isolated_managed_import() {
+    let tmp = TempDir::new().unwrap();
+    let mut o = opts(
+        false,
+        "apply",
+        false,
+        show_json(vec![managed_import_entry()]),
+    );
+    o.plan_rc = 2;
+    o.plan_stdout = "Plan: 1 to import, 0 to add, 0 to change, 0 to destroy.".to_owned();
+    o.verify_show = Some(show_json(vec![]));
+    let run = tofu_run(tmp.path(), &o);
+    assert!(run.success, "{}", run.out);
+    assert_eq!(
+        args(&run),
+        [
+            INIT,
+            PLAN,
+            SHOW,
+            "apply -input=false -no-color .terraform/edge-dns.tfplan",
+            VERIFY,
+            VERIFY_SHOW
+        ]
+    );
+    assert!(!run.out.contains("synthetic-private-import-id"));
+}
+
+#[test]
+fn a_mixed_managed_import_plan_is_refused_before_apply() {
+    let tmp = TempDir::new().unwrap();
+    let dns_update = json!({
+        "address": "cloudflare_dns_record.platform[\"example\"]",
+        "change": {"actions": ["update"], "before": {}, "after": {}},
+    });
+    let mut o = opts(
+        false,
+        "apply",
+        false,
+        show_json(vec![managed_import_entry(), dns_update]),
+    );
+    o.plan_rc = 2;
+    o.plan_stdout = "Plan: 1 to import, 0 to add, 1 to change, 0 to destroy.".to_owned();
+    let run = tofu_run(tmp.path(), &o);
+    assert!(!run.success, "{}", run.out);
+    assert!(
+        run.out.contains("Cloudflare apply refused: the saved plan is invalid or its managed firewall import is not isolated."),
+        "{}",
+        run.out
+    );
+    assert!(!run.calls.iter().any(|call| call.command == "apply"));
+    assert!(!run.out.contains("synthetic-private-import-id"));
+}
+
+#[test]
+fn a_no_mail_apply_rejects_failed_or_malformed_plan_show_before_apply() {
+    for (case, show, show_rc) in [
+        ("failed show", show_json(vec![]), 1),
+        ("malformed JSON", "not-json".to_owned(), 0),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let mut o = opts(false, "apply", false, show);
+        o.show_rc = show_rc;
+        let run = tofu_run(tmp.path(), &o);
+        assert!(!run.success, "{case}: {}", run.out);
+        assert!(
+            !run.calls.iter().any(|call| call.command == "apply"),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn an_unrelated_no_mail_plan_may_still_change_resources() {
+    let tmp = TempDir::new().unwrap();
+    let dns_update = json!({
+        "address": "cloudflare_dns_record.platform[\"example\"]",
+        "change": {"actions": ["update"], "before": {}, "after": {}},
+    });
+    let mut o = opts(false, "apply", false, show_json(vec![dns_update]));
+    o.plan_rc = 2;
+    o.plan_stdout = "Plan: 0 to add, 1 to change, 0 to destroy.".to_owned();
+    o.verify_show = Some(show_json(vec![]));
+    let run = tofu_run(tmp.path(), &o);
+    assert!(run.success, "{}", run.out);
+    assert!(run.calls.iter().any(|call| call.command == "apply"));
+    assert!(!args(&run).iter().any(|arg| arg.contains("-auto-approve")));
 }
 
 #[test]

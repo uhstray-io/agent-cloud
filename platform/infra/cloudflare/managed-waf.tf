@@ -71,6 +71,11 @@ resource "cloudflare_ruleset" "managed_firewall" {
     prevent_destroy = true
 
     precondition {
+      condition     = length(local.managed_firewall_rules) == 2
+      error_message = "Initial adoption requires only the two pre-existing managed execute rules; activate the Freehand exception in a separate reviewed change."
+    }
+
+    precondition {
       condition = length(local.managed_firewall_execute_rules) == 2 && alltrue([
         for rule in local.managed_firewall_execute_rules :
         rule.action == "execute" && rule.enabled && rule.expression == "true"
