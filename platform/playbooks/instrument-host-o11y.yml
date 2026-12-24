@@ -389,12 +389,18 @@
               register: _ih_boot_links
               check_mode: false
 
+        # Empty where the read-back was skipped: a skipped item has no stat.
+        - name: "List the user units that are not linked"
+          ansible.builtin.set_fact:
+            _ih_unlinked: >-
+              {{ _ih_boot_links.results | selectattr('stat', 'defined') | rejectattr('stat.exists')
+                 | map(attribute='item') | list }}
+
         - name: "Decide whether reboot persistence needs changing"
           ansible.builtin.set_fact:
             _ih_persist_change: >-
               {{ (_ih_engine == 'podman' and not (_ih_become | bool) and not (groups['all'] | local_dev_inventory))
-                 and not ('Linger=yes' in (_ih_linger.stdout | default(''))
-                          and (_ih_boot_links.results | rejectattr('stat.exists') | list | length == 0)) }}
+                 and not ('Linger=yes' in (_ih_linger.stdout | default('')) and _ih_unlinked == []) }}
 
         - name: "Refuse an exporter that would not start at boot"
           ansible.builtin.assert:
@@ -402,7 +408,7 @@
             fail_msg: >-
               the exporter would not start after a reboot: linger
               {{ (_ih_linger.stdout | default('') | trim) or 'unknown' }}, user units not linked:
-              {{ _ih_boot_links.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') or 'none' }}
+              {{ _ih_unlinked | join(', ') or 'none' }}
               (enable-linger.yml links them only when the host ships
               /usr/lib/systemd/user/podman-restart.service)
           when: not ansible_check_mode
