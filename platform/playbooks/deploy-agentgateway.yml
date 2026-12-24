@@ -1926,7 +1926,8 @@
         - _img_all | length > 0
 
     # The one body every image probe sends: 1024x1024 is the only size measured as accepted by the image server.
-    # Z-Image-Turbo is a few-step model; without num_inference_steps the render took about 115 s, over the 120 s probe limit.
+    # Nine steps and guidance 0 are the values dgx-spark's docs/IMAGE-ENDPOINT.md records for Z-Image-Turbo: about 7 s a
+    # render there. With the server's defaults this probe took 114 to 123 s against its 120 s limit and failed at random.
     - name: "Image probes: set the request body"
       ansible.builtin.set_fact:
         _verify_image_body:

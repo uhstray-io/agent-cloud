@@ -1,6 +1,6 @@
-# Starts rootless `restart: always` containers that podman 4.9.3 leaves stopped.
-# Podman does not restart a container that uses keep-id and a published port after
-# its process exits (measured in docs/LESSONS.md); this unit starts it again.
+# Starts rootless `restart: always` containers that podman 4.9.3 leaves stopped after a
+# crash (docs/LESSONS.md L-082). Interim: it goes when each service gets its own Quadlet or
+# systemd unit (plan/architecture/01-automation-model.md, section 7, item 6).
 # It selects by `podman inspect` State.Status: `stopped` means podman never finished
 # handling the exit, while `exited` means a deliberate `podman stop`. The filter
 # `podman ps --filter status=stopped` cannot tell the two apart.

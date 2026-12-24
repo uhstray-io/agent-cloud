@@ -38,14 +38,14 @@
 #                     miss fails and names Deploy agentgateway, the one writer. Used by the
 #                     daily renewal, which must not gain sudo or OpenBao dependencies.
 
-# The results this file registers (_agwr_hosts, _agwr_getent, _agwr_cloud) decide its verdicts; an
-# extra var outranks register, so refuse each one here, for every caller
+# The results this file registers and the file list it sets decide what it writes and its verdicts;
+# an extra var outranks both, so refuse each one here, for every caller
 # (tasks/refuse-var-overrides.yml). The inputs above are include vars, which outrank set_fact, so
 # a caller that must not be redirected refuses those itself before the include
 # (run-agw-conformance.yml).
 - name: "Probe resolution: refuse extra-var overrides of its internal names"
   ansible.builtin.include_tasks: refuse-var-overrides.yml
-  loop: [_agwr_hosts, _agwr_getent, _agwr_cloud]
+  loop: [_agwr_hosts, _agwr_getent, _agwr_cloud, _agwr_files]
   loop_control:
     loop_var: _rvo_name
 
@@ -73,19 +73,21 @@
   become: false
   when: not (_agwr_check_only | default(false) | bool)
 
+# Set in check-only mode too: a skipped task still needs its loop to be a list.
+- name: "Probe resolution: list the files that carry the interim line"
+  ansible.builtin.set_fact:
+    _agwr_files: >-
+      {{ [_agwr_hosts_file | default('/etc/hosts')]
+      + ([_agwr_cloud.stat.path] if _agwr_cloud.stat.exists | default(false) else []) }}
+
 - name: "Probe resolution: map the server leaf's name to the published bind (interim, task 7.2)"
   ansible.builtin.lineinfile:
     path: "{{ _agwr_file }}"
     regexp: '# agent-cloud-managed: agw-probe \(interim, task 7\.2\)$'
     line: "{{ _agwr_ip }} {{ _agwr_name }} # agent-cloud-managed: agw-probe (interim, task 7.2)"
-  loop: "{{ _agwr_targets }}"
+  loop: "{{ _agwr_files }}"
   loop_control:
     loop_var: _agwr_file
-  vars:
-    _agwr_targets: >-
-      {{ [_agwr_hosts_file | default('/etc/hosts')]
-      + ([_agwr_cloud_template | default('/etc/cloud/templates/hosts.debian.tmpl', true)]
-         if (_agwr_cloud is defined and _agwr_cloud.stat.exists) else []) }}
   become: true
   when:
     - not (agw_internal_dns_authoritative | default(false) | bool)
@@ -98,14 +100,9 @@
     path: "{{ _agwr_file }}"
     regexp: '# agent-cloud-managed: agw-probe \(interim, task 7\.2\)$'
     state: absent
-  loop: "{{ _agwr_targets }}"
+  loop: "{{ _agwr_files }}"
   loop_control:
     loop_var: _agwr_file
-  vars:
-    _agwr_targets: >-
-      {{ [_agwr_hosts_file | default('/etc/hosts')]
-      + ([_agwr_cloud_template | default('/etc/cloud/templates/hosts.debian.tmpl', true)]
-         if (_agwr_cloud is defined and _agwr_cloud.stat.exists) else []) }}
   become: true
   when:
     - agw_internal_dns_authoritative | default(false) | bool

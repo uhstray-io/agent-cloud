@@ -118,8 +118,7 @@
       check_mode: false
       when: (_engine == 'podman' and not (groups['all'] | local_dev_inventory) and not (podman_rootful | default(false) | bool))
 
-    # The container retry timer restarts a container podman left stopped after a crash (keep-id + port).
-    # Linked by tasks/enable-linger.yml, so a host without the link has no retry.
+    # Linked by tasks/enable-linger.yml; a host without it leaves a crashed container down (docs/LESSONS.md L-082).
     - name: "Rootless podman on Linux: is the container retry timer enabled?"
       ansible.builtin.stat:
         path: >-

@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use agent_cloud_tests::process;
 use agent_cloud_tests::repo;
 use agent_cloud_tests::text;
 use agent_cloud_tests::yaml::{self, Node};
@@ -253,107 +254,133 @@ fn the_linger_task_links_podmans_user_boot_unit_as_the_container_user() {
     );
 }
 
-/// Podman 4.9.3 does not restart a keep-id container with a published port after it exits, so
-/// a unit must start it again (docs/LESSONS.md). The unit is a plain file, not a template.
+/// Starts the containers podman 4.9.3 leaves stopped after a crash (docs/LESSONS.md L-082).
 const RETRY_UNIT: &str = "platform/playbooks/files/agent-cloud-container-retry.service";
-const RETRY_TIMER: &str = "platform/playbooks/files/agent-cloud-container-retry.timer";
+
+/// Runs the unit's own shell command against fake `podman`, `sleep` and `systemd-run`, and
+/// returns the commands `systemd-run` was given. `states` is what `podman inspect` prints on the
+/// first and on the second check.
+fn retry_starts(states: [&str; 2]) -> Vec<String> {
+    let unit = text::read(RETRY_UNIT);
+    let command = unit
+        .lines()
+        .find_map(|l| l.strip_prefix("ExecStart=/bin/sh -c '"))
+        .and_then(|l| l.strip_suffix('\''))
+        .expect("ExecStart runs one single-quoted /bin/sh command");
+    let dir = tempfile::tempdir().unwrap();
+    for (n, text) in states.iter().enumerate() {
+        std::fs::write(dir.path().join(format!("state{n}")), text).unwrap();
+    }
+    std::fs::write(dir.path().join("starts"), "").unwrap();
+    let path = process::fake_bin(
+        dir.path(),
+        &[
+            (
+                "podman",
+                "if [ \"$1\" = ps ]; then echo any; exit; fi\n\
+                 cat \"$FAKE/state0\"; mv \"$FAKE/state1\" \"$FAKE/state0\" 2>/dev/null; :\n",
+            ),
+            ("sleep", "exit 0\n"),
+            ("systemd-run", "echo \"$*\" >> \"$FAKE/starts\"\n"),
+        ],
+    );
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", command])
+        .env("PATH", path)
+        .env("FAKE", dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success(), "the retry command exited with {status}");
+    std::fs::read_to_string(dir.path().join("starts"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
 
 #[test]
-fn the_retry_unit_starts_containers_in_their_own_scope() {
-    // A `podman start` run from the oneshot's own cgroup is killed when ExecStart returns, and
-    // the published port dies with it.
-    text::assert_text(
-        RETRY_UNIT,
-        "systemd-run --user --scope --quiet podman start \"$c\"",
+fn the_retry_unit_starts_only_containers_podman_left_stopped_on_both_checks() {
+    // aaa stays stopped. bbb was stopped by a person (`exited`). ccc came back between the checks,
+    // and ddd stopped only after the first one, so both may still be mid-restart.
+    // Its own scope: a `podman start` in the oneshot's cgroup dies when ExecStart returns.
+    assert_eq!(
+        retry_starts([
+            "stopped aaa\nexited bbb\nstopped ccc\n",
+            "stopped aaa\nexited bbb\nrunning ccc\nstopped ddd\n",
+        ]),
+        ["--user --scope --quiet podman start aaa"]
     );
 }
 
 #[test]
-fn the_retry_unit_selects_by_inspect_state_not_the_filter() {
-    // `podman ps --filter status=stopped` also matches a deliberate `podman stop` (State exited).
-    text::assert_text(RETRY_UNIT, "--format \"{{.State.Status}} {{.Id}}\"");
-    text::assert_text(RETRY_UNIT, "sed -n \"s/^stopped //p\"");
-    text::assert_text(RETRY_TIMER, "OnUnitInactiveSec=60s");
+fn the_retry_unit_starts_nothing_when_no_container_is_left_stopped() {
+    assert!(retry_starts(["exited bbb\n", "stopped aaa\n"]).is_empty());
 }
 
 #[test]
 fn the_linger_task_installs_links_and_starts_the_retry_timer_as_the_container_user() {
     let tasks = repo::tasks("platform/playbooks/tasks/enable-linger.yml");
-    let names = |t: &Node| -> Vec<String> {
-        t.get("loop")
-            .and_then(Node::as_seq)
-            .unwrap_or_default()
+    let named = |name: &str| {
+        tasks
             .iter()
-            .filter_map(|n| n.as_str().map(str::to_owned))
-            .collect()
+            .find(|t| t.get("name").and_then(Node::as_str) == Some(name))
+            .unwrap_or_else(|| panic!("no task named {name:?}"))
     };
-    let block = tasks
-        .iter()
-        .find(|t| {
-            t.get("block").and_then(Node::as_seq).is_some_and(|b| {
-                b.iter().any(|x| {
-                    x.get("ansible.builtin.file")
-                        .and_then(|f| f.get("dest"))
-                        .and_then(Node::as_str)
-                        .is_some_and(|d| d.ends_with("agent-cloud-container-retry.timer"))
-                })
-            })
-        })
-        .expect("a block links the container retry timer");
-    let inner = block
-        .get("block")
-        .and_then(Node::as_seq)
-        .unwrap_or_default();
-
-    let install = inner
-        .iter()
-        .find(|t| t.get("ansible.builtin.copy").is_some())
-        .expect("a copy task installs the retry files");
-    let installed = names(install);
-    assert!(
-        installed.contains(&"agent-cloud-container-retry.service".to_owned())
-            && installed.contains(&"agent-cloud-container-retry.timer".to_owned()),
-        "copy loop = {installed:?}"
-    );
-
-    let link = inner
-        .iter()
-        .find_map(|t| {
-            t.get("ansible.builtin.file").filter(|f| {
-                f.get("dest")
-                    .and_then(Node::as_str)
-                    .is_some_and(|d| d.ends_with("agent-cloud-container-retry.timer"))
-            })
-        })
-        .expect("the timer link task");
-    assert_eq!(
-        link.get("dest").and_then(Node::as_str),
-        Some("{{ _unit_dir }}/timers.target.wants/agent-cloud-container-retry.timer")
-    );
-    assert_eq!(link.get("state").and_then(Node::as_str), Some("link"));
-
-    // The live start runs outside check mode, on the user's bus.
-    let started = inner.iter().any(|t| {
-        t.get("ansible.builtin.command")
+    let arg = |t: &Node, module: &str, key: &str| -> String {
+        t.get(module)
+            .and_then(|m| m.get(key))
             .and_then(Node::as_str)
-            .is_some_and(|c| {
-                c.contains("agent-cloud-container-retry.timer")
-                    && (c.contains("start") || c.contains("restart"))
-            })
-            && t.get("when").and_then(Node::as_seq).is_some_and(|w| {
-                w.iter()
-                    .any(|x| x.as_str() == Some("not ansible_check_mode"))
-            })
-    });
-    assert!(
-        started,
-        "no live start of the retry timer outside check mode"
-    );
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let install = named("Install the container retry service and timer");
+    let link = named("Link the container retry timer into timers.target");
+    let start = named("Start the container retry timer");
 
+    let installed: Vec<&str> = install
+        .get("loop")
+        .and_then(Node::as_seq)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Node::as_str)
+        .collect();
     assert_eq!(
-        block.get("become_user").and_then(Node::as_str),
-        Some("{{ linger_user | default(ansible_user) }}")
+        installed,
+        [
+            "agent-cloud-container-retry.service",
+            "agent-cloud-container-retry.timer"
+        ]
     );
+    assert_eq!(
+        arg(link, "ansible.builtin.file", "dest"),
+        "{{ _unit_dir }}/timers.target.wants/agent-cloud-container-retry.timer"
+    );
+    assert_eq!(arg(link, "ansible.builtin.file", "state"), "link");
+    // The live start runs outside check mode, on the user's own systemd.
+    let systemd = "ansible.builtin.systemd_service";
+    assert_eq!(
+        arg(start, systemd, "name"),
+        "agent-cloud-container-retry.timer"
+    );
+    assert_eq!(arg(start, systemd, "scope"), "user");
+    assert_eq!(
+        start.get("when").and_then(Node::as_str),
+        Some("not ansible_check_mode")
+    );
+    for task in [install, link, start] {
+        let block = tasks
+            .iter()
+            .find(|t| {
+                t.get("block")
+                    .and_then(Node::as_seq)
+                    .is_some_and(|b| b.contains(task))
+            })
+            .expect("the retry tasks sit in the block that sets the container user");
+        assert_eq!(
+            block.get("become_user").and_then(Node::as_str),
+            Some("{{ linger_user | default(ansible_user) }}")
+        );
+    }
 }
 
 #[test]

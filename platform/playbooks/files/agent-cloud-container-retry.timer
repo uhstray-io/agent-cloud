@@ -5,6 +5,6 @@ Description=Retry containers podman left stopped, every minute
 [Timer]
 OnActiveSec=60s
 OnUnitInactiveSec=60s
-AccuracySec=1s
+AccuracySec=15s
 [Install]
 WantedBy=timers.target
