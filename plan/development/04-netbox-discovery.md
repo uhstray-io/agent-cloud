@@ -707,12 +707,14 @@ October, and it tags its records `discovery:auto` as well, so a new tagged IP ad
 
 1. Run `Check Discovery Pipeline` (`check-discovery.yml`) over the window since the start. It reports the agent's log
    signals per source.
-2. `pfsense_sync` and `proxmox_discovery` must each show a `submission_message` whose `last` time is inside the last
-   cycle. `snmp_discovery` runs every six hours and logs `entities ingested successfully` instead (read in the October
-   container's log), so its first proof can come up to six hours after the start.
+2. Each of the three must show a `submission_message` of its own whose `last` time is recent: inside the last 15-minute
+   cycle for `pfsense_sync` and `proxmox_discovery`, and since the latest scheduled run for `snmp_discovery`, which
+   runs every six hours. An older one does not count, so read SNMP at least 10 minutes after a scheduled run. Its
+   first proof can come up to six hours after the start.
 3. None of the three may show `authentication_rejected`, `credential_missing`, `partial_collection`, `transport_error`
-   or `error` in the window. Read the `unattributed` source too: a failed secret read can be logged without the
-   collector's name.
+   or `error` in the window, with one exception: a healthy SNMP cycle logs `Error finding mapping entry` warnings (read
+   in the October container's log), so an `error` from `snmp_discovery` alone proves nothing either way. Read the
+   `unattributed` source too: a failed secret read can be logged without the collector's name.
 4. In NetBox, a `discovery`-tagged record that only a collector writes (a Proxmox guest or a pfSense lease) has a
    `last_updated` inside the last cycle. Without a token, the NetBox Django shell on the NetBox host answers this.
    `netbox-allocate-ip.yml` in report mode (`reserve=false`) needs `secret/services/netbox:automation_api_token`, so
