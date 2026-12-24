@@ -808,7 +808,7 @@ start_orb_agent() {
     --restart always \
     -v "${resolved_config}:/opt/orb/agent.yaml:ro,z" \
     -v "${compose_dir}/discovery/snmp-extensions:/opt/orb/snmp-extensions:ro,z" \
-    docker.io/netboxlabs/orb-agent:latest run -c /opt/orb/agent.yaml
+    docker.io/netboxlabs/orb-agent:2.18.0@sha256:6832b810f44559c9ef5ad3099dfd18cf72e604158ef71cc14ae0317e061c96e2 run -c /opt/orb/agent.yaml
 }
 
 # stop_orb_agent

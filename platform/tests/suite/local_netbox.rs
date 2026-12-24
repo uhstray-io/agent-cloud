@@ -499,3 +499,29 @@ fn the_local_openbao_policy_is_productions_file() {
         "the local policy is an inline fork of production's policy"
     );
 }
+
+#[test]
+fn every_orb_agent_run_is_pinned_by_digest() {
+    // Arrange: a run names the image with a tag. A line that only mentions the image in prose has
+    // no colon after the name, so it is not matched. This file is excluded: it holds the pattern.
+    let image = r"netboxlabs/orb-agent:[^[:space:]]*";
+    let pinned = Regex::new(r"netboxlabs/orb-agent:[^\s@]+@sha256:[0-9a-f]{64}").unwrap();
+
+    // Act
+    let runs = repo::grep(
+        image,
+        &["platform", ":!platform/tests/suite/local_netbox.rs"],
+    );
+
+    // Assert: at least one run is found (so the check is not vacuous), and each one is pinned.
+    assert!(
+        !runs.is_empty(),
+        "no orb-agent run found; the pattern no longer matches the run lines"
+    );
+    for run in &runs {
+        assert!(
+            pinned.is_match(run),
+            "{run} runs the orb-agent image without a digest; pin it as tag@sha256:<digest>"
+        );
+    }
+}
