@@ -15,6 +15,7 @@ paths:
   - "platform/playbooks/apply-cloudflare-grafana-api-tofu.yml"
   - "platform/playbooks/files/cloudflare_grafana_plan_guard.py"
   - "platform/playbooks/files/cloudflare_mail_plan_guard.py"
+  - "platform/playbooks/files/cloudflare_managed_import_guard.py"
   - "platform/playbooks/tasks/read-cloudflare-record-ids.yml"
   - "platform/semaphore/templates.yml"
   - "plan/development/openspec/changes/o11y-signal-labeling-profiling-alerting/tasks.md"
