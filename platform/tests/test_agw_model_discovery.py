@@ -8,10 +8,10 @@ from agw_local_podman import local_podman
 from test_agw_personal_sso import (
     ALICE_SUBJECT,
     BOB_SUBJECT,
-    _PersonalTextBackend,
     _access_token,
     _personal_gateway_vars,
     _personal_request,
+    _PersonalTextBackend,
     _start_personal_gateway,
 )
 from test_agw_stream_usage import IMAGE
@@ -45,13 +45,17 @@ def test_discovery_catalog_excludes_image_and_anthropic_from_responses(tmp_path)
             "http://127.0.0.1:49101",
             "127.0.0.1:49102",
         )
-        host_vars["agw_models"].extend([
-            {"name": "vendor/team-b", "provider": "openrouter", "upstream_model": "vendor/team-b"},
-            {"name": "external-chat", "provider": "anthropic", "pool_identity": "pool-test"},
-        ])
+        host_vars["agw_models"].extend(
+            [
+                {"name": "vendor/team-b", "provider": "openrouter", "upstream_model": "vendor/team-b"},
+                {"name": "external-chat", "provider": "anthropic", "pool_identity": "pool-test"},
+            ]
+        )
         host_vars["agw_openrouter_identities"] = ["alice"]
         host_vars["agw_anthropic_identities"] = ["alice"]
-        host_vars["secrets"].update(openrouter_api_key="synthetic-router-key", anthropic_api_key="synthetic-anthropic-key")
+        host_vars["secrets"].update(
+            openrouter_api_key="synthetic-router-key", anthropic_api_key="synthetic-anthropic-key"
+        )
         _render_actual(tmp_path, host_vars=host_vars)
         container, ports = _start_personal_gateway(tmp_path / "config.yaml", tmp_path / "env", podman)
         try:
@@ -62,14 +66,15 @@ def test_discovery_catalog_excludes_image_and_anthropic_from_responses(tmp_path)
             assert alice_status == bob_status == 200
             alice_catalog, bob_catalog = json.loads(alice_body), json.loads(bob_body)
             assert {model["id"] for model in alice_catalog["data"]} == {
-                "chat", "image", "pooled", "elephant-1", "vendor/team-b", "external-chat"
+                "chat",
+                "image",
+                "pooled",
+                "elephant-1",
+                "vendor/team-b",
+                "external-chat",
             }
-            assert {model["slug"] for model in alice_catalog["models"]} == {
-                "chat", "pooled", "vendor/team-b"
-            }
-            assert set(alice_catalog["chat_models"]) == {
-                "chat", "pooled", "vendor/team-b", "external-chat"
-            }
+            assert {model["slug"] for model in alice_catalog["models"]} == {"chat", "pooled", "vendor/team-b"}
+            assert set(alice_catalog["chat_models"]) == {"chat", "pooled", "vendor/team-b", "external-chat"}
             assert [model["id"] for model in bob_catalog["data"]] == ["chat"]
             assert [model["slug"] for model in bob_catalog["models"]] == ["chat"]
         finally:
