@@ -49,6 +49,7 @@
     _tf_planfile: .terraform/edge-dns.tfplan
     _tf_verify_planfile: .terraform/edge-dns-verify.tfplan
     _tf_guard_script: "{{ playbook_dir }}/files/cloudflare_grafana_plan_guard.py"
+    _managed_import_guard_script: "{{ playbook_dir }}/files/cloudflare_managed_import_guard.py"
     _mail_records: "{{ cloudflare_mail_dns_records | default({}, true) }}"
     # A string after templating: always read it with `| bool`.
     _mail_declared: "{{ (cloudflare_mail_dns_records | default({}, true) | length) > 0 }}"
@@ -56,9 +57,6 @@
     # A type+name read that fills a page may not be the whole answer; the lookup refuses it.
     _mail_page_size: 100
     _mail_imports_file: mail-imports.tf
-    # Apply only the run's saved plan when a plan guard has read it (Grafana rule or mail records).
-    _tf_saved_plan: "{{ _cloudflare_grafana_guard | default(false) or _mail_declared | bool }}"
-
   tasks:
     - name: "Pre-flight validation"
       ansible.builtin.assert:
@@ -358,8 +356,6 @@
           when:
             - not ansible_check_mode
             - _tf_init.rc == 0
-            # tofu_action is plan or apply (asserted first), so a saved-plan run plans in either.
-            - tofu_action == 'plan' or _tf_saved_plan | bool
 
         # The saved plan as JSON, for the resource addresses and actions the visible report
         # shows. The JSON also holds every before/after value (the origin address among them),
@@ -486,10 +482,43 @@
             - not ansible_check_mode
             - tofu_action == 'apply'
 
+        # Every apply uses the saved plan below. Keep its JSON private because it can contain
+        # resource values. A managed-firewall import is safe only when it is the sole import and
+        # every resource action is no-op; ordinary plans without that import remain available.
+        - name: "Inspect the saved plan before apply"
+          when:
+            - not ansible_check_mode
+            - tofu_action == 'apply'
+          block:
+            - name: "Require a successfully planned and shown saved plan"
+              ansible.builtin.assert:
+                that:
+                  - _tf_plan is not skipped
+                  - (_tf_plan.rc | default(1)) in [0, 2]
+                  - _tf_show_plan is not skipped
+                  - (_tf_show_plan.rc | default(1)) == 0
+                fail_msg: "Cloudflare apply refused: a valid saved plan and JSON show are required."
+
+            - name: "Check managed firewall adoption isolation"
+              ansible.builtin.command:
+                argv: ["{{ ansible_playbook_python }}", "{{ _managed_import_guard_script }}"]
+                stdin: "{{ _tf_show_plan.stdout }}"
+                stdin_add_newline: false
+              register: _managed_import_check
+              changed_when: false
+              failed_when: false
+              check_mode: false
+              no_log: true
+
+            - name: "Require an isolated managed firewall import"
+              ansible.builtin.assert:
+                that: _managed_import_check.rc == 0
+                fail_msg: "Cloudflare apply refused: the saved plan is invalid or its managed firewall import is not isolated."
+
         - name: "OpenTofu apply"
           ansible.builtin.command:
             chdir: "{{ _tf_dir }}"
-            argv: [tofu, apply, -input=false, -no-color, "{{ _tf_planfile if _tf_saved_plan | bool else '-auto-approve' }}"]
+            argv: [tofu, apply, -input=false, -no-color, "{{ _tf_planfile }}"]
           environment: "{{ _tf_env }}"
           register: _tf_apply
           changed_when: "'Apply complete' in (_tf_apply.stdout | default(''))"
@@ -680,6 +709,9 @@
             {%- if (_show_plan is skipped) or (_show_plan.rc | default(1)) != 0 -%}{{ none }}
             {%- else -%}{%- set out = [] -%}
             {%- for rc in ((_show_plan.stdout | from_json).resource_changes | default([])) -%}
+            {%- if rc.change.importing is defined and rc.change.importing is not none -%}
+            {%- set _ = out.append(rc.address ~ ': import') -%}
+            {%- endif -%}
             {%- if rc.change.actions != ['no-op'] -%}
             {%- set _ = out.append(rc.address ~ ': ' ~ (rc.change.actions | join('/'))) -%}
             {%- endif -%}{%- endfor -%}{{ out }}{%- endif -%}
@@ -687,6 +719,9 @@
             {%- if (_tf_show_verify is skipped) or (_tf_show_verify.rc | default(1)) != 0 -%}{{ none }}
             {%- else -%}{%- set out = [] -%}
             {%- for rc in ((_tf_show_verify.stdout | from_json).resource_changes | default([])) -%}
+            {%- if rc.change.importing is defined and rc.change.importing is not none -%}
+            {%- set _ = out.append(rc.address ~ ': import') -%}
+            {%- endif -%}
             {%- if rc.change.actions != ['no-op'] -%}
             {%- set _ = out.append(rc.address ~ ': ' ~ (rc.change.actions | join('/'))) -%}
             {%- endif -%}{%- endfor -%}{{ out }}{%- endif -%}

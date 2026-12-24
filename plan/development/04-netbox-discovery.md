@@ -639,6 +639,12 @@ token ends in netboxlabs/orb-agent#793 (2026-11-09), first released in 2.18.0 (2
 2026-12-24: pin 2.18.0, test it on local-dev, then deploy it. Until then, do not run `Provision AppRole - Orb Agent`
 as it stands: `tasks/manage-approle.yml` would give the token a 2-hour maximum and 25 uses, which is shorter still.
 
+Throwaway test, 2026-12-24 (a local OpenBao 2.5.4 with a fake AppRole whose token lives 20 seconds and at most 60
+seconds, not the live role): image 2.7.0 got `403 permission denied` within two minutes and never logged in again.
+Image 2.18.0 logged in again four times in four minutes, with no 403 and no error. Both installed the pfSense and
+Proxmox workers and accepted their policies. Not shown: a logged read after the maximum lifetime, records reaching
+Diode, and whether the live AppRole's secret_id is still valid.
+
 ## Scope of impact
 
 - **IPAM is stale as an authority.** Anything that trusts NetBox to know what addresses
