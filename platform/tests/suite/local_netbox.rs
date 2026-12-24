@@ -510,8 +510,15 @@ fn every_orb_agent_run_is_pinned_by_digest() {
         "netboxlabs/orb-agent:",
         &["platform", ":!platform/tests/suite/local_netbox.rs"],
     );
+    let deploy = repo::tasks("platform/playbooks/tasks/deploy-orb-agent.yml");
+    let start = text(task(&deploy, "Start orb-agent"));
 
-    // Assert: at least one run is found (so the check is not vacuous), and each one is pinned.
+    // Assert: the agent starts from the pinned variable, never from an image named beside it.
+    assert!(
+        start.contains("{{ _orb_agent_image }}") && !start.contains("netboxlabs/orb-agent"),
+        "the start task does not run {{{{ _orb_agent_image }}}}, the pinned image"
+    );
+    // At least one run is found (so the check is not vacuous), and each one is pinned.
     assert!(
         !runs.is_empty(),
         "no orb-agent run found; the pattern no longer matches the run lines"

@@ -712,9 +712,9 @@ October, and it tags its records `discovery:auto` as well, so a new tagged IP ad
    runs every six hours. Read SNMP at least 10 minutes after a scheduled run: its first proof can come up to six hours
    after the start.
 3. None of the three may show `authentication_rejected`, `credential_missing`, `partial_collection`, `transport_error`
-   or `error` in the window. A `warning` is allowed: a healthy SNMP cycle logs `Error finding mapping entry` at that
-   level (read in the October container's log). Read the `unattributed` source too: a failed secret read can be logged
-   without the collector's name.
+   or `error` in the window. `snmp_mapping_missing` is allowed: a healthy SNMP cycle logs `Error finding mapping entry`
+   (read in the October container's log). Read the `unattributed` source too: a failed secret read can be logged without
+   the collector's name.
 4. In NetBox, a `discovery`-tagged record that only a collector writes (a Proxmox guest or a pfSense lease) has a
    `last_updated` inside the last cycle. Without a token, the NetBox Django shell on the NetBox host answers this.
    `netbox-allocate-ip.yml` in report mode (`reserve=false`) needs `secret/services/netbox:automation_api_token`, so
