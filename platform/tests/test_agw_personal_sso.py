@@ -1556,14 +1556,15 @@ def test_personal_sso_real_render_and_pinned_gateway(tmp_path):
             status, body = _personal_request(ports[4000], "GET", "/v1/sso/models", alice)
             assert status == 200, (status, body)
             alice_models = json.loads(body)
-            assert status == 200 and {row["id"] for row in alice_models["data"]} == {
+            assert {row["id"] for row in alice_models["data"]} == {
                 "chat", "image", "pooled", "elephant-1"
             }
             assert {row["slug"] for row in alice_models["models"]} == {"chat", "pooled"}
             assert set(alice_models["chat_models"]) == {"chat", "pooled"}
             status, body = _personal_request(ports[4000], "GET", "/v1/sso/models", bob)
+            assert status == 200, (status, body)
             bob_models = json.loads(body)
-            assert status == 200 and [row["id"] for row in bob_models["data"]] == ["chat"]
+            assert [row["id"] for row in bob_models["data"]] == ["chat"]
             assert {row["slug"] for row in bob_models["models"]} == {"chat"}
             assert set(bob_models["chat_models"]) == {"chat"}
 

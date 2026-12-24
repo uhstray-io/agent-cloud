@@ -86,6 +86,16 @@ the enrollment checks run.
   `agw_image_provider_name`. The provider name grants no access. Image generation
   and decisions keep their dedicated operations.
 
+### Personal model catalog
+
+On successful personal `GET /v1/sso/models`, the gateway's `data[]` catalog is
+preserved. `models[]` lists Responses-capable text models with each `slug` equal
+to its model ID. `chat_models[]` lists chat-completion model IDs, including
+chat-only models. These lists follow the caller's existing grants and add no
+access. Image and decision models stay outside the text picker. For Codex,
+start a new session to refresh discovery. A client cache can delay changes. See the
+[client setup guide](../context/skills/connecting-to-agentgateway/SKILL.md).
+
 To withdraw personal sign-in, remove the subject mapping and run normal
 **Deploy agentgateway**. Set `agw_personal_sso: {enabled: false}` for the last
 mapping. Confirm that the gateway denies the removed subject before removing

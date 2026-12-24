@@ -488,3 +488,9 @@ Superseded by L-033
 - **DERIVED:** Keep `openbao_addr` in inventory. Passing it with the OpenBao role and secret identifiers as environment extra vars triggers the personal SSO guard.
 - **DERIVED:** Clean Deploy agentgateway authenticates to OpenBao before cleanup regardless of personal SSO state. It reads stored keys only when personal SSO is enabled. Use the ordinary Deploy agentgateway (Dev) workflow for check-mode verification.
 - **APPLIES TO:** Agentgateway workflow publication, isolated environment provisioning and personal SSO preflight.
+
+### L-081 · 2026-12-23 · agentgateway
+
+- **ACCEPTED:** AC-1728, which adds per-user model discovery for the gateway's Codex-compatible clients.
+- **DERIVED:** Client catalogs have distinct contracts: the OpenAI `data[]` list carries visible models, Codex `models[]` lists only Responses-capable models, and `chat_models[]` lists models that support chat. Derive each from the caller-filtered data and keep image and decision models outside both text catalogs. The isolated Codex CLI fixture confirmed that the catalog fields and refresh behavior were accepted; this is local fixture evidence, not a live client or service claim.
+- **APPLIES TO:** Agentgateway model-discovery transformations and fixtures that expose model catalogs to clients with different endpoint capabilities.
