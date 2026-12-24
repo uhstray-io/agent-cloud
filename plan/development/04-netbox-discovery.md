@@ -627,8 +627,11 @@ after the start. From 14:00 UTC every read answered `403 permission denied`, `se
 `orb-agent.hcl` grants. The agent logs in once, renews that token, and does not log in again when the token reaches its
 maximum lifetime. The network scan went on until the container stopped on 2026-12-07.
 
-The outage above has the same shape: Deploy Orb Agent ran on 2026-04-22 (Semaphore task 167) and the last
-discovery-tagged write is 2026-04-23. So a redeploy restores the three collectors for about a day.
+The outage above may have the same cause: Deploy Orb Agent ran on 2026-04-22 (Semaphore task 167) and the last
+discovery-tagged write is 2026-04-23. That is an inference. `network_discovery` writes the same tag, so the April date
+does not show which collector wrote. The October container does show all three working for about a day after a deploy:
+Proxmox and pfSense as above, and SNMP, which runs every six hours, ingested entities four times, from 18:00 UTC on
+2026-10-14 to 12:00 UTC on 2026-10-15.
 
 Not verified: the live AppRole's `token_max_ttl` (24 hours is inferred from the times above).
 
@@ -636,8 +639,10 @@ The fix is an upgrade, not a permission change. The image in use is 2.7.0 (2026-
 newer one, because it runs the `latest` tag that is already on the host. A pinned version and digest ends that: the
 engine pulls an image the host does not hold. Upstream made the agent log in again when its
 token ends in netboxlabs/orb-agent#793 (2026-11-09), first released in 2.18.0 (2026-12-03). Operator's decision,
-2026-12-24: pin 2.18.0, test it on local-dev, then deploy it. Until then, do not run `Provision AppRole - Orb Agent`
-as it stands: `tasks/manage-approle.yml` would give the token a 2-hour maximum and 25 uses, which is shorter still.
+2026-12-24: pin 2.18.0, test it on local-dev, then grow the NetBox root filesystem (`Grow NetBox Root (Dev)`: it was 95%
+full, too little room for a new image), then deploy the agent. Local-dev has no NetBox stack, so the test was the
+throwaway one below. Until the deploy, do not run `Provision AppRole - Orb Agent` as it stands:
+`tasks/manage-approle.yml` would give the token a 2-hour maximum and 25 uses, which is shorter still.
 
 Throwaway test, 2026-12-24 (a local OpenBao 2.5.4 with a fake AppRole whose token lives 20 seconds and at most 60
 seconds, not the live role): image 2.7.0 got `403 permission denied` within two minutes and never logged in again.
@@ -702,9 +707,9 @@ October, and it tags its records `discovery:auto` as well, so a new tagged IP ad
 
 1. Run `Check Discovery Pipeline` (`check-discovery.yml`) over the window since the start. It reports the agent's log
    signals per source.
-2. `pfsense_sync`, `proxmox_discovery` and `snmp_discovery` must each show a `submission_message` whose `last` time is
-   inside the last cycle. Not verified: that the SNMP backend logs that message. If it does not, require a new or
-   updated NetBox record from the SNMP scan instead.
+2. `pfsense_sync` and `proxmox_discovery` must each show a `submission_message` whose `last` time is inside the last
+   cycle. `snmp_discovery` runs every six hours and logs `entities ingested successfully` instead (read in the October
+   container's log), so its first proof can come up to six hours after the start.
 3. None of the three may show `authentication_rejected`, `credential_missing`, `partial_collection`, `transport_error`
    or `error` in the window. Read the `unattributed` source too: a failed secret read can be logged without the
    collector's name.
