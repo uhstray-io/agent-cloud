@@ -436,7 +436,7 @@ fn freehand_exception_skips_one_rule_for_the_exact_bearer_shaped_json_post() {
         adoption_lock,
         [
             "precondition {",
-            "condition     = length(local.managed_firewall_rules) == 2",
+            "condition     = !local.inference_chat_exception_enabled && length(local.managed_firewall_rules) == 2",
             "error_message = \"Initial adoption requires only the two pre-existing managed execute rules; activate the Freehand exception in a separate reviewed change.\"",
             "}",
         ]

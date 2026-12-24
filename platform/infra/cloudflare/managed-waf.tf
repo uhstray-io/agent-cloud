@@ -71,7 +71,7 @@ resource "cloudflare_ruleset" "managed_firewall" {
     prevent_destroy = true
 
     precondition {
-      condition     = length(local.managed_firewall_rules) == 2
+      condition     = !local.inference_chat_exception_enabled && length(local.managed_firewall_rules) == 2
       error_message = "Initial adoption requires only the two pre-existing managed execute rules; activate the Freehand exception in a separate reviewed change."
     }
 
