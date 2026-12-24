@@ -134,4 +134,7 @@ def test_deploy_orb_agent_runs_every_engine_call_under_sudo_on_production(tmp_pa
     calls = log.read_text().splitlines()
     # The start carries the task's own `sudo` prefix on production, inside become: run counts both (2). The
     # other engine calls run under become alone (1).
-    assert set(calls) == {"run become=2", *(f"{sub} become=1" for sub in ("stop", "rm", "inspect", "logs"))}, calls
+    under_become = ("pull", "stop", "rm", "inspect", "logs")
+    assert set(calls) == {"run become=2", *(f"{sub} become=1" for sub in under_become)}, calls
+    # A failed download must leave the running agent in place, so the pull comes before the stop.
+    assert calls.index("pull become=1") < calls.index("stop become=1"), calls
