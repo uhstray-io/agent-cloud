@@ -494,3 +494,9 @@ Superseded by L-033
 - **ACCEPTED:** AC-1728, which adds per-user model discovery for the gateway's Codex-compatible clients.
 - **DERIVED:** Client catalogs have distinct contracts: the OpenAI `data[]` list carries visible models, Codex `models[]` lists only Responses-capable models, and `chat_models[]` lists models that support chat. Derive each from the caller-filtered data and keep image and decision models outside both text catalogs. The isolated Codex CLI fixture confirmed that the catalog fields and refresh behavior were accepted; this is local fixture evidence, not a live client or service claim.
 - **APPLIES TO:** Agentgateway model-discovery transformations and fixtures that expose model catalogs to clients with different endpoint capabilities.
+
+### L-082 · 2026-12-24 · agentgateway
+
+- **ACCEPTED:** The probe name mapping fix is committed on jestyr27/hosts-mapping, not merged, with no PR yet.
+- **DERIVED:** Proxmox sets `manage_etc_hosts: true` on every VM, so cloud-init re-renders `/etc/hosts` from `/etc/cloud/templates/hosts.debian.tmpl` at each boot. A line written only to `/etc/hosts` lasts until the next reboot. Write the same line to the template too, when it exists. A container run with cloud-init 26.2 confirmed both halves: the task's template line survived `cloud-init single --name update_etc_hosts --frequency always`, and a marker placed only in `/etc/hosts` with a clean template was removed by the same run.
+- **APPLIES TO:** `tasks/agw-probe-resolution.yml` and any task that writes `/etc/hosts` on a cloud-init VM.

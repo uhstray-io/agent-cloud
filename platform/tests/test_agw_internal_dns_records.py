@@ -187,11 +187,16 @@ KEEP = "127.0.0.1 localhost\n192.0.2.9 keep.me # agent-cloud-managed: other\n"
 HOSTS = KEEP + f"192.0.2.1 old.name {MARKER}\n192.0.2.2 older.name {MARKER}\n"
 
 
-def _resolve(tmp_path, extra, check=False, hosts=HOSTS):
+def _resolve(tmp_path, extra, check=False, hosts=HOSTS, cloud=None):
     hf = tmp_path / "hosts"
     hf.write_text(hosts)
+    # The cloud-init template is absent unless a test writes one: the task never creates it.
+    cf = tmp_path / "hosts.debian.tmpl"
+    if cloud is not None:
+        cf.write_text(cloud)
     tasks = [{"name": "inc", "ansible.builtin.include_tasks": str(RESOLUTION)}]
-    base = {"_agwr_hosts_file": str(hf), "ansible_become": False, "ansible_python_interpreter": "python3"}
+    base = {"_agwr_hosts_file": str(hf), "_agwr_cloud_template": str(cf),
+            "ansible_become": False, "ansible_python_interpreter": "python3"}
     r = _run(tmp_path, tasks, _inventory({}), {**base, **extra}, check=check)
     return r, hf.read_text()
 
@@ -288,3 +293,68 @@ def test_check_only_reads_and_never_writes(tmp_path, authoritative, hosts, ok):
     assert (r.returncode == 0) is ok, r.stdout + r.stderr
     if not ok:
         assert "Run Deploy agentgateway" in r.stdout
+
+
+# The cloud-init template is what cloud-init renders /etc/hosts from at every boot. The line must
+# be in both files, or the next reboot drops the mapping. The template's own lines survive.
+CLOUD = "## template:jinja\n127.0.0.1 localhost\n{{ fqdn }} {{ hostname }}\n"
+PROBE_LINE = f"127.0.0.1 gateway.lab.x {MARKER}\n"
+
+
+def test_interim_mode_writes_the_marker_line_to_the_hosts_file_and_the_cloud_template(tmp_path):
+    r, text = _resolve(tmp_path, {"_agwr_name": "gateway.lab.x", "_agwr_ip": "127.0.0.1"},
+                       hosts="127.0.0.1 localhost\n", cloud=CLOUD)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert text == "127.0.0.1 localhost\n" + PROBE_LINE
+    assert (tmp_path / "hosts.debian.tmpl").read_text() == CLOUD + PROBE_LINE
+
+
+def test_interim_mode_second_run_changes_nothing(tmp_path):
+    extra = {"_agwr_name": "gateway.lab.x", "_agwr_ip": "127.0.0.1"}
+    r, text = _resolve(tmp_path, extra, hosts="127.0.0.1 localhost\n", cloud=CLOUD)
+    assert r.returncode == 0, r.stdout + r.stderr
+    cloud = (tmp_path / "hosts.debian.tmpl").read_text()
+    r2, text2 = _resolve(tmp_path, extra, hosts=text, cloud=cloud)
+    assert r2.returncode == 0, r2.stdout + r2.stderr
+    assert (text2, (tmp_path / "hosts.debian.tmpl").read_text()) == (text, cloud)
+    assert "changed=0" in r2.stdout, r2.stdout
+
+
+def test_authoritative_mode_removes_the_marker_line_from_both_files_and_only_those(tmp_path):
+    cloud = CLOUD + f"192.0.2.1 old.name {MARKER}\n"
+    r, text = _resolve(tmp_path, {"agw_internal_dns_authoritative": True, "_agwr_name": "localhost"},
+                       hosts=HOSTS, cloud=cloud)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert text == KEEP
+    assert (tmp_path / "hosts.debian.tmpl").read_text() == CLOUD
+
+
+@pytest.mark.parametrize("authoritative", [False, True], ids=["interim", "authoritative"])
+def test_a_missing_cloud_template_is_not_created_and_does_not_fail(tmp_path, authoritative):
+    extra = ({"agw_internal_dns_authoritative": True, "_agwr_name": "localhost"} if authoritative
+             else {"_agwr_name": "gateway.lab.x", "_agwr_ip": "127.0.0.1"})
+    r, text = _resolve(tmp_path, extra, hosts=HOSTS if authoritative else "127.0.0.1 localhost\n")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not (tmp_path / "hosts.debian.tmpl").exists()
+    assert text == (KEEP if authoritative else "127.0.0.1 localhost\n" + PROBE_LINE)
+
+
+@pytest.mark.parametrize("authoritative", [False, True], ids=["interim", "authoritative"])
+def test_check_mode_writes_neither_file(tmp_path, authoritative):
+    extra = ({"agw_internal_dns_authoritative": True, "_agwr_name": "localhost"} if authoritative
+             else {"_agwr_name": "gateway.lab.x", "_agwr_ip": "127.0.0.1"})
+    hosts = HOSTS if authoritative else "127.0.0.1 localhost\n"
+    cloud = CLOUD + (f"192.0.2.1 old.name {MARKER}\n" if authoritative else "")
+    r, text = _resolve(tmp_path, extra, check=True, hosts=hosts, cloud=cloud)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert text == hosts
+    assert (tmp_path / "hosts.debian.tmpl").read_text() == cloud
+
+
+def test_check_only_never_writes_the_cloud_template(tmp_path):
+    extra = {"_agwr_check_only": True, "_agwr_name": "gateway.lab.x", "_agwr_ip": "127.0.0.1"}
+    r, text = _resolve(tmp_path, extra, hosts="127.0.0.1 localhost\n", cloud=CLOUD)
+    assert r.returncode != 0, "the hosts file lacks the line, so check-only must refuse"
+    assert "Run Deploy agentgateway" in r.stdout
+    assert text == "127.0.0.1 localhost\n"
+    assert (tmp_path / "hosts.debian.tmpl").read_text() == CLOUD

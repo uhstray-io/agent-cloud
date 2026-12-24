@@ -875,7 +875,10 @@ An enabled deploy then places two host inputs that the renewal proof also reads:
 - **Gateway name.** The server leaf's name is mapped to the gateway's address by the
   shared resolution step, `tasks/agw-probe-resolution.yml`. This is the interim marked
   `/etc/hosts` line, or the internal zone once this host declares
-  `agw_internal_dns_authoritative`.
+  `agw_internal_dns_authoritative`. The interim line is also written to cloud-init's
+  `/etc/cloud/templates/hosts.debian.tmpl` when that template exists: Proxmox sets
+  `manage_etc_hosts: true` on every VM, so cloud-init re-renders `/etc/hosts` from the
+  template at each boot and a line written only to `/etc/hosts` is lost on reboot.
 
 The env file gains `INFERENCE_PROBE_CACERT`, `INFERENCE_PROBE_CLIENT_CERT` and
 `INFERENCE_PROBE_CLIENT_KEY`. The script requires all three or none, and records a failed
