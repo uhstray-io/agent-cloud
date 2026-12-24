@@ -53,7 +53,8 @@ SIGNALS = {
     "transport_error": r"connection refused|connection reset|no route to host|timed? out|timeout|TLS handshake",
     "credential_missing": r"missing .*credential|credential.*not found|secret.*not found",
     "partial_collection": r"skipping .*offline|partial collection|pagination.*failed",
-    "submission_message": r"Policy .*Successfully ingested \d+ entities",
+    # The worker collectors log the first form, the agent's own SNMP and network backends the second.
+    "submission_message": r"Policy .*Successfully ingested \d+ entities|entities ingested successfully",
     "error": r"\berror\b|\bexception\b|\bfailed\b",
     "success_message": r"\bsuccess(?:ful|fully)?\b|\bcompleted\b",
 }
