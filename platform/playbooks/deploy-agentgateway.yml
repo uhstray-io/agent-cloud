@@ -1926,6 +1926,7 @@
         - _img_all | length > 0
 
     # The one body every image probe sends: 1024x1024 is the only size measured as accepted by the image server.
+    # Z-Image-Turbo is a few-step model; without num_inference_steps the render took about 115 s, over the 120 s probe limit.
     - name: "Image probes: set the request body"
       ansible.builtin.set_fact:
         _verify_image_body:
@@ -1933,6 +1934,8 @@
           prompt: "a small red square"
           n: 1
           size: "1024x1024"
+          num_inference_steps: 9
+          guidance_scale: 0
       when:
         - not ansible_check_mode
         - _img_all | length > 0

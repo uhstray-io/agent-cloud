@@ -317,7 +317,7 @@ def test_the_isolation_burst_and_control_never_pick_an_image_model():
 
 
 def _recorder(seen: list):
-    """A fake server that records each POST's path and Authorization, then answers 200 with a small body."""
+    """A fake server that records each POST's path, Authorization and JSON body, then answers 200 with a small body."""
 
     class H(DrainingHandler):
         protocol_version = "HTTP/1.1"
@@ -326,7 +326,15 @@ def _recorder(seen: list):
             pass
 
         def do_POST(self):
-            seen.append({"path": self.path, "auth": self.headers.get("Authorization")})
+            # DrainingHandler has already read the body into self.rfile.
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            seen.append(
+                {
+                    "path": self.path,
+                    "auth": self.headers.get("Authorization"),
+                    "body": json.loads(raw) if raw else None,
+                }
+            )
             data = b'{"created": 1, "data": []}'
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -425,9 +433,16 @@ def test_the_pinned_image_sends_image_models_only_to_the_image_server(tmp_path, 
         try:
             _wait_up(port)
             keys = {n: SECRETS[f"client_{n}"] for n in ("opencode", "ws", "imgonly")}
-            image = {"model": "z-image-turbo", "prompt": "x"}
+            image = {"model": "z-image-turbo", "prompt": "x", "num_inference_steps": 9, "guidance_scale": 0}
             assert _post(port, IMAGE_PATH, image, key=keys["opencode"]) == 200
-            assert image_seen == [{"path": IMAGE_PATH, "auth": f"Bearer {SECRETS['image_api_key']}"}]
+            assert len(image_seen) == 1
+            assert {k: image_seen[0][k] for k in ("path", "auth")} == {
+                "path": IMAGE_PATH,
+                "auth": f"Bearer {SECRETS['image_api_key']}",
+            }
+            # The gateway must pass the probe's step count and guidance through to the image server unchanged.
+            assert image_seen[0]["body"]["num_inference_steps"] == 9
+            assert image_seen[0]["body"]["guidance_scale"] == 0
             assert _post(port, IMAGE_PATH, image, key=keys["ws"]) == 403
             assert _post(port, IMAGE_PATH, {"prompt": "x"}, key=keys["opencode"]) == 400
             assert _post(port, IMAGE_PATH, {"model": "gpt-oss-120b", "prompt": "x"}, key=keys["imgonly"]) == 403
@@ -545,7 +560,14 @@ def test_the_image_request_is_opt_in_timed_for_a_slow_render_and_sends_one_small
     assert re.search(r"agw_verify_image\s+\(default false\)", DEPLOY.read_text())
     r, got = image_picked(tmp_path, {**HOST_IMG, "agw_image_identities": ["ws"], "agw_verify_client": "ws"})
     assert r.returncode == 0, r.stdout + r.stderr
-    assert got["body"] == {"model": "z-image-turbo", "prompt": "a small red square", "n": 1, "size": "1024x1024"}
+    assert got["body"] == {
+        "model": "z-image-turbo",
+        "prompt": "a small red square",
+        "n": 1,
+        "size": "1024x1024",
+        "num_inference_steps": 9,
+        "guidance_scale": 0,
+    }
 
 
 def test_no_image_probe_keeps_the_whole_response():
