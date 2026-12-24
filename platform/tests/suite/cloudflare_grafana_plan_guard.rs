@@ -150,26 +150,12 @@ fn apply_is_bound_to_the_saved_plan_and_digest_is_a_survey_input() {
     );
     let apply_i = position_of(tasks, "OpenTofu apply");
     assert!(gate_i < apply_i, "the gate must come before apply");
-    // The run tier proves the expression on the mail path only
-    // (cloudflare_mail_tofu_run_playbook::a_real_apply_with_mail_records_applies_only_the_saved_plan).
-    // No run applies with the Grafana guard alone, so this pin keeps the apply keyed on
-    // `_tf_saved_plan`, the switch that holds the Grafana guard, until one does (AC-1279).
+    let apply_argv = argv(&tasks[apply_i]);
     assert_eq!(
-        argv(&tasks[apply_i]).last().map(String::as_str),
-        Some("{{ _tf_planfile if _tf_saved_plan | bool else '-auto-approve' }}"),
+        apply_argv.last().map(String::as_str),
+        Some("{{ _tf_planfile }}")
     );
-    // The saved-plan switch must keep the Grafana guard: without it, the Grafana apply would plan
-    // again with -auto-approve instead of applying the reviewed plan.
-    let saved_plan = localhost_play()
-        .get("vars")
-        .and_then(|vars| vars.get("_tf_saved_plan"))
-        .and_then(Node::as_str)
-        .map(str::to_owned)
-        .expect("the _tf_saved_plan play var");
-    assert!(
-        saved_plan.contains("_cloudflare_grafana_guard | default(false)"),
-        "_tf_saved_plan does not include the Grafana guard: {saved_plan}"
-    );
+    assert!(!apply_argv.iter().any(|arg| arg.contains("-auto-approve")));
     let validate_i = position_of(tasks, "Validate the exact Grafana ruleset plan");
     assert_eq!(tasks[validate_i].get("no_log"), Some(&Node::Bool(true)));
     let validate = tasks[validate_i]

@@ -28,7 +28,7 @@ Do not put credentials in this directory or pass them on a command line.
 ## Operation
 
 1. Change the declared HCL through the repository branch workflow.
-2. Run **Apply Cloudflare Tofu** for generic DNS/WAF changes. Review its plan before using its existing apply path.
+2. Run **Apply Cloudflare Tofu** for generic DNS/WAF changes. Every apply uses the run's saved plan; the playbook inspects its private JSON before applying.
 3. For the Grafana API challenge bypass, run **Apply Grafana API Cloudflare Tofu (Dev)** with `tofu_action=plan`, review its safe rule receipt, then apply with that `reviewed_plan_digest`.
    The dedicated operation accepts only the exact in-place rule insertion or a
    matching zero-diff rerun, applies the saved plan file, and proves zero diff after apply.
@@ -38,6 +38,34 @@ DNS/WAF plan and apply behavior remains available through **Apply Cloudflare Tof
 This is not an automatic PR-plan/merge-apply pipeline.
 For any future adoption, declare imports and verify the plan preserves existing
 objects before applying; do not recreate live DNS or WAF objects to gain ownership.
+
+### Managed firewall adoption and Freehand exception
+
+`managed-waf.tf` adopts the existing zone entrypoint for
+`http_request_firewall_managed`. Its data-source preconditions fail closed unless
+the entrypoint still contains the two active execute rules in Cloudflare-then-OWASP
+order. The resource projects those existing rule fields, including action
+parameters and logging, and has `prevent_destroy = true`.
+
+The first reviewed plan imports the entrypoint and must return exit code 2 with
+only `<address>: import` in the sanitized action summary; it must not show any
+other action. The import count is not parsed as `plan_changes`, so that evidence
+remains `null` until the resource is adopted. During adoption,
+`inference_chat_exception_enabled` stays `false`, and an adoption-only
+precondition refuses any leading skip, including this configuration's future
+exception. After the import is applied, its
+post-apply verify plan must return exit code 0 with zero changes. Activation
+requires a separate reviewed source change that removes that temporary
+precondition and enables the exception together; the flag alone is insufficient.
+The rule is limited to the exact Freehand POST path on the inference host with
+one nonempty Bearer-shaped Authorization header, JSON content type, and no query.
+The gateway performs authentication. The rule skips the one identified Cloudflare
+managed rule and does not skip the managed phase or OWASP. Rollback is a reviewed
+source change that disables the exception, followed by **Apply Cloudflare Tofu**
+through Semaphore. Stop if adoption or enablement plans any unrelated change.
+After this resource is adopted into the shared R2 state, do not run an older
+checkout of this root against that state; it does not declare this entrypoint and
+could plan to remove it.
 
 ## Mail records
 
