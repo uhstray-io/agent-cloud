@@ -24,7 +24,21 @@
 
 - name: "Deploy orb-agent"
   when: _agent_yaml.stat.exists
+  vars:
+    _orb_agent_image: "docker.io/netboxlabs/orb-agent:2.18.0@sha256:6832b810f44559c9ef5ad3099dfd18cf72e604158ef71cc14ae0317e061c96e2"
   block:
+    # Before the stop, so a failed download (a full root filesystem, no registry) leaves the
+    # running agent in place.
+    - name: "Pull the pinned orb-agent image"
+      ansible.builtin.command:
+        argv: ["{{ container_engine | default('docker') }}", pull, "{{ _orb_agent_image }}"]
+      # Local-dev runs inside the Semaphore container on the rootful engine socket: no
+      # sudo there and none needed. Production escalates as before.
+      become: "{{ not (groups['all'] | local_dev_inventory) }}"
+      register: _orb_pull
+      changed_when: "'Downloaded newer image' in _orb_pull.stdout"
+      when: not ansible_check_mode
+
     - name: "Stop existing orb-agent"
       ansible.builtin.shell: |
         {{ container_engine | default('docker') }} stop netbox-orb-agent 2>/dev/null || true
@@ -50,7 +64,7 @@
           -v "$(pwd)/discovery/agent.yaml:/opt/orb/agent.yaml:ro" \
           -v "$(pwd)/discovery/snmp-extensions:/opt/orb/snmp-extensions:ro" \
           -v "$(pwd)/workers:/opt/orb/workers" \
-          docker.io/netboxlabs/orb-agent:2.18.0@sha256:6832b810f44559c9ef5ad3099dfd18cf72e604158ef71cc14ae0317e061c96e2 \
+          {{ _orb_agent_image }} \
           run -c /opt/orb/agent.yaml
       # Local-dev runs inside the Semaphore container on the rootful engine socket: no
       # sudo there and none needed. Production escalates as before.

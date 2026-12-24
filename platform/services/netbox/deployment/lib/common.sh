@@ -563,7 +563,7 @@ netbox_build_inputs_digest() {
 #     compose file reads from the environment for the published port
 #   - .env, without the orb-agent-only keys. ORB_AGENT_CLIENT_ID/SECRET: the credential
 #     refresh rewrites them after a changed deploy, so they would make the next run "changed".
-#     SNMP_COMMUNITY: no compose service reads it (only start_orb_agent does), so a change
+#     SNMP_COMMUNITY: no compose service reads it, so a change
 #     would recreate the stack for nothing
 #   - env/*.env
 #   - every bind-mounted config input (docker-compose.yml `volumes:` with a ./ source)
@@ -736,81 +736,6 @@ restart_discovery_services() {
 
 ORB_AGENT_CONTAINER="netbox-orb-agent"
 
-# start_orb_agent
-# Starts the orb-agent as a standalone privileged container via sudo.
-# Reads credentials from .env (managed by Ansible/OpenBao), mounts agent.yaml, uses host networking.
-# Idempotent: removes any existing container first.
-start_orb_agent() {
-  local compose_dir="${SCRIPT_DIR}"
-
-  # Read credentials from .env (templated by Ansible from OpenBao)
-  local client_id client_secret snmp_community
-  client_id="$(get_val "${DOT_ENV}" ORB_AGENT_CLIENT_ID 2>/dev/null || echo "")"
-  client_secret="$(get_val "${DOT_ENV}" ORB_AGENT_CLIENT_SECRET 2>/dev/null || echo "")"
-  snmp_community="$(get_val "${DOT_ENV}" SNMP_COMMUNITY 2>/dev/null || echo "public")"
-
-  if [ -z "$client_id" ] || [ -z "$client_secret" ]; then
-    warn "Agent credentials not found in .env — skipping orb-agent start."
-    warn "Ensure Ansible has stored orb_agent_client_id/secret in OpenBao."
-    return 1
-  fi
-
-  # Resolve env var placeholders in agent.yaml — the orb-agent binary does not
-  # reliably perform env var substitution on its config file. Write the resolved
-  # copy to discovery/ (gitignored, chmod 600) so credentials never leak.
-  local resolved_config="${compose_dir}/discovery/agent-resolved.yaml"
-  # Docker may create this as a directory if the bind-mount source was missing
-  [ -d "$resolved_config" ] && rm -rf "$resolved_config"
-  sed \
-    -e "s|\${DIODE_CLIENT_ID}|${client_id}|g" \
-    -e "s|\${DIODE_CLIENT_SECRET}|${client_secret}|g" \
-    -e "s|\${SNMP_COMMUNITY}|${snmp_community}|g" \
-    "${compose_dir}/discovery/agent.yaml" > "${resolved_config}"
-
-  # OS-aware network scan mode:
-  # - macOS: Podman runs in a VM (applehv/qemu). Raw sockets (SYN/ICMP) cannot
-  #   traverse the VM's NAT, so nmap -sS fails immediately. Force TCP connect.
-  # - Linux: --privileged --net=host gives real CAP_NET_RAW. Use default SYN scan.
-  if [ "$(uname -s)" = "Darwin" ]; then
-    # Ensure scan_types and skip_host are present in network_discovery scope.
-    # Use awk (not sed insert) because BSD sed's i\ can't capture indentation.
-    if ! grep -q 'scan_types:' "${resolved_config}"; then
-      awk '/^[[:space:]]*ports:/ && injected==0 {
-        match($0, /^[[:space:]]*/); indent = substr($0, RSTART, RLENGTH)
-        print indent "scan_types: [connect]"
-        print indent "skip_host: true"
-        injected = 1
-      } {print}' "${resolved_config}" > "${resolved_config}.tmp" \
-        && mv "${resolved_config}.tmp" "${resolved_config}"
-      info "macOS detected — forcing TCP connect scan (VM NAT blocks raw sockets)"
-    fi
-  else
-    # On Linux, remove connect scan overrides if present (use default SYN)
-    if grep -q 'scan_types: \[connect\]' "${resolved_config}"; then
-      sed -i.bak \
-        -e '/scan_types: \[connect\]/d' \
-        -e '/skip_host: true/d' \
-        "${resolved_config}" && rm -f "${resolved_config}.bak"
-      info "Linux detected — using default SYN scan (privileged mode)"
-    fi
-  fi
-
-  chmod 600 "${resolved_config}"
-
-  # Remove any existing container (idempotent)
-  sudo $CONTAINER_ENGINE rm -f "${ORB_AGENT_CONTAINER}" 2>/dev/null || true
-
-  info "Starting orb-agent with sudo (privileged, host networking)..."
-  sudo $CONTAINER_ENGINE run -d \
-    --name "${ORB_AGENT_CONTAINER}" \
-    --privileged \
-    --net=host \
-    --restart always \
-    -v "${resolved_config}:/opt/orb/agent.yaml:ro,z" \
-    -v "${compose_dir}/discovery/snmp-extensions:/opt/orb/snmp-extensions:ro,z" \
-    docker.io/netboxlabs/orb-agent:2.18.0@sha256:6832b810f44559c9ef5ad3099dfd18cf72e604158ef71cc14ae0317e061c96e2 run -c /opt/orb/agent.yaml
-}
-
 # stop_orb_agent
 # Stops and removes the standalone orb-agent container and resolved config.
 stop_orb_agent() {
@@ -831,26 +756,6 @@ warn_if_orb_agent_stopped() {
     echo "ORB_AGENT_RUNNING=false"
     warn "No orb-agent container is running: discovery is stopped; run Deploy Orb Agent."
   fi
-}
-
-# wait_for_agent_running [timeout]
-# Polls container state until the standalone orb-agent is running.
-wait_for_agent_running() {
-  local timeout="${1:-60}"
-  local elapsed=0
-
-  info "Waiting for orb-agent to start (timeout: ${timeout}s)..."
-  while [ "$elapsed" -lt "$timeout" ]; do
-    local state
-    state=$(sudo $CONTAINER_ENGINE inspect --format '{{.State.Status}}' "${ORB_AGENT_CONTAINER}" 2>/dev/null || echo "not_found")
-    if [ "$state" = "running" ]; then
-      info "orb-agent is running."
-      return 0
-    fi
-    sleep 3
-    elapsed=$((elapsed + 3))
-  done
-  error "orb-agent did not start within ${timeout}s. Check: sudo $CONTAINER_ENGINE logs ${ORB_AGENT_CONTAINER}"
 }
 
 # verify_services

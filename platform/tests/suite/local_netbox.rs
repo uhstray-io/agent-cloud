@@ -502,14 +502,12 @@ fn the_local_openbao_policy_is_productions_file() {
 
 #[test]
 fn every_orb_agent_run_is_pinned_by_digest() {
-    // Arrange: a run names the image with a tag. A line that only mentions the image in prose has
-    // no colon after the name, so it is not matched. This file is excluded: it holds the pattern.
-    let image = r"netboxlabs/orb-agent:[^[:space:]]*";
+    // Arrange: the colon skips prose, which names the image without a tag. This file holds the pattern.
     let pinned = Regex::new(r"netboxlabs/orb-agent:[^\s@]+@sha256:[0-9a-f]{64}").unwrap();
 
     // Act
     let runs = repo::grep(
-        image,
+        "netboxlabs/orb-agent:",
         &["platform", ":!platform/tests/suite/local_netbox.rs"],
     );
 
