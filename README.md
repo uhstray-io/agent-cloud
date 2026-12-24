@@ -99,6 +99,8 @@ When the agentgateway decision route is enabled, its operator Models configurati
 
 Agentgateway can group first-party models under one provider and let enrolled people sign in through Authentik. Both options default to off. See the [operator guide](platform/services/agentgateway/deployment/README.md#personal-sign-in-and-shared-model-routing) and [client setup guide](platform/services/agentgateway/context/skills/connecting-to-agentgateway/SKILL.md).
 
+Personal sign-in exposes a Codex-compatible text catalog scoped to each caller's existing model grants.
+
 For a failed first Authentik placement that left registration objects without the local ownership record, follow the [Semaphore first-record recovery runbook](platform/semaphore/README.md#recover-the-first-authentik-ownership-record).
 
 For the approved single-subject pilot after registration, see the [inference subject check-mode survey](platform/semaphore/README.md#verify-the-inference-pilot-subject-after-registration).

@@ -157,6 +157,8 @@
    model `_img_names` is empty and this changes nothing. #}
 {% set _img_names = agw_models | selectattr('provider', 'defined') | selectattr('provider', 'equalto', 'image')
      | map(attribute='name') | list %}
+{% set _catalog_names = _all_names | reject('in', _img_names) | list %}
+{% set _responses_catalog_names = _catalog_names | reject('in', _an_names) | list %}
 {% set _img_ids = (_agw_image_identities | default([])) | reject('in', _internal_ids + ['legacy-shared']) | list %}
 {% macro apikey_policy(identities, legacy, limits) %}
     apiKey:
@@ -776,6 +778,35 @@ routes:
   backends:
   - host: 127.0.0.1:4004
 {% for row in _sso.subjects %}
+- name: personal-selector-models-{{ row.identity }}
+  gateways: [personal-selector]
+  matches:
+  - path: {exact: /v1/models}
+    method: GET
+    headers:
+    - name: x-agw-personal-subject
+      value: {exact: {{ row.sub | to_json }}}
+  policies:
+    transformations:
+      request:
+        remove: [x-agw-personal-subject]
+      response:
+        body: >-
+          response.code == 200 ? json(response.body).with(body, body.merge({
+                "models": body.data.filter(m, m.id in {{ _responses_catalog_names | to_json }}).map(m, {
+                  "base_instructions": "", "slug": m.id, "display_name": m.id, "description": "",
+                  "supported_reasoning_levels": [], "shell_type": "shell_command", "visibility": "list",
+                  "minimal_client_version": [0, 99, 0], "supported_in_api": true, "priority": 1,
+                  "support_verbosity": false, "truncation_policy": {"mode": "bytes", "limit": 10000},
+                  "supports_image_detail_original": false, "context_window": 131072,
+                  "experimental_supported_tools": []
+                }),
+                "chat_models": body.data.filter(m, m.id in {{ _catalog_names | to_json }}).map(m, m.id)
+              })) : response.body
+    backendAuth:
+      key: $AGW_SSO_KEY_{{ row.identity | upper | replace('-', '_') }}
+  backends:
+  - host: 127.0.0.1:4005
 - name: personal-selector-{{ row.identity }}
   gateways: [personal-selector]
   matches:
