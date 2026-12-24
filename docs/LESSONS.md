@@ -500,3 +500,9 @@ Superseded by L-033
 - **ACCEPTED:** this pull request, proven on a throwaway Ubuntu 24.04 container with rootless podman 4.9.3 under systemd: a `restart: always` container with a published port and `keep-id` stayed stopped after one restart attempt, and a retry unit recovered it.
 - **DERIVED:** Podman 4.9.3 does not restart a rootless `keep-id` container that publishes a port; it makes one attempt and leaves the container `stopped`. Check `podman inspect --format '{{.State.Status}}'`, where `stopped` means podman never finished handling the exit, because `podman ps --filter status=stopped` also matches `exited`. `running` in `podman inspect` does not prove the port is served. A unit that starts a container must run `podman start` in its own scope (`systemd-run --user --scope`), or systemd stops conmon and rootlessport when the unit's `ExecStart` returns.
 - **APPLIES TO:** Rootless podman container persistence in `platform/playbooks/tasks/enable-linger.yml`, the retry unit under `platform/playbooks/files/` and the compose stacks that combine `restart: always` with `keep-id`.
+
+### L-083 · 2026-12-24 · agentgateway
+
+- **ACCEPTED:** this pull request, which makes the probe name mapping survive a reboot.
+- **DERIVED:** Proxmox sets `manage_etc_hosts: true` on every VM, so cloud-init re-renders `/etc/hosts` from `/etc/cloud/templates/hosts.debian.tmpl` at each boot. A line written only to `/etc/hosts` lasts until the next reboot. Write the same line to the template too, when it exists. A container run with cloud-init 26.2 confirmed both halves: the task's template line survived `cloud-init single --name update_etc_hosts --frequency always`, and a marker placed only in `/etc/hosts` with a clean template was removed by the same run.
+- **APPLIES TO:** `tasks/agw-probe-resolution.yml` and any task that writes `/etc/hosts` on a cloud-init VM.
