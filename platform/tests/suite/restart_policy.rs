@@ -155,6 +155,51 @@ fn no_container_is_started_with_restart_unless_stopped() {
     assert!(hits.is_empty(), "{}", hits.join("\n"));
 }
 
+/// The shell command a hit starts, with its backslash-continued lines.
+fn command_at(text: &str, line: usize) -> String {
+    let mut command = String::new();
+    for part in text.lines().skip(line - 1) {
+        command.push_str(part);
+        command.push('\n');
+        if !part.trim_end().ends_with('\\') {
+            break;
+        }
+    }
+    command
+}
+
+/// Compose files are read above; a container started by hand with `run -d` declares its policy
+/// on the command line, and with none it stays down after a reboot. The NetBox orb agent was
+/// down for 17 days this way (docs/MISTAKES.md 10.15, occurrence 2). The local-dev bootstrap is
+/// exempt: it runs on a workstation, and starts its own stopped containers when run again.
+#[test]
+fn every_detached_run_names_restart_always() {
+    let hits = repo::grep(
+        "run (-d|--detach)",
+        &[
+            "platform",
+            ":!platform/tests",
+            ":!platform/playbooks/bootstrap-local-dev.yml",
+            ":!*.md",
+        ],
+    );
+    assert!(!hits.is_empty(), "no detached container start was found");
+
+    let missing: Vec<&String> = hits
+        .iter()
+        .filter(|hit| {
+            let mut fields = hit.splitn(3, ':');
+            let file = fields.next().unwrap();
+            let line: usize = fields.next().unwrap().parse().unwrap();
+            let text = std::fs::read_to_string(repo::path(file)).unwrap();
+            let command = command_at(&text, line);
+            !command.contains("--restart always") && !command.contains("--restart=always")
+        })
+        .collect();
+
+    assert!(missing.is_empty(), "no `--restart always`: {missing:#?}");
+}
+
 #[test]
 fn the_shared_preamble_includes_the_linger_task() {
     let tasks = repo::tasks("platform/playbooks/tasks/place-monorepo.yml");

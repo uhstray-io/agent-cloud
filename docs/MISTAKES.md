@@ -260,7 +260,7 @@ and why.
 | 10.12 | A numeric id crossed the Ansible→JSON boundary as a string, so an `!==` guard fired on every issue it checked | Silent type coercion | 1 | Test |
 | 10.13 | `tofu validate` + `plan` passed a ruleset attribute the Cloudflare API rejects on create | Schema ≠ API acceptance | 1 | Convention |
 | 10.14 | A source-address allowlist was proven only where it could not fail, then failed closed in prod | Test that cannot fail | 1 | Convention |
-| 10.15 | **x2** — Reboot survival was asserted for podman containers and never exercised; the boot unit starts only `restart: always`, and its rootless half was never enabled — OpenBao sat down three days (x2: 2026-12-24, the NetBox orb agent had been down 17 days: its playbook runs it with no restart policy, which the test does not refuse) | Mechanism never exercised | 2 | Test (restart policy + boot unit, mutation-proven); a `run -d` with no `--restart` is not covered |
+| 10.15 | **x2** — Reboot survival was asserted for podman containers and never exercised; the boot unit starts only `restart: always`, and its rootless half was never enabled — OpenBao sat down three days (x2: 2026-12-24, the NetBox orb agent had been down 17 days: its playbook ran it with no restart policy, which the test did not refuse) | Mechanism never exercised | 2 | Test (restart policy, detached `run`, boot unit; mutation-proven) |
 | 10.16 | The agentgateway deploy was proven only on ansible-core 2.16, which hid a list-concatenation failure on 2.19+ | Test that cannot fail | 2 | Test (real evaluation, current ansible-core) |
 | 10.17 | A task read `secrets`, which exists only inside manage-secrets' template task: the agentgateway key guard (task 1177) and the step-ca issuer add (task 1971) (widened by 10.32) — **x2** — **x3** (2026-11-09: deploy-console.yml's verify play read a flag defined only in Phase 1's `vars:`, so console deploys after #934 would fail; found by check-mode task 14234) — **x4** (2026-11-09: the console deploy's launch-gate probe sent a bodiless POST, which the gate answers 400 before authenticating, so it could never get its 401; production task 14248) | Mechanism never exercised | 4 | Test (`test_manage_secrets_scope.py`, `test_play_vars_scope.py`, `test_console_gate_probe.py`) |
 | 10.18 | Dry runs of five production playbooks could never pass; a register from a task check mode skips was read later, and nothing had ever run them — **x3** (a dry run reading state it never creates, twice more) | Mechanism never exercised | 3 | Test for #308/#313/#314/#319 and for each later fix; class Convention, **a guard is now owed** (count 3) |
@@ -8182,11 +8182,12 @@ test of a service host is still not exercised by any automation.
 
 **Occurrence 2 — 2026-12-24.** Checking services after a power outage, I found the NetBox discovery agent (`netbox-orb-agent`)
 stopped since 2026-12-07 20:58 UTC, when its VM was powered down. Discovery and the pfSense sync had not run for 17 days, and
-nothing alerted. `platform/playbooks/tasks/deploy-orb-agent.yml` starts the container with `docker run -d` and no `--restart`
-flag, so its policy is `no`. The 2026-09-22 fix corrected the flag in `platform/services/netbox/deployment/lib/common.sh`, but
-the playbook starts the agent with its own command. The test did not catch it because it refuses `--restart unless-stopped`
-and reads compose files; a `run -d` with no flag passes. Not yet fixed: add `--restart always` to that task, and make the
-test refuse a long-running `run -d` that names no policy.
+nothing alerted. `platform/playbooks/tasks/deploy-orb-agent.yml` started the container with `docker run -d` and no `--restart`
+flag, so its policy was `no`. The 2026-09-22 fix corrected the flag in `platform/services/netbox/deployment/lib/common.sh`, but
+the playbook started the agent with its own command. The test did not catch it because it refuses `--restart unless-stopped`
+and read compose files; a `run -d` with no flag passed. Fixed in the same change as this entry: the task names
+`--restart always`, and `platform/tests/suite/restart_policy.rs::every_detached_run_names_restart_always` refuses a
+`run -d` under `platform/` that does not, except in the local-dev bootstrap, which starts its own stopped containers.
 
 ### 10.16 The agentgateway deploy was proven only on an executor where its bug could not show
 

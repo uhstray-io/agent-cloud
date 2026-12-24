@@ -45,6 +45,7 @@
           --name netbox-orb-agent \
           --privileged \
           --net=host \
+          --restart always \
           -e "INSTALL_WORKERS_PATH=/opt/orb/workers/workers.txt" \
           -v "$(pwd)/discovery/agent.yaml:/opt/orb/agent.yaml:ro" \
           -v "$(pwd)/discovery/snmp-extensions:/opt/orb/snmp-extensions:ro" \
