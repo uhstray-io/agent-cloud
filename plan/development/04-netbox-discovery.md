@@ -633,7 +633,8 @@ discovery-tagged write is 2026-04-23. So a redeploy restores the three collector
 Not verified: the live AppRole's `token_max_ttl` (24 hours is inferred from the times above).
 
 The fix is an upgrade, not a permission change. The image in use is 2.7.0 (2026-02-24), and the deploy never pulls a
-newer one, because it runs the `latest` tag that is already on the host. Upstream made the agent log in again when its
+newer one, because it runs the `latest` tag that is already on the host. A pinned version and digest ends that: the
+engine pulls an image the host does not hold. Upstream made the agent log in again when its
 token ends in netboxlabs/orb-agent#793 (2026-11-09), first released in 2.18.0 (2026-12-03). Operator's decision,
 2026-12-24: pin 2.18.0, test it on local-dev, then deploy it. Until then, do not run `Provision AppRole - Orb Agent`
 as it stands: `tasks/manage-approle.yml` would give the token a 2-hour maximum and 25 uses, which is shorter still.
@@ -690,18 +691,23 @@ holds.
 ## Verification (the test this issue was found by)
 
 One good cycle is not proof: the collectors work for about a day after every start. Check after one 15-minute cycle,
-and again more than 25 hours after the start, when the agent's log must hold no `403` secret error. Both checks are
-read-only:
+and again more than 25 hours after the start. Both checks are read-only.
 
-- Through automation: `netbox-allocate-ip.yml` in report mode (`reserve=false`) names
-  addresses and reports whether each is recorded, with id/status/dns_name/description/tags.
-  Needs `secret/services/netbox:automation_api_token`, so it is blocked until the
-  adjacent blocker above is cleared.
-- Directly, no token needed: the NetBox Django shell on the NetBox host, querying
-  `ipam.models.IPAddress.objects.filter(address__net_host=...)`.
+Read each collector on its own. The network scan (`network_discovery`) kept running after the other three failed in
+October, and it tags its records `discovery:auto` as well, so a new tagged IP address says nothing about them.
 
-Success is a `discovery`-tagged record appearing for a host nobody registered by hand,
-with a `last_updated` inside the last cycle.
+1. Run `Check Discovery Pipeline` (`check-discovery.yml`) over the window since the start. It reports the agent's log
+   signals per source.
+2. `pfsense_sync`, `proxmox_discovery` and `snmp_discovery` must each show a `submission_message` whose `last` time is
+   inside the last cycle. Not verified: that the SNMP backend logs that message. If it does not, require a new or
+   updated NetBox record from the SNMP scan instead.
+3. None of the three may show `authentication_rejected`, `credential_missing`, `partial_collection`, `transport_error`
+   or `error` in the window. Read the `unattributed` source too: a failed secret read can be logged without the
+   collector's name.
+4. In NetBox, a `discovery`-tagged record that only a collector writes (a Proxmox guest or a pfSense lease) has a
+   `last_updated` inside the last cycle. Without a token, the NetBox Django shell on the NetBox host answers this.
+   `netbox-allocate-ip.yml` in report mode (`reserve=false`) needs `secret/services/netbox:automation_api_token`, so
+   it is blocked until the adjacent blocker above is cleared.
 
 ## Do not
 
