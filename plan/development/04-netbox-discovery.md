@@ -630,10 +630,13 @@ maximum lifetime. The network scan went on until the container stopped on 2026-1
 The outage above has the same shape: Deploy Orb Agent ran on 2026-04-22 (Semaphore task 167) and the last
 discovery-tagged write is 2026-04-23. So a redeploy restores the three collectors for about a day.
 
-Not verified: the live AppRole's `token_max_ttl` (24 hours is inferred from the times above). Not fixed: the likely
-fix is a periodic token (`token_period`) on the `orb-agent` AppRole, which the agent's own renewals keep alive. Do not
-run `Provision AppRole - Orb Agent` as it stands: `tasks/manage-approle.yml` would give it a 2-hour maximum and
-25 uses, which is shorter still.
+Not verified: the live AppRole's `token_max_ttl` (24 hours is inferred from the times above).
+
+The fix is an upgrade, not a permission change. The image in use is 2.7.0 (2026-02-24), and the deploy never pulls a
+newer one, because it runs the `latest` tag that is already on the host. Upstream made the agent log in again when its
+token ends in netboxlabs/orb-agent#793 (2026-11-09), first released in 2.18.0 (2026-12-03). Operator's decision,
+2026-12-24: pin 2.18.0, test it on local-dev, then deploy it. Until then, do not run `Provision AppRole - Orb Agent`
+as it stands: `tasks/manage-approle.yml` would give the token a 2-hour maximum and 25 uses, which is shorter still.
 
 ## Scope of impact
 
@@ -655,6 +658,9 @@ run `Provision AppRole - Orb Agent` as it stands: `tasks/manage-approle.yml` wou
   `deploy-github-runner.yml` now have) before guessing further.
 
 ## Fix plan, in order
+
+> **Superseded 2026-12-24.** The secrets were readable on 2026-10-14 and 2026-10-15, so steps 1 to 4 do not address
+> the cause. Follow "Correction, 2026-12-24" above instead, and do not re-apply the AppRole.
 
 Only step 1 is fully code-managed today; steps 2 and 3 need material only an operator
 holds.
@@ -681,7 +687,9 @@ holds.
 
 ## Verification (the test this issue was found by)
 
-After step 1, wait one 15-minute cycle and re-run the check. Both are read-only:
+One good cycle is not proof: the collectors work for about a day after every start. Check after one 15-minute cycle,
+and again more than 25 hours after the start, when the agent's log must hold no `403` secret error. Both checks are
+read-only:
 
 - Through automation: `netbox-allocate-ip.yml` in report mode (`reserve=false`) names
   addresses and reports whether each is recorded, with id/status/dns_name/description/tags.
