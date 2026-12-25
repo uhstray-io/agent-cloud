@@ -252,6 +252,13 @@ fn the_linger_task_links_podmans_user_boot_unit_as_the_container_user() {
         unit_dir.ends_with("/.config/systemd/user"),
         "_unit_dir = {unit_dir:?}"
     );
+    assert_eq!(
+        block
+            .get("vars")
+            .and_then(|v| v.get("_unit_wants_dir"))
+            .and_then(Node::as_str),
+        Some("{{ _unit_dir }}/default.target.wants")
+    );
     // Owned by the container user, not root, so their systemd reads it.
     assert_eq!(
         block.get("become_user").and_then(Node::as_str),
@@ -360,6 +367,11 @@ fn the_linger_task_installs_links_and_starts_the_retry_timer_as_the_container_us
         "{{ _unit_dir }}/timers.target.wants/agent-cloud-container-retry.timer"
     );
     assert_eq!(arg(link, "ansible.builtin.file", "state"), "link");
+    // A first install's dry run has no timer file yet; without `force` the link task fails there.
+    assert_eq!(
+        arg(link, "ansible.builtin.file", "force"),
+        "{{ ansible_check_mode }}"
+    );
     // The live start runs outside check mode, on the user's own systemd.
     let systemd = "ansible.builtin.systemd_service";
     assert_eq!(

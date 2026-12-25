@@ -123,6 +123,8 @@
         src: "{{ _unit_dir }}/agent-cloud-container-retry.timer"
         dest: "{{ _unit_dir }}/timers.target.wants/agent-cloud-container-retry.timer"
         state: link
+        # On a first install a dry run has not copied the timer, and the module refuses a missing source.
+        force: "{{ ansible_check_mode }}"
 
     # Live start, so the retry runs before the next reboot too. Retried: on a new host linger was
     # enabled a moment ago and the user manager may still be starting.
