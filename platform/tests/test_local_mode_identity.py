@@ -55,7 +55,7 @@ LINGER_LOCAL_GATES = (
     "Enable lingering (rootless containers survive reboot) for testuser",
     "Look up the account that owns the rootless containers",
     "Check the host ships podman's user boot unit",
-    "Ensure the user unit wants directories exist",
+    "Ensure the user unit directories exist",
     "Link podman-restart.service into default.target",
     "Install the container retry service and timer",
     "Link the container retry timer into timers.target",

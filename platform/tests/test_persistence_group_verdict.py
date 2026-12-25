@@ -233,17 +233,16 @@ def test_verify_podman_failure_never_names_docker_service(tmp_path, rootful):
     result = _result(_production_run(tmp_path, rootful).stdout)
     assert result["status"] == "fail", result
     assert "podman-restart.service is not enabled" in result["error"], result
+    assert "podman-restart.service has no agent-cloud drop-in" in result["error"], result
     assert "docker.service" not in result["error"], result
 
 
-@pytest.mark.parametrize("installed", [False, True])
-def test_verify_podman_names_a_boot_unit_without_the_drop_in(tmp_path, installed):
+def test_verify_podman_reads_the_drop_in_where_enable_linger_installs_it(tmp_path):
+    # The run above has no drop-in and names it; this one has it.
     drop_in = tmp_path / "home/.config/systemd/user/podman-restart.service.d/agent-cloud.conf"
-    if installed:
-        drop_in.parent.mkdir(parents=True)
-        drop_in.touch()
-    error = _result(_production_run(tmp_path, False).stdout)["error"]
-    assert ("podman-restart.service has no agent-cloud drop-in" in error) is not installed
+    drop_in.parent.mkdir(parents=True)
+    drop_in.touch()
+    assert "drop-in" not in _result(_production_run(tmp_path, False).stdout)["error"]
 
 
 # --- Ensure refuses a target group that matches no hosts (AC-1560) ------------------------------------------------

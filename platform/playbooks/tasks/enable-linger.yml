@@ -24,9 +24,6 @@
 # the task needs no live user bus and runs the same under --check. Skipped when
 # the host has no podman user unit (a Docker-only host).
 #
-# The unit also gets a drop-in, so that one container that cannot start does not take the
-# others down (docs/LESSONS.md L-084).
-#
 # The container retry (files/agent-cloud-container-retry.*, reasons in its header) is
 # installed and linked the same way, then started on the live user bus outside check mode,
 # so it protects the host before the next reboot.
@@ -109,7 +106,7 @@
         dest: "{{ _unit_dir }}/default.target.wants/podman-restart.service"
         state: link
 
-    - name: "Keep the containers that started when another one fails to start at boot"
+    - name: "Keep the containers that started when another one fails to start at boot"  # docs/LESSONS.md L-084
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/files/podman-restart-drop-in.conf"
         dest: "{{ _unit_dir }}/podman-restart.service.d/agent-cloud.conf"

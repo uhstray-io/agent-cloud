@@ -656,10 +656,12 @@ def _production_inventory(estate, binds=None, fake_alpha=False) -> Path:
 
 
 @needs_ansible
-@pytest.mark.parametrize("missing", ["linger", "podman-restart.service", "agent-cloud-container-retry.timer", None])
+@pytest.mark.parametrize(
+    "missing", ["linger", "podman-restart.service", "agent-cloud.conf", "agent-cloud-container-retry.timer", None]
+)
 def test_check_mode_counts_a_pending_boot_persistence_change(estate, missing):
     # A production inventory (plan 24): the linger and boot-unit checks are production-only. alpha is rootless podman,
-    # its exporter already current, so only linger and the two user unit links can differ. Both hosts bind an unrouted
+    # its exporter already current, so only linger and the three user unit files can differ. Both hosts bind an unrouted
     # private address, so the receiver's probe cannot reach them: a dry run that would change persistence verifies
     # nothing live and records skip; one with nothing to change runs the probe and fails.
     tmp = estate["tmp"]
@@ -670,8 +672,12 @@ def test_check_mode_counts_a_pending_boot_persistence_change(estate, missing):
     (bindir / "getent").write_text(f'#!/bin/sh\necho "$2:x:501:20::{home}:/bin/sh"\n')
     for tool in bindir.iterdir():
         tool.chmod(0o755)
-    for target, unit in (("default", "podman-restart.service"), ("timers", "agent-cloud-container-retry.timer")):
-        path = home / f".config/systemd/user/{target}.target.wants" / unit
+    for unit in (
+        "default.target.wants/podman-restart.service",
+        "podman-restart.service.d/agent-cloud.conf",
+        "timers.target.wants/agent-cloud-container-retry.timer",
+    ):
+        path = home / ".config/systemd/user" / unit
         path.parent.mkdir(parents=True)
         if path.name != missing:
             path.write_text("")

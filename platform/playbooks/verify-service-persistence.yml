@@ -221,7 +221,10 @@
              + (['agent-cloud-container-retry.timer is not enabled for the deploying user: a container podman leaves down after a crash or a failed start will not be started again (run Ensure Service Persistence)']
                 if _retry_timer_state == 'disabled' else [])
              + (['podman-restart.service has no agent-cloud drop-in: one container that cannot start at boot takes the others down (run Ensure Service Persistence)']
-                if (_boot_drop_in is not skipped and not _boot_drop_in.stat.exists) else []) }}
+                if (_boot_drop_in is not skipped and not _boot_drop_in.stat.exists) else [])
+             + (['agent-cloud-boot-' ~ (service_name | default(inventory_hostname)) ~ '.service has no SuccessExitStatus=125: one failed container takes the others down at boot (run Ensure Service Persistence)']
+                if (_unit_started | length > 0
+                    and 'SuccessExitStatus=125' not in (_service_unit_file.content | b64decode).splitlines()) else []) }}
 
     - name: "Report"
       ansible.builtin.debug:

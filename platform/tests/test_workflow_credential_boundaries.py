@@ -316,17 +316,17 @@ def test_persistence_accepts_a_rootful_container_named_by_the_enabled_service_un
     # worker: long-running on "no", which Ensure puts in the unit (PR 284 re-review).
     inspected = {"app": "unless-stopped running 0 ", "db": " running 0 ", "run": "always running 0 ",
                  "worker": "no running 0 "}
-    unit = ("[Service]\nType=oneshot\nExecStart=/usr/bin/podman start app worker\n"
+    unit = ("[Service]\nType=oneshot\nSuccessExitStatus=125\nExecStart=/usr/bin/podman start app worker\n"
             "ExecStop=/usr/bin/podman stop app worker\n")
 
-    def run(enabled, system_unit="enabled"):
+    def run(enabled, system_unit="enabled", unit=unit):
         variables = {**play["vars"], "_engine": "podman", "podman_rootful": True, "_deploy_dir": "/d",
                      "_policies": {"results": [{"item": k, "stdout": v} for k, v in inspected.items()]},
                      "_service_unit_enabled": {"stdout": enabled},
                      "_service_unit_file": {"content": base64.b64encode(unit.encode()).decode()},
                      "_system_unit": {"stdout": system_unit},
                      "_linger": {"skipped": True}, "_boot_unit": {"skipped": True}, "_retry_timer": {"skipped": True},
-                 "_boot_drop_in": {"skipped": True},
+                     "_boot_drop_in": {"skipped": True},
                      "_lsc": {"stdout_lines": list(inspected), "rc": 0, "stderr": ""}}
         return _run_tasks(tmp_path, tasks, variables, "[_persistence_errors, _unit_started]")[0]
 
@@ -340,6 +340,9 @@ def test_persistence_accepts_a_rootful_container_named_by_the_enabled_service_un
                       'that exited 0: worker']
     errors, _ = run("enabled", system_unit="disabled")
     assert any("podman-restart.service is not enabled (system unit)" in e for e in errors), errors
+    # A unit written before L-084: one container that cannot start would take the others down.
+    errors, _ = run("enabled", unit=unit.replace("SuccessExitStatus=125\n", ""))
+    assert any("agent-cloud-boot-localhost.service has no SuccessExitStatus=125" in e for e in errors), errors
 
 
 @pytest.mark.skipif(shutil.which("ansible-playbook") is None, reason="needs ansible-playbook")
