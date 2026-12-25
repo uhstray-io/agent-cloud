@@ -1408,8 +1408,10 @@
                     pending = marker_stream.read()
                     saved = receipt_stream.read()
                 match = re.fullmatch(rb"inference-pending:([0-9a-f]{128}):(inference-record:[^\r\n]+)", pending)
-                if (not match or match.group(2) != confirmed or saved != confirmed
+                if (not match or saved != confirmed
                         or hashlib.sha512(pending).hexdigest() != expected_checksum):
+                    sys.exit(2)
+                if match.group(2) != confirmed and match.group(1).decode() != hashlib.sha512(confirmed).hexdigest():
                     sys.exit(2)
                 current_stat = os.lstat(marker)
                 current_receipt_stat = os.lstat(receipt)
@@ -1420,13 +1422,18 @@
                         or current_receipt_stat.st_mtime_ns != receipt_open_stat.st_mtime_ns
                         or current_receipt_stat.st_size != receipt_open_stat.st_size):
                     sys.exit(2)
-                os.unlink(marker)
+                if match.group(2) == confirmed:
+                    os.unlink(marker)
+                    print("retired")
+                else:
+                    print("preserved")
               - "{{ _deploy_dir }}/.inference-oauth.pending"
               - "{{ _deploy_dir }}/.inference-oauth.last-applied"
               - "{{ _inference_oauth_pending_after_stage.stat.checksum | default('') }}"
             stdin: "{{ _inference_oauth_verified.stdout_lines | select('match', '^inference-record:') | first }}"
             stdin_add_newline: false
-          changed_when: true
+          changed_when: _inference_oauth_transition_retirement.stdout == 'retired'
+          register: _inference_oauth_transition_retirement
           when:
             - authentik_inference_oauth_recovery_record is not defined
             - _inference_oauth_pending_after_stage.stat.exists | default(false)

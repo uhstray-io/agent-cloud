@@ -657,13 +657,14 @@ def test_confirmation_retires_only_the_unchanged_matching_pending_transition():
         retire["name"]
     )
     assert "authentik_inference_oauth_recovery_record is not defined" in retire["when"]
+    assert retire["changed_when"] == "_inference_oauth_transition_retirement.stdout == 'retired'"
 
 
 @pytest.mark.parametrize(
     "case",
     [
         "valid", "malformed", "unrelated", "unsafe_mode", "changed_checksum",
-        "receipt_mismatch", "missing_receipt", "symlink",
+        "receipt_mismatch", "missing_receipt", "symlink", "rollback", "rollback_mismatch",
     ],
 )
 def test_transition_removal_checks_synthetic_file_evidence(tmp_path, case):
@@ -704,6 +705,12 @@ def test_transition_removal_checks_synthetic_file_evidence(tmp_path, case):
         receipt.chmod(0o600)
     elif case == "missing_receipt":
         receipt.unlink()
+    elif case in {"rollback", "rollback_mismatch"}:
+        pending = b"inference-pending:" + (
+            hashlib.sha512(confirmed).hexdigest().encode() if case == "rollback" else prior
+        ) + b":inference-record:synthetic-older-target"
+        marker.write_bytes(pending)
+        expected = hashlib.sha512(pending).hexdigest()
     result = subprocess.run(
         [sys.executable, "-c", code, str(marker), str(receipt), expected],
         input=confirmed, capture_output=True, check=False, timeout=30,
@@ -711,6 +718,11 @@ def test_transition_removal_checks_synthetic_file_evidence(tmp_path, case):
     if case == "valid":
         assert result.returncode == 0
         assert not marker.exists()
+        assert result.stdout == b"retired\n"
+    elif case == "rollback":
+        assert result.returncode == 0
+        assert marker.read_bytes() == pending
+        assert result.stdout == b"preserved\n"
     elif case == "symlink":
         assert result.returncode != 0
         assert marker.is_symlink()
