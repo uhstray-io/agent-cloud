@@ -1,5 +1,5 @@
-# Adopt the zone's managed-firewall entrypoint without changing its execute rules.
-# The later Freehand exception is deliberately absent until a separate reviewed change.
+# Manage the adopted managed-firewall entrypoint, preserving both execute rules.
+# The scoped Freehand exception skips only the confirmed matching Cloudflare rule.
 
 locals {
   managed_firewall_rulesets = [
@@ -8,7 +8,7 @@ locals {
   ]
   managed_firewall_entrypoint      = one(local.managed_firewall_rulesets)
   managed_firewall_rules           = data.cloudflare_ruleset.current.rules
-  inference_chat_exception_enabled = false
+  inference_chat_exception_enabled = true
 
   managed_firewall_exception_present = length(local.managed_firewall_rules) == 3 && try(
     local.managed_firewall_rules[0].ref == local.inference_chat_exception.ref,
@@ -69,11 +69,6 @@ resource "cloudflare_ruleset" "managed_firewall" {
 
   lifecycle {
     prevent_destroy = true
-
-    precondition {
-      condition     = !local.inference_chat_exception_enabled && length(local.managed_firewall_rules) == 2
-      error_message = "Initial adoption requires only the two pre-existing managed execute rules; activate the Freehand exception in a separate reviewed change."
-    }
 
     precondition {
       condition = length(local.managed_firewall_execute_rules) == 2 && alltrue([

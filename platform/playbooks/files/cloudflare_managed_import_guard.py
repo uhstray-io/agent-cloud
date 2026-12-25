@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail closed when the managed-firewall adoption import is mixed with changes."""
+"""Require managed-firewall imports and updates to be isolated in saved plans."""
 
 import json
 import sys
@@ -32,11 +32,27 @@ def safe_saved_plan(text):
         change for change in imports
         if change["address"] == MANAGED_FIREWALL
     ]
-    if not managed_imports:
+    if managed_imports:
+        return (
+            len(imports) == 1
+            and all(change["change"]["actions"] == ["no-op"] for change in changes)
+        )
+
+    managed_updates = [
+        change for change in changes
+        if change["address"] == MANAGED_FIREWALL
+        and change["change"]["actions"] != ["no-op"]
+    ]
+    if not managed_updates:
         return True
     return (
-        len(imports) == 1
-        and all(change["change"]["actions"] == ["no-op"] for change in changes)
+        not imports
+        and len(managed_updates) == 1
+        and managed_updates[0]["change"]["actions"] == ["update"]
+        and all(
+            change is managed_updates[0] or change["change"]["actions"] == ["no-op"]
+            for change in changes
+        )
     )
 
 

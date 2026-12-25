@@ -94,9 +94,11 @@ Adopt the existing `http_request_firewall_managed` zone entrypoint into the
 Cloudflare OpenTofu root without changing its current managed rules or order.
 The adoption stage emits no exception rule, so import must plan as one import
 and zero resource changes. An adoption-only precondition refuses any existing
-leading skip, including this configuration's future exception. A later reviewed
-activation change must remove that temporary precondition and enable the
-exception together; changing the flag alone is insufficient. The exception is
+leading skip, including this configuration's future exception. The reviewed
+activation change removes that temporary precondition and enables the exception
+together; changing the flag alone is insufficient. Its plan must contain one
+in-place update to the managed entrypoint. Apply through Semaphore and require
+the post-apply plan to return exit code 0 with zero changes. The exception is
 an exact-match skip for the confirmed Freehand `POST
 /v1/sso/chat/completions` request; its match requires the inference host, one
 Bearer Authorization header, and JSON content type. The exception skips only
@@ -107,17 +109,18 @@ Acceptance: the import plan preserves the entrypoint's two existing execute
 rules and has no unrelated drift. The plan must return exit code 2 with only the
 sanitized import action, then a verify plan must return exit code 0 with no
 changes. Focused tests reject a changed execute shape or order and verify the
-exception scope, import ID, disabled rollout stage, and adoption-only refusal of
-an already-present leading exception. The later activation change removes only
-that temporary refusal after the imported resource is established.
-Then use **Apply Cloudflare Tofu** through Semaphore for the reviewed adoption,
-verify a zero-diff follow-up, and make any enabling change separately. Plan
-output must not expose the import ID, and the plan and verify action summaries
-must retain any simultaneous update or delete actions. Rollback
-is a reviewed source change that disables the exception; never remove the
-adopted entrypoint or restore the false positive through a console edit. Stop
+exception scope, import ID, enabled rollout stage and conditional omission of
+the exception when disabled. For activation and rollback, the reviewed saved
+plan must contain exactly one in-place update to the managed entrypoint and no
+other action. Then use
+**Apply Cloudflare Tofu** through Semaphore and require a zero-diff follow-up
+plan. Rollback sets the flag to `false` while retaining the imported resource
+and the same two execute rules. Plan output must not expose the import ID, and
+the plan and verify action summaries must retain any simultaneous update or
+delete actions. Never remove the adopted entrypoint or restore the false
+positive through a console edit. Stop
 before apply if the plan contains anything beyond the expected import or the
-explicit later exception change.
+single in-place activation or rollback update.
 
 ## 4. Guardrails
 
