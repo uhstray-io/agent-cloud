@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use agent_cloud_tests::process;
 use agent_cloud_tests::repo;
 use agent_cloud_tests::text;
 use agent_cloud_tests::yaml::{self, Node};
@@ -209,6 +210,18 @@ fn the_shared_preamble_includes_the_linger_task() {
     );
 }
 
+/// The block that holds `task`: it sets the container user and the unit directories.
+fn block_of<'a>(tasks: &'a [Node], task: &Node) -> &'a Node {
+    tasks
+        .iter()
+        .find(|t| {
+            t.get("block")
+                .and_then(Node::as_seq)
+                .is_some_and(|b| b.contains(task))
+        })
+        .expect("the task sits in a block")
+}
+
 #[test]
 fn the_linger_task_links_podmans_user_boot_unit_as_the_container_user() {
     // Linger alone starts an empty user manager: the unit ships disabled.
@@ -222,33 +235,217 @@ fn the_linger_task_links_podmans_user_boot_unit_as_the_container_user() {
                 == Some("/usr/lib/systemd/user/podman-restart.service")
         })
         .expect("a file task linking /usr/lib/systemd/user/podman-restart.service");
-    let block = tasks
-        .iter()
-        .find(|t| {
-            t.get("block")
-                .and_then(Node::as_seq)
-                .is_some_and(|b| b.contains(link))
-        })
-        .expect("the link task sits in a block that sets the user and the wants directory");
+    let block = block_of(&tasks, link);
 
     let file = link.get("ansible.builtin.file").unwrap();
     assert_eq!(file.get("state").and_then(Node::as_str), Some("link"));
     assert_eq!(
         file.get("dest").and_then(Node::as_str),
-        Some("{{ _unit_wants_dir }}/podman-restart.service")
+        Some("{{ _unit_dir }}/default.target.wants/podman-restart.service")
     );
-    let wants = block
+    let unit_dir = block
         .get("vars")
-        .and_then(|v| v.get("_unit_wants_dir"))
+        .and_then(|v| v.get("_unit_dir"))
         .and_then(Node::as_str)
         .unwrap_or_default();
     assert!(
-        wants.ends_with("/.config/systemd/user/default.target.wants"),
-        "_unit_wants_dir = {wants:?}"
+        unit_dir.ends_with("/.config/systemd/user"),
+        "_unit_dir = {unit_dir:?}"
     );
     // Owned by the container user, not root, so their systemd reads it.
     assert_eq!(
         block.get("become_user").and_then(Node::as_str),
         Some("{{ linger_user | default(ansible_user) }}")
     );
+}
+
+/// Starts the containers podman 4.9.3 leaves down after a crash or a failed start (docs/LESSONS.md L-082).
+const RETRY_UNIT: &str = "platform/playbooks/files/agent-cloud-container-retry.service";
+
+/// Runs the unit's own shell command against fake `podman`, `sleep` and `systemd-run`, and
+/// returns the commands `systemd-run` was given. `states` is what `podman ps` prints on the first
+/// and on the later checks (state, id) for the `restart: always` containers, `held` the ids a person
+/// stopped or that never ran, and `needs` the ids a container requires. An id named only in `needs` is
+/// a container with another restart policy. `podman inspect` fails, as podman does, when
+/// an id is `gone`.
+fn retry_starts(states: [&str; 2], held: &[&str], needs: &[(&str, &str)]) -> Vec<String> {
+    let unit = text::read(RETRY_UNIT);
+    let command = unit
+        .lines()
+        .find_map(|l| l.strip_prefix("ExecStart=/bin/sh -c '"))
+        .and_then(|l| l.strip_suffix('\''))
+        .expect("ExecStart runs one single-quoted /bin/sh command");
+    let dir = tempfile::tempdir().unwrap();
+    for (n, text) in states.iter().enumerate() {
+        std::fs::write(dir.path().join(format!("state{n}")), text).unwrap();
+    }
+    for id in held {
+        std::fs::write(dir.path().join(format!("held-{id}")), "").unwrap();
+    }
+    for (id, requires) in needs {
+        std::fs::write(dir.path().join(format!("needs-{id}")), requires).unwrap();
+    }
+    let all: BTreeSet<&str> = states
+        .iter()
+        .flat_map(|s| s.lines().filter_map(|l| l.split(' ').nth(1)))
+        .chain(needs.iter().flat_map(|(id, requires)| [*id, *requires]))
+        .collect();
+    std::fs::write(dir.path().join("all"), Vec::from_iter(all).join("\n")).unwrap();
+    std::fs::write(dir.path().join("starts"), "").unwrap();
+    let path = process::fake_bin(
+        dir.path(),
+        &[
+            (
+                "podman",
+                "case \"$*\" in\n\
+                 'ps -aq --no-trunc') cat \"$FAKE/all\" ;;\n\
+                 'ps -a --no-trunc --filter restart-policy=always '*)\n\
+                 cat \"$FAKE/state0\"; mv \"$FAKE/state1\" \"$FAKE/state0\" 2>/dev/null; : ;;\n\
+                 'inspect --format {{if not .State.Running}}{{or .State.StoppedByUser .State.StartedAt.IsZero}} {{.Id}} {{.Dependencies}}{{end}} '*)\n\
+                 shift 3; for i; do [ \"$i\" != gone ] || exit 125\n\
+                 if grep -qx \"running $i\" \"$FAKE/state0\"; then echo; continue; fi\n\
+                 held=false; [ -e \"$FAKE/held-$i\" ] && held=true\n\
+                 echo \"$held $i [$(cat \"$FAKE/needs-$i\" 2>/dev/null)]\"; done ;;\n\
+                 *) exit 9 ;; esac\n",
+            ),
+            ("sleep", "exit 0\n"),
+            ("systemd-run", "echo \"$*\" >> \"$FAKE/starts\"\n"),
+        ],
+    );
+    process::scrubbed("/bin/sh", dir.path())
+        .args(["-c", command])
+        .env("PATH", path)
+        .env("FAKE", dir.path())
+        .assert()
+        .success();
+    std::fs::read_to_string(dir.path().join("starts"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+const START: &str = "--user --scope --quiet podman start";
+
+#[test]
+fn the_retry_unit_starts_only_containers_podman_left_down_on_both_checks() {
+    // aaa crashed, and bbb failed to start at boot. ccc came back between the checks, and ddd went
+    // down only after the first one, so both may still be mid-restart.
+    // Its own scope: a `podman start` in the oneshot's cgroup dies when ExecStart returns.
+    assert_eq!(
+        retry_starts(
+            [
+                "stopped aaa\ncreated bbb\nstopped ccc\n",
+                "stopped aaa\ncreated bbb\nrunning ccc\nstopped ddd\n",
+            ],
+            &[],
+            &[]
+        ),
+        [format!("{START} aaa"), format!("{START} bbb")]
+    );
+}
+
+#[test]
+fn the_retry_unit_leaves_what_a_person_stopped_and_what_never_ran() {
+    // A person stopped aaa. bbb never ran, so a deploy may be holding it back. ccc is down for neither reason.
+    let states = "exited aaa\ncreated bbb\nexited ccc\n";
+    assert_eq!(
+        retry_starts([states, states], &["aaa", "bbb"], &[]),
+        [format!("{START} ccc")]
+    );
+}
+
+#[test]
+fn the_retry_unit_leaves_a_container_that_reaches_a_held_one_through_any_requirement() {
+    // `podman start` starts what a container requires, at any depth. aaa reaches ddd, which is held, through
+    // bbb, and eee needs fff, which is held and has another restart policy, so all three wait. ggg needs ccc,
+    // and podman does not look past a running requirement, so ggg starts although ccc needs ddd.
+    let states = "stopped aaa\nstopped bbb\nrunning ccc\nexited ddd\nstopped eee\nstopped ggg\n";
+    let needs = [
+        ("aaa", "bbb"),
+        ("bbb", "ddd"),
+        ("ccc", "ddd"),
+        ("eee", "fff"),
+        ("ggg", "ccc"),
+    ];
+    assert_eq!(
+        retry_starts([states, states], &["ddd", "fff"], &needs),
+        [format!("{START} ggg")]
+    );
+}
+
+#[test]
+fn the_retry_unit_starts_nothing_when_podman_cannot_say_who_stopped_what() {
+    // `gone` was removed after `podman ps`, so `podman inspect` prints aaa and still fails.
+    let states = "stopped aaa\nstopped gone\n";
+    assert!(retry_starts([states, states], &[], &[]).is_empty());
+}
+
+#[test]
+fn the_retry_unit_starts_nothing_when_no_container_was_down_at_the_first_check() {
+    assert!(retry_starts(["running aaa\n", "stopped aaa\n"], &[], &[]).is_empty());
+}
+
+#[test]
+fn the_linger_task_installs_links_and_starts_the_retry_timer_as_the_container_user() {
+    let tasks = repo::tasks("platform/playbooks/tasks/enable-linger.yml");
+    let named = |name: &str| {
+        tasks
+            .iter()
+            .find(|t| t.get("name").and_then(Node::as_str) == Some(name))
+            .unwrap_or_else(|| panic!("no task named {name:?}"))
+    };
+    let arg = |t: &Node, module: &str, key: &str| -> String {
+        t.get(module)
+            .and_then(|m| m.get(key))
+            .and_then(Node::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let install = named("Install the container retry service and timer");
+    let link = named("Link the container retry timer into timers.target");
+    let start = named("Start the container retry timer");
+
+    let installed: Vec<&str> = install
+        .get("loop")
+        .and_then(Node::as_seq)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Node::as_str)
+        .collect();
+    assert_eq!(
+        installed,
+        [
+            "agent-cloud-container-retry.service",
+            "agent-cloud-container-retry.timer"
+        ]
+    );
+    assert_eq!(
+        arg(link, "ansible.builtin.file", "dest"),
+        "{{ _unit_dir }}/timers.target.wants/agent-cloud-container-retry.timer"
+    );
+    assert_eq!(arg(link, "ansible.builtin.file", "state"), "link");
+    assert_eq!(
+        arg(link, "ansible.builtin.file", "force"),
+        "{{ ansible_check_mode }}"
+    );
+    // The live start runs outside check mode, on the user's own systemd.
+    let systemd = "ansible.builtin.systemd_service";
+    assert_eq!(
+        arg(start, systemd, "name"),
+        "agent-cloud-container-retry.timer"
+    );
+    assert_eq!(arg(start, systemd, "scope"), "user");
+    assert_eq!(
+        start.get("when").and_then(Node::as_str),
+        Some("not ansible_check_mode")
+    );
+    for task in [install, link, start] {
+        assert_eq!(
+            block_of(&tasks, task)
+                .get("become_user")
+                .and_then(Node::as_str),
+            Some("{{ linger_user | default(ansible_user) }}")
+        );
+    }
 }

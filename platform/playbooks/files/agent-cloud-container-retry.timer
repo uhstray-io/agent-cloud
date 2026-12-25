@@ -1,0 +1,10 @@
+# Runs agent-cloud-container-retry.service once a minute. Without the timer a container
+# podman left down after a crash or a failed start stays down until the next redeploy or reboot.
+[Unit]
+Description=Retry containers podman left down, every minute
+[Timer]
+OnActiveSec=60s
+OnUnitInactiveSec=60s
+AccuracySec=15s
+[Install]
+WantedBy=timers.target

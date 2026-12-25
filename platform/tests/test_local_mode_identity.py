@@ -49,14 +49,17 @@ dns-local ansible_connection=local
 """
 
 # The linger tasks that read the mode from the inventory. On a local-dev run each is reported skipping,
-# by name. The boot-unit block prints its two inner tasks, not its own header.
+# by name. The boot-unit block prints its inner tasks, not its own header.
 LINGER_LOCAL_GATES = (
     "Check whether lingering is already enabled for testuser",
     "Enable lingering (rootless containers survive reboot) for testuser",
     "Look up the account that owns the rootless containers",
     "Check the host ships podman's user boot unit",
-    "Ensure the user unit wants directory exists",
+    "Ensure the user unit wants directories exist",
     "Link podman-restart.service into default.target",
+    "Install the container retry service and timer",
+    "Link the container retry timer into timers.target",
+    "Start the container retry timer",
 )
 
 
