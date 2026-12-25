@@ -11,6 +11,13 @@
 # Proxmox console and run `ufw disable`. This is what makes locking the network
 # path safe (cf. "verify keys before disabling password auth").
 #
+# Windows hosts (ansible_shell_type: powershell) take a separate branch in
+# tasks/apply-firewall-windows.yml, which enforces the same declaration with Windows
+# Defender Firewall rules. It refuses declared inputs it does not implement
+# (firewall_allow_egress, firewall_egress_mode: enforce, firewall_allow_groups,
+# firewall_allow_rules, firewall_route_rules, firewall_detect_ports: true) rather than
+# ignoring them. The Linux tasks below the include are skipped on Windows.
+#
 # Anti-lockout: SSH-allow rules are added BEFORE enabling, then a fresh SSH
 # handshake is forced (meta: reset_connection) to prove the firewall didn't lock
 # the runner out. Refuses to run without at least one SSH CIDR.
@@ -294,7 +301,16 @@
       # Gathering is deferred, not skipped. Automatic gathering would have run
       # BEFORE the resolver above and escalated without a password, killing the
       # play at "Gathering Facts" — which is exactly what happened before this.
+      # Not on Windows: sudo become is refused there (ansible-core 2.20.8).
       ansible.builtin.setup:
+      when: ansible_shell_type | default('') != 'powershell'
+
+    - name: "Apply the declared firewall on a Windows host"
+      # Whole Windows branch lives in its own file; its block sets become: false.
+      # A dynamic include cannot take become (docs/MISTAKES.md 2.17), so this
+      # stays a plain include with no become.
+      ansible.builtin.include_tasks: tasks/apply-firewall-windows.yml
+      when: ansible_shell_type | default('') == 'powershell'
 
     # Recorded before end_host, so the step result's play can tell a host that does not apply
     # from one that failed before its verdict.
