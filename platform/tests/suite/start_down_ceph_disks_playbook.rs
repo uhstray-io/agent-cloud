@@ -7,6 +7,7 @@
 //! - Nothing is started when every disk is up, when the disk's node is offline, while `noout` is set, or in check
 //!   mode.
 //! - A start that Proxmox reports as failed ends the run red and names the disk.
+//! - A tree in which the play finds no disk ends the run red: it would otherwise read as "every disk is up".
 
 use agent_cloud_tests::http::{Mock, Server, matchers};
 use agent_cloud_tests::{playbook, process, seed};
@@ -49,6 +50,8 @@ struct Cluster {
     flags: &'static str,
     /// How the start task ends.
     exit: &'static str,
+    /// Whether the hosts sit under the `default` root, as Proxmox answers.
+    default_root: bool,
 }
 
 const DOWN: Cluster = Cluster {
@@ -57,16 +60,23 @@ const DOWN: Cluster = Cluster {
     osd_in: 0,
     flags: "sortbitwise",
     exit: "OK",
+    default_root: true,
 };
 
 /// One run against `cluster`. Returns (green, output, every POST as "path body").
 fn run(cluster: &Cluster, check: bool) -> (bool, String, Vec<String>) {
     let server = Server::start();
-    let tree = json!({"flags": cluster.flags, "root": {"children": [{"type": "root", "name": "default", "children": [
+    let hosts = json!([
         {"type": "host", "name": "n1", "children": [{"type": "osd", "name": "osd.1", "status": "up", "in": 1}]},
         {"type": "host", "name": "n2", "children": [
             {"type": "osd", "name": "osd.2", "status": cluster.osd, "in": cluster.osd_in}]}
-    ]}]}});
+    ]);
+    let children = if cluster.default_root {
+        json!([{"type": "root", "name": "default", "children": hosts}])
+    } else {
+        hosts
+    };
+    let tree = json!({"flags": cluster.flags, "root": {"children": children}});
     for (path, data) in [
         (
             "nodes",
@@ -99,7 +109,7 @@ fn run(cluster: &Cluster, check: bool) -> (bool, String, Vec<String>) {
     let inv = playbook::write(
         tmp.path(),
         "inv.json",
-        &json!({"all": {"hosts": {"localhost": {"ansible_connection": "local", "ceph_start_poll_delay": 0}}}}),
+        &json!({"all": {"hosts": {"localhost": {"ansible_connection": "local"}}}}),
     );
     let path = playbook::write(tmp.path(), "play.json", &json!([play(&server.url())]));
     let mut cmd = process::ansible_playbook(
@@ -182,4 +192,16 @@ fn a_start_that_fails_is_red_and_names_the_disk() {
         out.contains("osd.2 on n2 did not start: command failed: exit code 1"),
         "{out}"
     );
+}
+
+#[test]
+fn a_tree_without_a_disk_is_red_instead_of_every_disk_is_up() {
+    let other_shape = Cluster {
+        default_root: false,
+        ..DOWN
+    };
+    let (green, out, posts) = run(&other_shape, false);
+    assert!(!green, "{out}");
+    assert!(posts.is_empty(), "{posts:?}");
+    assert!(out.contains("lists no disk on an online node"), "{out}");
 }

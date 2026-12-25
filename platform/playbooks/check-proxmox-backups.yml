@@ -95,9 +95,17 @@
           no_log: true
           check_mode: false
 
+        - name: Name the four answers
+          ansible.builtin.set_fact:
+            _nodes: "{{ _cluster_reads.results[0].json.data }}"
+            _storage_config: "{{ _cluster_reads.results[1].json.data }}"
+            _jobs: "{{ _cluster_reads.results[2].json.data }}"
+            _guests: "{{ _cluster_reads.results[3].json.data }}"
+          no_log: true
+
         - name: Select the online nodes
           ansible.builtin.set_fact:
-            _online_nodes: "{{ _cluster_reads.results[0].json.data | selectattr('status', 'equalto', 'online')
+            _online_nodes: "{{ _nodes | selectattr('status', 'equalto', 'online')
               | map(attribute='node') | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') | list }}"
           no_log: true
 
@@ -115,9 +123,9 @@
           ansible.builtin.command:
             argv: [python3, "{{ playbook_dir }}/files/survey_backup_storage.py", plan]
             stdin: >-
-              {{ {'nodes': _cluster_reads.results[0].json.data,
-                  'storage_config': _cluster_reads.results[1].json.data,
-                  'jobs': _cluster_reads.results[2].json.data,
+              {{ {'nodes': _nodes,
+                  'storage_config': _storage_config,
+                  'jobs': _jobs,
                   'storage_listings': _node_storage_reads.results} | to_json }}
           register: _plan_run
           failed_when: false
@@ -153,7 +161,7 @@
             headers:
               Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
           loop: "{{ _plan.reads | selectattr('storage', 'in',
-            _cluster_reads.results[2].json.data | map(attribute='storage', default='') | list) | list }}"
+            _jobs | map(attribute='storage', default='') | list) | list }}"
           loop_control:
             label: "{{ item.storage }}"
           register: _content_reads
@@ -165,8 +173,8 @@
             argv: [python3, "{{ playbook_dir }}/files/check_proxmox_backups.py"]
             stdin: >-
               {{ {'plan': _plan,
-                  'jobs': _cluster_reads.results[2].json.data,
-                  'vms': _cluster_reads.results[3].json.data,
+                  'jobs': _jobs,
+                  'vms': _guests,
                   'storage_listings': _node_storage_reads.results,
                   'content_reads': _content_reads.results,
                   'ceph_status': _ceph_status,

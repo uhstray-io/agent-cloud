@@ -2630,14 +2630,14 @@ templates:
     schedule:
       cron: "41 12 * * *"
 
-  # Starts each Ceph disk service that is down on an online node, unless Ceph's noout flag is set. Every 15
-  # minutes, at minutes no other schedule uses (docs/MISTAKES.md 3.20); systemd refuses a start for up to 30
-  # minutes after it gave up, so a sooner retry would only be refused.
+  # Starts each Ceph disk service that is down on an online node, unless Ceph's noout flag is set. Every 30
+  # minutes, because systemd refuses a start for up to 30 minutes after it gave up, at minutes no other
+  # schedule uses (docs/MISTAKES.md 3.20).
   - name: Start Down Ceph Disks (Dev)
     playbook: platform/playbooks/start-down-ceph-disks.yml
     repository: agent-cloud dev
     schedule:
-      cron: "6-51/15 * * * *"
+      cron: "6,36 * * * *"
 
   # DESTRUCTIVE: deletes Proxmox backup archives of guests that no longer exist, on the storages declared
   # in site-config's proxmox_backup_exclusive_storages only, and of the

@@ -92,19 +92,30 @@
       no_log: true
       check_mode: false
 
-    # The tree is root -> host -> disk. Only each disk's name and node leave this task.
-    - name: Select the disks that are down on an online node
+    # The tree is root -> host -> disk. Only each disk's name, node and state leave this task.
+    - name: List the disks on the online nodes
       ansible.builtin.set_fact:
         _noout: "{{ 'noout' in (_tree_read.json.data.flags | default('')).split(',') }}"
-        _down: >-
+        _disks: >-
           {%- set out = [] -%}
           {%- for root in _tree_read.json.data.root.children -%}
           {%- for host in root.children | default([]) if host.name in _online -%}
-          {%- for osd in host.children | default([]) if osd.status | default('') == 'down' and osd.name is match('^osd\.[0-9]+$') -%}
-          {%- set _ = out.append({'name': osd.name, 'host': host.name}) -%}
+          {%- for osd in host.children | default([]) if osd.name is match('^osd\.[0-9]+$') -%}
+          {%- set _ = out.append({'name': osd.name, 'host': host.name, 'down': osd.status | default('') == 'down'}) -%}
           {%- endfor -%}{%- endfor -%}{%- endfor -%}
           {{ out }}
       no_log: true
+
+    # Without this, a tree in another shape would read as "every disk is up".
+    - name: Require at least one disk to judge
+      ansible.builtin.assert:
+        that: _disks | length > 0
+        fail_msg: "Proxmox's Ceph disk tree lists no disk on an online node."
+
+    - name: Select the disks to start
+      ansible.builtin.set_fact:
+        _down: "{{ _disks | selectattr('down') | list }}"
+        _to_start: "{{ [] if (_noout or ansible_check_mode) else _disks | selectattr('down') | list }}"
 
     - name: Report what is down
       ansible.builtin.debug:
@@ -123,10 +134,9 @@
           service: "{{ item.name }}"
         headers:
           Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
-      loop: "{{ [] if _noout else _down }}"
+      loop: "{{ _to_start }}"
       register: _starts
       changed_when: true
-      when: not ansible_check_mode
       no_log: true
 
     # The start answers with a task id at once; the task's own result says whether systemd started the service.
@@ -135,20 +145,25 @@
         url: "{{ _pve_host }}/api2/json/nodes/{{ item.item.host }}/tasks/{{ item.json.data | urlencode }}/status"
         headers:
           Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
-      loop: "{{ _starts.results | default([]) | rejectattr('skipped', 'defined') | list }}"
+      loop: "{{ _starts.results }}"
       register: _ended
       until: _ended.json.data.status | default('') == 'stopped'
       retries: 30
-      delay: "{{ ceph_start_poll_delay | default(2) }}"
+      delay: 2
+      no_log: true
+
+    - name: List the starts that failed
+      ansible.builtin.set_fact:
+        _failed: >-
+          {%- set out = [] -%}
+          {%- for end in _ended.results if end.json.data.exitstatus | default('') != 'OK' -%}
+          {%- set _ = out.append(end.item.item.name ~ ' on ' ~ end.item.item.host ~ ' did not start: '
+                                 ~ (end.json.data.exitstatus | default('no result'))) -%}
+          {%- endfor -%}
+          {{ out }}
       no_log: true
 
     - name: Require every start to have succeeded
       ansible.builtin.assert:
-        that: (_ended.results | default([]))[_i].json.data.exitstatus | default('') == 'OK'
-        fail_msg: >-
-          {{ item.name }} on {{ item.host }} did not start:
-          {{ (_ended.results | default([]))[_i].json.data.exitstatus | default('no result') }}
-      loop: "{{ [] if (_noout or ansible_check_mode) else _down }}"
-      loop_control:
-        index_var: _i
-        label: "{{ item.name }}"
+        that: _failed | length == 0
+        fail_msg: "{{ _failed | join('; ') }}"

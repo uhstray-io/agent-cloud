@@ -4925,7 +4925,7 @@ so writes stopped. The storage's total size, not its use, was what had changed: 
 started the service again. The alert proposed above was never built, so a week of failures reached nobody. Two things to take from
 it: a service that must come back after a reboot needs a restart rule without a give-up limit, or an alert on the give-up; and a
 "storage full" reading needs the state of its disks beside it. The daily check above now reports both, and `Start Down Ceph Disks
-(Dev)` starts a disk service that gave up, every 15 minutes (Plane AC-1736).
+(Dev)` starts a disk service that gave up, every 30 minutes (Plane AC-1736).
 
 ## 4. Data handling
 

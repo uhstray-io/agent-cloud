@@ -10,7 +10,7 @@
 //! - The Proxmox secret and the webhook's own secret never appear in the output or in the message.
 
 use agent_cloud_tests::http::{Mock, Server, matchers};
-use agent_cloud_tests::{playbook, process, repo, seed};
+use agent_cloud_tests::{playbook, process, repo, seed, text};
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::TempDir;
@@ -220,11 +220,8 @@ fn only_a_discord_webhook_over_https_is_accepted() {
 
 #[test]
 fn it_runs_every_day_from_dev() {
-    let templates = playbook::parse(
-        &std::fs::read_to_string(repo::path("platform/semaphore/templates.yml")).unwrap(),
-        "templates.yml",
-    );
-    let entries: Vec<&Value> = templates[0]["templates"]
+    let templates = playbook::loads(&text::read("platform/semaphore/templates.yml"));
+    let entries: Vec<&Value> = templates["templates"]
         .as_array()
         .unwrap()
         .iter()
