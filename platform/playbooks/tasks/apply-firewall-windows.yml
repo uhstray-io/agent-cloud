@@ -35,9 +35,10 @@
 #
 # Untagged rules are kept and reported. A rule whose name lacks the agent-cloud: tag is not this
 # playbook's: it is never added, changed or removed. The debug task names the untagged inbound
-# allows, and the verdict reports any of them that open SSH to every address. An enabled inbound
-# allow that Windows ships with (remote management, for one) therefore stays open: this branch
-# does not make SSH the only reachable port.
+# allows, and the verdict fails on any of them that name port 22 and admit every address. A rule
+# for every port is only listed, because Windows ships such rules for its own apps. An enabled
+# inbound allow that Windows ships with (remote management, for one) therefore stays open: this
+# branch does not make SSH the only reachable port.
 - name: "Apply the declared firewall with Windows Defender Firewall"
   become: false
   block:
@@ -118,6 +119,7 @@
       register: _fwwin_before
 
     - name: "Compute the declared rules as Windows firewall rules, SSH first"
+      # Refuses an SSH range that is not an address, a CIDR or any (ufw_windows_rules).
       ansible.builtin.set_fact:
         _fwwin_desired: "{{ _ssh_cidrs | ufw_windows_rules(deny_egress=_deny_egress) }}"
 
@@ -172,7 +174,7 @@
         label: "{{ item.name }}"
       check_mode: true
       register: _fwwin_readback
-      failed_when: _fwwin_readback is changed
+      failed_when: _fwwin_readback is changed or _fwwin_readback is failed
       when: not ansible_check_mode
 
     - name: "Reset the connection so the next SSH handshake uses the new rules"

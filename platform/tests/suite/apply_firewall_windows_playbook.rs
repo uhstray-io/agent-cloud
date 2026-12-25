@@ -693,6 +693,11 @@ fn shared_run_cases() {
             "no-cidrs",
             Host::new(template_state()).var("firewall_ssh_cidrs", json!([])),
         ),
+        // m: a range Windows would read as a keyword, beside one that covers this run's source
+        (
+            "keyword-cidr",
+            Host::new(template_state()).var("firewall_ssh_cidrs", json!([SSH, "Internet"])),
+        ),
     ];
     let r = run(&hosts, false);
     let mut failures: Vec<String> = Vec::new();
@@ -869,6 +874,19 @@ fn shared_run_cases() {
         "k no write",
         real_writes(&r.log("no-cidrs")).is_empty(),
         format!("{:?}", r.log("no-cidrs")),
+    );
+
+    // m: a keyword is refused before any write
+    check(
+        "m refused",
+        r.fatal("keyword-cidr")
+            .contains("'Internet' is not an IP address"),
+        r.fatal("keyword-cidr"),
+    );
+    check(
+        "m no write",
+        real_writes(&r.log("keyword-cidr")).is_empty(),
+        format!("{:?}", r.log("keyword-cidr")),
     );
 
     assert!(

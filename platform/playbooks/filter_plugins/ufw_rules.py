@@ -488,11 +488,13 @@ def ufw_delete_args(spec):
 
 def _windows_address(text):
     """The address as the Windows firewall reads it back: IPv4 as `address/dotted-netmask` (a
-    host is `/255.255.255.255`), IPv6 as `address/prefix` (a host is `/128`). `any`, and text that
-    is not an address, are returned unchanged."""
+    host is `/255.255.255.255`), IPv6 as `address/prefix` (a host is `/128`). `any` is returned
+    unchanged. Any other text is refused: Windows reads keywords such as `Internet` as addresses."""
+    if text == "any":
+        return text
     net = _network(text)
     if net is None:
-        return text
+        raise ValueError(f"{text!r} is not an IP address, a CIDR or any; no Windows firewall rule is built from it")
     if net.version == 4:
         return f"{net.network_address}/{net.netmask}"
     return f"{net.network_address}/{net.prefixlen}"
