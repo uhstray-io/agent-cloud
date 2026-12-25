@@ -236,14 +236,26 @@ def test_verify_podman_failure_never_names_docker_service(tmp_path, rootful):
     assert "docker.service" not in result["error"], result
 
 
-@pytest.mark.parametrize("installed", [False, True])
-def test_verify_podman_names_a_boot_unit_without_the_drop_in(tmp_path, installed):
+NO_BOOT_SETTING = "podman-restart.service has no SuccessExitStatus=125"
+
+
+@pytest.mark.parametrize("comment_out", [False, True])
+def test_verify_podman_reads_the_setting_in_the_boot_units_drop_in(tmp_path, comment_out):
+    text = (REPO / "platform/playbooks/files/podman-restart-drop-in.conf").read_text()
     drop_in = tmp_path / "home/.config/systemd/user/podman-restart.service.d/agent-cloud.conf"
-    if installed:
-        drop_in.parent.mkdir(parents=True)
-        drop_in.touch()
+    drop_in.parent.mkdir(parents=True)
+    drop_in.write_text(text.replace("SuccessExitStatus", "#SuccessExitStatus") if comment_out else text)
     error = _result(_production_run(tmp_path, False).stdout)["error"]
-    assert ("podman-restart.service has no agent-cloud drop-in" in error) is not installed
+    assert (NO_BOOT_SETTING in error) is comment_out, error
+
+
+@pytest.mark.parametrize("rootful", [False, True])
+def test_verify_podman_names_a_boot_unit_without_the_drop_in(tmp_path, rootful):
+    # A test cannot write a rootful host's file, so -v shows which file the playbook asked for.
+    proc = _production_run(tmp_path, rootful, "-v")
+    units = "/etc/systemd/system" if rootful else tmp_path / "home" / ".config/systemd/user"
+    assert f"not found: {units}/podman-restart.service.d/agent-cloud.conf" in proc.stdout, proc.stdout[-3000:]
+    assert NO_BOOT_SETTING in _result(proc.stdout)["error"]
 
 
 # --- Ensure refuses a target group that matches no hosts (AC-1560) ------------------------------------------------

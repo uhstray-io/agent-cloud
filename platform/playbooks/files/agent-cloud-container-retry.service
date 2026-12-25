@@ -11,14 +11,15 @@
 # starts every `restart: always` container, the stopped ones too.
 # To keep a container down, run `podman stop` on it, also when it is down already: a container that
 # only crashed is started again. `systemctl --user stop agent-cloud-container-retry.timer` turns the
-# retries off until the next boot.
+# retries off until the next boot, deploy or Ensure Service Persistence run.
 # It runs `podman start` in its own scope, so conmon and rootlessport outlive the
 # oneshot unit. Started from the unit's own cgroup, systemd would kill them when
 # ExecStart returns, and the published port would die with them.
 # A container must be seen down on two checks 5 s apart, so a container that is
 # mid-restart is left alone.
 # When `podman inspect` fails, the run starts nothing: it could not tell who stopped what.
-# The timeout ends a podman call that hangs: a oneshot has none, and the timer waits for the service to end.
+# The timeout ends a run that hangs: a oneshot has none, and the timer waits for the service to end.
+# A hung `podman start` stays behind in its own scope, and the next run begins all the same.
 # The log levels keep systemd's own two lines a minute out of the journal, not podman's.
 [Unit]
 Description=Start restart=always containers that podman left down

@@ -130,12 +130,13 @@
 
     # Without it, one container that cannot start takes the others' monitors down (docs/LESSONS.md L-084).
     - name: "Podman on Linux: does the boot unit keep the containers that started?"
-      ansible.builtin.stat:
-        path: >-
+      ansible.builtin.slurp:
+        src: >-
           {{ '/etc/systemd/system' if (podman_rootful | default(false) | bool)
              else ansible_facts.getent_passwd[linger_user | default(ansible_user) | default(lookup('env', 'USER'))][4]
                   ~ '/.config/systemd/user' }}/podman-restart.service.d/agent-cloud.conf
       register: _boot_drop_in
+      failed_when: false  # a missing file is one of the failures decided below
       check_mode: false
       when: _engine == 'podman' and not (groups['all'] | local_dev_inventory)
 
@@ -220,8 +221,9 @@
                 if _boot_unit_state == 'disabled' else [])
              + (['agent-cloud-container-retry.timer is not enabled for the deploying user: a container podman leaves down after a crash or a failed start will not be started again (run Ensure Service Persistence)']
                 if _retry_timer_state == 'disabled' else [])
-             + (['podman-restart.service has no agent-cloud drop-in: one container that cannot start at boot takes the others down (run Ensure Service Persistence)']
-                if (_boot_drop_in is not skipped and not _boot_drop_in.stat.exists) else [])
+             + (['podman-restart.service has no SuccessExitStatus=125: one container that cannot start at boot takes the others down (run Ensure Service Persistence)']
+                if (_boot_drop_in is not skipped
+                    and 'SuccessExitStatus=125' not in (_boot_drop_in.content | default('') | b64decode).splitlines()) else [])
              + (['agent-cloud-boot-' ~ (service_name | default(inventory_hostname)) ~ '.service has no SuccessExitStatus=125: one failed container takes the others down at boot (run Ensure Service Persistence)']
                 if (_unit_started | length > 0
                     and 'SuccessExitStatus=125' not in (_service_unit_file.content | b64decode).splitlines()) else []) }}

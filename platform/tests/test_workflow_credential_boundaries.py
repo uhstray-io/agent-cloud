@@ -5,6 +5,7 @@ request headers) into a visible fact, and validate-address's token-bearing looku
 its headers on failure. Also covers two local-dev defects from the same review.
 """
 
+import base64
 import json
 import os
 import shutil
@@ -18,6 +19,8 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 PLAYBOOKS = REPO / "platform/playbooks"
+# verify-service-persistence.yml's read of the installed boot unit drop-in.
+BOOT_DROP_IN = {"content": base64.b64encode((PLAYBOOKS / "files/podman-restart-drop-in.conf").read_bytes()).decode()}
 
 
 def _tasks(path: Path) -> list[dict]:
@@ -270,7 +273,7 @@ def test_persistence_requires_the_user_boot_unit_and_the_retry_timer(tmp_path, m
                  "_linger": {"stdout": "Linger=yes"},
                  "_boot_unit": {"stat": {"exists": missing != "podman-restart.service"}},
                  "_retry_timer": {"stat": {"exists": missing != "agent-cloud-container-retry.timer"}},
-                 "_boot_drop_in": {"stat": {"exists": True}},
+                 "_boot_drop_in": BOOT_DROP_IN,
                  "_lsc": {"stdout_lines": ["c1"], "rc": 0, "stderr": ""},
                  "_restart_ok": ["always", "unless-stopped"], "_deploy_dir": "/d"}
     got, _ = _run_tasks(tmp_path, tasks, variables, "_persistence_errors")
@@ -292,7 +295,7 @@ def test_persistence_accepts_only_what_boots(tmp_path):
     variables = {**play["vars"], "_engine": "podman", "podman_rootful": True, "_deploy_dir": "/d",
                  "_policies": {"results": [{"item": k, "stdout": v} for k, v in inspected.items()]},
                  "_linger": {"skipped": True}, "_boot_unit": {"skipped": True}, "_retry_timer": {"skipped": True},
-                 "_boot_drop_in": {"skipped": True},
+                 "_boot_drop_in": BOOT_DROP_IN,
                  "_lsc": {"stdout_lines": list(inspected), "rc": 0, "stderr": ""}}
     got, _ = _run_tasks(tmp_path, tasks, variables, "[_persistence_errors, _restart_policies]")
     errors, policies = got
@@ -309,7 +312,6 @@ def test_persistence_accepts_a_rootful_container_named_by_the_enabled_service_un
     # ensure-service-persistence.yml installs agent-cloud-boot-<service>.service; a container
     # passes only when that unit is ENABLED and names it. The system podman-restart.service is
     # still required for the containers on always.
-    import base64
     path = PLAYBOOKS / "verify-service-persistence.yml"
     play = playbook_yaml.plays(path)[1]  # [0] is the populated-group guard
     tasks = [_named(path, "Decide the result"), _named(path, "Decide the failures")]
@@ -326,7 +328,7 @@ def test_persistence_accepts_a_rootful_container_named_by_the_enabled_service_un
                      "_service_unit_file": {"content": base64.b64encode(unit.encode()).decode()},
                      "_system_unit": {"stdout": system_unit},
                      "_linger": {"skipped": True}, "_boot_unit": {"skipped": True}, "_retry_timer": {"skipped": True},
-                     "_boot_drop_in": {"skipped": True},
+                     "_boot_drop_in": BOOT_DROP_IN,
                      "_lsc": {"stdout_lines": list(inspected), "rc": 0, "stderr": ""}}
         return _run_tasks(tmp_path, tasks, variables, "[_persistence_errors, _unit_started]")[0]
 
