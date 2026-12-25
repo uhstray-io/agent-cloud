@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Decide whether the nightly Proxmox backups worked and still have room (check-proxmox-backups.yml).
 
-JSON on stdin: {plan, jobs, vms, storage_listings, content_reads, ceph_status, now}. `plan` is
+JSON on stdin: {plan, jobs, vms, storage_listings, content_reads, ceph_status, ceph_disks, now}. `plan` is
 survey_backup_storage.py's plan, `now` a Unix time, the rest are the play's raw reads.
 JSON on stdout: {failures: [text], not_backed_up: [text]}. Every text holds names, vmids, storage IDs, ages,
 percentages and Ceph check codes only. A guest in no enabled job is listed, not failed: leaving it out may be
@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import sys
 
-from survey_backup_storage import Refusal, _enabled, _flag, _health, _job_guests, _ok
+from survey_backup_storage import Refusal, _enabled, _flag, _health, _job_guests, _ok, _osd_leaves
 
 # ponytail: one limit for every job, because every job is daily; a weekly job needs its own limit.
 MAX_AGE_HOURS = 24
@@ -47,6 +47,8 @@ def check(data):
     newest = {}  # (storage ID, vmid) -> the newest archive's time
     for read in data["content_reads"]:
         storage = read["item"]["storage"]
+        if storage not in wanted:  # only a disabled job names it
+            continue
         for volume in _ok(read, "backups", storage, "Datastore.Audit"):
             if volume.get("content") == "backup" and volume.get("vmid") is not None:
                 key = (storage, int(volume["vmid"]))
@@ -81,6 +83,14 @@ def check(data):
         elif health["status"] != "HEALTH_OK":
             codes = ", ".join(c["code"] for c in health["checks"] or [])
             failures.append(f"Ceph reports {health['status']}: {codes or 'no check named'}")
+        # Ceph's health leaves out a disk it has marked `out`, which it does minutes after the disk goes down
+        # (OSDMap::check_health), so the disks are read as well.
+        tree = data["ceph_disks"]
+        disks = _osd_leaves(((tree.get("json") or {}).get("data") or {}).get("root"), None, [])
+        if tree.get("status") != 200 or not disks:
+            failures.append(f"the Ceph disks could not be read (status {tree.get('status')})")
+        failures += [f"Ceph disk {disk.get('name')} on {host} is {disk.get('status') or 'in an unknown state'}"
+                     for disk, host in disks if disk.get("status") != "up"]
 
     backed_up = set().union(*wanted.values())
     return {"failures": failures,

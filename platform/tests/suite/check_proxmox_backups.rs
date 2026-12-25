@@ -48,7 +48,10 @@ fn healthy() -> Value {
         "content_reads": [{"item": {"node": "n1", "storage": "backups"}, "status": 200, "json": {"data": [
             archive(100, 5), archive(100, 29), archive(101, 29), archive(101, 5)
         ]}}],
-        "ceph_status": {"status": 200, "json": {"data": {"health": {"status": "HEALTH_OK", "checks": {}}}}}
+        "ceph_status": {"status": 200, "json": {"data": {"health": {"status": "HEALTH_OK", "checks": {}}}}},
+        "ceph_disks": {"status": 200, "json": {"data": {"root": {"children": [{"type": "root", "name": "default",
+            "children": [{"type": "host", "name": "n1", "children": [
+                {"type": "osd", "name": "osd.1", "status": "up", "in": 1}]}]}]}}}}
     })
 }
 
@@ -122,6 +125,18 @@ fn each_fault_is_the_one_failure_named() {
             with("/ceph_status", json!({"status": 403})),
             "the Ceph health could not be read (status 403)",
         ),
+        // Ceph's own health stays HEALTH_OK for a disk it has marked `out`.
+        (
+            with(
+                "/ceph_disks/json/data/root/children/0/children/0/children/0",
+                json!({"type": "osd", "name": "osd.1", "status": "down", "in": 0}),
+            ),
+            "Ceph disk osd.1 on n1 is down",
+        ),
+        (
+            with("/ceph_disks/json/data/root/children", json!([])),
+            "the Ceph disks could not be read (status 200)",
+        ),
         (
             with("/jobs/0/enabled", json!(0)),
             "no backup job is enabled",
@@ -169,4 +184,16 @@ fn archives_it_may_not_read_are_refused_not_counted_as_missing() {
             .contains("may not read backups on storage backups"),
         "{out}"
     );
+}
+
+#[test]
+fn a_storage_only_a_disabled_job_names_is_not_judged() {
+    let mut payload = healthy();
+    payload["content_reads"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"item": {"node": "n1", "storage": "old"}, "status": 403}));
+    let (ok, out) = run(&payload);
+    assert!(ok, "{out}");
+    assert_eq!(out["failures"], json!([]));
 }

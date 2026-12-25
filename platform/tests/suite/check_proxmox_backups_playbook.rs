@@ -121,6 +121,12 @@ fn run(hours: u64, jobs_status: u16, check: bool) -> (bool, String, Vec<Value>) 
             200,
             json!({"health": {"status": "HEALTH_OK", "checks": {}}}),
         ),
+        (
+            "nodes/n1/ceph/osd",
+            200,
+            json!({"root": {"children": [{"type": "host", "name": "n1", "children": [
+                {"type": "osd", "name": "osd.1", "status": "up"}]}]}}),
+        ),
     ] {
         server.mount(
             Mock::given(matchers::method("GET"))

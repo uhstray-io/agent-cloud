@@ -4915,17 +4915,19 @@ server loaded) is Plane AC-845.
 
 **The rule.** A diagnostic that finds a live failure outside its own scope (here: backups failing for space across the cluster) opens an urgent tracked item that day, naming the task that found it, and tells the operator. Recording it as gate evidence is not enough.
 
-**Enforced by.** Convention for raising a finding. The failure itself: `Check Proxmox Backups (Dev)` reads every backed-up guest's newest archive, the storage's use and Ceph's health once a day, and posts to Discord when one is wrong (Plane AC-858). The storage survey is `Survey Proxmox Backup Storage (Dev)` (Plane AC-844).
+**Enforced by.** Convention for raising a finding. The failure itself: `Check Proxmox Backups (Dev)` reads every backed-up guest's newest archive, the storage's use, Ceph's health and every Ceph disk once a day, and posts to Discord when one is wrong (Plane AC-858). The storage survey is `Survey Proxmox Backup Storage (Dev)` (Plane AC-844).
 
 **Occurrence 2 — 2026-12-24.** Checking services after a power outage, I read the nightly `vzdump` task logs on every running node.
 Each night's backup had failed with "No space left on device" from about 2026-12-16 to 2026-12-24. The cause was not the retention
 settings. One Ceph disk service (`osd.2`) started at its node's reboot on 2026-12-07, failed three times on "failed to fetch mon
 config", and systemd gave up at 18:34 ("Start request repeated too quickly"). Without that disk the others filled to their limit,
 so writes stopped. The storage's total size, not its use, was what had changed: it rose from 825 GB to 1506 GB when today's reboot
-started the service again. The alert proposed above was never built, so a week of failures reached nobody. Two things to take from
-it: a service that must come back after a reboot needs a restart rule without a give-up limit, or an alert on the give-up; and a
-"storage full" reading needs the state of its disks beside it. The daily check above now reports both, and `Start Down Ceph Disks
-(Dev)` starts a disk service that gave up, every 30 minutes (Plane AC-1736).
+started the service again. The o11y alerts on backup storage and failed backup jobs were built (Plane AC-1147, AC-1150) but their
+switch was still off, so a week of failures reached nobody. Two things to take from it: a service that must come back after a reboot
+needs a restart rule without a give-up limit, or an alert on the give-up; and a "storage full" reading needs the state of its disks
+beside it. Ceph's health does not give that: it stops naming a down disk once it has marked the disk out, minutes after the failure.
+The daily check above now names every disk that is not up, and `Start Down Ceph Disks (Dev)` starts a disk service that gave up,
+every 30 minutes (Plane AC-1736).
 
 ## 4. Data handling
 

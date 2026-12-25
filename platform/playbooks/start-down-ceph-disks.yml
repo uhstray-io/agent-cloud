@@ -3,8 +3,10 @@
 #
 # Why: at a reboot on 2026-12-07 one disk service failed three times on "failed to fetch mon config", systemd
 # gave up, and nothing started it for 17 days. The other disks took its data, filled up, and every nightly
-# backup failed for lack of space (docs/MISTAKES.md 3.25). The unit's own give-up limit sits on the nodes,
-# where this platform has no root, so Proxmox is asked to start the service instead.
+# backup failed for lack of space (docs/MISTAKES.md 3.25).
+#
+# Stopgap: the lasting fix is to remove the give-up limit from the unit on each node, which needs root there
+# (Plane AC-1753). Until then Proxmox, whose API may start a disk service, is asked to.
 #
 # Every OSD that is `down` on an online node is started, whether Ceph still counts it `in` or not: Ceph marks
 # a down OSD `out` by itself after about ten minutes. An OSD an operator marked out stays out when it starts.
@@ -101,7 +103,8 @@
           {%- for root in _tree_read.json.data.root.children -%}
           {%- for host in root.children | default([]) if host.name in _online -%}
           {%- for osd in host.children | default([]) if osd.name is match('^osd\.[0-9]+$') -%}
-          {%- set _ = out.append({'name': osd.name, 'host': host.name, 'down': osd.status | default('') == 'down'}) -%}
+          {%- set _ = out.append({'name': osd.name, 'host': host.name, 'label': osd.name ~ ' on ' ~ host.name,
+                                 'down': osd.status | default('') == 'down'}) -%}
           {%- endfor -%}{%- endfor -%}{%- endfor -%}
           {{ out }}
       no_log: true
@@ -112,10 +115,9 @@
         that: _disks | length > 0
         fail_msg: "Proxmox's Ceph disk tree lists no disk on an online node."
 
-    - name: Select the disks to start
+    - name: Select the disks that are down
       ansible.builtin.set_fact:
         _down: "{{ _disks | selectattr('down') | list }}"
-        _to_start: "{{ [] if (_noout or ansible_check_mode) else _disks | selectattr('down') | list }}"
 
     - name: Report what is down
       ansible.builtin.debug:
@@ -123,7 +125,7 @@
           {{ 'every Ceph disk on an online node is up' if _down | length == 0
              else ('noout is set, so nothing is started: ' if _noout
                    else 'would start: ' if ansible_check_mode else 'starting: ')
-                  ~ (_down | map(attribute='name') | zip(_down | map(attribute='host')) | map('join', ' on ') | join(', ')) }}
+                  ~ (_down | map(attribute='label') | join(', ')) }}
 
     - name: Ask Proxmox to start each one
       ansible.builtin.uri:
@@ -134,7 +136,7 @@
           service: "{{ item.name }}"
         headers:
           Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
-      loop: "{{ _to_start }}"
+      loop: "{{ [] if (_noout or ansible_check_mode) else _down }}"
       register: _starts
       changed_when: true
       no_log: true
@@ -157,8 +159,7 @@
         _failed: >-
           {%- set out = [] -%}
           {%- for end in _ended.results if end.json.data.exitstatus | default('') != 'OK' -%}
-          {%- set _ = out.append(end.item.item.name ~ ' on ' ~ end.item.item.host ~ ' did not start: '
-                                 ~ (end.json.data.exitstatus | default('no result'))) -%}
+          {%- set _ = out.append(end.item.item.label ~ ' did not start: ' ~ (end.json.data.exitstatus | default('no result'))) -%}
           {%- endfor -%}
           {{ out }}
       no_log: true

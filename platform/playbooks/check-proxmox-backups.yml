@@ -6,10 +6,13 @@
 # after the last job, this reads what Proxmox holds, never what a job reported, and fails on:
 #   - a guest in an enabled backup job with no archive, or none younger than 24 hours;
 #   - a job's storage that is not active on a node whose guests it backs up, or is 80% full;
-#   - Ceph health other than HEALTH_OK, when a storage sits on this cluster's Ceph;
+#   - Ceph health other than HEALTH_OK, or a Ceph disk that is not up, when a storage sits on this
+#     cluster's Ceph (the health alone goes quiet once Ceph has marked a down disk `out`);
 #   - no enabled job, or an enabled job that names no storage;
 #   - a read that failed, because a check that could not look has not found the backups good.
 # The guests that no enabled job backs up are printed, not failed: that can be a decision.
+# The o11y rules on backup storage and failed jobs overlap with this once o11y_otlp_http_tls_enabled is on;
+# they see neither the age of each guest's archive nor Ceph.
 #
 # A failure posts ONE Discord message through the o11y alert webhook
 # (secret/services/o11y:alert_discord_webhook_url), then fails the task. Two gaps: nothing is
@@ -143,12 +146,13 @@
             _plan: "{{ _plan_run.stdout | from_json }}"
 
         # Any answer is kept: the helper reports a status that is not 200 beside the other findings.
-        - name: Read the Ceph health
+        - name: Read the Ceph health and disks
           ansible.builtin.uri:
-            url: "{{ _pve_host }}/api2/json/cluster/ceph/status"
+            url: "{{ _pve_host }}/api2/json/{{ item }}"
             headers:
               Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
-          register: _ceph_status
+          loop: [cluster/ceph/status, "nodes/{{ _online_nodes[0] }}/ceph/osd"]
+          register: _ceph_reads
           failed_when: false
           when: _plan.ceph
           no_log: true
@@ -177,7 +181,8 @@
                   'vms': _guests,
                   'storage_listings': _node_storage_reads.results,
                   'content_reads': _content_reads.results,
-                  'ceph_status': _ceph_status,
+                  'ceph_status': _ceph_reads.results[0],
+                  'ceph_disks': _ceph_reads.results[1],
                   'now': now().timestamp()} | to_json }}
           register: _check_run
           failed_when: false
