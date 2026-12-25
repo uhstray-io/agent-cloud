@@ -290,6 +290,15 @@
         fail_msg: "authentik_inference_oauth must be omitted or inventory must declare state: present with distinct safe existing human usernames, or state: absent with the exact application_pk and provider_pk identifiers."
         quiet: true
 
+    - name: "Resolve the inventory-only inference subject selector"
+      ansible.builtin.set_fact:
+        _inference_subject_username: "{{ authentik_inference_subject_username | default(_inference_oauth_usernames | first | default('')) }}"
+        _inference_subject_identity_vars: >-
+          {{ (_uname_decls | default([]) | rejectattr(0, 'search', 'LEGACY_USERNAME$')
+             | map(attribute=1) | list)
+             + (_uname_decls | default([]) | rejectattr(0, 'search', 'LEGACY_USERNAME$')
+                | map(attribute=1) | map('regex_replace', '_username$', '_email') | list) }}
+
     - name: "Validate the inference subject survey value"
       ansible.builtin.assert:
         that:
@@ -299,8 +308,23 @@
     - name: "Select the single declared inference pilot"
       when: authentik_inference_subject_check | default('false') == 'true'
       vars:
-        _pilot_rows: "{{ platform_admins | selectattr('username', 'equalto', _inference_oauth_usernames | first) | list }}"
+        _pilot_rows: "{{ (platform_admins | default([]) + _inference_subject_accounts | default([])) | selectattr('username', 'defined') | selectattr('username', 'equalto', _inference_subject_username) | list }}"
       block:
+        - name: "Build subject lookup candidates from declared username and email variables"
+          ansible.builtin.set_fact:
+            _inference_subject_accounts: >-
+              {{ (_inference_subject_accounts | default([])) +
+                 ([{'username': lookup('vars', item[1]), 'email': lookup('vars', item[1] | regex_replace('_username$', '_email'))}]
+                  if item[0] is not search('LEGACY_USERNAME$') and item[1] is search('_username$') and
+                     item[1] in vars and (item[1] | regex_replace('_username$', '_email')) in vars and
+                     lookup('vars', item[1]) | string in _inference_oauth_usernames and
+                     lookup('vars', item[1] | regex_replace('_username$', '_email')) | string | trim | length > 0
+                  else []) }}
+          loop: "{{ _uname_decls | default([]) }}"
+          loop_control:
+            label: "{{ item[0] }}"
+          no_log: true
+
         - name: "Require an explicit check of one inventory-owned human"
           ansible.builtin.assert:
             that:
@@ -310,16 +334,19 @@
               - expected_repository_sha is string and expected_repository_sha is match('^[0-9a-f]{40}\\Z')
               - service_branch | default('main') == 'dev'
               - "'platform_admins' not in ('' | extra_var_names)"
+              - "'authentik_inference_subject_username' not in ('' | extra_var_names)"
+              - _inference_subject_identity_vars | intersect('' | extra_var_names) | length == 0
               - groups['authentik_svc'] | length == 1
               - _inference_oauth_state == 'present'
               - authentik_inference_oauth_recovery_record is not defined
-              - _inference_oauth_usernames | length == 1
-              - platform_admins is defined
+              - _inference_oauth_usernames | length >= 1
+              - _inference_subject_username in _inference_oauth_usernames
+              - _inference_oauth_usernames | length == 1 or authentik_inference_subject_username is defined
               - _pilot_rows | length == 1
               - _pilot_rows[0].type | default('user') == 'user'
               - _pilot_rows[0].email is string and _pilot_rows[0].email | trim | length > 0
               - _pilot_rows[0].email == _pilot_rows[0].email | trim
-              - platform_admins | selectattr('email', 'defined') | selectattr('email', 'equalto', _pilot_rows[0].email) | list | length == 1
+              - (platform_admins | default([]) + _inference_subject_accounts | default([])) | selectattr('email', 'defined') | selectattr('email', 'equalto', _pilot_rows[0].email) | list | length == 1
             quiet: true
             fail_msg: "Pilot lookup requires check mode and one unambiguous human in the managed inventory."
 

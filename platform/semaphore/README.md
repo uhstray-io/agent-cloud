@@ -219,9 +219,12 @@ review the exact `dev` source revision and private inventory, and separately
 approve the check-mode run. Use **Deploy Authentik (Dev)** with `service_branch`
 set to the exact string `dev`, `authentik_inference_subject_check` set to the
 exact string `true`, and the reviewed source revision and inventory. The survey
-defaults to the exact string `false`. The inventory must declare one enrolled
-username and a unique human entry in `platform_admins`; the operator cannot enter
-or override an identity. The task must verify the matching ownership receipt and
+defaults to the exact string `false`. The inventory must declare enrolled
+usernames. One enrollment selects automatically; multiple enrollments require
+inventory-only `authentik_inference_subject_username` naming an enrolled human.
+The selected person must match a unique human entry in `platform_admins` or an
+explicit active username/email pair in the managed user template. The selector
+and identity variables cannot be extra variables. The task must verify the matching ownership receipt and
 applied registration, with no pending transition or recovery input.
 
 Use check mode only. Provide `expected_repository_sha` as the exact 40-character lowercase commit SHA reviewed for the run. The controller checkout must be clean and at that commit. The check fails before querying the pilot subject otherwise. This validates the controller checkout, which supplies the check-mode playbook without placing a new checkout on the Authentik host. The check matches the declared pilot by username and email;

@@ -216,9 +216,9 @@ def _ansible(tmp_path, play, extra=None, inventory=None, *, check=False, pilot=F
 
 @pytest.mark.parametrize("case", ["omitted", "malformed", "different", "inventory", "dirty"])
 def test_pilot_selector_refuses_an_unreviewed_controller(tmp_path, case):
-    all_tasks = _phase_one_tasks()
-    selected = next(task for task in all_tasks if task.get("name") == "Select the single declared inference pilot")
-    tasks = [selected]
+    tasks = _task_slice(
+        "Resolve the inventory-only inference subject selector", "Select the single declared inference pilot"
+    )
     play = {"hosts": "localhost", "connection": "local", "gather_facts": False,
             "vars": {"_inference_oauth_state": "present", "_inference_oauth_usernames": ["pilot"]},
             "tasks": tasks}
@@ -962,6 +962,7 @@ def test_pilot_verifier_keeps_console_reads_without_writes(tmp_path):
 
 @pytest.mark.parametrize("case", [
     "selected", "off", "inventory", "boolean", "real", "override", "multiple", "service", "no-email",
+    "member", "member-ambiguous", "member-not-enrolled", "selector-override", "username-override", "email-override",
     "recovery", "redirect", "users", "missing", "duplicate", "zero", "invalid", "mismatch", "registration",
     "runtime", "replaced",
 ])
@@ -984,6 +985,25 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         admin["type"] = "service_account"
     elif case == "no-email":
         del admin["email"]
+    elif case in (
+        "member", "member-ambiguous", "member-not-enrolled", "selector-override", "username-override", "email-override",
+    ):
+        inventory.update(member_username="member", member_email="member@example.invalid")
+        users = ["pilot", "member", "other"] if case == "member-ambiguous" else ["pilot", "member"]
+        inventory["authentik_inference_oauth"] = {"state": "present", "usernames": users}
+        inventory["authentik_inference_subject_username"] = "member"
+        inventory["_uname_decls"] = [["MEMBER_USERNAME", "member_username", "developer"]]
+        if case == "member-ambiguous":
+            inventory.update(other_username="other", other_email="member@example.invalid")
+            inventory["_uname_decls"].append(["OTHER_USERNAME", "other_username", "developer"])
+        if case == "member-not-enrolled":
+            inventory["authentik_inference_oauth"]["usernames"] = ["pilot"]
+        if case == "selector-override":
+            extra["authentik_inference_subject_username"] = "pilot"
+        if case == "username-override":
+            extra["member_username"] = "spoofed"
+        if case == "email-override":
+            extra["member_email"] = "spoofed@example.invalid"
     elif case == "recovery":
         inventory["authentik_inference_oauth_recovery_record"] = "synthetic"
     elif case == "missing":
@@ -994,7 +1014,9 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         lines = ["inference-pilot:" + str(uuid.UUID(int=0))]
     elif case == "invalid":
         lines = ["inference-pilot:invalid"]
-    tasks = _task_slice("Validate the inference subject survey value", "Select the single declared inference pilot")
+    tasks = _task_slice(
+        "Resolve the inventory-only inference subject selector", "Select the single declared inference pilot"
+    )
     publish = next(t for play in yaml.safe_load(DEPLOY.read_text()) for t in play.get("tasks", [])
                    if t.get("name") == "Publish the verified inference pilot subject only to the operator")
     initial = next(t for play in yaml.safe_load(DEPLOY.read_text()) for t in play.get("tasks", [])
@@ -1020,15 +1042,26 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         "hosts": "localhost", "connection": "local", "gather_facts": False,
         "vars": {
             "_inference_oauth_state": "present",
-            "_inference_oauth_usernames": ["pilot", "other"] if case == "multiple" else ["pilot"],
+            "_inference_oauth_usernames": inventory.get("authentik_inference_oauth", {}).get(
+                "usernames", ["pilot", "other"] if case == "multiple" else ["pilot"]
+            ),
+            "_uname_decls": inventory.get("_uname_decls", []),
+            "member_username": inventory.get("member_username", ""),
+            "member_email": inventory.get("member_email", ""),
+            "other_username": inventory.get("other_username", ""),
+            "other_email": inventory.get("other_email", ""),
             "_users_verify": {"rc": 2 if case == "users" else 0},
             "_oidc_redirect_verified": case != "redirect",
             "_inference_oauth_collision_preflight": {"rc": 0},
         },
         "tasks": [*tasks, initial, publish],
     }
+    if "authentik_inference_subject_username" in inventory:
+        play["vars"]["authentik_inference_subject_username"] = inventory["authentik_inference_subject_username"]
     done = _ansible(tmp_path, play, extra=extra, inventory=inventory, check=case != "real", pilot=True)
-    assert (done.returncode == 0) == (case in ("selected", "off")), done.stdout + done.stderr
+    assert (done.returncode == 0) == (case in ("selected", "off", "member")), done.stdout + done.stderr
+    if case in ("member-not-enrolled", "selector-override", "username-override", "email-override"):
+        assert "failed=1" in done.stdout
     if case == "replaced":
         assert "changed during verification" in done.stdout
         assert subject[:-1] + "4" not in done.stdout + done.stderr
@@ -1038,8 +1071,8 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         assert "no longer linked to its registered user_uuid provider" in done.stdout
     if case == "runtime":
         assert "Check the Authentik runtime" in done.stdout
-    assert ("inference_oauth_pilot_subject" in done.stdout) == (case == "selected")
-    assert done.stdout.count(subject) == int(case == "selected")
+    assert ("inference_oauth_pilot_subject" in done.stdout) == (case in ("selected", "member"))
+    assert done.stdout.count(subject) == int(case in ("selected", "member"))
     assert "pilot@example.invalid" not in done.stdout + done.stderr
 
 
