@@ -1,0 +1,225 @@
+---
+# check-proxmox-backups.yml — say so on Discord when last night's Proxmox backups did not work.
+#
+# Why: from 2026-10-04 the backup storage filled up and the nightly jobs failed on almost every
+# node; nobody was told until the power outage of 2026-12-24 (docs/MISTAKES.md 3.25). Once a day,
+# after the last job, this reads what Proxmox holds, never what a job reported, and fails on:
+#   - a guest in an enabled backup job with no archive, or none younger than 24 hours;
+#   - a job's storage that is not active on a node whose guests it backs up, or is 80% full;
+#   - Ceph health other than HEALTH_OK, when a storage sits on this cluster's Ceph;
+#   - no enabled job, or an enabled job that names no storage;
+#   - a read that failed, because a check that could not look has not found the backups good.
+# The guests that no enabled job backs up are printed, not failed: that can be a decision.
+#
+# A failure posts ONE Discord message through the o11y alert webhook
+# (secret/services/o11y:alert_discord_webhook_url), then fails the task. Two gaps: nothing is
+# posted when OpenBao does not answer, since the webhook is stored there, or when the schedule
+# itself stops; the "Scheduled job silent" alert on the conformance collector covers a Semaphore
+# that runs no schedule at all.
+#
+# Every Proxmox request is a GET. Check mode reads and reports, and posts nothing.
+
+# An extra var outranks every value this playbook computes, so refuse any that sets an
+# internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+
+- name: Check the Proxmox backups
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  module_defaults:
+    ansible.builtin.uri:
+      validate_certs: "{{ proxmox_validate_certs | default(false) | bool }}"
+      follow_redirects: none
+      method: GET
+      timeout: 60
+  vars:
+    _bao_url: "{{ openbao_addr | default('') }}"
+    _bao_role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
+    _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
+  tasks:
+    - name: Refuse public cleartext OpenBao transport
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ _bao_url }}"
+
+    # First, so that every later failure can be reported.
+    - name: Read the alert webhook from OpenBao
+      ansible.builtin.set_fact:
+        _webhook: "{{ lookup('community.hashi_vault.hashi_vault',
+          'secret/data/services/o11y', url=_bao_url, auth_method='approle',
+          role_id=_bao_role_id, secret_id=_bao_secret_id).alert_discord_webhook_url | default('') }}"
+      no_log: true
+
+    - name: Require a Discord webhook to report through
+      ansible.builtin.assert:
+        that: _webhook is match('^https://(discord|discordapp)\.com/api(/v[0-9]+)?/webhooks/')
+        fail_msg: "secret/services/o11y:alert_discord_webhook_url is missing or not a Discord webhook; run Seed o11y Alert Webhook."
+      no_log: true
+
+    - name: Check the backups
+      block:
+        - name: Read Proxmox API credentials from OpenBao
+          ansible.builtin.set_fact:
+            _pve_data: "{{ lookup('community.hashi_vault.hashi_vault',
+              'secret/data/services/proxmox', url=_bao_url, auth_method='approle',
+              role_id=_bao_role_id, secret_id=_bao_secret_id) }}"
+          no_log: true
+
+        - name: Derive Proxmox API connection values
+          ansible.builtin.set_fact:
+            _pve_host: "{{ _pve_data.url | default('') }}"
+            _pve_token_id: "{{ _pve_data.token_id | default('') }}"
+            _pve_secret: "{{ _pve_data.api_token }}"
+          no_log: true
+
+        - name: Require Proxmox API over HTTPS
+          ansible.builtin.assert:
+            that: _pve_host is match('^https://')
+            fail_msg: "The Proxmox API URL from OpenBao must use HTTPS."
+
+        # The token id names a real Proxmox user, so it comes from the store, never a default.
+        - name: Require the stored Proxmox token id
+          ansible.builtin.assert:
+            that: _pve_token_id | length > 0
+            fail_msg: "secret/services/proxmox has no token_id; there is no built-in default."
+
+        - name: Read the cluster's nodes, storage configuration, backup jobs and guests
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/{{ item }}"
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          loop: [nodes, storage, cluster/backup, "cluster/resources?type=vm"]
+          register: _cluster_reads
+          no_log: true
+          check_mode: false
+
+        - name: Select the online nodes
+          ansible.builtin.set_fact:
+            _online_nodes: "{{ _cluster_reads.results[0].json.data | selectattr('status', 'equalto', 'online')
+              | map(attribute='node') | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') | list }}"
+          no_log: true
+
+        - name: Read each online node's storage status
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/nodes/{{ item }}/storage"
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          loop: "{{ _online_nodes }}"
+          register: _node_storage_reads
+          no_log: true
+          check_mode: false
+
+        - name: Plan which backup storages to read
+          ansible.builtin.command:
+            argv: [python3, "{{ playbook_dir }}/files/survey_backup_storage.py", plan]
+            stdin: >-
+              {{ {'nodes': _cluster_reads.results[0].json.data,
+                  'storage_config': _cluster_reads.results[1].json.data,
+                  'jobs': _cluster_reads.results[2].json.data,
+                  'storage_listings': _node_storage_reads.results} | to_json }}
+          register: _plan_run
+          failed_when: false
+          changed_when: false
+          check_mode: false
+          no_log: true
+
+        - name: Require a valid plan
+          ansible.builtin.assert:
+            that: _plan_run.rc == 0
+            fail_msg: "{{ (_plan_run.stdout | from_json).refusal | default('the planner failed') }}"
+
+        - name: Keep the plan
+          ansible.builtin.set_fact:
+            _plan: "{{ _plan_run.stdout | from_json }}"
+
+        # Any answer is kept: the helper reports a status that is not 200 beside the other findings.
+        - name: Read the Ceph health
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/cluster/ceph/status"
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _ceph_status
+          failed_when: false
+          when: _plan.ceph
+          no_log: true
+          check_mode: false
+
+        - name: Read the archives on each storage a backup job writes to
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/nodes/{{ item.node }}/storage/{{ item.storage | urlencode }}/content?content=backup"
+            status_code: [200, 403]
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          loop: "{{ _plan.reads | selectattr('storage', 'in',
+            _cluster_reads.results[2].json.data | map(attribute='storage', default='') | list) | list }}"
+          loop_control:
+            label: "{{ item.storage }}"
+          register: _content_reads
+          no_log: true
+          check_mode: false
+
+        - name: Judge the backups
+          ansible.builtin.command:
+            argv: [python3, "{{ playbook_dir }}/files/check_proxmox_backups.py"]
+            stdin: >-
+              {{ {'plan': _plan,
+                  'jobs': _cluster_reads.results[2].json.data,
+                  'vms': _cluster_reads.results[3].json.data,
+                  'storage_listings': _node_storage_reads.results,
+                  'content_reads': _content_reads.results,
+                  'ceph_status': _ceph_status,
+                  'now': now().timestamp()} | to_json }}
+          register: _check_run
+          failed_when: false
+          changed_when: false
+          check_mode: false
+          no_log: true
+
+        - name: Require a verdict
+          ansible.builtin.assert:
+            that: _check_run.rc == 0
+            fail_msg: "{{ (_check_run.stdout | from_json).refusal | default('the check failed') }}"
+
+        - name: Keep the verdict
+          ansible.builtin.set_fact:
+            _failures: "{{ (_check_run.stdout | from_json).failures }}"
+            _not_backed_up: "{{ (_check_run.stdout | from_json).not_backed_up }}"
+      rescue:
+        # A hidden (no_log) task's message is never carried; its name is.
+        - name: Count a check that did not finish as a failure
+          ansible.builtin.set_fact:
+            _failures:
+              - >-
+                the check did not finish: '{{ ansible_failed_task.name }}' failed
+                {{- '' if (ansible_failed_result.censored is defined or (ansible_failed_task.no_log | default(false) | bool))
+                    else (': ' ~ (ansible_failed_result.msg | default('') | string | truncate(300))) }}
+
+    - name: Report the backups
+      ansible.builtin.debug:
+        msg:
+          result: "{{ 'OK' if _failures | length == 0 else 'FAILED' }}"
+          failures: "{{ _failures }}"
+          in_no_backup_job: "{{ _not_backed_up | default([]) }}"
+
+    # The webhook URL is the credential: no_log on this one request only. Discord refuses a message
+    # over 2000 characters. The module default that skips certificate checks is for Proxmox only.
+    - name: Post the failures to Discord
+      ansible.builtin.uri:
+        url: "{{ _webhook }}"
+        method: POST
+        validate_certs: true
+        body_format: json
+        body:
+          content: "{{ ('Proxmox backups: ' ~ (_failures | join('; '))) | truncate(1900, true) }}"
+          allowed_mentions:
+            parse: []
+        status_code: [200, 204]
+      when: _failures | length > 0 and not ansible_check_mode
+      no_log: true
+
+    - name: Fail the scheduled run when a backup needs attention
+      ansible.builtin.fail:
+        msg: "Proxmox backups: {{ _failures | join('; ') }}"
+      when: _failures | length > 0

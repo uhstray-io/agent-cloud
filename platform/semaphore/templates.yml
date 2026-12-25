@@ -2621,6 +2621,24 @@ templates:
     # by filesystem name; pool usage is Ceph's own figure, not comparable with a storage's), and each online node's disks and whether Proxmox marks each one in use, and each Ceph OSD's fill per host and the cluster's health check codes. It reads the whole cluster,
     # so the only input is the reviewed commit. Proxmox requests are GET only; a dry run reports the same.
 
+  # Read-only, once a day after the last backup job (they run 01:00 to 04:00 local; an archive older than
+  # 24 hours at this minute missed last night). One Discord message on failure, naming each guest. Minute 41
+  # is used by no other schedule, so it does not start beside one (docs/MISTAKES.md 3.20).
+  - name: Check Proxmox Backups (Dev)
+    playbook: platform/playbooks/check-proxmox-backups.yml
+    repository: agent-cloud dev
+    schedule:
+      cron: "41 12 * * *"
+
+  # Starts each Ceph disk service that is down on an online node, unless Ceph's noout flag is set. Every 15
+  # minutes, at minutes no other schedule uses (docs/MISTAKES.md 3.20); systemd refuses a start for up to 30
+  # minutes after it gave up, so a sooner retry would only be refused.
+  - name: Start Down Ceph Disks (Dev)
+    playbook: platform/playbooks/start-down-ceph-disks.yml
+    repository: agent-cloud dev
+    schedule:
+      cron: "6-51/15 * * * *"
+
   # DESTRUCTIVE: deletes Proxmox backup archives of guests that no longer exist, on the storages declared
   # in site-config's proxmox_backup_exclusive_storages only, and of the
   # (vmid, storage) pairs declared in site-config's proxmox_backup_cleanup_pairs. Dry run first: it

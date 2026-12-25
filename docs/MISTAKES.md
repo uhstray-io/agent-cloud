@@ -151,7 +151,7 @@ and why.
 | 3.22 | **x5** — A manual launch in a minute 3.20 allows ran into the next schedule slot; the scheduled liveness check that started there failed on an empty shared inventory (link inferred from timing, not proven); widens 3.20 (x2: a check-mode run estimated from older runs ended 21 s into the next slot; that slot's task passed; x4: 2026-12-07, a launch went ahead while the read before it showed a scheduled task still running; that task passed; x5: 2026-12-24, a dry run ended three seconds into an OpenBao unseal run, which failed on the empty inventory) | Live state | 5 | Convention (finish before the next slot, or accept and check); launcher duration check proposed; Plane AC-1402 |
 | 3.23 | Ran an 18-minute production drill whose second deploy clones the moving `dev` head against a SHA pinned at launch; three merges landed mid-drill and the restore refused, leaving the drilled projection live | Live state | 1 | Convention |
 | 3.24 | A deploy placed files OPA reads only at startup and never restarted it; production OPA served its 2026-11-01 policies until 2026-11-12, twelve policy commits not live (widens 3.11) | Live state | 1 | Test for OPA (`opa:` cases in `test_compose_up_if_changed.bats`); general form Convention; verify gap AC-845 |
-| 3.25 | **x2** — A read-only survey reported the latest node-wide Proxmox backup task failing for lack of space on 2026-10-14; it was filed as evidence for an o11y gate, not raised as an incident, and the nightly backups kept failing almost every night for four more weeks (x2: 2026-12-24, every node's nightly backup had failed for lack of space for about a week, after a Ceph disk service gave up at a reboot; no alert existed, so nobody saw it) | Live state | 2 | Convention; backup-failure and backup-storage alert proposed |
+| 3.25 | **x2** — A read-only survey reported the latest node-wide Proxmox backup task failing for lack of space on 2026-10-14; it was filed as evidence for an o11y gate, not raised as an incident, and the nightly backups kept failing almost every night for four more weeks (x2: 2026-12-24, every node's nightly backup had failed for lack of space for about a week, after a Ceph disk service gave up at a reboot; no alert existed, so nobody saw it) | Live state | 2 | Convention; `Check Proxmox Backups (Dev)` posts to Discord daily |
 | 4.1 | `while read` silently dropped an unterminated final line | Data handling | 1 | Convention |
 | 4.2 | Stored `.env` values without stripping surrounding quotes | Data handling | 1 | Convention |
 | 4.3 | Used a real internal IP address as a test vector | Data leak | 1 | Pre-commit (existing) |
@@ -4915,7 +4915,7 @@ server loaded) is Plane AC-845.
 
 **The rule.** A diagnostic that finds a live failure outside its own scope (here: backups failing for space across the cluster) opens an urgent tracked item that day, naming the task that found it, and tells the operator. Recording it as gate evidence is not enough.
 
-**Enforced by.** Convention. Proposed guard: an o11y alert on backup storage use and on each backup job's last successful run, so the next full backup storage pages instead of waiting to be read. The storage survey is `Survey Proxmox Backup Storage (Dev)` (Plane AC-844).
+**Enforced by.** Convention for raising a finding. The failure itself: `Check Proxmox Backups (Dev)` reads every backed-up guest's newest archive, the storage's use and Ceph's health once a day, and posts to Discord when one is wrong (Plane AC-858). The storage survey is `Survey Proxmox Backup Storage (Dev)` (Plane AC-844).
 
 **Occurrence 2 — 2026-12-24.** Checking services after a power outage, I read the nightly `vzdump` task logs on every running node.
 Each night's backup had failed with "No space left on device" from about 2026-12-16 to 2026-12-24. The cause was not the retention
@@ -4924,7 +4924,8 @@ config", and systemd gave up at 18:34 ("Start request repeated too quickly"). Wi
 so writes stopped. The storage's total size, not its use, was what had changed: it rose from 825 GB to 1506 GB when today's reboot
 started the service again. The alert proposed above was never built, so a week of failures reached nobody. Two things to take from
 it: a service that must come back after a reboot needs a restart rule without a give-up limit, or an alert on the give-up; and a
-"storage full" reading needs the state of its disks beside it. Nothing is fixed in code yet, and the next reboot can repeat it.
+"storage full" reading needs the state of its disks beside it. The daily check above now reports both, and `Start Down Ceph Disks
+(Dev)` starts a disk service that gave up, every 15 minutes (Plane AC-1736).
 
 ## 4. Data handling
 

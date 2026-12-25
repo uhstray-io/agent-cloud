@@ -1,0 +1,154 @@
+---
+# start-down-ceph-disks.yml — start again each Ceph disk service (OSD) that is down on a running node.
+#
+# Why: at a reboot on 2026-12-07 one disk service failed three times on "failed to fetch mon config", systemd
+# gave up, and nothing started it for 17 days. The other disks took its data, filled up, and every nightly
+# backup failed for lack of space (docs/MISTAKES.md 3.25). The unit's own give-up limit sits on the nodes,
+# where this platform has no root, so Proxmox is asked to start the service instead.
+#
+# Every OSD that is `down` on an online node is started, whether Ceph still counts it `in` or not: Ceph marks
+# a down OSD `out` by itself after about ten minutes. An OSD an operator marked out stays out when it starts.
+# To keep an OSD down on purpose, set Ceph's `noout` flag: while it is set, nothing is started. A planned node
+# reboot (reboot-proxmox-node.yml) sets it.
+#
+# systemd refuses a start for up to 30 minutes after it gave up. That run fails; a later one succeeds.
+# Every request but the start is a GET. Check mode names what it would start and starts nothing.
+
+# An extra var outranks every value this playbook computes, so refuse any that sets an
+# internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+
+- name: Start the Ceph disks that are down
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  module_defaults:
+    ansible.builtin.uri:
+      validate_certs: "{{ proxmox_validate_certs | default(false) | bool }}"
+      follow_redirects: none
+      timeout: 60
+  vars:
+    _bao_url: "{{ openbao_addr | default('') }}"
+    _bao_role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
+    _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
+  tasks:
+    - name: Refuse public cleartext OpenBao transport
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ _bao_url }}"
+
+    - name: Read Proxmox API credentials from OpenBao
+      ansible.builtin.set_fact:
+        _pve_data: "{{ lookup('community.hashi_vault.hashi_vault',
+          'secret/data/services/proxmox', url=_bao_url, auth_method='approle',
+          role_id=_bao_role_id, secret_id=_bao_secret_id) }}"
+      no_log: true
+
+    - name: Derive Proxmox API connection values
+      ansible.builtin.set_fact:
+        _pve_host: "{{ _pve_data.url | default('') }}"
+        _pve_token_id: "{{ _pve_data.token_id | default('') }}"
+        _pve_secret: "{{ _pve_data.api_token }}"
+      no_log: true
+
+    - name: Require Proxmox API over HTTPS
+      ansible.builtin.assert:
+        that: _pve_host is match('^https://')
+        fail_msg: "The Proxmox API URL from OpenBao must use HTTPS."
+
+    # The token id names a real Proxmox user, so it comes from the store, never a default.
+    - name: Require the stored Proxmox token id
+      ansible.builtin.assert:
+        that: _pve_token_id | length > 0
+        fail_msg: "secret/services/proxmox has no token_id; there is no built-in default."
+
+    - name: Read the Proxmox nodes
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/nodes"
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _nodes_read
+      no_log: true
+      check_mode: false
+
+    - name: Select the online nodes
+      ansible.builtin.set_fact:
+        _online: "{{ _nodes_read.json.data | selectattr('status', 'equalto', 'online') | map(attribute='node')
+          | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') | list }}"
+      no_log: true
+
+    - name: Require an online node to read Ceph through
+      ansible.builtin.assert:
+        that: _online | length > 0
+        fail_msg: "Proxmox reported no online node."
+
+    - name: Read the Ceph disk tree
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/nodes/{{ _online[0] }}/ceph/osd"
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      register: _tree_read
+      no_log: true
+      check_mode: false
+
+    # The tree is root -> host -> disk. Only each disk's name and node leave this task.
+    - name: Select the disks that are down on an online node
+      ansible.builtin.set_fact:
+        _noout: "{{ 'noout' in (_tree_read.json.data.flags | default('')).split(',') }}"
+        _down: >-
+          {%- set out = [] -%}
+          {%- for root in _tree_read.json.data.root.children -%}
+          {%- for host in root.children | default([]) if host.name in _online -%}
+          {%- for osd in host.children | default([]) if osd.status | default('') == 'down' and osd.name is match('^osd\.[0-9]+$') -%}
+          {%- set _ = out.append({'name': osd.name, 'host': host.name}) -%}
+          {%- endfor -%}{%- endfor -%}{%- endfor -%}
+          {{ out }}
+      no_log: true
+
+    - name: Report what is down
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'every Ceph disk on an online node is up' if _down | length == 0
+             else ('noout is set, so nothing is started: ' if _noout
+                   else 'would start: ' if ansible_check_mode else 'starting: ')
+                  ~ (_down | map(attribute='name') | zip(_down | map(attribute='host')) | map('join', ' on ') | join(', ')) }}
+
+    - name: Ask Proxmox to start each one
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/nodes/{{ item.host }}/ceph/start"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          service: "{{ item.name }}"
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      loop: "{{ [] if _noout else _down }}"
+      register: _starts
+      changed_when: true
+      when: not ansible_check_mode
+      no_log: true
+
+    # The start answers with a task id at once; the task's own result says whether systemd started the service.
+    - name: Wait for each start to end
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/nodes/{{ item.item.host }}/tasks/{{ item.json.data | urlencode }}/status"
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      loop: "{{ _starts.results | default([]) | rejectattr('skipped', 'defined') | list }}"
+      register: _ended
+      until: _ended.json.data.status | default('') == 'stopped'
+      retries: 30
+      delay: "{{ ceph_start_poll_delay | default(2) }}"
+      no_log: true
+
+    - name: Require every start to have succeeded
+      ansible.builtin.assert:
+        that: (_ended.results | default([]))[_i].json.data.exitstatus | default('') == 'OK'
+        fail_msg: >-
+          {{ item.name }} on {{ item.host }} did not start:
+          {{ (_ended.results | default([]))[_i].json.data.exitstatus | default('no result') }}
+      loop: "{{ [] if (_noout or ansible_check_mode) else _down }}"
+      loop_control:
+        index_var: _i
+        label: "{{ item.name }}"
