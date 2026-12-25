@@ -265,8 +265,8 @@ const RETRY_UNIT: &str = "platform/playbooks/files/agent-cloud-container-retry.s
 /// Runs the unit's own shell command against fake `podman`, `sleep` and `systemd-run`, and
 /// returns the commands `systemd-run` was given. `states` is what `podman ps` prints on the first
 /// and on the later checks (state, id) for the `restart: always` containers, `held` the ids a person
-/// stopped or that never ran, and `needs` the ids a container requires. An id named only in `held` or
-/// `needs` is a container with another restart policy. `podman inspect` fails, as podman does, when
+/// stopped or that never ran, and `needs` the ids a container requires. An id named only in `needs` is
+/// a container with another restart policy. `podman inspect` fails, as podman does, when
 /// an id is `gone`.
 fn retry_starts(states: [&str; 2], held: &[&str], needs: &[(&str, &str)]) -> Vec<String> {
     let unit = text::read(RETRY_UNIT);
@@ -288,7 +288,6 @@ fn retry_starts(states: [&str; 2], held: &[&str], needs: &[(&str, &str)]) -> Vec
     let all: BTreeSet<&str> = states
         .iter()
         .flat_map(|s| s.lines().filter_map(|l| l.split(' ').nth(1)))
-        .chain(held.iter().copied())
         .chain(needs.iter().flat_map(|(id, requires)| [*id, *requires]))
         .collect();
     std::fs::write(dir.path().join("all"), Vec::from_iter(all).join("\n")).unwrap();
@@ -302,8 +301,9 @@ fn retry_starts(states: [&str; 2], held: &[&str], needs: &[(&str, &str)]) -> Vec
                  'ps -aq --no-trunc') cat \"$FAKE/all\" ;;\n\
                  'ps -a --no-trunc --filter restart-policy=always '*)\n\
                  cat \"$FAKE/state0\"; mv \"$FAKE/state1\" \"$FAKE/state0\" 2>/dev/null; : ;;\n\
-                 'inspect --format {{or .State.StoppedByUser .State.StartedAt.IsZero}} {{.Id}} {{.Dependencies}} '*)\n\
+                 'inspect --format {{if not .State.Running}}{{or .State.StoppedByUser .State.StartedAt.IsZero}} {{.Id}} {{.Dependencies}}{{end}} '*)\n\
                  shift 3; for i; do [ \"$i\" != gone ] || exit 125\n\
+                 if grep -qx \"running $i\" \"$FAKE/state0\"; then echo; continue; fi\n\
                  held=false; [ -e \"$FAKE/held-$i\" ] && held=true\n\
                  echo \"$held $i [$(cat \"$FAKE/needs-$i\" 2>/dev/null)]\"; done ;;\n\
                  *) exit 9 ;; esac\n",
@@ -357,23 +357,20 @@ fn the_retry_unit_leaves_what_a_person_stopped_and_what_never_ran() {
 
 #[test]
 fn the_retry_unit_leaves_a_container_that_reaches_a_held_one_through_any_requirement() {
-    // `podman start` starts the whole chain of requirements. aaa reaches ddd, which is held, through bbb and
-    // the running ccc, so aaa and bbb wait. eee needs fff, held, which has another restart policy. ggg needs
-    // hhh, which podman left down, so both are started.
-    let states = "stopped aaa\nstopped bbb\nrunning ccc\nexited ddd\nstopped eee\nstopped ggg\nstopped hhh\n";
+    // `podman start` starts what a container requires, at any depth. aaa reaches ddd, which is held, through
+    // bbb, and eee needs fff, which is held and has another restart policy, so all three wait. ggg needs ccc,
+    // and podman does not look past a running requirement, so ggg starts although ccc needs ddd.
+    let states = "stopped aaa\nstopped bbb\nrunning ccc\nexited ddd\nstopped eee\nstopped ggg\n";
+    let needs = [
+        ("aaa", "bbb"),
+        ("bbb", "ddd"),
+        ("ccc", "ddd"),
+        ("eee", "fff"),
+        ("ggg", "ccc"),
+    ];
     assert_eq!(
-        retry_starts(
-            [states, states],
-            &["ddd", "fff"],
-            &[
-                ("aaa", "bbb"),
-                ("bbb", "ccc"),
-                ("ccc", "ddd"),
-                ("eee", "fff"),
-                ("ggg", "hhh")
-            ]
-        ),
-        [format!("{START} ggg"), format!("{START} hhh")]
+        retry_starts([states, states], &["ddd", "fff"], &needs),
+        [format!("{START} ggg")]
     );
 }
 
