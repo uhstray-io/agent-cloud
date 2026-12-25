@@ -193,7 +193,7 @@
       register: _fwwin_template
 
     - name: "Set the default policy: inbound block, outbound allow"
-      ansible.windows.win_firewall:
+      ansible.windows.win_firewall: &fwwin_policy
         state: enabled
         inbound_action: block
         outbound_action: allow
@@ -206,7 +206,6 @@
       loop: "{{ _fwwin_state.stale }}"
       loop_control:
         label: "{{ item }}"
-      register: _fwwin_prune
 
     - name: "Reset the connection so the next SSH handshake uses the pruned rules"
       ansible.builtin.meta: reset_connection
@@ -217,10 +216,7 @@
     # Check mode: changed means the default policy is NOT converged. The check-mode result key
     # for the profile enabled state reports true even when it is not, so only changed is read.
     - name: "Check the default policy: changed means not converged"
-      ansible.windows.win_firewall:
-        state: enabled
-        inbound_action: block
-        outbound_action: allow
+      ansible.windows.win_firewall: *fwwin_policy
       check_mode: true
       register: _fwwin_profile
 

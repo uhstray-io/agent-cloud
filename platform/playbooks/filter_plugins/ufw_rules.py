@@ -500,47 +500,30 @@ def _windows_address(text):
     return f"{net.network_address}/{net.prefixlen}"
 
 
-def _windows_rule(tag, peer, protocol, local_port=None, remote_port=None, is_ssh=False,
-                  direction="out", action="block"):
-    """One Windows firewall rule. The port keys exist only for tcp and udp, as the module takes them."""
-    rule = {"name": tag, "is_ssh": is_ssh, "direction": direction, "action": action,
-            "protocol": protocol, "remoteip": _windows_address(peer)}
-    if protocol in ("tcp", "udp"):
-        rule["localport"], rule["remoteport"] = local_port, remote_port
-    return rule
-
-
 def ufw_windows_rules(ssh_cidrs, deny_egress=()):
-    """The declared rules as Windows firewall rules, SSH first, one per name (see the module
-    docstring). Each rule is {name, is_ssh, direction, action, protocol, remoteip} and, for tcp
-    and udp, localport and remoteport. `name` is the ufw_tag of the rule, so the rule the playbook
-    adds is found again under the same name.
+    """The rules ufw_desired_rules declares, as Windows firewall rules in the same order. Each is
+    {name, is_ssh, direction, action, protocol, remoteip} and, for tcp and udp, localport and
+    remoteport. `name` is the rule's tag, so the rule the playbook adds is found again under it.
 
-    ssh_cidrs    firewall_ssh_cidrs: an inbound 22/tcp allow from each
-    deny_egress  firewall_deny_egress: outbound blocks. With a `port` the block is one port of
-                 `proto` (tcp unless given; `any` gives a tcp block and a udp block). Without a
-                 `port` the block is every protocol.
+    A denial with a `port` and `proto: any` is a tcp block and a udp block, because a Windows rule
+    for every protocol takes no port.
     """
-    rules = []
-    for cidr in ssh_cidrs or []:
-        peer = ufw_address(cidr)
-        rules.append(_windows_rule(ufw_tag("in", "22/tcp", peer), peer, "tcp", "22", "any",
-                                   is_ssh=True, direction="in", action="allow"))
+    split = []
     for e in deny_egress or []:
-        peer = ufw_address(e["to"])
-        if "port" in e:
-            proto = e.get("proto", "tcp")
-            for one in (("tcp", "udp") if proto == "any" else (proto,)):
-                rules.append(_windows_rule(ufw_tag("out-deny", f"{e['port']}/{one}", peer), peer, one,
-                                           "any", str(e["port"])))
-        else:
-            rules.append(_windows_rule(ufw_tag("out-deny", "any", peer), peer, "any"))
-    seen, unique = set(), []
-    for rule in rules:
-        if rule["name"] not in seen:
-            seen.add(rule["name"])
-            unique.append(rule)
-    return unique
+        both = "port" in e and e.get("proto", "tcp") == "any"
+        split += [{**e, "proto": proto} for proto in ("tcp", "udp")] if both else [e]
+    rules = []
+    for rule in ufw_desired_rules(ssh_cidrs, deny_egress=split):
+        port_proto, peer = rule["tag"].split(":", 3)[2:]
+        port, _, protocol = port_proto.partition("/")
+        inbound = rule["family"] == "in"
+        windows = {"name": rule["tag"], "is_ssh": rule["is_ssh"], "direction": "in" if inbound else "out",
+                   "action": "allow" if inbound else "block", "protocol": protocol or "any",
+                   "remoteip": _windows_address(peer)}
+        if protocol:
+            windows["localport"], windows["remoteport"] = (port, "any") if inbound else ("any", port)
+        rules.append(windows)
+    return rules
 
 
 def ufw_covers_address(address, cidrs):
@@ -636,8 +619,7 @@ def ufw_windows_state(rules, desired):
         if lower.startswith(TAG_PREFIX):
             if lower not in declared:
                 stale.add(name)
-                fields = lower.split(":", 3)
-                if len(fields) == 4 and fields[1] == "in" and fields[2] == "22/tcp":
+                if lower.startswith(ufw_tag("in", "22/tcp", "")):
                     stale_ssh.add(name)
         elif rule.get("enabled") is True and rule.get("direction") == 1 and rule.get("action") == 1:
             untagged.add(name)

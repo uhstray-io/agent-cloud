@@ -670,14 +670,6 @@ fn shared_run_cases() {
             "ping-fails",
             Host::new(template_state()).ping_fails_after(1),
         ),
-        // i: an untagged rule with another display name opening 22 to every address
-        (
-            "open-ssh",
-            Host::new(state_with(vec![
-                template_rule(),
-                stored("Mystery SSH", 1, 1, 6, "22", "*", "*"),
-            ])),
-        ),
         // j: a stale SSH tag with no firewall_controller_cidr is refused; with it, it is pruned
         (
             "stale-no-controller",
@@ -692,6 +684,11 @@ fn shared_run_cases() {
         (
             "no-cidrs",
             Host::new(template_state()).var("firewall_ssh_cidrs", json!([])),
+        ),
+        // k: a declared orchestrator source outside the SSH CIDRs
+        (
+            "controller-outside",
+            Host::new(template_state()).var("firewall_controller_cidr", json!("198.51.100.0/24")),
         ),
         // m: a range Windows would read as a keyword, beside one that covers this run's source
         (
@@ -747,40 +744,35 @@ fn shared_run_cases() {
     );
     check("c fatal", r.fatal("empty").is_empty(), r.fatal("empty"));
 
-    // d: equal and broader-than-SSH denials are refused, and nothing is written
-    for host in ["equal", "broad"] {
-        check(
-            &format!("d {host}"),
-            r.fatal(host).contains("contains or equals the SSH CIDR"),
-            r.fatal(host),
-        );
-        check(
-            &format!("d {host} no write"),
-            real_writes(&r.log(host)).is_empty(),
-            format!("{:?}", r.log(host)),
-        );
-    }
-
-    // e: each refused input names itself and writes nothing
-    for (host, text) in [
+    // d, e, f, j, k, m: each refusal names its own reason, and nothing is written
+    for (host, reason) in [
+        ("equal", "contains or equals the SSH CIDR"),
+        ("broad", "contains or equals the SSH CIDR"),
         ("refuse-egress", "firewall_allow_egress"),
         ("refuse-mode", "firewall_egress_mode: enforce"),
         ("refuse-groups", "firewall_allow_groups"),
         ("refuse-rules", "firewall_allow_rules"),
         ("refuse-route", "firewall_route_rules"),
         ("refuse-detect", "firewall_detect_ports: true"),
+        ("source-outside", "does not cover"),
+        ("source-empty", "an unknown address"),
+        ("stale-no-controller", "declare firewall_controller_cidr"),
+        ("no-cidrs", "firewall_ssh_cidrs must list"),
+        ("controller-outside", "is not in firewall_ssh_cidrs"),
+        ("keyword-cidr", "'Internet' is not an IP address"),
     ] {
         check(
-            &format!("e {host}"),
-            r.fatal(host).contains(text),
+            &format!("{host} refused"),
+            r.fatal(host).contains(reason),
             r.fatal(host),
         );
         check(
-            &format!("e {host} no write"),
+            &format!("{host} no write"),
             real_writes(&r.log(host)).is_empty(),
             format!("{:?}", r.log(host)),
         );
     }
+
     check(
         "e upstream-only accepted",
         r.fatal("upstream-only").is_empty(),
@@ -790,28 +782,6 @@ fn shared_run_cases() {
         "e upstream-only verdict",
         errors_of(&r.verdict("upstream-only")).is_empty(),
         format!("{}", r.verdict("upstream-only")),
-    );
-
-    // f: a source outside the CIDRs, or an empty source, is refused before any write
-    check(
-        "f outside",
-        r.fatal("source-outside").contains("does not cover"),
-        r.fatal("source-outside"),
-    );
-    check(
-        "f outside no write",
-        real_writes(&r.log("source-outside")).is_empty(),
-        format!("{:?}", r.log("source-outside")),
-    );
-    check(
-        "f empty",
-        r.fatal("source-empty").contains("an unknown address"),
-        r.fatal("source-empty"),
-    );
-    check(
-        "f empty no write",
-        real_writes(&r.log("source-empty")).is_empty(),
-        format!("{:?}", r.log("source-empty")),
     );
 
     // g: a failed ping after the adds keeps the template rule, and removes nothing
@@ -831,62 +801,10 @@ fn shared_run_cases() {
         r.fatal("ping-fails"),
     );
 
-    // i: the untagged open-to-SSH rule is named in the verdict, and the run keeps it
-    let open = errors_of(&r.verdict("open-ssh"));
-    check(
-        "i verdict",
-        open.iter().any(|e| {
-            e.contains("untagged rules open SSH to every address") && e.contains("Mystery SSH")
-        }),
-        format!("{open:?}"),
-    );
-    check(
-        "i kept",
-        rule_names(&r.state("open-ssh")).contains(&"Mystery SSH".to_string()),
-        format!("{:?}", rule_names(&r.state("open-ssh"))),
-    );
-
-    // j: a stale SSH tag without firewall_controller_cidr is refused; with it, it is pruned
-    check(
-        "j refused",
-        r.fatal("stale-no-controller")
-            .contains("firewall_controller_cidr"),
-        r.fatal("stale-no-controller"),
-    );
-    check(
-        "j refused no write",
-        real_writes(&r.log("stale-no-controller")).is_empty(),
-        format!("{:?}", r.log("stale-no-controller")),
-    );
     check(
         "j pruned",
         !rule_names(&r.state("stale-controller")).contains(&stale_ssh_name()),
         format!("{:?}", rule_names(&r.state("stale-controller"))),
-    );
-
-    // k: no SSH CIDR is refused before any write
-    check(
-        "k refused",
-        r.fatal("no-cidrs").contains("firewall_ssh_cidrs must list"),
-        r.fatal("no-cidrs"),
-    );
-    check(
-        "k no write",
-        real_writes(&r.log("no-cidrs")).is_empty(),
-        format!("{:?}", r.log("no-cidrs")),
-    );
-
-    // m: a keyword is refused before any write
-    check(
-        "m refused",
-        r.fatal("keyword-cidr")
-            .contains("'Internet' is not an IP address"),
-        r.fatal("keyword-cidr"),
-    );
-    check(
-        "m no write",
-        real_writes(&r.log("keyword-cidr")).is_empty(),
-        format!("{:?}", r.log("keyword-cidr")),
     );
 
     assert!(
@@ -1005,6 +923,10 @@ fn an_open_ssh_rule_fails_the_recorded_step() {
         r.recorded("fail"),
         "the step is recorded as fail\n{}",
         r.text
+    );
+    assert!(
+        rule_names(&r.state("open-ssh")).contains(&"Mystery SSH".to_string()),
+        "an untagged rule is kept"
     );
     assert!(
         r.fatal("localhost")
