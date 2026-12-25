@@ -109,11 +109,10 @@ Acceptance: the import plan preserves the entrypoint's two existing execute
 rules and has no unrelated drift. The plan must return exit code 2 with only the
 sanitized import action, then a verify plan must return exit code 0 with no
 changes. Focused tests reject a changed execute shape or order and verify the
-exception scope, import ID and enabled rollout stage. For activation and
-rollback, the reviewed saved plan must contain exactly one in-place update to
-the managed entrypoint and no other action.
-For activation and rollback, the reviewed saved plan must contain exactly one
-in-place update to the managed entrypoint and no other action. Then use
+exception scope, import ID, enabled rollout stage and conditional omission of
+the exception when disabled. For activation and rollback, the reviewed saved
+plan must contain exactly one in-place update to the managed entrypoint and no
+other action. Then use
 **Apply Cloudflare Tofu** through Semaphore and require a zero-diff follow-up
 plan. Rollback sets the flag to `false` while retaining the imported resource
 and the same two execute rules. Plan output must not expose the import ID, and
