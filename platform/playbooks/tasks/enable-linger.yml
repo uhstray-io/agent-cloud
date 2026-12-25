@@ -91,7 +91,6 @@
     # getent_passwd[<user>] = [password, uid, gid, gecos, home, shell]
     _unit_dir: >-
       {{ ansible_facts.getent_passwd[linger_user | default(ansible_user)][4] }}/.config/systemd/user
-    _unit_wants_dir: "{{ _unit_dir }}/default.target.wants"
     _unit_uid: "{{ ansible_facts.getent_passwd[linger_user | default(ansible_user)][1] }}"
   block:
     - name: "Ensure the user unit wants directories exist"
@@ -104,7 +103,7 @@
     - name: "Link podman-restart.service into default.target"
       ansible.builtin.file:
         src: /usr/lib/systemd/user/podman-restart.service
-        dest: "{{ _unit_wants_dir }}/podman-restart.service"
+        dest: "{{ _unit_dir }}/default.target.wants/podman-restart.service"
         state: link
 
     # Plain files, so Jinja never reads the `{{.State.Status}}` in the service.
