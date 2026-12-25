@@ -265,7 +265,7 @@ const RETRY_UNIT: &str = "platform/playbooks/files/agent-cloud-container-retry.s
 /// Runs the unit's own shell command against fake `podman`, `sleep` and `systemd-run`, and
 /// returns the commands `systemd-run` was given. `states` is what `podman ps` prints on the first
 /// and on the later checks (state, start time, id), `by_user` the ids a person stopped, and `needs`
-/// the ids a container requires. As in podman, `ps` prints short ids and `inspect` full ones.
+/// the ids a container requires. `podman inspect` fails, as podman does, when an id is `gone`.
 fn retry_starts(states: [&str; 2], by_user: &[&str], needs: &[(&str, &str)]) -> Vec<String> {
     let unit = text::read(RETRY_UNIT);
     let command = unit
@@ -289,13 +289,13 @@ fn retry_starts(states: [&str; 2], by_user: &[&str], needs: &[(&str, &str)]) -> 
         &[
             (
                 "podman",
-                "case \"$1 $2 $3\" in\n\
-                 'ps -a --filter')\n\
+                "case \"$*\" in\n\
+                 'ps -a --no-trunc --filter restart-policy=always '*)\n\
                  cat \"$FAKE/state0\"; mv \"$FAKE/state1\" \"$FAKE/state0\" 2>/dev/null; : ;;\n\
-                 'inspect --format {{.State.StoppedByUser}} {{.Id}}')\n\
-                 shift 3; for i; do [ -e \"$FAKE/by-user-$i\" ] && echo \"true ${i}000\" || echo \"false ${i}000\"; done ;;\n\
-                 'inspect --format {{.Id}} {{.Dependencies}}')\n\
-                 echo \"${4}000 [$(cat \"$FAKE/needs-$4\" 2>/dev/null)]\" ;;\n\
+                 'inspect --format {{.State.StoppedByUser}} {{.Id}} {{.Dependencies}} '*)\n\
+                 shift 3; for i; do [ \"$i\" != gone ] || exit 125\n\
+                 by=false; [ -e \"$FAKE/by-user-$i\" ] && by=true\n\
+                 echo \"$by $i [$(cat \"$FAKE/needs-$i\" 2>/dev/null)]\"; done ;;\n\
                  *) exit 9 ;; esac\n",
             ),
             ("sleep", "exit 0\n"),
@@ -356,13 +356,20 @@ fn the_retry_unit_leaves_a_container_whose_requirement_a_person_stopped() {
         retry_starts(
             [states, states],
             &["bbb"],
-            &[("aaa", "bbb000"), ("ccc", "ddd000")]
+            &[("aaa", "bbb"), ("ccc", "ddd")]
         ),
         [
             "--user --scope --quiet podman start ccc",
             "--user --scope --quiet podman start ddd"
         ]
     );
+}
+
+#[test]
+fn the_retry_unit_starts_nothing_when_podman_cannot_say_who_stopped_what() {
+    // `gone` was removed after `podman ps`, so `podman inspect` prints aaa and still fails.
+    let states = "stopped 17 aaa\nstopped 17 gone\n";
+    assert!(retry_starts([states, states], &[], &[]).is_empty());
 }
 
 #[test]

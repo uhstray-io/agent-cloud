@@ -12,6 +12,7 @@
 # mid-restart is left alone.
 # `podman start` also starts what the container requires, so a container is skipped while a
 # `restart: always` one it requires was stopped by a person: that database stays stopped.
+# When `podman inspect` fails, the run starts nothing: it could not tell who stopped what.
 # The log levels keep systemd's own two lines a minute out of the journal, not podman's.
 [Unit]
 Description=Start restart=always containers that podman left down
@@ -19,4 +20,4 @@ Description=Start restart=always containers that podman left down
 Type=oneshot
 LogLevelMax=notice
 SyslogLevel=notice
-ExecStart=/bin/sh -c 'down() { podman ps -a --filter restart-policy=always --format "{{.State}} {{.StartedAt}} {{.ID}}" | sed -nE "s/^(stopped|created|exited) [0-9]+ //p"; }; first=$(down); [ -n "$first" ] || exit 0; sleep 5; now=$(down); [ -n "$now" ] || exit 0; parked=$(podman inspect --format "{{.State.StoppedByUser}} {{.Id}}" $now | sed -n "s/^true //p"); for c in $now; do case "$first" in *"$c"*) ;; *) continue ;; esac; [ -n "$parked" ] && podman inspect --format "{{.Id}} {{.Dependencies}}" "$c" | grep -qF "$parked" && continue; systemd-run --user --scope --quiet podman start "$c"; done'
+ExecStart=/bin/sh -c 'down() { podman ps -a --no-trunc --filter restart-policy=always --format "{{.State}} {{.StartedAt}} {{.ID}}" | sed -nE "s/^(stopped|created|exited) [0-9]+ //p"; }; first=$(down); [ -n "$first" ] || exit 0; sleep 5; now=$(down); [ -n "$now" ] || exit 0; info=$(podman inspect --format "{{.State.StoppedByUser}} {{.Id}} {{.Dependencies}}" $now) || exit 0; parked=$(echo "$info" | sed -n "s/^true //p" | cut -d" " -f1); [ -z "$parked" ] || info=$(echo "$info" | grep -vF "$parked"); for c in $(echo "$info" | cut -d" " -f2); do case "$first" in *"$c"*) systemd-run --user --scope --quiet podman start "$c" ;; esac; done'
