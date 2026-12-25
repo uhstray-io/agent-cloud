@@ -494,3 +494,9 @@ Superseded by L-033
 - **ACCEPTED:** AC-1728, which adds per-user model discovery for the gateway's Codex-compatible clients.
 - **DERIVED:** Client catalogs have distinct contracts: the OpenAI `data[]` list carries visible models, Codex `models[]` lists only Responses-capable models, and `chat_models[]` lists models that support chat. Derive each from the caller-filtered data and keep image and decision models outside both text catalogs. The isolated Codex CLI fixture confirmed that the catalog fields and refresh behavior were accepted; this is local fixture evidence, not a live client or service claim.
 - **APPLIES TO:** Agentgateway model-discovery transformations and fixtures that expose model catalogs to clients with different endpoint capabilities.
+
+### L-082 · 2026-12-24 · firewall
+
+- **ACCEPTED:** the pull request titled with AC-1745 (batch mac-win-runners, unit U08), which gives `platform/playbooks/apply-firewall.yml` a Windows branch.
+- **DERIVED:** A forced reconnect proves a new allow rule only when no wider rule still admits the caller. The Windows template opens port 22 to every address, so a reconnect made before that rule is removed passes whatever the declared ranges say. The branch therefore also checks that this run's own SSH source address is inside `firewall_ssh_cidrs`, and refuses an unknown source, before it writes anything. Pinned by the `source-outside` and `source-empty` hosts of `shared_run_cases` in `platform/tests/suite/apply_firewall_windows_playbook.rs`.
+- **APPLIES TO:** Any change that replaces a wide allow rule with a narrower one and uses a reconnect as its lockout check.
