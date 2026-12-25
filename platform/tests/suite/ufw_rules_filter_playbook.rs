@@ -67,7 +67,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 /// The filters the play can call, one looped task each.
-pub(super) const FILTERS: [&str; 10] = [
+pub(super) const FILTERS: [&str; 13] = [
     "ufw_address",
     "ufw_rule_admits_port",
     "ufw_is_ipv4",
@@ -78,11 +78,16 @@ pub(super) const FILTERS: [&str; 10] = [
     "ufw_absent",
     "ufw_masking",
     "ufw_delete_args",
+    "ufw_windows_rules",
+    "ufw_covers_address",
+    "ufw_windows_state",
 ];
 
 /// The cases asserted: the 140 pytest items of `test_ufw_rules_filter.py` (2026-11-17), less the
-/// one ported to the static tier. A case dropped from this port makes the count disagree.
-const CASES: usize = 139;
+/// one ported to the static tier, plus the 29 Windows firewall cases written for AC-1745 (the
+/// `windows_` items, which are not pytest items). A case dropped from this port makes the count
+/// disagree.
+const CASES: usize = 168;
 
 /// The items asserted more than once, with how many checks each makes: one per input of a
 /// parametrized table, or per assertion of a plain test. `CASES` counts item names, so an input
@@ -816,6 +821,260 @@ fn ufw_filters_give_the_results_their_tests_expect() {
         };
         c.case(item, "ufw_allow_egress_problems", args, want);
     }
+
+    // ── the Windows firewall rules, their source check and the reading of the host's rules
+    // (AC-1745; written for this change, not ported from pytest)
+    let ssh_two_ways = json!([["192.0.2.10", "192.0.2.10/32"], []]);
+    c.case(
+        "windows_ssh_cidr_written_two_ways_is_one_rule",
+        "ufw_windows_rules",
+        ssh_two_ways,
+        Want::Exact(json!([{
+            "name": "agent-cloud:in:22/tcp:192.0.2.10", "is_ssh": true, "direction": "in",
+            "action": "allow", "protocol": "tcp", "remoteip": "192.0.2.10/255.255.255.255",
+            "localport": "22", "remoteport": "any"
+        }])),
+    );
+    c.case(
+        "windows_no_denials_gives_only_the_ssh_rule",
+        "ufw_windows_rules",
+        json!([["192.0.2.10"], []]),
+        Want::Exact(json!([{
+            "name": "agent-cloud:in:22/tcp:192.0.2.10", "is_ssh": true, "direction": "in",
+            "action": "allow", "protocol": "tcp", "remoteip": "192.0.2.10/255.255.255.255",
+            "localport": "22", "remoteport": "any"
+        }])),
+    );
+    c.case(
+        "windows_a_denial_without_proto_is_tcp",
+        "ufw_windows_rules",
+        json!([[], [{"to": "198.51.100.7", "port": 443}]]),
+        Want::Exact(json!([{
+            "name": "agent-cloud:out-deny:443/tcp:198.51.100.7", "is_ssh": false, "direction": "out",
+            "action": "block", "protocol": "tcp", "remoteip": "198.51.100.7/255.255.255.255",
+            "localport": "any", "remoteport": "443"
+        }])),
+    );
+    c.case(
+        "windows_a_denial_of_proto_any_with_a_port_is_tcp_and_udp",
+        "ufw_windows_rules",
+        json!([[], [{"to": "2001:db8::/32", "port": 53, "proto": "any"}]]),
+        Want::Exact(json!([
+            {
+                "name": "agent-cloud:out-deny:53/tcp:2001:db8::/32", "is_ssh": false, "direction": "out",
+                "action": "block", "protocol": "tcp", "remoteip": "2001:db8::/32",
+                "localport": "any", "remoteport": "53"
+            },
+            {
+                "name": "agent-cloud:out-deny:53/udp:2001:db8::/32", "is_ssh": false, "direction": "out",
+                "action": "block", "protocol": "udp", "remoteip": "2001:db8::/32",
+                "localport": "any", "remoteport": "53"
+            }
+        ])),
+    );
+    c.case(
+        "windows_a_denial_without_a_port_has_protocol_any_and_no_port_keys",
+        "ufw_windows_rules",
+        json!([[], [{"to": "198.51.100.0/24"}]]),
+        Want::Exact(json!([{
+            "name": "agent-cloud:out-deny:any:198.51.100.0/24", "is_ssh": false, "direction": "out",
+            "action": "block", "protocol": "any", "remoteip": "198.51.100.0/255.255.255.0"
+        }])),
+    );
+    c.case(
+        "windows_a_denial_to_any_address_is_remoteip_any",
+        "ufw_windows_rules",
+        json!([[], [{"to": "0.0.0.0/0", "port": 80}]]),
+        Want::Exact(json!([{
+            "name": "agent-cloud:out-deny:80/tcp:any", "is_ssh": false, "direction": "out",
+            "action": "block", "protocol": "tcp", "remoteip": "any",
+            "localport": "any", "remoteport": "80"
+        }])),
+    );
+    c.case(
+        "windows_covers_an_address_inside_the_network",
+        "ufw_covers_address",
+        json!(["192.0.2.5", ["192.0.2.0/24"]]),
+        Want::Exact(json!(true)),
+    );
+    c.case(
+        "windows_does_not_cover_an_address_outside_the_network",
+        "ufw_covers_address",
+        json!(["198.51.100.5", ["192.0.2.0/24"]]),
+        Want::Exact(json!(false)),
+    );
+    c.case(
+        "windows_judges_an_ipv4_mapped_address_as_its_ipv4",
+        "ufw_covers_address",
+        json!(["::ffff:192.0.2.5", ["192.0.2.0/24"]]),
+        Want::Exact(json!(true)),
+    );
+    c.case(
+        "windows_does_not_cover_an_empty_address",
+        "ufw_covers_address",
+        json!(["", ["any"]]),
+        Want::Exact(json!(false)),
+    );
+    c.case(
+        "windows_does_not_cover_a_null_address",
+        "ufw_covers_address",
+        json!([null, ["any"]]),
+        Want::Exact(json!(false)),
+    );
+    c.case(
+        "windows_does_not_cover_an_unparseable_address",
+        "ufw_covers_address",
+        json!(["not-an-address", ["any"]]),
+        Want::Exact(json!(false)),
+    );
+    c.case(
+        "windows_any_covers_an_ipv6_address",
+        "ufw_covers_address",
+        json!(["2001:db8::5", ["any"]]),
+        Want::Exact(json!(true)),
+    );
+    c.case(
+        "windows_any_covers_an_ipv4_address",
+        "ufw_covers_address",
+        json!(["192.0.2.5", ["any"]]),
+        Want::Exact(json!(true)),
+    );
+    c.case(
+        "windows_the_ipv4_zero_prefix_covers_ipv4_only",
+        "ufw_covers_address",
+        json!(["192.0.2.5", ["0.0.0.0/0"]]),
+        Want::Exact(json!(true)),
+    );
+    c.case(
+        "windows_the_ipv4_zero_prefix_does_not_cover_ipv6",
+        "ufw_covers_address",
+        json!(["2001:db8::5", ["0.0.0.0/0"]]),
+        Want::Exact(json!(false)),
+    );
+    c.case(
+        "windows_the_ipv6_zero_prefix_covers_ipv6_only",
+        "ufw_covers_address",
+        json!(["2001:db8::5", ["::/0"]]),
+        Want::Exact(json!(true)),
+    );
+    c.case(
+        "windows_the_ipv6_zero_prefix_does_not_cover_ipv4",
+        "ufw_covers_address",
+        json!(["192.0.2.5", ["::/0"]]),
+        Want::Exact(json!(false)),
+    );
+
+    // a rule as win_firewall_rule_info reports it; `allow_in` is an enabled inbound allow on tcp
+    let allow_in = |name: &str, local: Value, remote: Value| {
+        json!({"name": name, "enabled": true, "direction": 1, "action": 1, "protocol": 6,
+            "local_ports": local, "remote_addresses": remote})
+    };
+    let empty_state = json!({"stale": [], "stale_ssh": [], "untagged": [], "open_ssh": []});
+    let declared_ssh = json!([{"name": "agent-cloud:in:22/tcp:192.0.2.9"}]);
+    c.case(
+        "windows_a_tagged_rule_no_longer_declared_is_stale",
+        "ufw_windows_state",
+        json!([
+            [allow_in(
+                "agent-cloud:in:443/tcp:192.0.2.9",
+                json!("443"),
+                json!("*")
+            )],
+            []
+        ]),
+        Want::Exact(
+            json!({"stale": ["agent-cloud:in:443/tcp:192.0.2.9"], "stale_ssh": [],
+            "untagged": [], "open_ssh": []}),
+        ),
+    );
+    c.case(
+        "windows_a_stale_ssh_rule_is_stale_ssh",
+        "ufw_windows_state",
+        json!([
+            [allow_in(
+                "agent-cloud:in:22/tcp:192.0.2.9",
+                json!("22"),
+                json!("*")
+            )],
+            []
+        ]),
+        Want::Exact(json!({"stale": ["agent-cloud:in:22/tcp:192.0.2.9"],
+            "stale_ssh": ["agent-cloud:in:22/tcp:192.0.2.9"], "untagged": [], "open_ssh": []})),
+    );
+    c.case(
+        "windows_a_disabled_rule_is_ignored",
+        "ufw_windows_state",
+        json!([[{"name": "Web", "enabled": false, "direction": 1, "action": 1, "protocol": 6,
+            "local_ports": "22", "remote_addresses": "*"}], []]),
+        Want::Exact(empty_state.clone()),
+    );
+    c.case(
+        "windows_a_ssh_rule_scoped_to_a_source_does_not_open_ssh",
+        "ufw_windows_state",
+        json!([
+            [allow_in("Scoped SSH", json!("22"), json!("192.0.2.9"))],
+            []
+        ]),
+        Want::Exact(
+            json!({"stale": [], "stale_ssh": [], "untagged": ["Scoped SSH"], "open_ssh": []}),
+        ),
+    );
+    c.case(
+        "windows_a_port_range_containing_22_opens_ssh",
+        "ufw_windows_state",
+        json!([[allow_in("Range", json!("20-30"), json!("*"))], []]),
+        Want::Exact(
+            json!({"stale": [], "stale_ssh": [], "untagged": ["Range"], "open_ssh": ["Range"]}),
+        ),
+    );
+    c.case(
+        "windows_a_comma_list_naming_22_opens_ssh",
+        "ufw_windows_state",
+        json!([[allow_in("Comma", json!("80,22"), json!("*"))], []]),
+        Want::Exact(
+            json!({"stale": [], "stale_ssh": [], "untagged": ["Comma"], "open_ssh": ["Comma"]}),
+        ),
+    );
+    c.case(
+        "windows_a_star_port_is_untagged_but_does_not_open_ssh",
+        "ufw_windows_state",
+        json!([[allow_in("Star", json!("*"), json!("*"))], []]),
+        Want::Exact(json!({"stale": [], "stale_ssh": [], "untagged": ["Star"], "open_ssh": []})),
+    );
+    c.case(
+        "windows_a_null_port_does_not_open_ssh",
+        "ufw_windows_state",
+        json!([[allow_in("Null", Value::Null, json!("*"))], []]),
+        Want::Exact(json!({"stale": [], "stale_ssh": [], "untagged": ["Null"], "open_ssh": []})),
+    );
+    c.case(
+        "windows_a_keyword_port_does_not_open_ssh",
+        "ufw_windows_state",
+        json!([[allow_in("RPC-EPMap", json!("RPC-EPMap"), json!("*"))], []]),
+        Want::Exact(
+            json!({"stale": [], "stale_ssh": [], "untagged": ["RPC-EPMap"], "open_ssh": []}),
+        ),
+    );
+    c.case(
+        "windows_a_block_rule_is_ignored",
+        "ufw_windows_state",
+        json!([[{"name": "Block", "enabled": true, "direction": 1, "action": 0, "protocol": 6,
+            "local_ports": "22", "remote_addresses": "*"}], []]),
+        Want::Exact(empty_state.clone()),
+    );
+    c.case(
+        "windows_a_tagged_rule_declared_in_another_letter_case_is_not_stale",
+        "ufw_windows_state",
+        json!([
+            [allow_in(
+                "AGENT-cloud:in:22/tcp:192.0.2.9",
+                json!("22"),
+                json!("*")
+            )],
+            declared_ssh
+        ]),
+        Want::Exact(empty_state),
+    );
 
     // Every filter is called at least once (the static test pins FILTERS to the exported ones).
     for f in FILTERS {
