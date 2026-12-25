@@ -270,6 +270,7 @@ def test_persistence_requires_the_user_boot_unit_and_the_retry_timer(tmp_path, m
                  "_linger": {"stdout": "Linger=yes"},
                  "_boot_unit": {"stat": {"exists": missing != "podman-restart.service"}},
                  "_retry_timer": {"stat": {"exists": missing != "agent-cloud-container-retry.timer"}},
+                 "_boot_drop_in": {"stat": {"exists": True}},
                  "_lsc": {"stdout_lines": ["c1"], "rc": 0, "stderr": ""},
                  "_restart_ok": ["always", "unless-stopped"], "_deploy_dir": "/d"}
     got, _ = _run_tasks(tmp_path, tasks, variables, "_persistence_errors")
@@ -291,6 +292,7 @@ def test_persistence_accepts_only_what_boots(tmp_path):
     variables = {**play["vars"], "_engine": "podman", "podman_rootful": True, "_deploy_dir": "/d",
                  "_policies": {"results": [{"item": k, "stdout": v} for k, v in inspected.items()]},
                  "_linger": {"skipped": True}, "_boot_unit": {"skipped": True}, "_retry_timer": {"skipped": True},
+                 "_boot_drop_in": {"skipped": True},
                  "_lsc": {"stdout_lines": list(inspected), "rc": 0, "stderr": ""}}
     got, _ = _run_tasks(tmp_path, tasks, variables, "[_persistence_errors, _restart_policies]")
     errors, policies = got
@@ -324,6 +326,7 @@ def test_persistence_accepts_a_rootful_container_named_by_the_enabled_service_un
                      "_service_unit_file": {"content": base64.b64encode(unit.encode()).decode()},
                      "_system_unit": {"stdout": system_unit},
                      "_linger": {"skipped": True}, "_boot_unit": {"skipped": True}, "_retry_timer": {"skipped": True},
+                 "_boot_drop_in": {"skipped": True},
                      "_lsc": {"stdout_lines": list(inspected), "rc": 0, "stderr": ""}}
         return _run_tasks(tmp_path, tasks, variables, "[_persistence_errors, _unit_started]")[0]
 
@@ -361,6 +364,8 @@ def test_ensure_units_by_policy_the_containers_a_boot_unit_would_miss(tmp_path):
     assert name == "agent-cloud-boot-demo.service"
     assert "ExecStart=/usr/bin/podman start app db worker old\n" in text
     assert "Type=oneshot" in text and "PIDFile" not in text
+    # One container that cannot start must not fail the unit, or systemd stops the others' monitors (L-084).
+    assert "SuccessExitStatus=125\n" in text
 
 
 @pytest.mark.skipif(shutil.which("ansible-playbook") is None, reason="needs ansible-playbook")

@@ -24,6 +24,9 @@
 # the task needs no live user bus and runs the same under --check. Skipped when
 # the host has no podman user unit (a Docker-only host).
 #
+# The unit also gets a drop-in, so that one container that cannot start does not take the
+# others down (docs/LESSONS.md L-084).
+#
 # The container retry (files/agent-cloud-container-retry.*, reasons in its header) is
 # installed and linked the same way, then started on the live user bus outside check mode,
 # so it protects the host before the next reboot.
@@ -93,18 +96,24 @@
       {{ ansible_facts.getent_passwd[linger_user | default(ansible_user)][4] }}/.config/systemd/user
     _unit_uid: "{{ ansible_facts.getent_passwd[linger_user | default(ansible_user)][1] }}"
   block:
-    - name: "Ensure the user unit wants directories exist"
+    - name: "Ensure the user unit directories exist"
       ansible.builtin.file:
-        path: "{{ _unit_dir }}/{{ item }}.target.wants"
+        path: "{{ _unit_dir }}/{{ item }}"
         state: directory
         mode: "0755"
-      loop: [default, timers]
+      loop: [default.target.wants, timers.target.wants, podman-restart.service.d]
 
     - name: "Link podman-restart.service into default.target"
       ansible.builtin.file:
         src: /usr/lib/systemd/user/podman-restart.service
         dest: "{{ _unit_dir }}/default.target.wants/podman-restart.service"
         state: link
+
+    - name: "Keep the containers that started when another one fails to start at boot"
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/podman-restart-drop-in.conf"
+        dest: "{{ _unit_dir }}/podman-restart.service.d/agent-cloud.conf"
+        mode: "0644"
 
     # Plain files, so Jinja never reads the `{{.State.Status}}` in the service.
     - name: "Install the container retry service and timer"

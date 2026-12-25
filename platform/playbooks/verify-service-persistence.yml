@@ -128,6 +128,17 @@
       check_mode: false
       when: (_engine == 'podman' and not (groups['all'] | local_dev_inventory) and not (podman_rootful | default(false) | bool))
 
+    # Without it, one container that cannot start takes the others' monitors down (docs/LESSONS.md L-084).
+    - name: "Podman on Linux: does the boot unit keep the containers that started?"
+      ansible.builtin.stat:
+        path: >-
+          {{ '/etc/systemd/system' if (podman_rootful | default(false) | bool)
+             else ansible_facts.getent_passwd[linger_user | default(ansible_user) | default(lookup('env', 'USER'))][4]
+                  ~ '/.config/systemd/user' }}/podman-restart.service.d/agent-cloud.conf
+      register: _boot_drop_in
+      check_mode: false
+      when: _engine == 'podman' and not (groups['all'] | local_dev_inventory)
+
     # The engine's own system unit, read on the target: podman-restart.service for rootful podman,
     # docker.service for Docker (Docker restarts `always` containers itself once its unit starts).
     # `systemctl is-enabled` prints "enabled" only for an enabled unit.
@@ -208,7 +219,9 @@
                  ~ ': containers will not start at boot']
                 if _boot_unit_state == 'disabled' else [])
              + (['agent-cloud-container-retry.timer is not enabled for the deploying user: a container podman leaves down after a crash or a failed start will not be started again (run Ensure Service Persistence)']
-                if _retry_timer_state == 'disabled' else []) }}
+                if _retry_timer_state == 'disabled' else [])
+             + (['podman-restart.service has no agent-cloud drop-in: one container that cannot start at boot takes the others down (run Ensure Service Persistence)']
+                if (_boot_drop_in is not skipped and not _boot_drop_in.stat.exists) else []) }}
 
     - name: "Report"
       ansible.builtin.debug:

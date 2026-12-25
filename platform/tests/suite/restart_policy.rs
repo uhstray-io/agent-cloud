@@ -449,3 +449,39 @@ fn the_linger_task_installs_links_and_starts_the_retry_timer_as_the_container_us
         );
     }
 }
+
+#[test]
+fn one_container_that_cannot_start_at_boot_does_not_take_the_others_down() {
+    // `podman start` ends with 125 then; a failed unit loses the monitors of what did start (L-084).
+    const DROP_IN: &str = "files/podman-restart-drop-in.conf";
+    let conf = std::fs::read_to_string(repo::path("platform/playbooks").join(DROP_IN)).unwrap();
+    assert!(
+        conf.contains("\n[Service]\nSuccessExitStatus=125\n"),
+        "{conf}"
+    );
+
+    for (playbook, unit_dir) in [
+        (
+            "platform/playbooks/tasks/enable-linger.yml",
+            "{{ _unit_dir }}",
+        ),
+        (
+            "platform/playbooks/ensure-service-persistence.yml",
+            "/etc/systemd/system",
+        ),
+    ] {
+        let dest = format!("{unit_dir}/podman-restart.service.d/agent-cloud.conf");
+        assert!(
+            repo::tasks(playbook).iter().any(|t| {
+                let arg = |key| {
+                    t.get("ansible.builtin.copy")
+                        .and_then(|c| c.get(key))
+                        .and_then(Node::as_str)
+                };
+                arg("dest") == Some(dest.as_str())
+                    && arg("src").is_some_and(|src| src.ends_with(DROP_IN))
+            }),
+            "{playbook} does not install {dest}"
+        );
+    }
+}
