@@ -420,27 +420,12 @@ fn freehand_exception_skips_one_rule_for_the_exact_bearer_shaped_json_post() {
     );
     assert!(any_line(
         &managed,
-        r"^  inference_chat_exception_enabled = false$"
+        r"^  inference_chat_exception_enabled = true$"
     ));
-    let lines = managed.lines().collect::<Vec<_>>();
-    let first_precondition = lines
-        .iter()
-        .position(|line| line.trim() == "precondition {")
-        .expect("the adoption-only precondition");
-    let adoption_lock = lines[first_precondition..]
-        .iter()
-        .take(4)
-        .map(|line| line.trim())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        adoption_lock,
-        [
-            "precondition {",
-            "condition     = !local.inference_chat_exception_enabled && length(local.managed_firewall_rules) == 2",
-            "error_message = \"Initial adoption requires only the two pre-existing managed execute rules; activate the Freehand exception in a separate reviewed change.\"",
-            "}",
-        ]
-    );
+    assert!(!any_line(
+        &managed,
+        r"^\s*condition\s*=\s*!local\.inference_chat_exception_enabled && length\(local\.managed_firewall_rules\) == 2$"
+    ));
     assert!(managed.contains("local.managed_firewall_rules[0].action == \"skip\""));
     assert!(
         managed

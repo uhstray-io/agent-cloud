@@ -53,16 +53,20 @@ other action. The import count is not parsed as `plan_changes`, so that evidence
 remains `null` until the resource is adopted. During adoption,
 `inference_chat_exception_enabled` stays `false`, and an adoption-only
 precondition refuses any leading skip, including this configuration's future
-exception. After the import is applied, its
-post-apply verify plan must return exit code 0 with zero changes. Activation
-requires a separate reviewed source change that removes that temporary
-precondition and enables the exception together; the flag alone is insufficient.
+exception. After the import is applied, its post-apply verify plan must return
+exit code 0 with zero changes. The reviewed activation change removes that
+temporary precondition and enables the exception together. The flag alone is
+insufficient. Its plan must show one in-place update to the managed entrypoint.
+Apply through Semaphore and require a fresh zero-change verification plan.
 The rule is limited to the exact Freehand POST path on the inference host with
 one nonempty Bearer-shaped Authorization header, JSON content type, and no query.
 The gateway performs authentication. The rule skips the one identified Cloudflare
 managed rule and does not skip the managed phase or OWASP. Rollback is a reviewed
 source change that disables the exception, followed by **Apply Cloudflare Tofu**
-through Semaphore. Stop if adoption or enablement plans any unrelated change.
+through Semaphore, setting the flag to `false` while keeping the managed
+entrypoint in state. Verify the rollback plan contains one in-place update and
+its post-apply plan has zero changes. Stop if adoption, activation or rollback
+plans any unrelated change.
 After this resource is adopted into the shared R2 state, do not run an older
 checkout of this root against that state; it does not declare this entrypoint and
 could plan to remove it.
