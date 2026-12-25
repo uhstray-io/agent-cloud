@@ -363,7 +363,7 @@
               ansible.builtin.include_tasks: tasks/enable-linger.yml
               when: not ansible_check_mode
 
-            # Read both settings back (as verify-service-persistence.yml does), as the connecting
+            # Read the settings back (as verify-service-persistence.yml does), as the connecting
             # user with no become: a pending change must show here, or the dry run reports a pass for
             # a host whose exporter would not start at boot.
             - name: "Rootless podman: look up the account's home"
@@ -380,28 +380,36 @@
               failed_when: false
               check_mode: false
 
-            - name: "Rootless podman: read back podman's user boot unit"
+            - name: "Rootless podman: read back podman's user boot unit and the container retry timer"
               ansible.builtin.stat:
-                path: >-
-                  {{ ansible_facts.getent_passwd[_ih_linger_user][4] }}/.config/systemd/user/default.target.wants/podman-restart.service
-              register: _ih_boot_unit
+                path: "{{ ansible_facts.getent_passwd[_ih_linger_user][4] }}/.config/systemd/user/{{ item }}"
+              loop:
+                - default.target.wants/podman-restart.service
+                - timers.target.wants/agent-cloud-container-retry.timer
+              register: _ih_boot_links
               check_mode: false
+
+        # Empty where the read-back was skipped: a skipped item has no stat.
+        - name: "List the user units that are not linked"
+          ansible.builtin.set_fact:
+            _ih_unlinked: >-
+              {{ _ih_boot_links.results | selectattr('stat', 'defined') | rejectattr('stat.exists')
+                 | map(attribute='item') | list }}
 
         - name: "Decide whether reboot persistence needs changing"
           ansible.builtin.set_fact:
             _ih_persist_change: >-
               {{ (_ih_engine == 'podman' and not (_ih_become | bool) and not (groups['all'] | local_dev_inventory))
-                 and not ('Linger=yes' in (_ih_linger.stdout | default(''))
-                          and (_ih_boot_unit.stat.exists | default(false))) }}
+                 and not ('Linger=yes' in (_ih_linger.stdout | default('')) and _ih_unlinked == []) }}
 
         - name: "Refuse an exporter that would not start at boot"
           ansible.builtin.assert:
             that: not (_ih_persist_change | bool)
             fail_msg: >-
               the exporter would not start after a reboot: linger
-              {{ (_ih_linger.stdout | default('') | trim) or 'unknown' }}, podman's user boot unit
-              {{ 'enabled' if (_ih_boot_unit.stat.exists | default(false)) else 'not enabled' }}
-              (enable-linger.yml links it only when the host ships
+              {{ (_ih_linger.stdout | default('') | trim) or 'unknown' }}, user units not linked:
+              {{ _ih_unlinked | join(', ') or 'none' }}
+              (enable-linger.yml links them only when the host ships
               /usr/lib/systemd/user/podman-restart.service)
           when: not ansible_check_mode
 

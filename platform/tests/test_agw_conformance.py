@@ -1477,7 +1477,9 @@ def test_an_extra_var_cannot_aim_or_forge_the_keyless_gate(tmp_path, stubs, name
 @pytest.mark.parametrize("name, forge", [
     pytest.param(n, f.values[0], id=f"{n}-{f.id}")
     for n, value in [("_agwr_hosts", {"content": "MTI3LjAuMC4xIGdhdGV3YXk="}),
-                     ("_agwr_getent", {"rc": 0, "stdout_lines": ["127.0.0.1"]})]
+                     ("_agwr_getent", {"rc": 0, "stdout_lines": ["127.0.0.1"]}),
+                     ("_agwr_cloud", {"stat": {"exists": False}}),
+                     ("_agwr_files", [])]
     for f in forgeries.by_name(n, "__override_probe__", value)
 ])
 def test_an_extra_var_cannot_forge_the_resolution_verdict(tmp_path, stubs, name, forge):
