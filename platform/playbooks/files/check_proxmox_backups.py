@@ -46,10 +46,11 @@ def check(data):
             continue
         selects, guests = _job_guests(job, existing)
         wanted.setdefault(job["storage"], set()).update(guests)
-        # Proxmox may leave out the guests of a node that is not online, and only a list still names them.
-        if offline and selects != "list" and job.get("node") not in online:
-            failures.append(f"backup job {job.get('id')} names no guest list and {', '.join(offline)} is not online, "
-                            "so a guest there may be missing from this check")
+        # Proxmox may leave out the guests of a node that is not online, and such a job takes its guests from that
+        # listing (cleanup_backup_archives.py judges a job the same way).
+        if offline and selects in ("pool", "all") and job.get("node") not in online:
+            failures.append(f"backup job {job.get('id')} selects its guests by {selects} and {', '.join(offline)} is "
+                            "not online, so a guest there may be missing from this check")
 
     newest = {}  # (storage ID, vmid) -> the newest archive's time
     unread = set()
@@ -73,7 +74,9 @@ def check(data):
         missing = sorted(nodes - active.get(storage, set()))
         if missing or storage not in active:
             failures.append(f"storage {storage} is not active on {', '.join(missing) or 'any online node'}")
-        for vmid in sorted(guests) if storage not in unread else []:
+        if storage in unread:
+            continue
+        for vmid in sorted(guests):
             age = (data["now"] - newest.get((storage, vmid), 0)) / 3600
             if (storage, vmid) not in newest:
                 failures.append(f"{_label(vmid, existing)} has no backup on {storage}")

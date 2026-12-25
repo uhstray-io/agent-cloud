@@ -53,8 +53,6 @@ struct Cluster {
     osd: &'static str,
     osd_in: u8,
     flags: &'static str,
-    /// How the start task ends.
-    exit: &'static str,
     /// Whether the hosts sit under the `default` root, as Proxmox answers.
     default_root: bool,
 }
@@ -64,9 +62,17 @@ const DOWN: Cluster = Cluster {
     osd: "down",
     osd_in: 0,
     flags: "sortbitwise",
-    exit: "OK",
     default_root: true,
 };
+
+/// Mounts the answer to one Proxmox read.
+fn get(server: &Server, path: &str, data: &Value) {
+    server.mount(
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path(format!("/api2/json/{path}")))
+            .respond_with(seed::reply(200, &json!({"data": data}))),
+    );
+}
 
 /// One run against `cluster`. Returns (green, output, every POST as "path body").
 fn run(cluster: &Cluster, check: bool) -> (bool, String, Vec<String>) {
@@ -81,20 +87,16 @@ fn run(cluster: &Cluster, check: bool) -> (bool, String, Vec<String>) {
     } else {
         hosts
     };
-    let tree = json!({"flags": cluster.flags, "root": {"children": children}});
-    for (path, data) in [
-        (
-            "nodes",
-            json!([{"node": "n1", "status": "online"}, {"node": "n2", "status": cluster.node}]),
-        ),
-        ("nodes/n1/ceph/osd", tree),
-    ] {
-        server.mount(
-            Mock::given(matchers::method("GET"))
-                .and(matchers::path(format!("/api2/json/{path}")))
-                .respond_with(seed::reply(200, &json!({"data": data}))),
-        );
-    }
+    get(
+        &server,
+        "nodes",
+        &json!([{"node": "n1", "status": "online"}, {"node": "n2", "status": cluster.node}]),
+    );
+    get(
+        &server,
+        "nodes/n1/ceph/osd",
+        &json!({"flags": cluster.flags, "root": {"children": children}}),
+    );
     server.mount(
         Mock::given(matchers::method("GET"))
             .and(matchers::path_regex(
@@ -102,7 +104,7 @@ fn run(cluster: &Cluster, check: bool) -> (bool, String, Vec<String>) {
             ))
             .respond_with(seed::reply(
                 200,
-                &json!({"data": {"status": "stopped", "exitstatus": cluster.exit}}),
+                &json!({"data": {"status": "stopped", "exitstatus": "OK"}}),
             )),
     );
     server.mount(
@@ -191,51 +193,39 @@ fn nothing_is_started_when_it_should_stay_as_it_is() {
 }
 
 #[test]
-fn a_start_that_fails_is_red_and_names_the_disk() {
-    let refused = Cluster {
-        exit: "command failed: exit code 1",
-        ..DOWN
-    };
-    let (green, out, posts) = run(&refused, false);
-    assert!(!green, "{out}");
-    assert_eq!(posts.len(), 1);
-    assert!(
-        out.contains("osd.2 on n2 did not start: command failed: exit code 1"),
-        "{out}"
-    );
-}
-
-#[test]
 fn every_start_that_did_not_work_is_named_and_the_accepted_ones_are_still_followed() {
     let server = Server::start();
     let osd = |id: u8| json!({"type": "osd", "name": format!("osd.{id}"), "status": "down"});
-    let get = |path: &str, data: Value| {
-        server.mount(
-            Mock::given(matchers::method("GET"))
-                .and(matchers::path(format!("/api2/json/{path}")))
-                .respond_with(seed::reply(200, &json!({"data": data}))),
-        );
-    };
     let node = |n: &str| json!({"node": n, "status": "online"});
     let host = |n: &str, id: u8| json!({"type": "host", "name": n, "children": [osd(id)]});
-    get("nodes", json!([node("n1"), node("n2"), node("n3")]));
     get(
-        "nodes/n1/ceph/osd",
-        json!({"root": {"children": [{"type": "root", "name": "default",
-            "children": [host("n1", 1), host("n2", 2), host("n3", 3)]}]}}),
+        &server,
+        "nodes",
+        &json!([node("n1"), node("n2"), node("n3"), node("n4")]),
     );
-    // osd.1 is refused, osd.2 is accepted and never ends, osd.3 is accepted and fails.
-    for (n, status) in [("n1", 500), ("n2", 200), ("n3", 200)] {
+    get(
+        &server,
+        "nodes/n1/ceph/osd",
+        &json!({"root": {"children": [{"type": "root", "name": "default",
+            "children": [host("n1", 1), host("n2", 2), host("n3", 3), host("n4", 4)]}]}}),
+    );
+    // osd.1 is refused; osd.2 never ends; osd.3 fails; nothing answers for osd.4's start task (404, no body).
+    for (n, status) in [("n1", 500), ("n2", 200), ("n3", 200), ("n4", 200)] {
         server.mount(
             Mock::given(matchers::method("POST"))
                 .and(matchers::path(format!("/api2/json/nodes/{n}/ceph/start")))
                 .respond_with(seed::reply(status, &json!({"data": n}))),
         );
     }
-    get("nodes/n2/tasks/n2/status", json!({"status": "running"}));
     get(
+        &server,
+        "nodes/n2/tasks/n2/status",
+        &json!({"status": "running"}),
+    );
+    get(
+        &server,
         "nodes/n3/tasks/n3/status",
-        json!({"status": "stopped", "exitstatus": "exit code 1"}),
+        &json!({"status": "stopped", "exitstatus": "exit code 1"}),
     );
     let (green, out) = exec(&server, false);
     assert!(!green, "{out}");
@@ -243,6 +233,7 @@ fn every_start_that_did_not_work_is_named_and_the_accepted_ones_are_still_follow
         "osd.1 on n1 did not start: Proxmox answered the request with status 500",
         "osd.2 on n2 did not start: no result within a minute",
         "osd.3 on n3 did not start: exit code 1",
+        "osd.4 on n4 did not start: no result within a minute",
     ] {
         assert!(out.contains(said), "{said}: {out}");
     }

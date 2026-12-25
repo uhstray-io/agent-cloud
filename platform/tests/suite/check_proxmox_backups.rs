@@ -144,10 +144,7 @@ fn each_fault_is_the_one_failure_named() {
             "The Proxmox token may not read backups on storage backups (needs Datastore.Audit there)",
         ),
         (
-            with(
-                "/content_reads/0",
-                json!({"item": {"node": "n1", "storage": "backups"}, "status": 500}),
-            ),
+            with("/content_reads/0/status", json!(500)),
             "Proxmox answered 500 reading backups on storage backups",
         ),
         (
@@ -188,26 +185,19 @@ fn an_archive_of_23_hours_is_fresh_and_one_of_25_is_not() {
 
 #[test]
 fn a_job_without_a_guest_list_is_incomplete_while_a_node_is_offline() {
-    let incomplete = "backup job j1 names no guest list and n3 is not online, so a guest there may be missing from \
+    let incomplete = "backup job j1 selects its guests by all and n3 is not online, so a guest there may be missing from \
                       this check";
+    let all = json!({"id": "j1", "storage": "backups", "all": 1, "exclude": "102"});
+    // A job pinned to an online node backs up that node's guests only.
+    let pinned = json!({"id": "j1", "storage": "backups", "all": 1, "node": "n1"});
+    let list = json!({"id": "j1", "storage": "backups", "vmid": "100,101"});
     for (job, offline, failures) in [
-        (
-            json!({"all": 1, "exclude": "102"}),
-            true,
-            json!([incomplete]),
-        ),
-        (json!({"all": 1, "exclude": "102"}), false, json!([])),
-        (json!({"vmid": "100,101"}), true, json!([])),
-        // A job pinned to an online node backs up that node's guests only.
-        (json!({"all": 1, "node": "n1"}), true, json!([])),
+        (all.clone(), true, json!([incomplete])),
+        (all, false, json!([])),
+        (list, true, json!([])),
+        (pinned, true, json!([])),
     ] {
-        let mut payload = healthy();
-        let mut entry = json!({"id": "j1", "type": "vzdump", "storage": "backups"});
-        entry
-            .as_object_mut()
-            .unwrap()
-            .extend(job.as_object().unwrap().clone());
-        payload["jobs"] = json!([entry]);
+        let mut payload = with("/jobs/0", job.clone());
         if offline {
             payload["nodes"]
                 .as_array_mut()

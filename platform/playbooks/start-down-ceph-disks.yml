@@ -148,6 +148,7 @@
     - name: Wait for each start to end
       ansible.builtin.uri:
         url: "{{ _pve_host }}/api2/json/nodes/{{ item.item.host }}/tasks/{{ item.json.data | urlencode }}/status"
+        timeout: 10
         headers:
           Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
       loop: "{{ _starts.results | selectattr('status', 'defined') | selectattr('status', 'equalto', 200) | list }}"
@@ -163,8 +164,9 @@
       ansible.builtin.set_fact:
         _failed: >-
           {%- set out = [] -%}
-          {%- for start in _starts.results if start.status | default(200) != 200 -%}
-          {%- set _ = out.append(start.item.label ~ ' did not start: Proxmox answered the request with status ' ~ start.status) -%}
+          {%- for start in _starts.results if start.skipped is not defined and start.status | default('none') != 200 -%}
+          {%- set _ = out.append(start.item.label ~ ' did not start: Proxmox answered the request with status '
+                                 ~ (start.status | default('none'))) -%}
           {%- endfor -%}
           {%- for end in _ended.results if end.json.data.exitstatus | default('') != 'OK' -%}
           {%- set _ = out.append(end.item.item.label ~ ' did not start: ' ~ (end.json.data.exitstatus | default('no result within a minute'))) -%}
