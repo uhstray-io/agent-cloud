@@ -1,0 +1,266 @@
+---
+# apply-firewall-windows.yml — the Windows branch of apply-firewall.yml. The play includes this
+# file only for a host whose ansible_shell_type is powershell; the Linux tasks never reach it.
+#
+# What it does: makes Windows Defender Firewall hold the same declaration the UFW branch
+# enforces on Linux, with the ansible.windows modules. The only hand-written PowerShell is the
+# one probe that reads this run's SSH source address.
+#
+# Order, and how it limits a lockout:
+#   1. Refuse the declared inputs this branch does not implement, then the SSH and egress
+#      guards the Linux branch applies. Every refusal happens before anything changes.
+#   2. Prove this run's own SSH session comes from a CIDR that firewall_ssh_cidrs covers. The
+#      template's open SSH rule (OpenSSH Server (sshd)) lets any source reconnect, so the
+#      reconnect below would pass whatever the new rules say. This check stops the run before
+#      that template rule is removed.
+#   3. Add the declared SSH allows and the denials first, then read every declared rule back
+#      in check mode. If Windows spells an address differently, the run stops here with the
+#      template rule still in place.
+#   4. Only then remove the template rule, set the default policy (inbound block, outbound
+#      allow), prune the stale tagged rules. The SSH handshake is forced twice: once after the
+#      adds, while the template rule is still present, and once at the end.
+#   5. Check mode reports what a real run would change (would_change) and does not fail on it.
+#
+# SSH verify always runs: the reset_connection and win_ping tasks after the rule changes are the
+# verify. This branch does not read firewall_verify_ssh.
+#
+# Refused inputs (first task): firewall_allow_egress, any firewall_egress_mode but audit,
+# firewall_allow_groups, firewall_allow_rules, firewall_route_rules and firewall_detect_ports: true.
+# Each needs a Windows implementation this branch does not have, so it is refused, not ignored.
+#
+# Recovery: nothing here rolls back. If the first forced handshake fails, the new rules stay and so
+# does the template rule; if the second fails, the template rule is already gone. Either way, open
+# the VM's Proxmox web console, which does not use the guest's network, and correct the rule in
+# Windows Defender Firewall from there.
+#
+# Untagged rules are kept and reported. A rule whose name lacks the agent-cloud: tag is not this
+# playbook's: it is never added, changed or removed. The debug task names the untagged inbound
+# allows, and the verdict fails on any of them that name port 22 and admit every address. A rule
+# for every port is only listed, because Windows ships such rules for its own apps. An enabled
+# inbound allow that Windows ships with (remote management, for one) therefore stays open: this
+# branch does not make SSH the only reachable port.
+- name: "Apply the declared firewall with Windows Defender Firewall"
+  become: false
+  block:
+    - name: "Refuse declared inputs the Windows branch does not implement"
+      ansible.builtin.assert:
+        that: _fwwin_unsupported | length == 0
+        fail_msg: >-
+          {{ inventory_hostname }} is a Windows host and declares {{ _fwwin_unsupported | join(', ') }}, which the
+          Windows branch of apply-firewall.yml does not implement; refusing rather than ignoring it.
+      vars:
+        _fwwin_unsupported: "{{ (['firewall_allow_egress'] if _allow_egress else [])
+          + (['firewall_egress_mode: ' ~ _egress_mode] if _egress_mode != 'audit' else []) + (['firewall_allow_groups'] if firewall_allow_groups | default([]) else [])
+          + (['firewall_allow_rules'] if firewall_allow_rules | default([]) else [])
+          + (['firewall_route_rules'] if _route_rules else [])
+          + (['firewall_detect_ports: true'] if firewall_detect_ports | default(false) | bool else []) }}"
+
+    - name: "Refuse to proceed without SSH allow CIDRs (anti-lockout)"
+      ansible.builtin.assert:
+        that:
+          - _ssh_cidrs | length > 0
+        fail_msg: >-
+          firewall_ssh_cidrs must list >=1 CIDR, or blocking inbound traffic would lock SSH out.
+
+    - name: "Refuse a firewall that would drop the orchestrator's SSH source (anti-orphan)"
+      ansible.builtin.assert:
+        that:
+          - (firewall_controller_cidr | ufw_address) in _fw_ssh_cidrs_stored
+        fail_msg: >-
+          firewall_controller_cidr {{ firewall_controller_cidr }} is not in firewall_ssh_cidrs
+          {{ _ssh_cidrs | to_json }}: applying the Windows rules would cut Semaphore off from this host.
+      when: firewall_controller_cidr is defined
+
+    - name: "Warn when the orchestrator's SSH source is undeclared"
+      ansible.builtin.debug:
+        msg: >-
+          firewall_controller_cidr is not set for {{ inventory_hostname }}, so nothing here
+          proves Semaphore keeps SSH access. Declare it in site-config.
+      when: firewall_controller_cidr is not defined
+
+    - name: "Validate each egress denial (single host unless explicitly broad)"
+      # The same validator as the Linux branch (filter_plugins/ufw_rules.py ufw_egress_problems),
+      # so a denial that could cut the management network is refused the same way on both.
+      ansible.builtin.assert:
+        that:
+          - _fwwin_egress_problems | length == 0
+        fail_msg: >-
+          firewall_deny_egress on {{ inventory_hostname }} is refused: {{ _fwwin_egress_problems | join('; ') }}.
+          A denial broader than firewall_ssh_cidrs would cut this host off from the management
+          network — see §2.5 in docs/MISTAKES.md.
+      vars:
+        _fwwin_egress_problems: "{{ _deny_egress | ufw_egress_problems(_ssh_cidrs) }}"
+
+    - name: "Read this run's SSH session source address (the source check reads it)"
+      # Plain PowerShell: $env:SSH_CONNECTION is the one value the module set does not expose.
+      # check_mode false so the probe runs even in a dry run; it changes nothing.
+      ansible.windows.win_powershell:
+        script: |
+          $Ansible.Changed = $false
+          $Ansible.Result = @{ connection = "$env:SSH_CONNECTION" }
+      check_mode: false
+      register: _fwwin_ssh
+
+    - name: "Refuse to remove the template SSH rule unless this run's SSH source is covered"
+      # Without this, the reconnect below would pass whatever the new rules say, because the
+      # template rule still admits any source. An unknown source (the variable absent) is refused.
+      ansible.builtin.assert:
+        that:
+          - _fwwin_source | ufw_covers_address(_ssh_cidrs)
+        fail_msg: >-
+          this run's SSH session comes from {{ _fwwin_source or 'an unknown address' }}, which
+          firewall_ssh_cidrs {{ _ssh_cidrs | to_json }} does not cover; removing the template's open
+          SSH rule would lock it out. Nothing was changed.
+      vars:
+        _fwwin_source: "{{ ((_fwwin_ssh.result | default({})).connection | default('')).split() | first | default('') }}"
+
+    - name: "Read the Windows firewall rules before any change"
+      ansible.windows.win_firewall_rule_info:
+      register: _fwwin_before
+
+    - name: "Compute the declared rules as Windows firewall rules, SSH first"
+      # ufw_windows_rules refuses an SSH range that is not an address, a CIDR or any, and a range or
+      # denial that covers one whole address family (0.0.0.0/0, ::/0).
+      ansible.builtin.set_fact:
+        _fwwin_desired: "{{ _ssh_cidrs | ufw_windows_rules(deny_egress=_deny_egress) }}"
+
+    - name: "Classify the Windows firewall rules against the declaration"
+      ansible.builtin.set_fact:
+        _fwwin_state: "{{ _fwwin_before.rules | ufw_windows_state(_fwwin_desired) }}"
+
+    - name: "Refuse to prune an SSH rule unless the orchestrator's SSH source is declared (anti-orphan)"
+      ansible.builtin.assert:
+        that:
+          - (_fwwin_state.stale_ssh | length == 0) or (firewall_controller_cidr is defined)
+        fail_msg: >-
+          would prune SSH from {{ _fwwin_state.stale_ssh | join(', ') }} on {{ inventory_hostname }};
+          declare firewall_controller_cidr (one of firewall_ssh_cidrs) to allow it. Nothing was deleted.
+
+    - name: "Report untagged enabled inbound allow rules (kept: this playbook neither adds nor prunes them)"
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} Windows firewall: untagged enabled inbound allow rules kept:
+          {{ _fwwin_state.untagged | join(', ') or 'none' }}
+
+    - name: "Add each declared SSH allow (22/tcp from each admin CIDR) before any template change"
+      # The module compares only the arguments it is given, so every restriction it can set is named
+      # here: a rule narrowed to one program or local address is widened back, not trusted. It has no
+      # argument for a named interface, a local user or an app package, so those are not checked.
+      ansible.windows.win_firewall_rule: &fwwin_rule
+        name: "{{ item.name }}"
+        enabled: true
+        profiles: [domain, private, public]
+        direction: "{{ item.direction }}"
+        action: "{{ item.action }}"
+        protocol: "{{ item.protocol }}"
+        remoteip: "{{ item.remoteip }}"
+        localport: "{{ item.localport | default(omit) }}"
+        remoteport: "{{ item.remoteport | default(omit) }}"
+        localip: any
+        program: any
+        service: any
+        interfacetypes: [any]
+        edge: "no"
+        security: notrequired
+        state: present
+      loop: "{{ _fwwin_desired | selectattr('is_ssh') | list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _fwwin_add_ssh
+
+    - name: "Add each declared denial (outbound block) before any template change"
+      ansible.windows.win_firewall_rule: *fwwin_rule
+      loop: "{{ _fwwin_desired | rejectattr('is_ssh') | list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _fwwin_add_deny
+
+    - name: "Read every declared rule back in check mode; a rule Windows does not hold stops the run here"
+      # Check mode changes nothing. A changed result means Windows does not hold the declared rule
+      # as written, so the run stops while the template SSH rule is still there.
+      ansible.windows.win_firewall_rule: *fwwin_rule
+      loop: "{{ _fwwin_desired }}"
+      loop_control:
+        label: "{{ item.name }}"
+      check_mode: true
+      register: _fwwin_readback
+      failed_when: _fwwin_readback is changed or _fwwin_readback is failed
+      when: not ansible_check_mode
+
+    - name: "Reset the connection so the next SSH handshake uses the new rules"
+      ansible.builtin.meta: reset_connection
+
+    - name: "Verify SSH answers after the declared rules are added"
+      ansible.windows.win_ping:
+
+    # Template rule: Name OpenSSH-Server-In-TCP, DisplayName OpenSSH Server (sshd), set by
+    # platform/hypervisor/proxmox/windows/first-logon.ps1 (lines 50-51). The module matches
+    # DisplayName only, so the name given here is the DisplayName.
+    - name: "Remove the template's open SSH rule (OpenSSH Server (sshd))"
+      ansible.windows.win_firewall_rule:
+        name: "OpenSSH Server (sshd)"
+        state: absent
+      register: _fwwin_template
+
+    - name: "Set the default policy: inbound block, outbound allow"
+      ansible.windows.win_firewall: &fwwin_policy
+        state: enabled
+        inbound_action: block
+        outbound_action: allow
+      register: _fwwin_default
+
+    - name: "Remove each stale tagged rule"
+      ansible.windows.win_firewall_rule:
+        name: "{{ item }}"
+        state: absent
+      loop: "{{ _fwwin_state.stale }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: "Reset the connection so the next SSH handshake uses the pruned rules"
+      ansible.builtin.meta: reset_connection
+
+    - name: "Verify SSH answers after the template rule and the stale rules are gone"
+      ansible.windows.win_ping:
+
+    # Check mode: changed means the default policy is NOT converged. The check-mode result key
+    # for the profile enabled state reports true even when it is not, so only changed is read.
+    - name: "Check the default policy: changed means not converged"
+      ansible.windows.win_firewall: *fwwin_policy
+      check_mode: true
+      register: _fwwin_profile
+
+    - name: "Read the Windows firewall rules after the change"
+      ansible.windows.win_firewall_rule_info:
+      register: _fwwin_after
+
+    # The host's verdict against the step's criteria (registry step fw-harden), in the same shape
+    # as the Linux branch. A real run reaching here has proven the declared rules held (read-back
+    # before the template change), the template rule and stale rules gone, and SSH answering
+    # after each change. A dry run changes nothing, so every change it would make is listed in
+    # would_change and is not an error. What a real run would not fix stays an error in both modes.
+    - name: "Decide this host's firewall verdict"
+      ansible.builtin.set_fact:
+        _fw_verdict:
+          skipped: false
+          active: "{{ not (_fwwin_profile is changed) }}"
+          allows: "{{ _fwwin_desired | map(attribute='name') | list }}"
+          would_change: "{{ _fwwin_would_change }}"
+          errors: "{{ _fwwin_errors }}"
+      vars:
+        _fwwin_after_state: "{{ _fwwin_after.rules | ufw_windows_state(_fwwin_desired) }}"
+        _fwwin_open_ssh: "{{ _fwwin_after_state.open_ssh | reject('match', '(?i)OpenSSH Server [(]sshd[)]$') | list
+          if ansible_check_mode else _fwwin_after_state.open_ssh }}"
+        _fwwin_changed_rules: "{{ ((_fwwin_add_ssh.results | default([])) + (_fwwin_add_deny.results | default([]))) | selectattr('changed') | map(attribute='item.name') | list }}"
+        _fwwin_would_change: "{{ [] if not ansible_check_mode else
+          ((['would add or correct: ' ~ (_fwwin_changed_rules | join(', '))] if _fwwin_changed_rules else [])
+          + (['would remove the template rule OpenSSH Server (sshd)'] if _fwwin_template is changed else [])
+          + (['would enable the firewall with inbound block and outbound allow'] if _fwwin_default is changed else [])
+          + (['would delete: ' ~ (_fwwin_state.stale | join(', '))] if _fwwin_state.stale else [])) }}"
+        _fwwin_real_errors: "{{ ((['Windows firewall is not enabled with inbound block and outbound allow'] if _fwwin_profile is changed else [])
+          + (['stale tagged rules present: ' ~ (_fwwin_after_state.stale | join(', '))] if _fwwin_after_state.stale else [])) }}"
+        _fwwin_open_ssh_errors: "{{ ((['untagged rules open SSH to every address: ' ~ (_fwwin_open_ssh | join(', '))] if _fwwin_open_ssh else [])) }}"
+        _fwwin_errors: "{{ ([] if ansible_check_mode else _fwwin_real_errors) + _fwwin_open_ssh_errors }}"
+
+    - name: "Finish this host: the verdict is recorded, the Linux tasks do not apply"
+      ansible.builtin.meta: end_host

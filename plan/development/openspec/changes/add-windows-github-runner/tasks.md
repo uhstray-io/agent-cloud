@@ -102,7 +102,7 @@ under the decision it settles.
       `C:\ProgramData\ssh\administrators_authorized_keys` with its required access
       control; hardening sets `PasswordAuthentication no` only after the key-only probe
       returns GO. Linux behaviour is unchanged (existing tests stay green).
-- [ ] 2.7 `apply-firewall.yml`: add a Windows branch (D8) that enforces
+- [x] 2.7 `apply-firewall.yml`: add a Windows branch (D8) that enforces
       `firewall_ssh_cidrs`, inbound default block and `firewall_deny_egress` with Windows
       Defender Firewall rules carrying the same tag scheme, re-using the shared rule
       planner and single-host guard rather than re-implementing them. Same anti-lockout
@@ -112,6 +112,9 @@ under the decision it settles.
 - [ ] 2.9 Tests: the Windows firewall branch emits one outbound block per declared denial
       and none when the list is empty; the guard refuses a denial broader than an SSH
       CIDR on Windows exactly as on Linux; the licence-node refusal in 2.5 fires.
+      The two firewall parts are proven against stub modules by `apply_firewall_windows_playbook`;
+      the licence-node part waits for 2.5. Scenario "Only SSH is reachable on the Windows host" is
+      not proven: untagged inbound allow rules are kept and reported, not closed.
 - [ ] 2.10 Validation gate: the full BATS and pytest suites pass, and spec scenarios
       **"The Ubuntu template path is unchanged"** and **"No answer file is left on
       hypervisor storage"** are proven by tests, not by inspection.

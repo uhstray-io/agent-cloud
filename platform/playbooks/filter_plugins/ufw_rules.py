@@ -37,6 +37,17 @@ Reading — what the prune step must answer from a stored rule, not from its tag
   printed form omits what is "any" (src/parser.py get_command: no `proto` clause for proto
   any, no `port` clause for every port), so absence means ALL, never none.
 
+Windows firewall — the same declaration as Windows rules, and the rules Windows reports read back:
+
+- ufw_windows_rules: the declared rules as ansible.windows.win_firewall_rule dicts, SSH first,
+  one per name; each name is the ufw_tag, so a rule the playbook added is found again by name.
+  An address is written the way the Windows firewall reads it back (_windows_address).
+- ufw_covers_address: whether one IP address lies inside one of the given CIDRs (`any` covers
+  both families; an IPv4 default route does not cover IPv6, and the reverse).
+- ufw_windows_state: from the rules win_firewall_rule_info reports, the tagged rules no
+  declaration names (stale), and the untagged inbound allows that open port 22 to every source
+  (open_ssh).
+
 Tested directly by platform/tests/test_ufw_rules_filter.py.
 """
 
@@ -475,6 +486,159 @@ def ufw_delete_args(spec):
     return f"route delete {spec[6:]}" if spec.startswith("route ") else f"delete {spec}"
 
 
+def _windows_address(text):
+    """The address as the Windows firewall reads it back: IPv4 as `address/dotted-netmask` (a
+    host is `/255.255.255.255`), IPv6 as `address/prefix` (a host is `/128`). `any` is returned
+    unchanged. Any other text is refused: Windows reads keywords such as `Internet` as addresses.
+    A range that covers one whole family (`0.0.0.0/0`, `::/0`) is refused too: how Windows stores it
+    is not proven."""
+    if text == "any":
+        return text
+    net = _network(text)
+    if net is None or "%" in text:  # an IPv6 zone is free text: `fe80::1%1,Internet,::1` parses
+        raise ValueError(f"{text!r} is not an IP address, a CIDR or any; no Windows firewall rule is built from it")
+    if net.prefixlen == 0:
+        raise ValueError(f"{text!r} covers one whole address family, which the Windows branch does not implement; "
+                         "declare a narrower range (firewall_ssh_cidrs also takes any, for both families)")
+    if net.version == 4:
+        return f"{net.network_address}/{net.netmask}"
+    return f"{net.network_address}/{net.prefixlen}"
+
+
+def ufw_windows_rules(ssh_cidrs, deny_egress=()):
+    """The rules ufw_desired_rules declares, as Windows firewall rules in the same order. Each is
+    {name, is_ssh, direction, action, protocol, remoteip} and, for tcp and udp, localport and
+    remoteport. `name` is the rule's tag, so the rule the playbook adds is found again under it.
+
+    A denial with a `port` and `proto: any` is a tcp block and a udp block, because a Windows rule
+    for every protocol takes no port.
+
+    Each declared address is checked as written, before the tag spells `0.0.0.0/0` and `::/0` `any`.
+    """
+    for text in [*(ssh_cidrs or []), *(e["to"] for e in deny_egress or [])]:
+        _windows_address(str(text).strip())
+    split = []
+    for e in deny_egress or []:
+        both = "port" in e and e.get("proto", "tcp") == "any"
+        split += [{**e, "proto": proto} for proto in ("tcp", "udp")] if both else [e]
+    rules = []
+    for rule in ufw_desired_rules(ssh_cidrs, deny_egress=split):
+        port_proto, peer = rule["tag"].split(":", 3)[2:]
+        port, _, protocol = port_proto.partition("/")
+        inbound = rule["family"] == "in"
+        windows = {"name": rule["tag"], "is_ssh": rule["is_ssh"], "direction": "in" if inbound else "out",
+                   "action": "allow" if inbound else "block", "protocol": protocol or "any",
+                   "remoteip": _windows_address(peer)}
+        if protocol:
+            windows["localport"], windows["remoteport"] = (port, "any") if inbound else ("any", port)
+        rules.append(windows)
+    return rules
+
+
+def ufw_covers_address(address, cidrs):
+    """True when `address` is one IP address inside one of `cidrs`. `any` covers every address of
+    both families; `0.0.0.0/0` covers IPv4 only and `::/0` IPv6 only. An IPv4-mapped IPv6 address
+    (`::ffff:192.0.2.5`) is judged as its IPv4 address. Empty, null, unparseable and CIDR-shaped
+    `address` values are False."""
+    try:
+        ip = ipaddress.ip_address(str(address).strip())
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    for cidr in cidrs or []:
+        text = str(cidr).strip()
+        if text == "any":
+            return True
+        net = _network(text)
+        if net is not None and net.version == ip.version and ip in net:
+            return True
+    return False
+
+
+def _port_number(text):
+    """The port a Windows port item names (`22`), or None when the item is not one number."""
+    text = str(text).strip()
+    return int(text) if text.isascii() and text.isdigit() else None
+
+
+def _names_ssh_port(local_ports):
+    """True when a Windows `local_ports` value names port 22: alone, in a comma list, or inside a
+    range `a-b`. `*`, a keyword such as `RPC`, an empty or null value name no port: False."""
+    if not isinstance(local_ports, str):
+        return False
+    for item in local_ports.split(","):
+        low, sep, high = item.partition("-")
+        lo = _port_number(low)
+        hi = _port_number(high) if sep else lo
+        if lo is not None and hi is not None and lo <= 22 <= hi:
+            return True
+    return False
+
+
+def _open_item(item):
+    """One comma-separated item of a Windows `remote_addresses` that admits every source."""
+    if item in ("", "*", "any"):
+        return True
+    net = _network(item)
+    if net is not None:
+        return net.prefixlen == 0
+    lo, sep, hi = item.partition("-")
+    if not sep:
+        return False
+    try:
+        first, last = ipaddress.ip_address(lo.strip()), ipaddress.ip_address(hi.strip())
+    except ValueError:
+        return False
+    if first.version != last.version:
+        return False
+    top = 2 ** (32 if first.version == 4 else 128) - 1
+    return int(first) == 0 and int(last) == top
+
+
+def _open_to_every_source(addresses):
+    """Windows `remote_addresses` that admit any source: null or empty, `*`, `any`, a prefix of
+    length 0 (`0.0.0.0/0`, `0.0.0.0/0.0.0.0`, `::/0`), or the whole address range of its family
+    (`0.0.0.0-255.255.255.255`), in any item of a comma list."""
+    if addresses is None:
+        return True
+    return any(_open_item(item.strip().lower()) for item in str(addresses).split(","))
+
+
+def ufw_windows_state(rules, desired):
+    """What the Windows firewall holds against the declaration, as {stale, stale_ssh, untagged,
+    open_ssh}: each a sorted, unique list of rule names. `rules` is win_firewall_rule_info output,
+    `desired` is ufw_windows_rules output.
+
+    stale      a tagged rule (its name starts with TAG_PREFIX) that no declared rule names
+    stale_ssh  the stale rules that are the declared SSH family: inbound, 22/tcp
+    untagged   enabled inbound allow rules without the playbook's tag
+    open_ssh   the untagged ones that open 22/tcp to every source
+
+    Names compare case-insensitively, as Windows does; the names returned keep their spelling.
+    Ceiling: a rule that opens every port (`*`) is in untagged but not in open_ssh. Stock
+    application rules look like that, and the application package they belong to is not in this
+    module's output, so this module cannot judge whether that application opens port 22.
+    """
+    declared = {str(d.get("name") or "").lower() for d in desired or []}
+    stale, stale_ssh, untagged, open_ssh = set(), set(), set(), set()
+    for rule in rules or []:
+        name = str(rule.get("name") or "")
+        lower = name.lower()
+        if lower.startswith(TAG_PREFIX):
+            if lower not in declared:
+                stale.add(name)
+                if lower.startswith(ufw_tag("in", "22/tcp", "")):
+                    stale_ssh.add(name)
+        elif rule.get("enabled") is True and rule.get("direction") == 1 and rule.get("action") == 1:
+            untagged.add(name)
+            if (rule.get("protocol") == 6 and _names_ssh_port(rule.get("local_ports"))
+                    and _open_to_every_source(rule.get("remote_addresses"))):
+                open_ssh.add(name)
+    return {"stale": sorted(stale), "stale_ssh": sorted(stale_ssh),
+            "untagged": sorted(untagged), "open_ssh": sorted(open_ssh)}
+
+
 class FilterModule:
     def filters(self):
         return {"ufw_address": ufw_address, "ufw_rule_admits_port": ufw_rule_admits_port,
@@ -482,4 +646,6 @@ class FilterModule:
                 "ufw_allow_egress_problems": ufw_allow_egress_problems,
                 "ufw_parse_added": ufw_parse_added,
                 "ufw_desired_rules": ufw_desired_rules, "ufw_absent": ufw_absent,
-                "ufw_masking": ufw_masking, "ufw_delete_args": ufw_delete_args}
+                "ufw_masking": ufw_masking, "ufw_delete_args": ufw_delete_args,
+                "ufw_windows_rules": ufw_windows_rules, "ufw_covers_address": ufw_covers_address,
+                "ufw_windows_state": ufw_windows_state}

@@ -506,3 +506,9 @@ Superseded by L-033
 - **ACCEPTED:** #1352 (AC-1738), which makes the probe name mapping survive a reboot.
 - **DERIVED:** Proxmox sets `manage_etc_hosts: true` on every VM, so cloud-init re-renders `/etc/hosts` from `/etc/cloud/templates/hosts.debian.tmpl` at each boot. A line written only to `/etc/hosts` lasts until the next reboot. Write the same line to the template too, when it exists. A container run with cloud-init 26.2 confirmed both halves: the task's template line survived `cloud-init single --name update_etc_hosts --frequency always`, and a marker placed only in `/etc/hosts` with a clean template was removed by the same run.
 - **APPLIES TO:** `tasks/agw-probe-resolution.yml` and any task that writes `/etc/hosts` on a cloud-init VM.
+
+### L-084 · 2026-12-24 · firewall
+
+- **ACCEPTED:** the pull request titled with AC-1745 (batch mac-win-runners, unit U08), which gives `platform/playbooks/apply-firewall.yml` a Windows branch.
+- **DERIVED:** A forced reconnect proves a new allow rule only when no wider rule still admits the caller. The Windows template opens port 22 to every address, so a reconnect made before that rule is removed passes whatever the declared ranges say. The branch therefore also checks that this run's own SSH source address is inside `firewall_ssh_cidrs`, and refuses an unknown source, before it writes anything. Pinned by the `source-outside` and `source-empty` hosts of `shared_run_cases` in `platform/tests/suite/apply_firewall_windows_playbook.rs`.
+- **APPLIES TO:** Any change that replaces a wide allow rule with a narrower one and uses a reconnect as its lockout check.
