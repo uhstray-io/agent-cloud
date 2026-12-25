@@ -763,12 +763,13 @@ fn shared_run_cases() {
 
     check("c fatal", r.fatal("empty").is_empty(), r.fatal("empty"));
 
-    // c, e: accepted means the branch ran, not that it was skipped; no denial, so one rule only
+    // c, e: accepted means the branch ran, not that it was skipped; no denial, so one inbound rule only
     for host in ["empty", "upstream-only"] {
         check(
             &format!("{host} applied"),
             r.verdict(host)["active"] == json!(true)
-                && rule_names(&r.state(host)) == [declared_ssh()],
+                && rule_names(&r.state(host)) == [declared_ssh()]
+                && r.state(host)["rules"][0]["direction"] == json!(1),
             format!("{} {}", r.verdict(host), r.state(host)),
         );
     }
@@ -882,6 +883,19 @@ fn a_second_run_changes_nothing() {
             .expect("name")
             .starts_with("agent-cloud:")
         {
+            // stated here, not read from the first run: a restriction in the task file fails this
+            assert_eq!(
+                json!([
+                    rule["local_addresses"],
+                    rule["program"],
+                    rule["service"],
+                    rule["interfacetypes"],
+                    rule["edge"],
+                    rule["security"]
+                ]),
+                json!(["*", "any", "any", ["any"], "no", "notrequired"]),
+                "a declared rule carries no restriction: {rule}"
+            );
             rule["local_addresses"] = json!("198.51.100.9/255.255.255.255");
             for key in ["program", "service", "interfacetypes", "edge", "security"] {
                 rule[key] = json!("narrowed");
