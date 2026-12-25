@@ -1009,6 +1009,8 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
             extra["member_username"] = "spoofed"
         if case == "email-override":
             extra["member_email"] = "spoofed@example.invalid"
+    if case in ("selected", "member"):
+        inventory["platform_admins"].append({"username": "service-fixture", "type": "service_account"})
     elif case == "recovery":
         inventory["authentik_inference_oauth_recovery_record"] = "synthetic"
     elif case == "missing":
