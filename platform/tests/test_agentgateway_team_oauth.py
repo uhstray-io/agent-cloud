@@ -729,6 +729,54 @@ def test_transition_removal_checks_synthetic_file_evidence(tmp_path, case):
     else:
         assert result.returncode != 0
         assert marker.exists()
+        assert b"inference OAuth transition" in result.stderr
+        assert confirmed not in result.stderr
+
+
+def test_pending_transition_survives_check_then_retires_idempotently(tmp_path):
+    tasks = _phase_one_tasks()
+    observe = next(task for task in tasks
+                   if task.get("name") == "Observe the pending inference OAuth transition after staging")
+    confirm = next(task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+                   if task.get("name") == "Confirm the applied inference OAuth objects and record their identities")
+    save = next(task for task in confirm["block"]
+                if task.get("name") == "Save the verified inference OAuth record outside the watched directory")
+    retire = next(task for task in confirm["block"]
+                  if task.get("name") == "Retire only the exactly confirmed inference OAuth transition")
+    record = "inference-record:synthetic-confirmed"
+    directory = tmp_path / "deploy"
+    directory.mkdir()
+    marker = directory / ".inference-oauth.pending"
+    receipt = directory / ".inference-oauth.last-applied"
+    pending = f"inference-pending:{hashlib.sha512(record.encode()).hexdigest()}:{record}"
+    marker.write_text(pending)
+    receipt.write_text(record)
+    marker.chmod(0o600)
+    receipt.chmod(0o600)
+    play = {
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": {
+            "_deploy_dir": str(directory),
+            "_inference_oauth_state": "present",
+            "_users_verify": {"rc": 0},
+            "_inference_oauth_verified": {"stdout_lines": [record]},
+        },
+        "tasks": [observe, {"block": [save, retire], "when": confirm["when"]}],
+    }
+    preview = _ansible(tmp_path, play, check=True)
+    assert preview.returncode == 0, preview.stdout + preview.stderr
+    assert "changed=0" in preview.stdout
+    assert marker.exists()
+
+    applied = _ansible(tmp_path, play)
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert "changed=1" in applied.stdout
+    assert not marker.exists()
+
+    repeated = _ansible(tmp_path, play)
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert "changed=0" in repeated.stdout
+    assert not marker.exists()
 
 
 @pytest.mark.parametrize(("verify_rc", "reported"), [(0, True), (2, False)])

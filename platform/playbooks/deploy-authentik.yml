@@ -1392,10 +1392,10 @@
                     marker_stat = os.lstat(marker)
                     receipt_stat = os.lstat(receipt)
                 except FileNotFoundError:
-                    sys.exit(2)
+                    sys.exit("inference OAuth transition files changed or are missing")
                 if (not stat.S_ISREG(marker_stat.st_mode) or marker_stat.st_mode & 0o777 != 0o600
                         or not stat.S_ISREG(receipt_stat.st_mode) or receipt_stat.st_mode & 0o777 != 0o600):
-                    sys.exit(2)
+                    sys.exit("inference OAuth transition files are unsafe")
                 nofollow = getattr(os, "O_NOFOLLOW", 0)
                 marker_fd = os.open(marker, os.O_RDONLY | nofollow)
                 receipt_fd = os.open(receipt, os.O_RDONLY | nofollow)
@@ -1404,15 +1404,15 @@
                     receipt_open_stat = os.fstat(receipt_stream.fileno())
                     if (not os.path.samestat(marker_stat, marker_open_stat)
                             or not os.path.samestat(receipt_stat, receipt_open_stat)):
-                        sys.exit(2)
+                        sys.exit("inference OAuth transition files changed during confirmation")
                     pending = marker_stream.read()
                     saved = receipt_stream.read()
                 match = re.fullmatch(rb"inference-pending:([0-9a-f]{128}):(inference-record:[^\r\n]+)", pending)
                 if (not match or saved != confirmed
                         or hashlib.sha512(pending).hexdigest() != expected_checksum):
-                    sys.exit(2)
+                    sys.exit("inference OAuth transition does not match the confirmed receipt")
                 if match.group(2) != confirmed and match.group(1).decode() != hashlib.sha512(confirmed).hexdigest():
-                    sys.exit(2)
+                    sys.exit("inference OAuth transition prior receipt does not match confirmation")
                 current_stat = os.lstat(marker)
                 current_receipt_stat = os.lstat(receipt)
                 if (not os.path.samestat(marker_stat, current_stat)
@@ -1421,7 +1421,7 @@
                         or current_stat.st_size != marker_open_stat.st_size
                         or current_receipt_stat.st_mtime_ns != receipt_open_stat.st_mtime_ns
                         or current_receipt_stat.st_size != receipt_open_stat.st_size):
-                    sys.exit(2)
+                    sys.exit("inference OAuth transition files changed before retirement")
                 if match.group(2) == confirmed:
                     os.unlink(marker)
                     print("retired")
