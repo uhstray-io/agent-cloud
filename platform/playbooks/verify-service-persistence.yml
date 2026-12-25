@@ -207,7 +207,7 @@
                        ~ ('for the deploying user' if (_boot_unit is not skipped) else '(system unit)'))
                  ~ ': containers will not start at boot']
                 if _boot_unit_state == 'disabled' else [])
-             + (['agent-cloud-container-retry.timer is not enabled for the deploying user: a container podman leaves stopped after a crash will not be started again (run Ensure Service Persistence)']
+             + (['agent-cloud-container-retry.timer is not enabled for the deploying user: a container podman leaves down after a crash or a failed start will not be started again (run Ensure Service Persistence)']
                 if _retry_timer_state == 'disabled' else []) }}
 
     - name: "Report"

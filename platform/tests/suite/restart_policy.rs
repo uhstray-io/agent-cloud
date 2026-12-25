@@ -259,13 +259,14 @@ fn the_linger_task_links_podmans_user_boot_unit_as_the_container_user() {
     );
 }
 
-/// Starts the containers podman 4.9.3 leaves stopped after a crash (docs/LESSONS.md L-082).
+/// Starts the containers podman 4.9.3 leaves down after a crash or a failed start (docs/LESSONS.md L-082).
 const RETRY_UNIT: &str = "platform/playbooks/files/agent-cloud-container-retry.service";
 
 /// Runs the unit's own shell command against fake `podman`, `sleep` and `systemd-run`, and
-/// returns the commands `systemd-run` was given. `states` is what `podman ps` prints on the
-/// first and on the later checks, `needs` the ids `podman inspect` gives as a container's requirements.
-fn retry_starts(states: [&str; 2], needs: &[(&str, &str)]) -> Vec<String> {
+/// returns the commands `systemd-run` was given. `states` is what `podman ps` prints on the first
+/// and on the later checks (state, start time, id), `by_user` the ids a person stopped, and `needs`
+/// the ids a container requires. As in podman, `ps` prints short ids and `inspect` full ones.
+fn retry_starts(states: [&str; 2], by_user: &[&str], needs: &[(&str, &str)]) -> Vec<String> {
     let unit = text::read(RETRY_UNIT);
     let command = unit
         .lines()
@@ -276,6 +277,9 @@ fn retry_starts(states: [&str; 2], needs: &[(&str, &str)]) -> Vec<String> {
     for (n, text) in states.iter().enumerate() {
         std::fs::write(dir.path().join(format!("state{n}")), text).unwrap();
     }
+    for id in by_user {
+        std::fs::write(dir.path().join(format!("by-user-{id}")), "").unwrap();
+    }
     for (id, requires) in needs {
         std::fs::write(dir.path().join(format!("needs-{id}")), requires).unwrap();
     }
@@ -285,10 +289,14 @@ fn retry_starts(states: [&str; 2], needs: &[(&str, &str)]) -> Vec<String> {
         &[
             (
                 "podman",
-                "case \"$*\" in 'ps -a --filter restart-policy=always '*) ;;\n\
-                 'inspect --format {{.Dependencies}} '*) cat \"$FAKE/needs-$4\" 2>/dev/null; exit 0 ;;\n\
-                 *) exit 9 ;; esac\n\
-                 cat \"$FAKE/state0\"; mv \"$FAKE/state1\" \"$FAKE/state0\" 2>/dev/null; :\n",
+                "case \"$1 $2 $3\" in\n\
+                 'ps -a --filter')\n\
+                 cat \"$FAKE/state0\"; mv \"$FAKE/state1\" \"$FAKE/state0\" 2>/dev/null; : ;;\n\
+                 'inspect --format {{.State.StoppedByUser}} {{.Id}}')\n\
+                 shift 3; for i; do [ -e \"$FAKE/by-user-$i\" ] && echo \"true ${i}000\" || echo \"false ${i}000\"; done ;;\n\
+                 'inspect --format {{.Id}} {{.Dependencies}}')\n\
+                 echo \"${4}000 [$(cat \"$FAKE/needs-$4\" 2>/dev/null)]\" ;;\n\
+                 *) exit 9 ;; esac\n",
             ),
             ("sleep", "exit 0\n"),
             ("systemd-run", "echo \"$*\" >> \"$FAKE/starts\"\n"),
@@ -308,31 +316,47 @@ fn retry_starts(states: [&str; 2], needs: &[(&str, &str)]) -> Vec<String> {
 }
 
 #[test]
-fn the_retry_unit_starts_only_containers_podman_left_stopped_on_both_checks() {
-    // aaa stays stopped. bbb was stopped by a person (`exited`). ccc came back between the checks,
-    // and ddd stopped only after the first one, so both may still be mid-restart.
+fn the_retry_unit_starts_only_containers_podman_left_down_on_both_checks() {
+    // aaa crashed, and bbb failed to start at boot. ccc came back between the checks, and ddd went
+    // down only after the first one, so both may still be mid-restart.
     // Its own scope: a `podman start` in the oneshot's cgroup dies when ExecStart returns.
     assert_eq!(
         retry_starts(
             [
-                "stopped aaa\nexited bbb\nstopped ccc\n",
-                "stopped aaa\nexited bbb\nrunning ccc\nstopped ddd\n",
+                "stopped 17 aaa\ncreated 17 bbb\nstopped 17 ccc\n",
+                "stopped 17 aaa\ncreated 17 bbb\nrunning 18 ccc\nstopped 17 ddd\n",
             ],
+            &[],
             &[]
         ),
-        ["--user --scope --quiet podman start aaa"]
+        [
+            "--user --scope --quiet podman start aaa",
+            "--user --scope --quiet podman start bbb"
+        ]
     );
 }
 
 #[test]
-fn the_retry_unit_leaves_a_container_whose_requirement_was_stopped_on_purpose() {
+fn the_retry_unit_leaves_what_a_person_stopped_and_what_never_ran() {
+    // A person stopped aaa. bbb never ran (podman prints year 1), so a deploy may be holding it back.
+    // ccc is down for neither reason.
+    let states = "exited 17 aaa\ncreated -62135596800 bbb\nexited 17 ccc\n";
+    assert_eq!(
+        retry_starts([states, states], &["aaa"], &[]),
+        ["--user --scope --quiet podman start ccc"]
+    );
+}
+
+#[test]
+fn the_retry_unit_leaves_a_container_whose_requirement_a_person_stopped() {
     // `podman start` starts the requirements too. aaa needs bbb, which a person stopped, so aaa
-    // waits. ccc needs ddd, which podman left stopped, so both are started.
-    let states = "stopped aaa\nexited bbb\nstopped ccc\nstopped ddd\n";
+    // waits. ccc needs ddd, which podman left down, so both are started.
+    let states = "stopped 17 aaa\nexited 17 bbb\nstopped 17 ccc\nstopped 17 ddd\n";
     assert_eq!(
         retry_starts(
             [states, states],
-            &[("aaa", "[bbb000]"), ("ccc", "[ddd000]")]
+            &["bbb"],
+            &[("aaa", "bbb000"), ("ccc", "ddd000")]
         ),
         [
             "--user --scope --quiet podman start ccc",
@@ -342,8 +366,8 @@ fn the_retry_unit_leaves_a_container_whose_requirement_was_stopped_on_purpose() 
 }
 
 #[test]
-fn the_retry_unit_starts_nothing_when_no_container_is_left_stopped() {
-    assert!(retry_starts(["exited bbb\n", "stopped aaa\n"], &[]).is_empty());
+fn the_retry_unit_starts_nothing_when_no_container_was_down_at_the_first_check() {
+    assert!(retry_starts(["running 17 aaa\n", "stopped 17 aaa\n"], &[], &[]).is_empty());
 }
 
 #[test]

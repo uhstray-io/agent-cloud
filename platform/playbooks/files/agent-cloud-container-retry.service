@@ -1,21 +1,22 @@
-# Starts rootless `restart: always` containers that podman 4.9.3 leaves stopped after a
-# crash (docs/LESSONS.md L-082). Interim: it goes when each service gets its own Quadlet or
-# systemd unit (plan/architecture/01-automation-model.md, section 7, item 6).
-# It selects by the State that `podman ps` prints: `stopped` means podman never finished
-# handling the exit, while `exited` means a deliberate `podman stop`. The filter
-# `podman ps --filter status=stopped` cannot tell the two apart.
+# Starts rootless `restart: always` containers that podman 4.9.3 leaves down after a crash
+# (`stopped`) or after a start that failed, such as a published port that was not free yet at
+# boot (`created`; docs/LESSONS.md L-082). Interim: it goes when each service gets its own
+# Quadlet or systemd unit (plan/architecture/01-automation-model.md, section 7, item 6).
+# It leaves two kinds alone. A container a person stopped has `StoppedByUser` true, the flag
+# podman's own restart policy reads. A container that never ran has a negative `StartedAt`: a
+# deploy may be holding it back.
 # It runs `podman start` in its own scope, so conmon and rootlessport outlive the
 # oneshot unit. Started from the unit's own cgroup, systemd would kill them when
 # ExecStart returns, and the published port would die with them.
-# A container must be seen stopped on two checks 5 s apart, so a container that is
+# A container must be seen down on two checks 5 s apart, so a container that is
 # mid-restart is left alone.
 # `podman start` also starts what the container requires, so a container is skipped while a
-# `restart: always` one it requires is `exited`: a database stopped on purpose stays stopped.
+# `restart: always` one it requires was stopped by a person: that database stays stopped.
 # The log levels keep systemd's own two lines a minute out of the journal, not podman's.
 [Unit]
-Description=Start restart=always containers that podman left stopped
+Description=Start restart=always containers that podman left down
 [Service]
 Type=oneshot
 LogLevelMax=notice
 SyslogLevel=notice
-ExecStart=/bin/sh -c 'ids() { podman ps -a --filter restart-policy=always --format "{{.State}} {{.ID}}" | sed -n "s/^$1 //p"; }; first=$(ids stopped); [ -n "$first" ] || exit 0; sleep 5; parked=$(ids exited); for c in $(ids stopped); do case "$first" in *"$c"*) ;; *) continue ;; esac; needs=$(podman inspect --format "{{.Dependencies}}" "$c"); for p in $parked; do case "$needs" in *"$p"*) continue 2 ;; esac; done; systemd-run --user --scope --quiet podman start "$c"; done'
+ExecStart=/bin/sh -c 'down() { podman ps -a --filter restart-policy=always --format "{{.State}} {{.StartedAt}} {{.ID}}" | sed -nE "s/^(stopped|created|exited) [0-9]+ //p"; }; first=$(down); [ -n "$first" ] || exit 0; sleep 5; now=$(down); [ -n "$now" ] || exit 0; parked=$(podman inspect --format "{{.State.StoppedByUser}} {{.Id}}" $now | sed -n "s/^true //p"); for c in $now; do case "$first" in *"$c"*) ;; *) continue ;; esac; [ -n "$parked" ] && podman inspect --format "{{.Id}} {{.Dependencies}}" "$c" | grep -qF "$parked" && continue; systemd-run --user --scope --quiet podman start "$c"; done'
