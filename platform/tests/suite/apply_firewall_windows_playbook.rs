@@ -84,6 +84,15 @@ def stored_fields(args):
         fields["remote_addresses"] = address(args["remoteip"])
     if "localip" in args:
         fields["local_addresses"] = address(args["localip"])
+    # Unset restrictions as this stub stores them; `narrowed` sets each to something else.
+    for arg, key, unset, none in (("program", "application_name", "any", ""),
+                                  ("service", "service_name", "any", ""),
+                                  ("interfacetypes", "interface_types", "any", "All"),
+                                  ("edge", "edge", "no", 0),
+                                  ("security", "security", "notrequired", 0)):
+        if arg in args:
+            text = ",".join(str(v) for v in as_list(args[arg]))
+            fields[key] = none if text == unset else text
     if "enabled" in args:
         fields["enabled"] = bool(args["enabled"])
     if "profiles" in args:
@@ -116,7 +125,8 @@ def run_rule(state, args):
         rule = {"name": name, "description": "", "enabled": False, "direction": 1,
                 "action": 1, "protocol": 256, "local_ports": "*", "remote_ports": "*",
                 "local_addresses": "*", "remote_addresses": "*", "profiles": 0,
-                "group": "", "application_name": ""}
+                "group": "", "application_name": "", "service_name": "",
+                "interface_types": "All", "edge": 0, "security": 0}
         rule.update(fields)
         state["rules"].append(rule)
         return True
@@ -330,6 +340,27 @@ fn template_state() -> Value {
 
 fn declared_denial() -> Value {
     json!([{"to": "198.51.100.10", "port": 443}])
+}
+
+/// The declared rules, each narrowed by hand in every property a Windows rule can restrict.
+fn narrowed(rules: &[Value]) -> Vec<Value> {
+    rules
+        .iter()
+        .map(|rule| {
+            let mut rule = rule.clone();
+            for (key, value) in [
+                ("local_addresses", json!("198.51.100.9/255.255.255.255")),
+                ("application_name", json!("C:\\one.exe")),
+                ("service_name", json!("sshd")),
+                ("interface_types", json!("Wireless")),
+                ("edge", json!(2)),
+                ("security", json!(2)),
+            ] {
+                rule[key] = value;
+            }
+            rule
+        })
+        .collect()
 }
 
 /// One host of a run: its initial stub state, and its inventory vars over the defaults.
@@ -812,6 +843,25 @@ fn shared_run_cases() {
         "shared-run cases failed:\n{}",
         failures.join("\n")
     );
+}
+
+/// n: a tagged rule narrowed by hand (one program, one local address) is widened back to what is
+/// declared, so it cannot pass as converged and then lose SSH once the template rule is gone.
+#[test]
+fn a_narrowed_tagged_rule_is_widened_back() {
+    let host = |state| Host::new(state).var("firewall_deny_egress", declared_denial());
+    let settled = run(&[("narrowed", host(template_state()))], false).state("narrowed");
+    let rules = settled["rules"].as_array().expect("rules").clone();
+    let mut state = settled.clone();
+    state["rules"] = json!(narrowed(&rules));
+    let r = run(&[("narrowed", host(state))], false);
+    assert!(
+        r.fatal("narrowed").is_empty(),
+        "the run is clean\n{}",
+        r.text
+    );
+    assert_eq!(rules.len(), 2, "one SSH allow and one denial: {rules:?}");
+    assert_eq!(r.state("narrowed"), settled, "every restriction is gone");
 }
 
 /// b: a second run on the state a converge left behind changes nothing.

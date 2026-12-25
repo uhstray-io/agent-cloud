@@ -142,6 +142,8 @@
           {{ _fwwin_state.untagged | join(', ') or 'none' }}
 
     - name: "Add each declared SSH allow (22/tcp from each admin CIDR) before any template change"
+      # The module compares only the arguments it is given, so every restriction a rule can carry is
+      # named here: a rule narrowed to one program or local address is widened back, not trusted.
       ansible.windows.win_firewall_rule: &fwwin_rule
         name: "{{ item.name }}"
         enabled: true
@@ -152,6 +154,12 @@
         remoteip: "{{ item.remoteip }}"
         localport: "{{ item.localport | default(omit) }}"
         remoteport: "{{ item.remoteport | default(omit) }}"
+        localip: any
+        program: any
+        service: any
+        interfacetypes: [any]
+        edge: "no"
+        security: notrequired
         state: present
       loop: "{{ _fwwin_desired | selectattr('is_ssh') | list }}"
       loop_control:
