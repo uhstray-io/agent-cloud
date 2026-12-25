@@ -2,16 +2,16 @@
 # (`stopped`) or after a start that failed, such as a published port that was not free yet at
 # boot (`created`; docs/LESSONS.md L-082). Interim: it goes when each service gets its own
 # Quadlet or systemd unit (plan/architecture/01-automation-model.md, section 7, item 6).
-# It leaves two kinds alone. A container a person stopped has `StoppedByUser` true, the flag
-# podman's own restart policy reads. A container that never ran has a negative `StartedAt`: a
-# deploy may be holding it back.
+# It holds two kinds back, whatever their restart policy: a container a person stopped
+# (`StoppedByUser`, the flag podman's own restart policy reads), and one that never ran (a zero
+# `StartedAt`: a deploy may be holding it back).
 # It runs `podman start` in its own scope, so conmon and rootlessport outlive the
 # oneshot unit. Started from the unit's own cgroup, systemd would kill them when
 # ExecStart returns, and the published port would die with them.
 # A container must be seen down on two checks 5 s apart, so a container that is
 # mid-restart is left alone.
-# `podman start` also starts what the container requires, so a container is skipped while a
-# `restart: always` one it requires was stopped by a person: that database stays stopped.
+# `podman start` also starts everything the container requires, at any depth, so `held` grows until
+# no line names a held id: a container that reaches a held one waits, and that database stays stopped.
 # When `podman inspect` fails, the run starts nothing: it could not tell who stopped what.
 # The log levels keep systemd's own two lines a minute out of the journal, not podman's.
 [Unit]
@@ -20,4 +20,4 @@ Description=Start restart=always containers that podman left down
 Type=oneshot
 LogLevelMax=notice
 SyslogLevel=notice
-ExecStart=/bin/sh -c 'down() { podman ps -a --no-trunc --filter restart-policy=always --format "{{.State}} {{.StartedAt}} {{.ID}}" | sed -nE "s/^(stopped|created|exited) [0-9]+ //p"; }; first=$(down); [ -n "$first" ] || exit 0; sleep 5; now=$(down); [ -n "$now" ] || exit 0; info=$(podman inspect --format "{{.State.StoppedByUser}} {{.Id}} {{.Dependencies}}" $now) || exit 0; parked=$(echo "$info" | sed -n "s/^true //p" | cut -d" " -f1); [ -z "$parked" ] || info=$(echo "$info" | grep -vF "$parked"); for c in $(echo "$info" | cut -d" " -f2); do case "$first" in *"$c"*) systemd-run --user --scope --quiet podman start "$c" ;; esac; done'
+ExecStart=/bin/sh -c 'down() { podman ps -a --no-trunc --filter restart-policy=always --format "{{.State}} {{.ID}}" | sed -nE "s/^(stopped|created|exited) //p"; }; first=$(down); [ -n "$first" ] || exit 0; sleep 5; now=$(down); [ -n "$now" ] || exit 0; info=$(podman inspect --format "{{or .State.StoppedByUser .State.StartedAt.IsZero}} {{.Id}} {{.Dependencies}}" $(podman ps -aq --no-trunc)) || exit 0; held=$(echo "$info" | sed -n "s/^true //p" | cut -d" " -f1); while [ -n "$held" ]; do more=$(echo "$info" | grep -F "$held" | cut -d" " -f2); [ "$more" != "$held" ] || break; held=$more; done; for c in $now; do case "$held" in *"$c"*) continue ;; esac; case "$first" in *"$c"*) systemd-run --user --scope --quiet podman start "$c" ;; esac; done'
