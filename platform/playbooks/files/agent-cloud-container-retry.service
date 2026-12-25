@@ -9,17 +9,22 @@
 # running, so running containers are left out: `held` grows until no line names a held id.
 # This holds until the next boot: a reboot clears `StoppedByUser`, and podman's own boot unit
 # starts every `restart: always` container, the stopped ones too.
+# To keep a container down, run `podman stop` on it, also when it is down already: a container that
+# only crashed is started again. `systemctl --user stop agent-cloud-container-retry.timer` turns the
+# retries off until the next boot.
 # It runs `podman start` in its own scope, so conmon and rootlessport outlive the
 # oneshot unit. Started from the unit's own cgroup, systemd would kill them when
 # ExecStart returns, and the published port would die with them.
 # A container must be seen down on two checks 5 s apart, so a container that is
 # mid-restart is left alone.
 # When `podman inspect` fails, the run starts nothing: it could not tell who stopped what.
+# The timeout ends a podman call that hangs: a oneshot has none, and the timer waits for the service to end.
 # The log levels keep systemd's own two lines a minute out of the journal, not podman's.
 [Unit]
 Description=Start restart=always containers that podman left down
 [Service]
 Type=oneshot
+TimeoutStartSec=5min
 LogLevelMax=notice
 SyslogLevel=notice
 ExecStart=/bin/sh -c 'down() { podman ps -a --no-trunc --filter restart-policy=always --format "{{.State}} {{.ID}}" | sed -nE "s/^(stopped|created|exited) //p"; }; first=$(down); [ -n "$first" ] || exit 0; sleep 5; now=$(down); info=$(podman inspect --format "{{if not .State.Running}}{{or .State.StoppedByUser .State.StartedAt.IsZero}} {{.Id}} {{.Dependencies}}{{end}}" $(podman ps -aq --no-trunc)) || exit 0; held=$(echo "$info" | grep "^true " | cut -d" " -f2); while [ -n "$held" ]; do more=$(echo "$info" | grep -F "$held" | cut -d" " -f2); [ "$more" != "$held" ] || break; held=$more; done; for c in $now; do case "$held" in *"$c"*) continue ;; esac; case "$first" in *"$c"*) systemd-run --user --scope --quiet podman start "$c" ;; esac; done'

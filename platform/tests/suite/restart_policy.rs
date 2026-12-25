@@ -275,6 +275,10 @@ fn retry_starts(states: [&str; 2], held: &[&str], needs: &[(&str, &str)]) -> Vec
         .find_map(|l| l.strip_prefix("ExecStart=/bin/sh -c '"))
         .and_then(|l| l.strip_suffix('\''))
         .expect("ExecStart runs one single-quoted /bin/sh command");
+    // systemd rewrites these before the shell sees them, and this test does not.
+    for special in ["%", "${", "$$", "\\"] {
+        assert!(!command.contains(special), "{special} in ExecStart");
+    }
     let dir = tempfile::tempdir().unwrap();
     for (n, text) in states.iter().enumerate() {
         std::fs::write(dir.path().join(format!("state{n}")), text).unwrap();
