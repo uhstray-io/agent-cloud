@@ -55,9 +55,9 @@ SIGNALS = {
     "partial_collection": r"skipping .*offline|partial collection|pagination.*failed",
     # The worker collectors log the first form, the agent's own SNMP and network backends the second.
     "submission_message": r"Policy .*Successfully ingested \d+ entities|entities ingested successfully",
-    # A healthy SNMP cycle logs this one too, so it is a signal of its own and not an error.
+    # A healthy SNMP cycle logs this one too, so the whole line, its `"error":` field included, is not an error.
     "snmp_mapping_missing": r"\berror finding mapping entry\b",
-    "error": r"\berror\b(?! finding mapping entry)|\bexception\b|\bfailed\b",
+    "error": r"^(?!.*\berror finding mapping entry\b).*\b(?:error|exception|failed)\b",
     "success_message": r"\bsuccess(?:ful|fully)?\b|\bcompleted\b",
 }
 
