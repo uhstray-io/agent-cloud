@@ -290,15 +290,6 @@
         fail_msg: "authentik_inference_oauth must be omitted or inventory must declare state: present with distinct safe existing human usernames, or state: absent with the exact application_pk and provider_pk identifiers."
         quiet: true
 
-    - name: "Resolve the inventory-only inference subject selector"
-      ansible.builtin.set_fact:
-        _inference_subject_username: "{{ authentik_inference_subject_username | default(_inference_oauth_usernames | first | default('')) }}"
-        _inference_subject_identity_vars: >-
-          {{ (_uname_decls | default([]) | rejectattr(0, 'search', 'LEGACY_USERNAME$')
-             | map(attribute=1) | list)
-             + (_uname_decls | default([]) | rejectattr(0, 'search', 'LEGACY_USERNAME$')
-                | map(attribute=1) | map('regex_replace', '_username$', '_email') | list) }}
-
     - name: "Validate the inference subject survey value"
       ansible.builtin.assert:
         that:
@@ -308,23 +299,24 @@
     - name: "Select the single declared inference pilot"
       when: authentik_inference_subject_check | default('false') == 'true'
       vars:
-        _pilot_rows: "{{ (platform_admins | default([]) + _inference_subject_accounts | default([])) | selectattr('username', 'defined') | selectattr('username', 'equalto', _inference_subject_username) | list }}"
+        _pilot_accounts: >-
+          {% set rows = namespace(accounts=[]) %}
+          {% for admin in platform_admins | default([]) %}{% set _ = rows.accounts.append(admin) %}{% endfor %}
+          {% for declaration in _uname_decls | default([]) if declaration[0] is not search('LEGACY_USERNAME$') and declaration[1] is search('_username$') %}
+          {% set email_name = declaration[1] | regex_replace('_username$', '_email') %}
+          {% set username = lookup('vars', declaration[1], default='') | string %}
+          {% set email = lookup('vars', email_name, default='') | string %}
+          {% if username and email %}{% set _ = rows.accounts.append({'username': username, 'email': email}) %}{% endif %}
+          {% endfor %}
+          {{ rows.accounts | to_json }}
+        _inference_subject_identity_vars: >-
+          {{ (_uname_decls | default([]) | rejectattr(0, 'search', 'LEGACY_USERNAME$')
+             | map(attribute=1) | list)
+             + (_uname_decls | default([]) | rejectattr(0, 'search', 'LEGACY_USERNAME$')
+                | map(attribute=1) | map('regex_replace', '_username$', '_email') | list) }}
+        _inference_subject_username: "{{ authentik_inference_subject_username | default(_inference_oauth_usernames | first | default('')) }}"
+        _pilot_rows: "{{ (_pilot_accounts | from_json) | selectattr('username', 'equalto', _inference_subject_username) | list }}"
       block:
-        - name: "Build subject lookup candidates from declared username and email variables"
-          ansible.builtin.set_fact:
-            _inference_subject_accounts: >-
-              {{ (_inference_subject_accounts | default([])) +
-                 ([{'username': lookup('vars', item[1]), 'email': lookup('vars', item[1] | regex_replace('_username$', '_email'))}]
-                  if item[0] is not search('LEGACY_USERNAME$') and item[1] is search('_username$') and
-                     item[1] in vars and (item[1] | regex_replace('_username$', '_email')) in vars and
-                     lookup('vars', item[1]) | string in _inference_oauth_usernames and
-                     lookup('vars', item[1] | regex_replace('_username$', '_email')) | string | trim | length > 0
-                  else []) }}
-          loop: "{{ _uname_decls | default([]) }}"
-          loop_control:
-            label: "{{ item[0] }}"
-          no_log: true
-
         - name: "Require an explicit check of one inventory-owned human"
           ansible.builtin.assert:
             that:
@@ -339,14 +331,6 @@
               - groups['authentik_svc'] | length == 1
               - _inference_oauth_state == 'present'
               - authentik_inference_oauth_recovery_record is not defined
-              - _inference_oauth_usernames | length >= 1
-              - _inference_subject_username in _inference_oauth_usernames
-              - _inference_oauth_usernames | length == 1 or authentik_inference_subject_username is defined
-              - _pilot_rows | length == 1
-              - _pilot_rows[0].type | default('user') == 'user'
-              - _pilot_rows[0].email is string and _pilot_rows[0].email | trim | length > 0
-              - _pilot_rows[0].email == _pilot_rows[0].email | trim
-              - (platform_admins | default([]) + _inference_subject_accounts | default([])) | selectattr('email', 'defined') | selectattr('email', 'equalto', _pilot_rows[0].email) | list | length == 1
             quiet: true
             fail_msg: "Pilot lookup requires check mode and one unambiguous human in the managed inventory."
 
@@ -375,6 +359,21 @@
               - _pilot_controller_changes.stdout | length == 0
             quiet: true
             fail_msg: "Pilot lookup requires the clean controller checkout at the reviewed revision."
+
+        - name: "Require one unambiguous enrolled human after checkout verification"
+          ansible.builtin.assert:
+            that:
+              - _inference_oauth_usernames | length >= 1
+              - _inference_subject_username in _inference_oauth_usernames
+              - _inference_oauth_usernames | length == 1 or authentik_inference_subject_username is defined
+              - _pilot_rows | length == 1
+              - _pilot_rows[0].type | default('user') == 'user'
+              - _pilot_rows[0].email is string and _pilot_rows[0].email | length > 0
+              - _pilot_rows[0].email == _pilot_rows[0].email | trim
+              - _pilot_rows[0].username == _pilot_rows[0].username | trim
+              - (_pilot_accounts | from_json) | selectattr('email', 'equalto', _pilot_rows[0].email) | list | length == 1
+            quiet: true
+            fail_msg: "Pilot lookup requires one unambiguous enrolled human in managed inventory."
 
         - name: "Retain only the pilot identity fields for the private lookup"
           ansible.builtin.set_fact:

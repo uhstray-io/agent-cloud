@@ -216,9 +216,7 @@ def _ansible(tmp_path, play, extra=None, inventory=None, *, check=False, pilot=F
 
 @pytest.mark.parametrize("case", ["omitted", "malformed", "different", "inventory", "dirty"])
 def test_pilot_selector_refuses_an_unreviewed_controller(tmp_path, case):
-    tasks = _task_slice(
-        "Resolve the inventory-only inference subject selector", "Select the single declared inference pilot"
-    )
+    tasks = _task_slice("Validate the inference subject survey value", "Select the single declared inference pilot")
     play = {"hosts": "localhost", "connection": "local", "gather_facts": False,
             "vars": {"_inference_oauth_state": "present", "_inference_oauth_usernames": ["pilot"]},
             "tasks": tasks}
@@ -963,6 +961,7 @@ def test_pilot_verifier_keeps_console_reads_without_writes(tmp_path):
 @pytest.mark.parametrize("case", [
     "selected", "off", "inventory", "boolean", "real", "override", "multiple", "service", "no-email",
     "member", "member-ambiguous", "member-not-enrolled", "selector-override", "username-override", "email-override",
+    "unenrolled-conflicting-email",
     "recovery", "redirect", "users", "missing", "duplicate", "zero", "invalid", "mismatch", "registration",
     "runtime", "replaced",
 ])
@@ -972,7 +971,8 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
     admin = {"username": "pilot", "email": "pilot@example.invalid"}
     inventory = {"platform_admins": [admin]}
     extra = {selector: "true"}
-    lines = ["inference-pilot:" + subject]
+    member_subject = "123e4567-e89b-42d3-a456-426614174124"
+    lines = ["inference-pilot:" + (member_subject if case == "member" else subject)]
     if case == "off":
         extra[selector] = "false"
     elif case == "inventory":
@@ -987,6 +987,7 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         del admin["email"]
     elif case in (
         "member", "member-ambiguous", "member-not-enrolled", "selector-override", "username-override", "email-override",
+        "unenrolled-conflicting-email",
     ):
         inventory.update(member_username="member", member_email="member@example.invalid")
         users = ["pilot", "member", "other"] if case == "member-ambiguous" else ["pilot", "member"]
@@ -994,6 +995,10 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         inventory["authentik_inference_subject_username"] = "member"
         inventory["_uname_decls"] = [["MEMBER_USERNAME", "member_username", "developer"]]
         if case == "member-ambiguous":
+            inventory.update(other_username="other", other_email="member@example.invalid")
+            inventory["_uname_decls"].append(["OTHER_USERNAME", "other_username", "developer"])
+        if case == "unenrolled-conflicting-email":
+            inventory["authentik_inference_oauth"]["usernames"] = ["pilot", "member"]
             inventory.update(other_username="other", other_email="member@example.invalid")
             inventory["_uname_decls"].append(["OTHER_USERNAME", "other_username", "developer"])
         if case == "member-not-enrolled":
@@ -1014,15 +1019,14 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         lines = ["inference-pilot:" + str(uuid.UUID(int=0))]
     elif case == "invalid":
         lines = ["inference-pilot:invalid"]
-    tasks = _task_slice(
-        "Resolve the inventory-only inference subject selector", "Select the single declared inference pilot"
-    )
+    tasks = _task_slice("Validate the inference subject survey value", "Select the single declared inference pilot")
     publish = next(t for play in yaml.safe_load(DEPLOY.read_text()) for t in play.get("tasks", [])
                    if t.get("name") == "Publish the verified inference pilot subject only to the operator")
     initial = next(t for play in yaml.safe_load(DEPLOY.read_text()) for t in play.get("tasks", [])
                    if t.get("register") == "_pilot_initial")
     # Replace only the private container command. Exercise the real result checks and publication.
     lookup = publish["block"][1]
+    initial_subject = subject[:-1] + "4" if case == "replaced" else member_subject if case == "member" else subject
     probe = next(t for t in _phase_one_tasks() if t.get("register") == "_inference_oauth_collision_preflight")
     assert not probe.get("no_log")
     assert lookup["ansible.builtin.command"]["argv"] == probe["ansible.builtin.command"]["argv"]
@@ -1030,8 +1034,7 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
     for task in (initial, lookup):
         assert task["no_log"] is True and task["check_mode"] is False
     initial["ansible.builtin.command"] = {
-        "argv": [sys.executable, "-c", "import sys; print(sys.argv[1])",
-                 "inference-pilot:" + (subject[:-1] + "4" if case == "replaced" else subject)],
+        "argv": [sys.executable, "-c", "import sys; print(sys.argv[1])", "inference-pilot:" + initial_subject],
     }
     rc = {"mismatch": 3, "registration": 4, "runtime": 1}.get(case, 0)
     lookup["ansible.builtin.command"] = {
@@ -1054,7 +1057,15 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
             "_oidc_redirect_verified": case != "redirect",
             "_inference_oauth_collision_preflight": {"rc": 0},
         },
-        "tasks": [*tasks, initial, publish],
+        "tasks": [
+            *tasks,
+            {"name": "Assert selected synthetic member", "ansible.builtin.assert": {
+                "that": ["_inference_pilot.username == 'member'", "_inference_pilot.email == 'member@example.invalid'"],
+                "quiet": True,
+            }, "when": case == "member"},
+            initial,
+            publish,
+        ],
     }
     if "authentik_inference_subject_username" in inventory:
         play["vars"]["authentik_inference_subject_username"] = inventory["authentik_inference_subject_username"]
@@ -1071,8 +1082,11 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         assert "no longer linked to its registered user_uuid provider" in done.stdout
     if case == "runtime":
         assert "Check the Authentik runtime" in done.stdout
+    selected_subject = member_subject if case == "member" else subject
     assert ("inference_oauth_pilot_subject" in done.stdout) == (case in ("selected", "member"))
-    assert done.stdout.count(subject) == int(case in ("selected", "member"))
+    assert done.stdout.count(selected_subject) == int(case in ("selected", "member"))
+    if case == "member":
+        assert "member" in done.stdout
     assert "pilot@example.invalid" not in done.stdout + done.stderr
 
 
