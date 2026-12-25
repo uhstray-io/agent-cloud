@@ -495,7 +495,7 @@ def _windows_address(text):
     if text == "any":
         return text
     net = _network(text)
-    if net is None:
+    if net is None or "%" in text:  # an IPv6 zone is free text: `fe80::1%1,Internet,::1` parses
         raise ValueError(f"{text!r} is not an IP address, a CIDR or any; no Windows firewall rule is built from it")
     if net.prefixlen == 0:
         raise ValueError(f"{text!r} covers one whole address family, which the Windows branch does not implement; "

@@ -24,7 +24,7 @@
 # SSH verify always runs: the reset_connection and win_ping tasks after the rule changes are the
 # verify. This branch does not read firewall_verify_ssh.
 #
-# Refused inputs (first task): firewall_allow_egress, firewall_egress_mode: enforce,
+# Refused inputs (first task): firewall_allow_egress, any firewall_egress_mode but audit,
 # firewall_allow_groups, firewall_allow_rules, firewall_route_rules and firewall_detect_ports: true.
 # Each needs a Windows implementation this branch does not have, so it is refused, not ignored.
 #
@@ -50,7 +50,7 @@
           Windows branch of apply-firewall.yml does not implement; refusing rather than ignoring it.
       vars:
         _fwwin_unsupported: "{{ (['firewall_allow_egress'] if _allow_egress else [])
-          + (['firewall_egress_mode: enforce'] if _egress_mode == 'enforce' else []) + (['firewall_allow_groups'] if firewall_allow_groups | default([]) else [])
+          + (['firewall_egress_mode: ' ~ _egress_mode] if _egress_mode != 'audit' else []) + (['firewall_allow_groups'] if firewall_allow_groups | default([]) else [])
           + (['firewall_allow_rules'] if firewall_allow_rules | default([]) else [])
           + (['firewall_route_rules'] if _route_rules else [])
           + (['firewall_detect_ports: true'] if firewall_detect_ports | default(false) | bool else []) }}"
@@ -143,8 +143,9 @@
           {{ _fwwin_state.untagged | join(', ') or 'none' }}
 
     - name: "Add each declared SSH allow (22/tcp from each admin CIDR) before any template change"
-      # The module compares only the arguments it is given, so every restriction a rule can carry is
-      # named here: a rule narrowed to one program or local address is widened back, not trusted.
+      # The module compares only the arguments it is given, so every restriction it can set is named
+      # here: a rule narrowed to one program or local address is widened back, not trusted. It has no
+      # argument for a named interface, a local user or an app package, so those are not checked.
       ansible.windows.win_firewall_rule: &fwwin_rule
         name: "{{ item.name }}"
         enabled: true

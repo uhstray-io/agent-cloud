@@ -640,6 +640,10 @@ fn shared_run_cases() {
             Host::new(template_state()).var("firewall_egress_mode", json!("enforce")),
         ),
         (
+            "refuse-mode-typo",
+            Host::new(template_state()).var("firewall_egress_mode", json!("Enforce")),
+        ),
+        (
             "refuse-groups",
             Host::new(template_state()).var("firewall_allow_groups", json!(["ops"])),
         ),
@@ -703,6 +707,11 @@ fn shared_run_cases() {
         (
             "one-family-ssh",
             Host::new(template_state()).var("firewall_ssh_cidrs", json!([SSH, "0.0.0.0/0"])),
+        ),
+        (
+            "zone-text",
+            Host::new(template_state())
+                .var("firewall_ssh_cidrs", json!([SSH, "fe80::1%1,Internet,::1"])),
         ),
         (
             "one-family-host-bits",
@@ -770,6 +779,7 @@ fn shared_run_cases() {
         ("broad", "contains or equals the SSH CIDR"),
         ("refuse-egress", "firewall_allow_egress"),
         ("refuse-mode", "firewall_egress_mode: enforce"),
+        ("refuse-mode-typo", "firewall_egress_mode: Enforce"),
         ("refuse-groups", "firewall_allow_groups"),
         ("refuse-rules", "firewall_allow_rules"),
         ("refuse-route", "firewall_route_rules"),
@@ -780,6 +790,7 @@ fn shared_run_cases() {
         ("no-cidrs", "firewall_ssh_cidrs must list"),
         ("controller-outside", "is not in firewall_ssh_cidrs"),
         ("keyword-cidr", "'Internet' is not an IP address"),
+        ("zone-text", "'fe80::1%1,Internet,::1' is not an IP address"),
         (
             "one-family-ssh",
             "'0.0.0.0/0' covers one whole address family",
