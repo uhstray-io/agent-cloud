@@ -962,6 +962,7 @@ def test_pilot_verifier_keeps_console_reads_without_writes(tmp_path):
     "selected", "off", "inventory", "boolean", "real", "override", "multiple", "service", "no-email",
     "member", "member-ambiguous", "member-not-enrolled", "selector-override", "username-override", "email-override",
     "unenrolled-conflicting-email", "missing-username-email-conflict", "implicit-member",
+    "default-username-collision", "default-email-collision", "default-unrelated", "missing-admin-list",
     "recovery", "redirect", "users", "missing", "duplicate", "zero", "invalid", "mismatch", "registration",
     "runtime", "replaced",
 ])
@@ -985,25 +986,47 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         admin["type"] = "service_account"
     elif case == "no-email":
         del admin["email"]
+    elif case == "missing-admin-list":
+        inventory.pop("platform_admins")
     elif case in (
         "member", "member-ambiguous", "member-not-enrolled", "selector-override", "username-override", "email-override",
         "unenrolled-conflicting-email", "implicit-member", "missing-username-email-conflict",
+        "default-username-collision", "default-email-collision", "default-unrelated",
     ):
         inventory.update(member_username="member", member_email="member@example.invalid")
         users = ["pilot", "member", "other"] if case == "member-ambiguous" else ["pilot", "member"]
         inventory["authentik_inference_oauth"] = {"state": "present", "usernames": users}
         inventory["authentik_inference_subject_username"] = "member"
         inventory["_uname_decls"] = [["MEMBER_USERNAME", "member_username", "developer"]]
+        inventory["_email_decls"] = [["MEMBER_EMAIL", "member_email", "member@example.invalid"]]
         if case == "member-ambiguous":
             inventory.update(other_username="other", other_email="member@example.invalid")
             inventory["_uname_decls"].append(["OTHER_USERNAME", "other_username", "developer"])
+            inventory["_email_decls"].append(["OTHER_EMAIL", "other_email", "member@example.invalid"])
         if case == "unenrolled-conflicting-email":
             inventory["authentik_inference_oauth"]["usernames"] = ["pilot", "member"]
             inventory.update(other_username="other", other_email="member@example.invalid")
             inventory["_uname_decls"].append(["OTHER_USERNAME", "other_username", "developer"])
+            inventory["_email_decls"].append(["OTHER_EMAIL", "other_email", "member@example.invalid"])
         if case == "missing-username-email-conflict":
-            inventory["_uname_decls"].append(["OTHER_USERNAME", "other_username", "developer"])
+            inventory["_uname_decls"].append(["OTHER_USERNAME", "other_username", ""])
+            inventory["_email_decls"].append(["OTHER_EMAIL", "other_email", "other@example.invalid"])
             inventory["other_email"] = "member@example.invalid"
+        if case == "default-username-collision":
+            inventory["authentik_inference_oauth"] = {"state": "present", "usernames": ["pilot"]}
+            inventory["authentik_inference_subject_username"] = "pilot"
+            inventory["_uname_decls"] = [["OTHER_USERNAME", "other_username", "PILOT"]]
+            inventory["_email_decls"] = [["OTHER_EMAIL", "other_email", "other@example.invalid"]]
+        if case == "default-email-collision":
+            inventory["authentik_inference_oauth"] = {"state": "present", "usernames": ["pilot"]}
+            inventory["authentik_inference_subject_username"] = "pilot"
+            inventory["_uname_decls"] = [["OTHER_USERNAME", "other_username", "other"]]
+            inventory["_email_decls"] = [["OTHER_EMAIL", "other_email", "PILOT@example.invalid"]]
+        if case == "default-unrelated":
+            inventory["authentik_inference_oauth"] = {"state": "present", "usernames": ["pilot"]}
+            inventory["authentik_inference_subject_username"] = "pilot"
+            inventory["_uname_decls"] = [["OTHER_USERNAME", "other_username", "other"]]
+            inventory["_email_decls"] = [["OTHER_EMAIL", "other_email", "other@example.invalid"]]
         if case == "implicit-member":
             inventory.pop("member_username")
             inventory["authentik_inference_oauth"]["usernames"] = ["pilot", "developer"]
@@ -1058,6 +1081,7 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
                 "usernames", ["pilot", "other"] if case == "multiple" else ["pilot"]
             ),
             "_uname_decls": inventory.get("_uname_decls", []),
+            "_email_decls": inventory.get("_email_decls", []),
             "member_username": inventory.get("member_username", ""),
             "member_email": inventory.get("member_email", ""),
             "other_username": inventory.get("other_username", ""),
@@ -1076,13 +1100,21 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
             publish,
         ],
     }
+    if case in ("default-username-collision", "default-email-collision", "default-unrelated"):
+        play["vars"].pop("other_username", None)
+        play["vars"].pop("other_email", None)
+    elif case == "missing-username-email-conflict":
+        play["vars"].pop("other_username", None)
     if "authentik_inference_subject_username" in inventory:
         play["vars"]["authentik_inference_subject_username"] = inventory["authentik_inference_subject_username"]
     done = _ansible(tmp_path, play, extra=extra, inventory=inventory, check=case != "real", pilot=True)
-    assert (done.returncode == 0) == (case in ("selected", "off", "member")), done.stdout + done.stderr
+    assert (done.returncode == 0) == (case in ("selected", "off", "member", "default-unrelated")), (
+        done.stdout + done.stderr
+    )
     if case in (
         "member-not-enrolled", "selector-override", "username-override", "email-override",
-        "missing-username-email-conflict", "implicit-member",
+        "missing-username-email-conflict", "implicit-member", "default-username-collision",
+        "default-email-collision", "missing-admin-list",
     ):
         assert "failed=1" in done.stdout
     if case == "replaced":
@@ -1095,11 +1127,13 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
     if case == "runtime":
         assert "Check the Authentik runtime" in done.stdout
     selected_subject = member_subject if case == "member" else subject
-    assert ("inference_oauth_pilot_subject" in done.stdout) == (case in ("selected", "member"))
-    assert done.stdout.count(selected_subject) == int(case in ("selected", "member"))
+    assert ("inference_oauth_pilot_subject" in done.stdout) == (case in ("selected", "member", "default-unrelated"))
+    assert done.stdout.count(selected_subject) == int(case in ("selected", "member", "default-unrelated"))
     if case == "member":
         assert "member" in done.stdout
     assert "pilot@example.invalid" not in done.stdout + done.stderr
+    assert "member@example.invalid" not in done.stdout + done.stderr
+    assert "other@example.invalid" not in done.stdout + done.stderr
 
 
 def test_recovery_verifier_suppresses_account_and_policy_details(tmp_path, monkeypatch, capsys):

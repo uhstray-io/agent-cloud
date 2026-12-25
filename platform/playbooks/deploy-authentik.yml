@@ -240,6 +240,12 @@
                | selectattr('type', 'equalto', 'service_account')
                | map(attribute='username') | map('string') | map('trim') | list) }}
 
+    - name: "Read effective Authentik email declarations from the managed template"
+      ansible.builtin.set_fact:
+        _email_decls: >-
+          {{ lookup('file', playbook_dir ~ '/../services/authentik/deployment/templates/env.j2')
+             | regex_findall("([A-Z0-9_]*EMAIL)=\{\{\s*([a-z0-9_]+)\s*\|\s*default\('([^']*)'\)") }}
+
     - name: "Resolve and validate the inventory-only inference OAuth enrollment"
       ansible.builtin.set_fact:
         _inference_oauth_state: >-
@@ -301,12 +307,18 @@
       vars:
         _pilot_accounts: >-
           {% set rows = namespace(accounts=[]) %}
-          {% for admin in platform_admins | default([]) %}{% set _ = rows.accounts.append(admin) %}{% endfor %}
+          {% for admin in platform_admins | default([]) %}{% set _ = rows.accounts.append(admin | combine({'selectable': true})) %}{% endfor %}
           {% for declaration in _uname_decls | default([]) if declaration[0] is not search('LEGACY_USERNAME$') and declaration[1] is search('_username$') %}
-          {% set email_name = declaration[1] | regex_replace('_username$', '_email') %}
-          {% set username = lookup('vars', declaration[1], default='') | string %}
-          {% set email = lookup('vars', email_name, default='') | string %}
-          {% if email %}{% set _ = rows.accounts.append({'username': username, 'email': email}) %}{% endif %}
+          {% set email_env = declaration[0] | regex_replace('USERNAME$', 'EMAIL') %}
+          {% set email_decl = (_email_decls | selectattr(0, 'equalto', email_env) | list | first | default([])) %}
+          {% set email_name = email_decl[1] | default('') %}
+          {% set username_defined = lookup('varnames', '^' ~ declaration[1] ~ '$') | length > 0 %}
+          {% set email_defined = lookup('varnames', '^' ~ email_name ~ '$') | length > 0 if email_name else false %}
+          {% set username_value = lookup('vars', declaration[1]) if username_defined else declaration[2] %}
+          {% set email_value = lookup('vars', email_name) if email_defined else (email_decl[2] | default('')) %}
+          {% set username = username_value if username_value is string else '' %}
+          {% set email = email_value if email_value is string else '' %}
+          {% if username or email %}{% set _ = rows.accounts.append({'username': username, 'email': email, 'selectable': username_defined and email_defined and (username | length > 0) and (email | length > 0)}) %}{% endif %}
           {% endfor %}
           {{ rows.accounts | to_json }}
         _inference_subject_identity_vars: >-
@@ -315,7 +327,7 @@
              + (_uname_decls | default([]) | rejectattr(0, 'search', 'LEGACY_USERNAME$')
                 | map(attribute=1) | map('regex_replace', '_username$', '_email') | list) }}
         _inference_subject_username: "{{ authentik_inference_subject_username | default(_inference_oauth_usernames | first | default('')) }}"
-        _pilot_rows: "{{ (_pilot_accounts | from_json) | selectattr('username', 'equalto', _inference_subject_username) | list }}"
+        _pilot_rows: "{{ (_pilot_accounts | from_json) | selectattr('selectable', 'equalto', true) | selectattr('username', 'equalto', _inference_subject_username) | list }}"
       block:
         - name: "Require an explicit check of one inventory-owned human"
           ansible.builtin.assert:
@@ -326,6 +338,7 @@
               - expected_repository_sha is string and expected_repository_sha is match('^[0-9a-f]{40}\\Z')
               - service_branch | default('main') == 'dev'
               - "'platform_admins' not in ('' | extra_var_names)"
+              - platform_admins is defined and platform_admins is sequence and platform_admins is not string and platform_admins is not mapping
               - "'authentik_inference_subject_username' not in ('' | extra_var_names)"
               - _inference_subject_identity_vars | intersect('' | extra_var_names) | length == 0
               - groups['authentik_svc'] | length == 1
@@ -333,6 +346,7 @@
               - authentik_inference_oauth_recovery_record is not defined
             quiet: true
             fail_msg: "Pilot lookup requires check mode and one unambiguous human in the managed inventory."
+
 
         - name: "Read the reviewed controller checkout revision"
           ansible.builtin.command:
@@ -366,6 +380,7 @@
               - _inference_oauth_usernames | length >= 1
               - _inference_subject_username in _inference_oauth_usernames
               - _inference_oauth_usernames | length == 1 or authentik_inference_subject_username is defined
+              - (_pilot_accounts | from_json) | selectattr('username', 'defined') | map(attribute='username') | select('string') | map('lower') | select('equalto', _inference_subject_username | lower) | list | length == 1
               - _pilot_rows | length == 1
               - _pilot_rows[0].type | default('user') == 'user'
               - _pilot_rows[0].email is string and _pilot_rows[0].email | length > 0
