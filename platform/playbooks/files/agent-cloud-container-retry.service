@@ -7,6 +7,8 @@
 # be holding it back). It also holds back what reaches one of them through its requirements, since
 # `podman start` starts those too, at any depth. Podman does not look past a requirement that is
 # running, so running containers are left out: `held` grows until no line names a held id.
+# This holds until the next boot: a reboot clears `StoppedByUser`, and podman's own boot unit
+# starts every `restart: always` container, the stopped ones too.
 # It runs `podman start` in its own scope, so conmon and rootlessport outlive the
 # oneshot unit. Started from the unit's own cgroup, systemd would kill them when
 # ExecStart returns, and the published port would die with them.
