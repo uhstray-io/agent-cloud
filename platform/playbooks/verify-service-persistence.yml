@@ -118,6 +118,16 @@
       check_mode: false
       when: (_engine == 'podman' and not (groups['all'] | local_dev_inventory) and not (podman_rootful | default(false) | bool))
 
+    # Linked by tasks/enable-linger.yml; a host without it leaves a crashed container down (docs/LESSONS.md L-082).
+    - name: "Rootless podman on Linux: is the container retry timer enabled?"
+      ansible.builtin.stat:
+        path: >-
+          {{ ansible_facts.getent_passwd[linger_user | default(ansible_user) | default(lookup('env', 'USER'))][4]
+             }}/.config/systemd/user/timers.target.wants/agent-cloud-container-retry.timer
+      register: _retry_timer
+      check_mode: false
+      when: (_engine == 'podman' and not (groups['all'] | local_dev_inventory) and not (podman_rootful | default(false) | bool))
+
     # The engine's own system unit, read on the target: podman-restart.service for rootful podman,
     # docker.service for Docker (Docker restarts `always` containers itself once its unit starts).
     # `systemctl is-enabled` prints "enabled" only for an enabled unit.
@@ -175,6 +185,9 @@
           {{ ('enabled' if (_boot_unit.stat.exists | default(false)) else 'disabled') if (_boot_unit is not skipped)
              else ((('enabled' if (_system_unit.stdout | default('') | trim) == 'enabled' else 'disabled'))
                    if ((_system_unit | default({'skipped': true})) is not skipped) else 'not-applicable') }}
+        _retry_timer_state: >-
+          {{ 'not-applicable' if (_retry_timer is skipped)
+             else ('enabled' if (_retry_timer.stat.exists | default(false)) else 'disabled') }}
 
     - name: "Decide the failures"
       ansible.builtin.set_fact:
@@ -193,7 +206,9 @@
                   else 'podman-restart.service is not enabled '
                        ~ ('for the deploying user' if (_boot_unit is not skipped) else '(system unit)'))
                  ~ ': containers will not start at boot']
-                if _boot_unit_state == 'disabled' else []) }}
+                if _boot_unit_state == 'disabled' else [])
+             + (['agent-cloud-container-retry.timer is not enabled for the deploying user: a container podman leaves down after a crash or a failed start will not be started again (run Ensure Service Persistence)']
+                if _retry_timer_state == 'disabled' else []) }}
 
     - name: "Report"
       ansible.builtin.debug:
@@ -201,6 +216,7 @@
           containers: "{{ _restart_policies }}"
           linger: "{{ _linger_state }}"
           boot_unit: "{{ _boot_unit_state }}"
+          retry_timer: "{{ _retry_timer_state }}"
           container_units: "{{ _unit_started }}"
           errors: "{{ _persistence_errors }}"
 

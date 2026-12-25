@@ -875,7 +875,8 @@ An enabled deploy then places two host inputs that the renewal proof also reads:
 - **Gateway name.** The server leaf's name is mapped to the gateway's address by the
   shared resolution step, `tasks/agw-probe-resolution.yml`. This is the interim marked
   `/etc/hosts` line, or the internal zone once this host declares
-  `agw_internal_dns_authoritative`.
+  `agw_internal_dns_authoritative`. The interim line is also written to cloud-init's hosts
+  template when the host has one, so it survives a reboot (`docs/LESSONS.md` L-083).
 
 The env file gains `INFERENCE_PROBE_CACERT`, `INFERENCE_PROBE_CLIENT_CERT` and
 `INFERENCE_PROBE_CLIENT_KEY`. The script requires all three or none, and records a failed

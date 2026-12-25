@@ -2,8 +2,9 @@
 # ensure-service-persistence.yml — make a service's containers start at boot.
 #
 # The SETUP half of workflow step systemd-enablement; verify-service-persistence.yml is the
-# read-only check that records the step. It changes host boot settings only and restarts
-# nothing, so it is safe on a running service, the orchestrator's own host included:
+# read-only check that records the step. It changes host boot settings only and restarts no
+# container, so it is safe on a running service, the orchestrator's own host included. The retry
+# timer it installs on rootless podman (tasks/enable-linger.yml) later starts a crashed container:
 #
 #   rootless podman   linger for the service account plus podman's USER boot unit
 #                     (tasks/enable-linger.yml, the same task every composable deploy runs)
