@@ -653,10 +653,19 @@ def test_confirmation_retires_only_the_unchanged_matching_pending_transition():
     block = confirm["block"]
     names = [task.get("name") for task in block]
     retire = block[names.index("Retire only the exactly confirmed inference OAuth transition")]
-    assert names.index("Require the saved inference OAuth recovery receipt to match confirmation") < names.index(retire["name"])
+    assert names.index("Require the saved inference OAuth recovery receipt to match confirmation") < names.index(
+        retire["name"]
+    )
     assert "authentik_inference_oauth_recovery_record is not defined" in retire["when"]
-    code = retire["ansible.builtin.command"]["argv"][2]
-@pytest.mark.parametrize("case", ["valid", "malformed", "unrelated", "unsafe_mode", "changed_checksum", "receipt_mismatch", "symlink"])
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid", "malformed", "unrelated", "unsafe_mode", "changed_checksum",
+        "receipt_mismatch", "missing_receipt", "symlink",
+    ],
+)
 def test_transition_removal_checks_synthetic_file_evidence(tmp_path, case):
     task = next(
         task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
@@ -693,6 +702,8 @@ def test_transition_removal_checks_synthetic_file_evidence(tmp_path, case):
     elif case == "receipt_mismatch":
         receipt.write_bytes(b"inference-record:other")
         receipt.chmod(0o600)
+    elif case == "missing_receipt":
+        receipt.unlink()
     result = subprocess.run(
         [sys.executable, "-c", code, str(marker), str(receipt), expected],
         input=confirmed, capture_output=True, check=False, timeout=30,
