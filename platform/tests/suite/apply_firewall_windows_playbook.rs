@@ -968,12 +968,23 @@ fn a_second_run_changes_nothing() {
 #[test]
 fn check_mode_changes_nothing() {
     let seed = state_with(vec![template_rule(), stale_denial()]);
+    // Windows matches a rule name in any case, so the removal would take this one too
+    let mut shouted = template_rule();
+    shouted["name"] = json!(TEMPLATE.to_uppercase());
     let r = run(
-        &[(
-            "planned",
-            Host::new(seed.clone()).var("firewall_deny_egress", declared_denial()),
-        )],
+        &[
+            (
+                "planned",
+                Host::new(seed.clone()).var("firewall_deny_egress", declared_denial()),
+            ),
+            ("planned-case", Host::new(state_with(vec![shouted]))),
+        ],
         true,
+    );
+    let other_case = r.verdict("planned-case");
+    assert!(
+        other_case["skipped"] == json!(false) && errors_of(&other_case).is_empty(),
+        "a template rule in another case is planned away, not an error: {other_case}"
     );
     assert!(
         r.fatal("planned").is_empty(),

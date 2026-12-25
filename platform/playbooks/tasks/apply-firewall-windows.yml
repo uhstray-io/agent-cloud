@@ -249,7 +249,7 @@
           errors: "{{ _fwwin_errors }}"
       vars:
         _fwwin_after_state: "{{ _fwwin_after.rules | ufw_windows_state(_fwwin_desired) }}"
-        _fwwin_open_ssh: "{{ _fwwin_after_state.open_ssh | reject('equalto', 'OpenSSH Server (sshd)') | list
+        _fwwin_open_ssh: "{{ _fwwin_after_state.open_ssh | reject('match', '(?i)OpenSSH Server [(]sshd[)]$') | list
           if ansible_check_mode else _fwwin_after_state.open_ssh }}"
         _fwwin_changed_rules: "{{ ((_fwwin_add_ssh.results | default([])) + (_fwwin_add_deny.results | default([]))) | selectattr('changed') | map(attribute='item.name') | list }}"
         _fwwin_would_change: "{{ [] if not ansible_check_mode else
