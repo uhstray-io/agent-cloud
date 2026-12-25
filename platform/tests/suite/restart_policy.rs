@@ -458,9 +458,11 @@ fn the_linger_task_installs_links_and_starts_the_retry_timer_as_the_container_us
 fn one_container_that_cannot_start_at_boot_does_not_take_the_others_down() {
     // `podman start` ends with 125 then; a failed unit loses the monitors of what did start (L-084).
     const DROP_IN: &str = "files/podman-restart-drop-in.conf";
-    for line in [r"^\[Service\]$", "^SuccessExitStatus=125$"] {
-        text::assert_line(&format!("platform/playbooks/{DROP_IN}"), line);
-    }
+    text::assert_precedes(
+        &text::read(&format!("platform/playbooks/{DROP_IN}")),
+        r"^\[Service\]$",
+        "^SuccessExitStatus=125$",
+    );
 
     for (playbook, unit_dir) in [
         (

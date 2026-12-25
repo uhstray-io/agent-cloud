@@ -227,35 +227,33 @@ def test_verify_docker_on_local_dev_does_not_check_the_boot_unit(tmp_path):
     assert result["evidence"]["boot_unit"] == {"alpha-local": "not-applicable"}, result
 
 
+DROP_IN = "podman-restart.service.d/agent-cloud.conf"
+USER_DROP_IN = f"home/.config/systemd/user/{DROP_IN}"
+NO_BOOT_SETTING = "podman-restart.service has no SuccessExitStatus=125"
+
+
 @pytest.mark.parametrize("rootful", [False, True])
-def test_verify_podman_failure_never_names_docker_service(tmp_path, rootful):
-    # Every unit is disabled in this run, so the podman boot-unit failure is the one expected.
-    result = _result(_production_run(tmp_path, rootful).stdout)
+def test_verify_podman_names_what_its_boot_unit_lacks_and_never_docker(tmp_path, rootful):
+    # Every unit is disabled in this run and no drop-in is installed. A test cannot write a rootful
+    # host's drop-in, so -v shows which file the playbook asked for.
+    proc = _production_run(tmp_path, rootful, "-v")
+    result = _result(proc.stdout)
     assert result["status"] == "fail", result
     assert "podman-restart.service is not enabled" in result["error"], result
+    assert NO_BOOT_SETTING in result["error"], result
     assert "docker.service" not in result["error"], result
-
-
-NO_BOOT_SETTING = "podman-restart.service has no SuccessExitStatus=125"
+    drop_in = f"/etc/systemd/system/{DROP_IN}" if rootful else tmp_path / USER_DROP_IN
+    assert f"not found: {drop_in}" in proc.stdout, proc.stdout[-3000:]
 
 
 @pytest.mark.parametrize("comment_out", [False, True])
 def test_verify_podman_reads_the_setting_in_the_boot_units_drop_in(tmp_path, comment_out):
     text = (REPO / "platform/playbooks/files/podman-restart-drop-in.conf").read_text()
-    drop_in = tmp_path / "home/.config/systemd/user/podman-restart.service.d/agent-cloud.conf"
+    drop_in = tmp_path / USER_DROP_IN
     drop_in.parent.mkdir(parents=True)
     drop_in.write_text(text.replace("SuccessExitStatus", "#SuccessExitStatus") if comment_out else text)
     error = _result(_production_run(tmp_path, False).stdout)["error"]
     assert (NO_BOOT_SETTING in error) is comment_out, error
-
-
-@pytest.mark.parametrize("rootful", [False, True])
-def test_verify_podman_names_a_boot_unit_without_the_drop_in(tmp_path, rootful):
-    # A test cannot write a rootful host's file, so -v shows which file the playbook asked for.
-    proc = _production_run(tmp_path, rootful, "-v")
-    units = "/etc/systemd/system" if rootful else tmp_path / "home" / ".config/systemd/user"
-    assert f"not found: {units}/podman-restart.service.d/agent-cloud.conf" in proc.stdout, proc.stdout[-3000:]
-    assert NO_BOOT_SETTING in _result(proc.stdout)["error"]
 
 
 # --- Ensure refuses a target group that matches no hosts (AC-1560) ------------------------------------------------

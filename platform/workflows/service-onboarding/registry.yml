@@ -302,7 +302,7 @@ steps:
     criteria:
       - rootless podman has linger for the service user and podman's user boot unit enabled; rootful podman has the system podman-restart.service enabled
       - rootless podman has the container retry timer enabled
-      - podman's boot unit, and the service's own one, set SuccessExitStatus=125, so one container that cannot start does not take the others down
+      - podman-restart.service, and an enabled agent-cloud-boot-<service>.service, set SuccessExitStatus=125
       - every container has restart policy always, or "no" as a declared one-shot that exited 0, or is started by the service's enabled agent-cloud-boot-<service>.service
     evidence_keys: [linger, restart_policies, boot_unit]
     reviewed: "2026-10-08"
