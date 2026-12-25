@@ -1376,6 +1376,7 @@
 
         - name: "Retire only the exactly confirmed inference OAuth transition"
           ansible.builtin.command:
+            expand_argument_vars: false
             argv:
               - python3
               - -c

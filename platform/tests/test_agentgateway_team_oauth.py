@@ -657,6 +657,7 @@ def test_confirmation_retires_only_the_unchanged_matching_pending_transition():
         retire["name"]
     )
     assert "authentik_inference_oauth_recovery_record is not defined" in retire["when"]
+    assert retire["ansible.builtin.command"]["expand_argument_vars"] is False
     assert retire["changed_when"] == "_inference_oauth_transition_retirement.stdout == 'retired'"
 
 
@@ -711,29 +712,36 @@ def test_transition_removal_checks_synthetic_file_evidence(tmp_path, case):
         ) + b":inference-record:synthetic-older-target"
         marker.write_bytes(pending)
         expected = hashlib.sha512(pending).hexdigest()
-    result = subprocess.run(
-        [sys.executable, "-c", code, str(marker), str(receipt), expected],
-        input=confirmed, capture_output=True, check=False, timeout=30,
+    wrapper = (
+        "import subprocess,sys; p=subprocess.run([sys.executable,'-c',sys.argv[1],*sys.argv[2:-1]], "
+        "input=sys.argv[-1].encode(),capture_output=True,timeout=30); "
+        "sys.stdout.buffer.write(p.stdout); sys.stderr.buffer.write(p.stderr); sys.exit(p.returncode)"
+    )
+    environment = {key: value for key, value in harness_sandbox.env_for(tmp_path).items()
+                   if not key.startswith("GIT_")}
+    result = harness_sandbox.run(
+        [sys.executable, "-c", wrapper, code, str(marker), str(receipt), expected, confirmed.decode()],
+        tmp_path, cwd=tmp_path, env=environment, timeout=30,
     )
     if case == "valid":
         assert result.returncode == 0
         assert not marker.exists()
-        assert result.stdout == b"retired\n"
+        assert result.stdout == "retired\n"
     elif case == "rollback":
         assert result.returncode == 0
         assert marker.read_bytes() == pending
-        assert result.stdout == b"preserved\n"
+        assert result.stdout == "preserved\n"
     elif case == "symlink":
         assert result.returncode != 0
         assert marker.is_symlink()
     else:
         assert result.returncode != 0
         assert marker.exists()
-        assert b"inference OAuth transition" in result.stderr
-        assert confirmed not in result.stderr
+        assert "inference OAuth transition" in result.stderr
+        assert confirmed.decode() not in result.stderr
 
 
-def test_pending_transition_survives_check_then_retires_idempotently(tmp_path):
+def test_pending_transition_survives_check_then_retires_idempotently(tmp_path, monkeypatch):
     tasks = _phase_one_tasks()
     observe = next(task for task in tasks
                    if task.get("name") == "Observe the pending inference OAuth transition after staging")
@@ -744,7 +752,7 @@ def test_pending_transition_survives_check_then_retires_idempotently(tmp_path):
     retire = next(task for task in confirm["block"]
                   if task.get("name") == "Retire only the exactly confirmed inference OAuth transition")
     record = "inference-record:synthetic-confirmed"
-    directory = tmp_path / "deploy"
+    directory = tmp_path / "$HOME-deploy"
     directory.mkdir()
     marker = directory / ".inference-oauth.pending"
     receipt = directory / ".inference-oauth.last-applied"
@@ -763,6 +771,11 @@ def test_pending_transition_survives_check_then_retires_idempotently(tmp_path):
         },
         "tasks": [observe, {"block": [save, retire], "when": confirm["when"]}],
     }
+    collections_path = os.environ.get(
+        "ANSIBLE_COLLECTIONS_PATH", f"{Path.home()}/.ansible/collections:/usr/share/ansible/collections"
+    )
+    monkeypatch.setenv("HOME", "$HOME")
+    monkeypatch.setenv("ANSIBLE_COLLECTIONS_PATH", collections_path)
     preview = _ansible(tmp_path, play, check=True)
     assert preview.returncode == 0, preview.stdout + preview.stderr
     assert "changed=0" in preview.stdout
