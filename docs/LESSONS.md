@@ -506,3 +506,9 @@ Superseded by L-033
 - **ACCEPTED:** #1352 (AC-1738), which makes the probe name mapping survive a reboot.
 - **DERIVED:** Proxmox sets `manage_etc_hosts: true` on every VM, so cloud-init re-renders `/etc/hosts` from `/etc/cloud/templates/hosts.debian.tmpl` at each boot. A line written only to `/etc/hosts` lasts until the next reboot. Write the same line to the template too, when it exists. A container run with cloud-init 26.2 confirmed both halves: the task's template line survived `cloud-init single --name update_etc_hosts --frequency always`, and a marker placed only in `/etc/hosts` with a clean template was removed by the same run.
 - **APPLIES TO:** `tasks/agw-probe-resolution.yml` and any task that writes `/etc/hosts` on a cloud-init VM.
+
+### L-085 · 2026-12-25 · proxmox
+
+- **ACCEPTED:** #1355 (AC-858, AC-1736), which reports failed backups every day and starts Ceph disk services that are down.
+- **DERIVED:** The kernel's CephFS client makes every write synchronous while any one Ceph disk is over the near-full mark, 85% by default (`IOCB_DSYNC` in Linux `fs/ceph/file.c`), far below the 95% at which Ceph refuses writes. On 2026-12-25 one disk at 85.3% took the nightly backups from about 80 MiB/s to between 1 and 4. A slow backup holds more than itself: the next job on the same node waits for the node's lock, and the machine being copied writes slowly too, here the orchestrator, whose scheduled runs then collided. Plan the space so that no disk passes 85% with the largest one missing, not so that the total fits. Ceph's health names a dead disk only until Ceph marks it out, so a check must read every disk itself.
+- **APPLIES TO:** backup storage on CephFS, the retention and the number of guests in the Proxmox backup jobs, and playbooks that read `nodes/<node>/ceph/osd`.
