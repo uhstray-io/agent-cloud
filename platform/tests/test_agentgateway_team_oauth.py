@@ -961,7 +961,7 @@ def test_pilot_verifier_keeps_console_reads_without_writes(tmp_path):
 @pytest.mark.parametrize("case", [
     "selected", "off", "inventory", "boolean", "real", "override", "multiple", "service", "no-email",
     "member", "member-ambiguous", "member-not-enrolled", "selector-override", "username-override", "email-override",
-    "unenrolled-conflicting-email",
+    "unenrolled-conflicting-email", "missing-username-email-conflict", "implicit-member",
     "recovery", "redirect", "users", "missing", "duplicate", "zero", "invalid", "mismatch", "registration",
     "runtime", "replaced",
 ])
@@ -987,7 +987,7 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         del admin["email"]
     elif case in (
         "member", "member-ambiguous", "member-not-enrolled", "selector-override", "username-override", "email-override",
-        "unenrolled-conflicting-email",
+        "unenrolled-conflicting-email", "implicit-member", "missing-username-email-conflict",
     ):
         inventory.update(member_username="member", member_email="member@example.invalid")
         users = ["pilot", "member", "other"] if case == "member-ambiguous" else ["pilot", "member"]
@@ -1001,6 +1001,13 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
             inventory["authentik_inference_oauth"]["usernames"] = ["pilot", "member"]
             inventory.update(other_username="other", other_email="member@example.invalid")
             inventory["_uname_decls"].append(["OTHER_USERNAME", "other_username", "developer"])
+        if case == "missing-username-email-conflict":
+            inventory["_uname_decls"].append(["OTHER_USERNAME", "other_username", "developer"])
+            inventory["other_email"] = "member@example.invalid"
+        if case == "implicit-member":
+            inventory.pop("member_username")
+            inventory["authentik_inference_oauth"]["usernames"] = ["pilot", "developer"]
+            inventory["authentik_inference_subject_username"] = "developer"
         if case == "member-not-enrolled":
             inventory["authentik_inference_oauth"]["usernames"] = ["pilot"]
         if case == "selector-override":
@@ -1073,7 +1080,10 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         play["vars"]["authentik_inference_subject_username"] = inventory["authentik_inference_subject_username"]
     done = _ansible(tmp_path, play, extra=extra, inventory=inventory, check=case != "real", pilot=True)
     assert (done.returncode == 0) == (case in ("selected", "off", "member")), done.stdout + done.stderr
-    if case in ("member-not-enrolled", "selector-override", "username-override", "email-override"):
+    if case in (
+        "member-not-enrolled", "selector-override", "username-override", "email-override",
+        "missing-username-email-conflict", "implicit-member",
+    ):
         assert "failed=1" in done.stdout
     if case == "replaced":
         assert "changed during verification" in done.stdout

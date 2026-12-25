@@ -306,7 +306,7 @@
           {% set email_name = declaration[1] | regex_replace('_username$', '_email') %}
           {% set username = lookup('vars', declaration[1], default='') | string %}
           {% set email = lookup('vars', email_name, default='') | string %}
-          {% if username and email %}{% set _ = rows.accounts.append({'username': username, 'email': email}) %}{% endif %}
+          {% if email %}{% set _ = rows.accounts.append({'username': username, 'email': email}) %}{% endif %}
           {% endfor %}
           {{ rows.accounts | to_json }}
         _inference_subject_identity_vars: >-
@@ -371,7 +371,7 @@
               - _pilot_rows[0].email is string and _pilot_rows[0].email | length > 0
               - _pilot_rows[0].email == _pilot_rows[0].email | trim
               - _pilot_rows[0].username == _pilot_rows[0].username | trim
-              - (_pilot_accounts | from_json) | selectattr('email', 'defined') | selectattr('email', 'equalto', _pilot_rows[0].email) | list | length == 1
+              - (_pilot_accounts | from_json) | selectattr('email', 'defined') | map(attribute='email') | select('string') | map('lower') | select('equalto', _pilot_rows[0].email | lower) | list | length == 1
             quiet: true
             fail_msg: "Pilot lookup requires one unambiguous enrolled human in managed inventory."
 
