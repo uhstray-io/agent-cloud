@@ -380,17 +380,18 @@
               failed_when: false
               check_mode: false
 
-            - name: "Rootless podman: read back podman's user boot unit and the container retry timer"
+            - name: "Rootless podman: read back the user units enable-linger.yml installs"
               ansible.builtin.stat:
                 path: "{{ ansible_facts.getent_passwd[_ih_linger_user][4] }}/.config/systemd/user/{{ item }}"
               loop:
                 - default.target.wants/podman-restart.service
+                - podman-restart.service.d/agent-cloud.conf
                 - timers.target.wants/agent-cloud-container-retry.timer
               register: _ih_boot_links
               check_mode: false
 
         # Empty where the read-back was skipped: a skipped item has no stat.
-        - name: "List the user units that are not linked"
+        - name: "List the user units that are missing"
           ansible.builtin.set_fact:
             _ih_unlinked: >-
               {{ _ih_boot_links.results | selectattr('stat', 'defined') | rejectattr('stat.exists')
@@ -407,9 +408,9 @@
             that: not (_ih_persist_change | bool)
             fail_msg: >-
               the exporter would not start after a reboot: linger
-              {{ (_ih_linger.stdout | default('') | trim) or 'unknown' }}, user units not linked:
+              {{ (_ih_linger.stdout | default('') | trim) or 'unknown' }}, user units missing:
               {{ _ih_unlinked | join(', ') or 'none' }}
-              (enable-linger.yml links them only when the host ships
+              (enable-linger.yml installs them only when the host ships
               /usr/lib/systemd/user/podman-restart.service)
           when: not ansible_check_mode
 
