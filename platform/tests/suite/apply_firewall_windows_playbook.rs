@@ -8,7 +8,8 @@
 //! the play's `environment`), and every call appends one JSON line (module, args, check_mode,
 //! changed) to `WFW_LOG`. The stubs refuse any argument the real module does not take. A second
 //! play on localhost writes each host's `_fw_verdict` to `verdicts/<host>.json`, so the verdict is
-//! read the way the real play produces it. The gate in apply-firewall.yml is proven by
+//! read the way the real play produces it. The playbook's own last play, which records the
+//! fw-harden step result, then judges those verdicts. The gate in apply-firewall.yml is proven by
 //! `apply_firewall_windows.rs`, not here.
 
 use std::fs;
@@ -86,7 +87,8 @@ def stored_fields(args):
     if "enabled" in args:
         fields["enabled"] = bool(args["enabled"])
     if "profiles" in args:
-        fields["profiles"] = sum(PROFILE_BIT[p] for p in as_list(args["profiles"]))
+        bits = sum(PROFILE_BIT[p] for p in as_list(args["profiles"]))
+        fields["profiles"] = 0x7FFFFFFF if bits == 7 else bits
     if "description" in args:
         fields["description"] = str(args["description"])
     if "group" in args:
@@ -278,7 +280,7 @@ fn stored(
         "name": name, "description": "", "enabled": true, "direction": direction,
         "action": action, "protocol": protocol, "local_ports": local,
         "remote_ports": remote_port, "local_addresses": "*", "remote_addresses": remote_addr,
-        "profiles": 7, "group": "", "application_name": "",
+        "profiles": 0x7FFF_FFFF, "group": "", "application_name": "",
     })
 }
 
@@ -391,6 +393,11 @@ impl Run {
             .expect("verdict json")
     }
 
+    /// True when the playbook's own last play recorded the fw-harden step with this status.
+    fn recorded(&self, status: &str) -> bool {
+        self.text.contains(&format!("\"status\": \"{status}\""))
+    }
+
     /// The fatal message of one host: from its `fatal:` line to the next host, task, play or recap.
     fn fatal(&self, host: &str) -> String {
         let marker = format!("fatal: [{host}]");
@@ -416,7 +423,19 @@ fn run(hosts: &[(&str, Host)], check: bool) -> Run {
     }
     write_stub_collection(d);
 
-    let play = playbook::plays(PLAY).remove(0);
+    let mut plays = playbook::plays(PLAY);
+    let mut record = plays.pop().expect("the record play");
+    let play = plays.remove(0);
+    record["vars"]["target_service"] = json!("targets");
+    let record: Value = serde_json::from_str(
+        &record.to_string().replace(
+            "tasks/emit-step-result.yml",
+            &repo::path("platform/playbooks/tasks/emit-step-result.yml")
+                .display()
+                .to_string(),
+        ),
+    )
+    .expect("record play json");
     let mut targets = Map::new();
     for (name, host) in hosts {
         let state_file = d.join("state").join(format!("{name}.json"));
@@ -473,6 +492,7 @@ fn run(hosts: &[(&str, Host)], check: bool) -> Run {
                 "loop": "{{ groups['targets'] }}",
             }],
         },
+        record,
     ]);
     let play_path = playbook::write(d, "play.json", &lifted);
 
@@ -489,6 +509,7 @@ fn run(hosts: &[(&str, Host)], check: bool) -> Run {
         collections = format!("{collections}:{inherited}");
     }
     cmd.env("ANSIBLE_COLLECTIONS_PATH", collections);
+    cmd.env("ANSIBLE_SHOW_CUSTOM_STATS", "true");
     if check {
         cmd.arg("--check");
     }
@@ -895,6 +916,11 @@ fn a_second_run_changes_nothing() {
         settled,
         "the state is equal after the second run"
     );
+    assert!(
+        second.recorded("pass") && second.fatal("localhost").is_empty(),
+        "a converged host records a pass\n{}",
+        second.text
+    );
 }
 
 /// h: check mode from the template state plans every change and writes nothing.
@@ -937,4 +963,35 @@ fn check_mode_changes_nothing() {
     ] {
         assert!(would.contains(&name), "would_change names {name}: {would}");
     }
+    assert!(
+        r.recorded("skip") && r.fatal("localhost").is_empty(),
+        "a dry run with changes to make records a skip\n{}",
+        r.text
+    );
+}
+
+/// l: an error in the Windows verdict turns the whole run red through the playbook's own last play.
+#[test]
+fn an_open_ssh_rule_fails_the_recorded_step() {
+    let r = run(
+        &[(
+            "open-ssh",
+            Host::new(state_with(vec![
+                template_rule(),
+                stored("Mystery SSH", 1, 1, 6, "22", "*", "*"),
+            ])),
+        )],
+        false,
+    );
+    assert!(
+        r.recorded("fail"),
+        "the step is recorded as fail\n{}",
+        r.text
+    );
+    assert!(
+        r.fatal("localhost")
+            .contains("untagged rules open SSH to every address: Mystery SSH"),
+        "the run fails and names the rule\n{}",
+        r.text
+    );
 }

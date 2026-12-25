@@ -6,7 +6,7 @@
 # enforces on Linux, with the ansible.windows modules. The only hand-written PowerShell is the
 # one probe that reads this run's SSH source address.
 #
-# Order, and why it cannot lock the run out:
+# Order, and how it limits a lockout:
 #   1. Refuse the declared inputs this branch does not implement, then the SSH and egress
 #      guards the Linux branch applies. Every refusal happens before anything changes.
 #   2. Prove this run's own SSH session comes from a CIDR that firewall_ssh_cidrs covers. The
@@ -28,13 +28,16 @@
 # firewall_allow_groups, firewall_allow_rules, firewall_route_rules and firewall_detect_ports: true.
 # Each needs a Windows implementation this branch does not have, so it is refused, not ignored.
 #
-# Recovery: a rule change on Windows can cut the network path. The Proxmox web console reaches the
-# VM out-of-band through the hypervisor, so no Windows rule can lock the console out. Open the
-# console and correct the rule in Windows Defender Firewall from there.
+# Recovery: nothing here rolls back. If the first forced handshake fails, the new rules stay and so
+# does the template rule; if the second fails, the template rule is already gone. Either way, open
+# the VM's Proxmox web console, which does not use the guest's network, and correct the rule in
+# Windows Defender Firewall from there.
 #
 # Untagged rules are kept and reported. A rule whose name lacks the agent-cloud: tag is not this
 # playbook's: it is never added, changed or removed. The debug task names the untagged inbound
-# allows, and the verdict reports any of them that open SSH to every address.
+# allows, and the verdict reports any of them that open SSH to every address. An enabled inbound
+# allow that Windows ships with (remote management, for one) therefore stays open: this branch
+# does not make SSH the only reachable port.
 - name: "Apply the declared firewall with Windows Defender Firewall"
   become: false
   block:
