@@ -711,10 +711,16 @@ October, and it tags its records `discovery:auto` as well, so a new tagged IP ad
    cycle for `pfsense_sync` and `proxmox_discovery`, and since the latest scheduled run for `snmp_discovery`, which
    runs every six hours. Read SNMP at least 10 minutes after a scheduled run: its first proof can come up to six hours
    after the start.
-3. None of the three may show `authentication_rejected`, `credential_missing`, `partial_collection`, `transport_error`
-   or `error` in the window. `snmp_mapping_missing` is allowed: a healthy SNMP cycle logs `Error finding mapping entry`
-   (read in the October container's log). Read the `unattributed` source too: a failed secret read can be logged without
-   the collector's name.
+   This step decides. When the token ended in October, submissions from all three stopped at once.
+3. Compare the other signals with what a working agent logs, because it logs errors too. In the 13 hours before the
+   token ended, while all three submitted, the same report showed:
+   - `proxmox_discovery`: 4 `partial_collection` and 8 `error` in every cycle, one and two for each of the four nodes
+     that are switched off on purpose.
+   - `snmp_discovery`: `snmp_mapping_missing`, from the `Error finding mapping entry` warning.
+   - `unattributed`: about two `authentication_rejected` and `error` an hour, from an ingestion login retried once.
+
+   In the 23 hours after it ended, `unattributed` showed about six `authentication_rejected` an hour: the refused secret
+   reads, which are logged without the collector's name. Anything else is new, so read the log line behind it.
 4. In NetBox, a `discovery`-tagged record that only a collector writes (a Proxmox guest or a pfSense lease) has a
    `last_updated` inside the last cycle. Without a token, the NetBox Django shell on the NetBox host answers this.
    `netbox-allocate-ip.yml` in report mode (`reserve=false`) needs `secret/services/netbox:automation_api_token`, so

@@ -99,7 +99,7 @@ and why.
 | 2.19 | The app healthcheck probed the path nginx serves from the FRONTEND — green across a backend that never bound | False green | 1 | Test (probe path pinned) |
 | 2.20 | Idempotency proven on the wrong steady state: the route retire tool refused the adopted-into-managed case, and a `changed_when` parse hid its message | False-green test | 1 | Test (adopted-state case + rc-guarded parse) |
 | 2.21 | A new deploy playbook shipped without the zero-hosts pre-flight; the orchestrator recorded success with nothing deployed — **x2** | Wrong-reason pass | 2 | Test (`test_deploy_playbooks_preflight.bats` + ratchet) |
-| 2.22 | The controller fixture returned `secrets: []` where live Semaphore omits an empty secret list — **x5** (2026-11-29: the retention test gave a copied `fleecing` as a string, the job list returns an object, and the first production POST was refused; 2026-11-08: positions fixtures wrote only Alloy's one-cursor file; a fresh journal source writes `positions: {}`, and the first production cohort apply rolled back; 2026-11-10: the availability candidate fixture used Docker Compose's long volume form, `podman-compose config` keeps the short form, and the first real enabled o11y deploy refused; 2026-11-10: the post-apply Alloy binding was tested on a hand-written config, and the rendered enabled config's `module = ...` attribute refused every enabled deploy) | False-green fixture | 5 | Shared filter test + playbook fixture + real `podman-compose` output fixture + rendered Alloy config in the binding test; class guard proposed (CI runs pinned `podman-compose config`) |
+| 2.22 | The controller fixture returned `secrets: []` where live Semaphore omits an empty secret list — **x6** (2026-12-24: the SNMP warning line in a log-report test left out its `"error":` field, and the rule missed the real line; 2026-11-29: the retention test gave a copied `fleecing` as a string, the job list returns an object, and the first production POST was refused; 2026-11-08: positions fixtures wrote only Alloy's one-cursor file; a fresh journal source writes `positions: {}`, and the first production cohort apply rolled back; 2026-11-10: the availability candidate fixture used Docker Compose's long volume form, `podman-compose config` keeps the short form, and the first real enabled o11y deploy refused; 2026-11-10: the post-apply Alloy binding was tested on a hand-written config, and the rendered enabled config's `module = ...` attribute refused every enabled deploy) | False-green fixture | 6 | Shared filter test + playbook fixture + real `podman-compose` output fixture + rendered Alloy config in the binding test; class guard proposed (CI runs pinned `podman-compose config`) |
 | 2.23 | Tightened the check under test and left its fixtures alone; three negative cases passed whatever the filters did — **x2** (2026-11-28: merged per-field SMTP guard cases into multi-invalid hosts, #1246) | Vacuous test | 2 | Convention (each instance: mutation-checked) |
 | 2.24 | A local run proved a playbook the production controller or host could not run — **x3** (widened by 2.31) | Wrong-reason pass | 3 | Image references: `test_compose_image_qualified.py`; class: proposal in 2.31 |
 | 2.25 | The zero-hosts pre-flight rule named deploy playbooks only; 60 other group-targeting playbooks lack it (widens 2.21) | Wrong-reason pass | 1 | Test (`mount-caddy-certs.yml`); fleet-wide allow-list proposed |
@@ -3113,7 +3113,7 @@ Widened in 2.25.
 
 ### 2.22 Fixture hid Semaphore's empty secret projection
 
-**Occurrences: 5** — (first undated), 2026-11-08, 2026-11-10, 2026-11-10, 2026-11-29
+**Occurrences: 6** — (first undated), 2026-11-08, 2026-11-10, 2026-11-10, 2026-11-29, 2026-12-24
 
 **What happened.** Local Semaphore task 1709 ran the reviewed seed-environment
 provisioner from `dev`, then refused its newly created isolated environment as
@@ -3194,6 +3194,14 @@ was found offline by rendering the template.
 (1.26 occurrence 2), so the test passed while the production POST was refused. Why the rule did not fire: the fixture
 was written from the same input format as the code, and no list response was read. The fixture is now the object,
 red on the previous helper and under a mutation that puts `str()` back.
+
+**Occurrence 6 — 2026-12-24.** The discovery log report got a rule that keeps one harmless SNMP line out of the
+`error` signal, and its test used that line without its `"error":"no mapping entry found"` field. The test passed, and
+the report would still have counted the real line as an error. The security pass on #1349 found it before the merge,
+from the agent's source. Why the rule did not fire: I had read the message text in the container's log and wrote the
+rest of the line from memory. The fixture now holds the real line, and the report was run over 13 hours of the October
+log, which also showed that a working agent logs other errors (`plan/development/04-netbox-discovery.md`,
+"Verification").
 
 ### 2.23 Tightened the check under test, left the fixtures, and three negative cases went vacuous
 

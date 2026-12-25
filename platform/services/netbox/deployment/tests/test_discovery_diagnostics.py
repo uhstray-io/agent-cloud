@@ -124,7 +124,8 @@ def test_partial_collection_auth_retry_and_timezones_do_not_become_success():
 def test_an_snmp_ingestion_is_a_submission_of_its_own_collector():
     # The line shapes of one healthy SNMP cycle, agent 2.7.0: each names its collector in `backend`.
     result = MODULE["log_summary"](
-        b'2026-10-15T12:00:00.18Z {"level":"WARN","msg":"Error finding mapping entry","backend":"snmp_discovery"}\n'
+        b'2026-10-15T12:00:00.18Z {"level":"WARN","msg":"Error finding mapping entry","backend":"snmp_discovery",'
+        b'"error":"no mapping entry found"}\n'
         b'2026-10-15T12:00:00.42Z {"level":"INFO","msg":"entities ingested successfully","backend":"snmp_discovery"}\n'
         b'2026-10-15T12:00:21.41Z {"level":"INFO","msg":"entities ingested successfully",'
         b'"backend":"network_discovery"}\n'
