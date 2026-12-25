@@ -1122,6 +1122,8 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         play["vars"].pop("other_email", None)
     elif case == "missing-username-email-conflict":
         play["vars"].pop("other_username", None)
+    elif case == "implicit-member":
+        play["vars"].pop("member_username", None)
     if "authentik_inference_subject_username" in inventory:
         play["vars"]["authentik_inference_subject_username"] = inventory["authentik_inference_subject_username"]
     done = _ansible(tmp_path, play, extra=extra, inventory=inventory, check=case != "real", pilot=True)
