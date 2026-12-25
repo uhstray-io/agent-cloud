@@ -6,6 +6,11 @@
 # full lane, and on every promotion into main.
 paths:
   - "platform/playbooks/apply-firewall.yml"
+  # The Windows branch the play includes (tasks/apply-firewall-windows.yml) and the two requirements
+  # files that hold the ansible.windows collection it calls.
+  - "platform/playbooks/tasks/apply-firewall-windows.yml"
+  - "platform/playbooks/collections/requirements.yml"
+  - "collections/requirements.yml"
   # Files its playbook chain loads (lanes test every_file_a_playbook_chain_loads_selects_its_module).
   - "platform/playbooks/refuse-internal-extra-vars.yml"
   # ansible.cfg loads every filter plugin into every playbook run (lanes test
@@ -13,6 +18,6 @@ paths:
   - "platform/playbooks/filter_plugins/**"
 tiers:
   cli: [apply_firewall_convergence]
-  playbook: [apply_firewall_playbook, firewall_allow_groups_playbook, apply_firewall_convergence_playbook, ufw_rules_filter_playbook]
+  playbook: [apply_firewall_playbook, firewall_allow_groups_playbook, apply_firewall_convergence_playbook, ufw_rules_filter_playbook, apply_firewall_windows_playbook]
 always:
-  static: [apply_firewall, ufw_rules_filter]
+  static: [apply_firewall, ufw_rules_filter, apply_firewall_windows]
