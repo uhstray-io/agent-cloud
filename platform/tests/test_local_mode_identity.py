@@ -57,6 +57,7 @@ LINGER_LOCAL_GATES = (
     "Check the host ships podman's user boot unit",
     "Ensure the user unit directories exist",
     "Link podman-restart.service into default.target",
+    "Keep the containers that started when another one fails to start at boot",
     "Install the container retry service and timer",
     "Link the container retry timer into timers.target",
     "Start the container retry timer",
