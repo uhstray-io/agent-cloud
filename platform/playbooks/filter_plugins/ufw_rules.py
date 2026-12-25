@@ -489,12 +489,17 @@ def ufw_delete_args(spec):
 def _windows_address(text):
     """The address as the Windows firewall reads it back: IPv4 as `address/dotted-netmask` (a
     host is `/255.255.255.255`), IPv6 as `address/prefix` (a host is `/128`). `any` is returned
-    unchanged. Any other text is refused: Windows reads keywords such as `Internet` as addresses."""
+    unchanged. Any other text is refused: Windows reads keywords such as `Internet` as addresses.
+    A range that covers one whole family (`0.0.0.0/0`, `::/0`) is refused too: how Windows stores it
+    is not proven."""
     if text == "any":
         return text
     net = _network(text)
     if net is None:
         raise ValueError(f"{text!r} is not an IP address, a CIDR or any; no Windows firewall rule is built from it")
+    if net.prefixlen == 0:
+        raise ValueError(f"{text!r} covers one whole address family, which the Windows branch does not implement; "
+                         "declare a narrower range (firewall_ssh_cidrs also takes any, for both families)")
     if net.version == 4:
         return f"{net.network_address}/{net.netmask}"
     return f"{net.network_address}/{net.prefixlen}"
@@ -508,13 +513,10 @@ def ufw_windows_rules(ssh_cidrs, deny_egress=()):
     A denial with a `port` and `proto: any` is a tcp block and a udp block, because a Windows rule
     for every protocol takes no port.
 
-    `0.0.0.0/0` and `::/0` are refused: the tag spells both `any`, which on Windows is both
-    families, and how Windows stores a range covering one whole family is not proven.
+    Each declared address is checked as written, before the tag spells `0.0.0.0/0` and `::/0` `any`.
     """
     for text in [*(ssh_cidrs or []), *(e["to"] for e in deny_egress or [])]:
-        if ufw_address(text) == "any" and str(text).strip() != "any":
-            raise ValueError(f"{text!r} covers one whole address family, which the Windows branch does not "
-                             "implement; declare any for both families, or a narrower range")
+        _windows_address(str(text).strip())
     split = []
     for e in deny_egress or []:
         both = "port" in e and e.get("proto", "tcp") == "any"
