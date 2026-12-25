@@ -582,10 +582,33 @@ def _names_ssh_port(local_ports):
     return False
 
 
+def _open_item(item):
+    """One comma-separated item of a Windows `remote_addresses` that admits every source."""
+    if item in ("", "*", "any"):
+        return True
+    net = _network(item)
+    if net is not None:
+        return net.prefixlen == 0
+    lo, sep, hi = item.partition("-")
+    if not sep:
+        return False
+    try:
+        first, last = ipaddress.ip_address(lo.strip()), ipaddress.ip_address(hi.strip())
+    except ValueError:
+        return False
+    if first.version != last.version:
+        return False
+    top = 2 ** (32 if first.version == 4 else 128) - 1
+    return int(first) == 0 and int(last) == top
+
+
 def _open_to_every_source(addresses):
-    """Windows `remote_addresses` that admit any source: `*`, `any`, empty or null."""
-    text = "" if addresses is None else str(addresses).strip().lower()
-    return text in ("", "*", "any")
+    """Windows `remote_addresses` that admit any source: null or empty, `*`, `any`, a prefix of
+    length 0 (`0.0.0.0/0`, `0.0.0.0/0.0.0.0`, `::/0`), or the whole address range of its family
+    (`0.0.0.0-255.255.255.255`), in any item of a comma list."""
+    if addresses is None:
+        return True
+    return any(_open_item(item.strip().lower()) for item in str(addresses).split(","))
 
 
 def ufw_windows_state(rules, desired):

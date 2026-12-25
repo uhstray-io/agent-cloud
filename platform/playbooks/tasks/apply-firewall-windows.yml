@@ -17,7 +17,8 @@
 #      in check mode. If Windows spells an address differently, the run stops here with the
 #      template rule still in place.
 #   4. Only then remove the template rule, set the default policy (inbound block, outbound
-#      allow), prune the stale tagged rules, and force a fresh SSH handshake after each change.
+#      allow), prune the stale tagged rules. The SSH handshake is forced twice: once after the
+#      adds, while the template rule is still present, and once at the end.
 #   5. Check mode reports what a real run would change (would_change) and does not fail on it.
 #
 # SSH verify always runs: the reset_connection and win_ping tasks after the rule changes are the
@@ -93,7 +94,7 @@
         script: |
           $Ansible.Changed = $false
           $Ansible.Result = @{ connection = "$env:SSH_CONNECTION" }
-        check_mode: false
+      check_mode: false
       register: _fwwin_ssh
 
     - name: "Refuse to remove the template SSH rule unless this run's SSH source is covered"
@@ -136,7 +137,7 @@
           {{ _fwwin_state.untagged | join(', ') or 'none' }}
 
     - name: "Add each declared SSH allow (22/tcp from each admin CIDR) before any template change"
-      ansible.windows.win_firewall_rule:
+      ansible.windows.win_firewall_rule: &fwwin_rule
         name: "{{ item.name }}"
         enabled: true
         profiles: [domain, private, public]
@@ -153,17 +154,7 @@
       register: _fwwin_add_ssh
 
     - name: "Add each declared denial (outbound block) before any template change"
-      ansible.windows.win_firewall_rule:
-        name: "{{ item.name }}"
-        enabled: true
-        profiles: [domain, private, public]
-        direction: "{{ item.direction }}"
-        action: "{{ item.action }}"
-        protocol: "{{ item.protocol }}"
-        remoteip: "{{ item.remoteip }}"
-        localport: "{{ item.localport | default(omit) }}"
-        remoteport: "{{ item.remoteport | default(omit) }}"
-        state: present
+      ansible.windows.win_firewall_rule: *fwwin_rule
       loop: "{{ _fwwin_desired | rejectattr('is_ssh') | list }}"
       loop_control:
         label: "{{ item.name }}"
@@ -172,17 +163,7 @@
     - name: "Read every declared rule back in check mode; a rule Windows does not hold stops the run here"
       # Check mode changes nothing. A changed result means Windows does not hold the declared rule
       # as written, so the run stops while the template SSH rule is still there.
-      ansible.windows.win_firewall_rule:
-        name: "{{ item.name }}"
-        enabled: true
-        profiles: [domain, private, public]
-        direction: "{{ item.direction }}"
-        action: "{{ item.action }}"
-        protocol: "{{ item.protocol }}"
-        remoteip: "{{ item.remoteip }}"
-        localport: "{{ item.localport | default(omit) }}"
-        remoteport: "{{ item.remoteport | default(omit) }}"
-        state: present
+      ansible.windows.win_firewall_rule: *fwwin_rule
       loop: "{{ _fwwin_desired }}"
       loop_control:
         label: "{{ item.name }}"

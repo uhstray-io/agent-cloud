@@ -84,10 +84,10 @@ pub(super) const FILTERS: [&str; 13] = [
 ];
 
 /// The cases asserted: the 140 pytest items of `test_ufw_rules_filter.py` (2026-11-17), less the
-/// one ported to the static tier, plus the 29 Windows firewall cases written for AC-1745 (the
+/// one ported to the static tier, plus the 36 Windows firewall cases written for AC-1745 (the
 /// `windows_` items, which are not pytest items). A case dropped from this port makes the count
 /// disagree.
-const CASES: usize = 168;
+const CASES: usize = 175;
 
 /// The items asserted more than once, with how many checks each makes: one per input of a
 /// parametrized table, or per assertion of a plain test. `CASES` counts item names, so an input
@@ -1074,6 +1074,73 @@ fn ufw_filters_give_the_results_their_tests_expect() {
             declared_ssh
         ]),
         Want::Exact(empty_state),
+    );
+
+    c.case(
+        "windows_a_comma_source_list_with_one_open_item_opens_ssh",
+        "ufw_windows_state",
+        json!([[allow_in("CommaSrc", json!("22"), json!("192.0.2.9,*"))], []]),
+        Want::Exact(
+            json!({"stale": [], "stale_ssh": [], "untagged": ["CommaSrc"], "open_ssh": ["CommaSrc"]}),
+        ),
+    );
+    c.case(
+        "windows_a_comma_source_list_of_scoped_sources_does_not_open_ssh",
+        "ufw_windows_state",
+        json!([
+            [allow_in(
+                "ScopedList",
+                json!("22"),
+                json!("192.0.2.9,198.51.100.1")
+            )],
+            []
+        ]),
+        Want::Exact(
+            json!({"stale": [], "stale_ssh": [], "untagged": ["ScopedList"], "open_ssh": []}),
+        ),
+    );
+    c.case(
+        "windows_an_ipv4_zero_prefix_source_opens_ssh",
+        "ufw_windows_state",
+        json!([[allow_in("ZeroPrefix", json!("22"), json!("0.0.0.0/0"))], []]),
+        Want::Exact(
+            json!({"stale": [], "stale_ssh": [], "untagged": ["ZeroPrefix"], "open_ssh": ["ZeroPrefix"]}),
+        ),
+    );
+    c.case(
+        "windows_an_ipv4_zero_mask_source_opens_ssh",
+        "ufw_windows_state",
+        json!([[allow_in("ZeroMask", json!("22"), json!("0.0.0.0/0.0.0.0"))], []]),
+        Want::Exact(
+            json!({"stale": [], "stale_ssh": [], "untagged": ["ZeroMask"], "open_ssh": ["ZeroMask"]}),
+        ),
+    );
+    c.case(
+        "windows_an_ipv6_zero_prefix_source_opens_ssh",
+        "ufw_windows_state",
+        json!([[allow_in("ZeroV6", json!("22"), json!("::/0"))], []]),
+        Want::Exact(
+            json!({"stale": [], "stale_ssh": [], "untagged": ["ZeroV6"], "open_ssh": ["ZeroV6"]}),
+        ),
+    );
+    c.case(
+        "windows_an_ipv4_full_range_source_opens_ssh",
+        "ufw_windows_state",
+        json!([[allow_in("FullRange", json!("22"), json!("0.0.0.0-255.255.255.255"))], []]),
+        Want::Exact(
+            json!({"stale": [], "stale_ssh": [], "untagged": ["FullRange"], "open_ssh": ["FullRange"]}),
+        ),
+    );
+    c.case(
+        "windows_a_localsubnet_source_does_not_open_ssh",
+        "ufw_windows_state",
+        json!([
+            [allow_in("LocalSub", json!("22"), json!("LocalSubnet"))],
+            []
+        ]),
+        Want::Exact(
+            json!({"stale": [], "stale_ssh": [], "untagged": ["LocalSub"], "open_ssh": []}),
+        ),
     );
 
     // Every filter is called at least once (the static test pins FILTERS to the exported ones).
