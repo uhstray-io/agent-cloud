@@ -638,6 +638,153 @@ def test_reviewed_confirmation_rechecks_and_verifies_the_private_receipt():
     assert confirm["vars"]["_deploy_dir"] == "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}"
 
 
+def test_confirmation_retires_only_the_unchanged_matching_pending_transition():
+    tasks = _phase_one_tasks()
+    names = [task.get("name") for task in tasks]
+    staged = names.index("Stage the expected outcome for an already owned inference OAuth change")
+    observed = tasks[names.index("Observe the pending inference OAuth transition after staging")]
+    assert staged < names.index(observed["name"])
+    assert observed["ansible.builtin.stat"]["checksum_algorithm"] == "sha512"
+
+    confirm = next(
+        task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+        if task.get("name") == "Confirm the applied inference OAuth objects and record their identities"
+    )
+    block = confirm["block"]
+    names = [task.get("name") for task in block]
+    retire = block[names.index("Retire only the exactly confirmed inference OAuth transition")]
+    assert names.index("Require the saved inference OAuth recovery receipt to match confirmation") < names.index(
+        retire["name"]
+    )
+    assert "authentik_inference_oauth_recovery_record is not defined" in retire["when"]
+    assert retire["ansible.builtin.command"]["expand_argument_vars"] is False
+    assert retire["changed_when"] == "_inference_oauth_transition_retirement.stdout == 'retired'"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid", "malformed", "unrelated", "unsafe_mode", "changed_checksum",
+        "receipt_mismatch", "missing_receipt", "symlink", "rollback", "rollback_mismatch",
+    ],
+)
+def test_transition_removal_checks_synthetic_file_evidence(tmp_path, case):
+    task = next(
+        task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+        if task.get("name") == "Confirm the applied inference OAuth objects and record their identities"
+        for task in task["block"]
+        if task.get("name") == "Retire only the exactly confirmed inference OAuth transition"
+    )
+    code = task["ansible.builtin.command"]["argv"][2]
+    marker = tmp_path / ".inference-oauth.pending"
+    receipt = tmp_path / ".inference-oauth.last-applied"
+    confirmed = b"inference-record:synthetic-confirmed"
+    prior = b"a" * 128
+    pending = b"inference-pending:" + prior + b":" + confirmed
+    marker.write_bytes(pending)
+    receipt.write_bytes(confirmed)
+    marker.chmod(0o600)
+    receipt.chmod(0o600)
+    expected = hashlib.sha512(pending).hexdigest()
+    if case == "malformed":
+        marker.write_bytes(b"inference-pending:malformed:" + confirmed)
+        expected = hashlib.sha512(marker.read_bytes()).hexdigest()
+    elif case == "unrelated":
+        marker.write_bytes(b"inference-pending:" + prior + b":inference-record:other")
+        expected = hashlib.sha512(marker.read_bytes()).hexdigest()
+    elif case == "unsafe_mode":
+        marker.chmod(0o640)
+    elif case == "changed_checksum":
+        marker.write_bytes(b"inference-pending:" + b"b" * 128 + b":" + confirmed)
+    elif case == "symlink":
+        marker.unlink()
+        target = tmp_path / "target"
+        target.write_bytes(pending)
+        marker.symlink_to(target)
+    elif case == "receipt_mismatch":
+        receipt.write_bytes(b"inference-record:other")
+        receipt.chmod(0o600)
+    elif case == "missing_receipt":
+        receipt.unlink()
+    elif case in {"rollback", "rollback_mismatch"}:
+        pending = b"inference-pending:" + (
+            hashlib.sha512(confirmed).hexdigest().encode() if case == "rollback" else prior
+        ) + b":inference-record:synthetic-older-target"
+        marker.write_bytes(pending)
+        expected = hashlib.sha512(pending).hexdigest()
+    code = "import io, sys\nsys.stdin = io.TextIOWrapper(io.BytesIO(" + repr(confirmed) + "))\n" + code
+    environment = {key: value for key, value in harness_sandbox.env_for(tmp_path).items()
+                   if not key.startswith("GIT_")}
+    environment["HOME"] = str(tmp_path)
+    environment["TMPDIR"] = str(tmp_path)
+    result = harness_sandbox.run(
+        [sys.executable, "-c", code, str(marker), str(receipt), expected],
+        tmp_path, cwd=tmp_path, env=environment, timeout=30,
+    )
+    if case == "valid":
+        assert result.returncode == 0
+        assert not marker.exists()
+        assert result.stdout == "retired\n"
+    elif case == "rollback":
+        assert result.returncode == 0
+        assert marker.read_bytes() == pending
+        assert result.stdout == "preserved\n"
+    elif case == "symlink":
+        assert result.returncode != 0
+        assert marker.is_symlink()
+    else:
+        assert result.returncode != 0
+        assert marker.exists()
+        assert "inference OAuth transition" in result.stderr
+        assert confirmed.decode() not in result.stderr
+
+
+def test_pending_transition_survives_check_then_retires_idempotently(tmp_path):
+    tasks = _phase_one_tasks()
+    observe = next(task for task in tasks
+                   if task.get("name") == "Observe the pending inference OAuth transition after staging")
+    confirm = next(task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+                   if task.get("name") == "Confirm the applied inference OAuth objects and record their identities")
+    save = next(task for task in confirm["block"]
+                if task.get("name") == "Save the verified inference OAuth record outside the watched directory")
+    retire = next(task for task in confirm["block"]
+                  if task.get("name") == "Retire only the exactly confirmed inference OAuth transition")
+    record = "inference-record:synthetic-confirmed"
+    directory = tmp_path / "deploy"
+    directory.mkdir()
+    marker = directory / ".inference-oauth.pending"
+    receipt = directory / ".inference-oauth.last-applied"
+    pending = f"inference-pending:{hashlib.sha512(record.encode()).hexdigest()}:{record}"
+    marker.write_text(pending)
+    receipt.write_text(record)
+    marker.chmod(0o600)
+    receipt.chmod(0o600)
+    play = {
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": {
+            "_deploy_dir": str(directory),
+            "_inference_oauth_state": "present",
+            "_users_verify": {"rc": 0},
+            "_inference_oauth_verified": {"stdout_lines": [record]},
+        },
+        "tasks": [observe, {"block": [save, retire], "when": confirm["when"]}],
+    }
+    preview = _ansible(tmp_path, play, check=True)
+    assert preview.returncode == 0, preview.stdout + preview.stderr
+    assert "changed=0" in preview.stdout
+    assert marker.exists()
+
+    applied = _ansible(tmp_path, play)
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert "changed=1" in applied.stdout
+    assert not marker.exists()
+
+    repeated = _ansible(tmp_path, play)
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert "changed=0" in repeated.stdout
+    assert not marker.exists()
+
+
 @pytest.mark.parametrize(("verify_rc", "reported"), [(0, True), (2, False)])
 def test_recovery_candidate_is_reported_only_after_managed_verifier_success(tmp_path, verify_rc, reported):
     report = next(task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])

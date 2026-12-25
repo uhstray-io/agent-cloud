@@ -743,6 +743,13 @@
         - _inference_oauth_state in ['present', 'absent']
         - _inference_oauth_collision_preflight.stdout_lines | select('match', '^inference-pending:') | list | length == 1
 
+    - name: "Observe the pending inference OAuth transition after staging"
+      ansible.builtin.stat:
+        path: "{{ _deploy_dir }}/.inference-oauth.pending"
+        checksum_algorithm: sha512
+      register: _inference_oauth_pending_after_stage
+      when: _inference_oauth_state in ['present', 'absent']
+
     - name: "Place the monorepo + ensure podman/compose"
       ansible.builtin.include_tasks: tasks/place-monorepo.yml
 
@@ -1366,6 +1373,71 @@
             fail_msg: "The saved inference OAuth recovery receipt does not match the confirmed record."
             quiet: true
           when: authentik_inference_oauth_recovery_record is defined
+
+        - name: "Retire only the exactly confirmed inference OAuth transition"
+          ansible.builtin.command:
+            expand_argument_vars: false
+            argv:
+              - python3
+              - -c
+              - |
+                import hashlib
+                import os
+                import re
+                import stat
+                import sys
+
+                marker, receipt, expected_checksum = sys.argv[1:]
+                confirmed = sys.stdin.buffer.read()
+                try:
+                    marker_stat = os.lstat(marker)
+                    receipt_stat = os.lstat(receipt)
+                except FileNotFoundError:
+                    sys.exit("inference OAuth transition files changed or are missing")
+                if (not stat.S_ISREG(marker_stat.st_mode) or marker_stat.st_mode & 0o777 != 0o600
+                        or not stat.S_ISREG(receipt_stat.st_mode) or receipt_stat.st_mode & 0o777 != 0o600):
+                    sys.exit("inference OAuth transition files are unsafe")
+                nofollow = getattr(os, "O_NOFOLLOW", 0)
+                marker_fd = os.open(marker, os.O_RDONLY | nofollow)
+                receipt_fd = os.open(receipt, os.O_RDONLY | nofollow)
+                with os.fdopen(marker_fd, "rb") as marker_stream, os.fdopen(receipt_fd, "rb") as receipt_stream:
+                    marker_open_stat = os.fstat(marker_stream.fileno())
+                    receipt_open_stat = os.fstat(receipt_stream.fileno())
+                    if (not os.path.samestat(marker_stat, marker_open_stat)
+                            or not os.path.samestat(receipt_stat, receipt_open_stat)):
+                        sys.exit("inference OAuth transition files changed during confirmation")
+                    pending = marker_stream.read()
+                    saved = receipt_stream.read()
+                match = re.fullmatch(rb"inference-pending:([0-9a-f]{128}):(inference-record:[^\r\n]+)", pending)
+                if (not match or saved != confirmed
+                        or hashlib.sha512(pending).hexdigest() != expected_checksum):
+                    sys.exit("inference OAuth transition does not match the confirmed receipt")
+                if match.group(2) != confirmed and match.group(1).decode() != hashlib.sha512(confirmed).hexdigest():
+                    sys.exit("inference OAuth transition prior receipt does not match confirmation")
+                current_stat = os.lstat(marker)
+                current_receipt_stat = os.lstat(receipt)
+                if (not os.path.samestat(marker_stat, current_stat)
+                        or not os.path.samestat(receipt_stat, current_receipt_stat)
+                        or current_stat.st_mtime_ns != marker_open_stat.st_mtime_ns
+                        or current_stat.st_size != marker_open_stat.st_size
+                        or current_receipt_stat.st_mtime_ns != receipt_open_stat.st_mtime_ns
+                        or current_receipt_stat.st_size != receipt_open_stat.st_size):
+                    sys.exit("inference OAuth transition files changed before retirement")
+                if match.group(2) == confirmed:
+                    os.unlink(marker)
+                    print("retired")
+                else:
+                    print("preserved")
+              - "{{ _deploy_dir }}/.inference-oauth.pending"
+              - "{{ _deploy_dir }}/.inference-oauth.last-applied"
+              - "{{ _inference_oauth_pending_after_stage.stat.checksum | default('') }}"
+            stdin: "{{ _inference_oauth_verified.stdout_lines | select('match', '^inference-record:') | first }}"
+            stdin_add_newline: false
+          changed_when: _inference_oauth_transition_retirement.stdout == 'retired'
+          register: _inference_oauth_transition_retirement
+          when:
+            - authentik_inference_oauth_recovery_record is not defined
+            - _inference_oauth_pending_after_stage.stat.exists | default(false)
 
     - name: "Blueprint verify: result"
       ansible.builtin.debug:
