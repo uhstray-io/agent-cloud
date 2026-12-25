@@ -9,6 +9,8 @@
 # ExecStart returns, and the published port would die with them.
 # A container must be seen stopped on two checks 5 s apart, so a container that is
 # mid-restart is left alone.
+# `podman start` also starts what the container requires, so a container is skipped while a
+# `restart: always` one it requires is `exited`: a database stopped on purpose stays stopped.
 # The log levels keep systemd's own two lines a minute out of the journal, not podman's.
 [Unit]
 Description=Start restart=always containers that podman left stopped
@@ -16,4 +18,4 @@ Description=Start restart=always containers that podman left stopped
 Type=oneshot
 LogLevelMax=notice
 SyslogLevel=notice
-ExecStart=/bin/sh -c 'left() { podman ps -a --filter restart-policy=always --format "{{.State}} {{.ID}}" | sed -n "s/^stopped //p"; }; first=$(left); [ -n "$first" ] || exit 0; sleep 5; for c in $(left); do case "$first" in *"$c"*) systemd-run --user --scope --quiet podman start "$c" ;; esac; done'
+ExecStart=/bin/sh -c 'ids() { podman ps -a --filter restart-policy=always --format "{{.State}} {{.ID}}" | sed -n "s/^$1 //p"; }; first=$(ids stopped); [ -n "$first" ] || exit 0; sleep 5; parked=$(ids exited); for c in $(ids stopped); do case "$first" in *"$c"*) ;; *) continue ;; esac; needs=$(podman inspect --format "{{.Dependencies}}" "$c"); for p in $parked; do case "$needs" in *"$p"*) continue 2 ;; esac; done; systemd-run --user --scope --quiet podman start "$c"; done'
