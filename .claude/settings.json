@@ -11,5 +11,5 @@
         ]
       }
     ]
-  }
+  ,"SessionStart":[{"hooks":[{"type":"command","command":"bash .huhhb/packages/plane-work-tracking/hooks/plane-binding.sh"}]}]}
 }
