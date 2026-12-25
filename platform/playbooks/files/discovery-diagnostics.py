@@ -53,8 +53,11 @@ SIGNALS = {
     "transport_error": r"connection refused|connection reset|no route to host|timed? out|timeout|TLS handshake",
     "credential_missing": r"missing .*credential|credential.*not found|secret.*not found",
     "partial_collection": r"skipping .*offline|partial collection|pagination.*failed",
-    "submission_message": r"Policy .*Successfully ingested \d+ entities",
-    "error": r"\berror\b|\bexception\b|\bfailed\b",
+    # The worker collectors log the first form, the agent's own SNMP and network backends the second.
+    "submission_message": r"Policy .*Successfully ingested \d+ entities|entities ingested successfully",
+    # A healthy SNMP cycle logs this one too, so the whole line, its `"error":` field included, is not an error.
+    "snmp_mapping_missing": r"\berror finding mapping entry\b",
+    "error": r"^(?!.*\berror finding mapping entry\b).*\b(?:error|exception|failed)\b",
     "success_message": r"\bsuccess(?:ful|fully)?\b|\bcompleted\b",
 }
 

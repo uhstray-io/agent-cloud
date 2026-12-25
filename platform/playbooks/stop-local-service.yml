@@ -29,9 +29,9 @@
 #     podman-compose with an unpinned `pip3 install podman-compose` when the image lacks it
 #     (bootstrap-local-dev.yml:992), so which version it runs is not recorded in the repo.
 #   - A container listed in stop_extra_containers is NOT restarted by the service's Deploy: it
-#     was never part of the compose project. NetBox's `netbox-orb-agent` comes back only through
+#     was never part of the compose project. NetBox's `netbox-orb-agent` comes back through
 #     its own "Deploy Orb Agent (Local)" template (deploy-netbox.yml: "Orb Agent is a separate
-#     workflow").
+#     workflow"), or at the next machine boot, because it is on `restart: always`.
 #
 # LOCAL-DEV ONLY, by design. Every host of the play must be named `<name>-local` (the name every
 # local-dev inventory gives its host: platform/inventory/local-dev.yml.example); anything else

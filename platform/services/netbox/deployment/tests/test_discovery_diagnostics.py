@@ -121,6 +121,38 @@ def test_partial_collection_auth_retry_and_timezones_do_not_become_success():
     assert "synthetic-secret" not in json.dumps(result)
 
 
+def test_an_snmp_ingestion_is_a_submission_of_its_own_collector():
+    # The line shapes of one healthy SNMP cycle, agent 2.7.0: each names its collector in `backend`.
+    result = MODULE["log_summary"](
+        b'2026-10-15T12:00:00.18Z {"level":"WARN","msg":"Error finding mapping entry","backend":"snmp_discovery",'
+        b'"error":"no mapping entry found"}\n'
+        b'2026-10-15T12:00:00.42Z {"level":"INFO","msg":"entities ingested successfully","backend":"snmp_discovery"}\n'
+        b'2026-10-15T12:00:21.41Z {"level":"INFO","msg":"entities ingested successfully",'
+        b'"backend":"network_discovery"}\n'
+    )
+    submitted = {r["source"]: r["last"] for r in result["signals"] if r["signal"] == "submission_message"}
+    assert submitted == {
+        "snmp_discovery": "2026-10-15T12:00:00.42Z",
+        "network_discovery": "2026-10-15T12:00:21.41Z",
+    }
+    assert {r["signal"] for r in result["signals"] if r["source"] == "snmp_discovery"} == {
+        "submission_message",
+        "success_message",
+        "snmp_mapping_missing",
+    }
+
+
+def test_any_other_warning_that_reports_a_failure_stays_an_error():
+    result = MODULE["log_summary"](
+        b'2026-10-15T12:00:00Z {"level":"WARN","msg":"failed to fetch secret","backend":"snmp_discovery"}\n'
+        b'2026-10-15T12:00:01Z {"level":"WARN","msg":"error reading policy","backend":"network_discovery"}\n'
+    )
+    assert {(r["source"], r["signal"]) for r in result["signals"]} == {
+        ("snmp_discovery", "error"),
+        ("network_discovery", "error"),
+    }
+
+
 def test_failed_reads_remain_visible_without_raw_exceptions():
     def fail(_argv):
         raise RuntimeError("synthetic-secret")

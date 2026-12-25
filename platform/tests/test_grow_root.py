@@ -25,6 +25,7 @@ PLAYBOOKS = {
     "grow-skynet-root.yml": ("skynet_svc", "Grow skynet Root (Dev)"),
     "grow-agentgateway-root.yml": ("agentgateway_svc", "Grow agentgateway Root (Dev)"),
     "grow-plane-root.yml": ("plane_svc", "Grow Plane Root (Dev)"),
+    "grow-netbox-root.yml": ("netbox_svc", "Grow NetBox Root (Dev)"),
 }
 GiB = 1024 ** 3
 

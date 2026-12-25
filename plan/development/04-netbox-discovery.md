@@ -618,6 +618,38 @@ So the six paths above hold no readable value. With their policies unresolvable,
 agent reports `unknown policy ID` and the scanner exits 1 — which is why `pfsense_sync`,
 `proxmox_discovery` and `snmp_discovery` have all been silently inert.
 
+### Correction, 2026-12-24: the agent's OpenBao token expires, and it does not log in again
+
+The diagnosis above does not fit the logs of the container deployed on 2026-10-14 (read on the NetBox host,
+2026-12-24). That container started at 13:09 UTC and read every secret: the Proxmox and pfSense collectors
+produced entities until 14:00 UTC on 2026-10-15. Its last "Token renewed" line is 12:13 UTC that day, about 23 hours
+after the start. From 14:00 UTC every read answered `403 permission denied`, `secret/services/netbox` included, a path
+`orb-agent.hcl` grants. The agent logs in once, renews that token, and does not log in again when the token reaches its
+maximum lifetime. The network scan went on until the container stopped on 2026-12-07.
+
+The outage above may have the same cause: Deploy Orb Agent ran on 2026-04-22 (Semaphore task 167) and the last
+discovery-tagged write is 2026-04-23. That is an inference. `network_discovery` writes the same tag, so the April date
+does not show which collector wrote. The October container does show all three working for about a day after a deploy:
+Proxmox and pfSense as above, and SNMP, which runs every six hours, ingested entities four times, from 18:00 UTC on
+2026-10-14 to 12:00 UTC on 2026-10-15.
+
+Not verified: the live AppRole's `token_max_ttl` (24 hours is inferred from the times above).
+
+The fix is an upgrade, not a permission change. The image in use is 2.7.0 (2026-02-24), and the deploy never pulls a
+newer one, because it runs the `latest` tag that is already on the host. A pinned version and digest ends that: the
+engine pulls an image the host does not hold. Upstream made the agent log in again when its
+token ends in netboxlabs/orb-agent#793 (2026-11-09), first released in 2.18.0 (2026-12-03). Operator's decision,
+2026-12-24: pin 2.18.0, test it (the throwaway test below, because local-dev has no NetBox stack), then grow the NetBox
+root filesystem (`Grow NetBox Root (Dev)`: it was 95% full, too little room for a new image), then deploy the agent.
+Until the deploy, do not run `Provision AppRole - Orb Agent` as it stands:
+`tasks/manage-approle.yml` would give the token a 2-hour maximum and 25 uses, which is shorter still.
+
+Throwaway test, 2026-12-24 (a local OpenBao 2.5.4 with a fake AppRole whose token lives 20 seconds and at most 60
+seconds, not the live role): image 2.7.0 got `403 permission denied` within two minutes and never logged in again.
+Image 2.18.0 logged in again four times in four minutes, with no 403 and no error. Both installed the pfSense and
+Proxmox workers and accepted their policies. Not shown: a logged read after the maximum lifetime, records reaching
+Diode, and whether the live AppRole's secret_id is still valid.
+
 ## Scope of impact
 
 - **IPAM is stale as an authority.** Anything that trusts NetBox to know what addresses
@@ -638,6 +670,9 @@ agent reports `unknown policy ID` and the scanner exits 1 — which is why `pfse
   `deploy-github-runner.yml` now have) before guessing further.
 
 ## Fix plan, in order
+
+> **Superseded 2026-12-24.** The secrets were readable on 2026-10-14 and 2026-10-15, so steps 1 to 4 do not address
+> the cause. Follow "Correction, 2026-12-24" above instead, and do not re-apply the AppRole.
 
 Only step 1 is fully code-managed today; steps 2 and 3 need material only an operator
 holds.
@@ -664,17 +699,32 @@ holds.
 
 ## Verification (the test this issue was found by)
 
-After step 1, wait one 15-minute cycle and re-run the check. Both are read-only:
+One good cycle is not proof: the collectors work for about a day after every start. Check after one 15-minute cycle,
+and again more than 25 hours after the start. Both checks are read-only.
 
-- Through automation: `netbox-allocate-ip.yml` in report mode (`reserve=false`) names
-  addresses and reports whether each is recorded, with id/status/dns_name/description/tags.
-  Needs `secret/services/netbox:automation_api_token`, so it is blocked until the
-  adjacent blocker above is cleared.
-- Directly, no token needed: the NetBox Django shell on the NetBox host, querying
-  `ipam.models.IPAddress.objects.filter(address__net_host=...)`.
+Read each collector on its own. The network scan (`network_discovery`) kept running after the other three failed in
+October, and it tags its records `discovery:auto` as well, so a new tagged IP address says nothing about them.
 
-Success is a `discovery`-tagged record appearing for a host nobody registered by hand,
-with a `last_updated` inside the last cycle.
+1. Run `Check Discovery Pipeline` (`check-discovery.yml`) over the window since the start. It reports the agent's log
+   signals per source.
+2. Each of the three must show a `submission_message` of its own whose `last` time is recent: inside the last 15-minute
+   cycle for `pfsense_sync` and `proxmox_discovery`, and since the latest scheduled run for `snmp_discovery`, which
+   runs every six hours. Read SNMP at least 10 minutes after a scheduled run: its first proof can come up to six hours
+   after the start.
+   This step decides. When the token ended in October, submissions from all three stopped at once.
+3. Compare the other signals with what a working agent logs, because it logs errors too. In the 13 hours before the
+   token ended, while all three submitted, the same report showed:
+   - `proxmox_discovery`: 4 `partial_collection` and 8 `error` in every cycle, one and two for each of the four nodes
+     that are switched off on purpose.
+   - `snmp_discovery`: `snmp_mapping_missing`, from the `Error finding mapping entry` warning.
+   - `unattributed`: about two `authentication_rejected` and `error` an hour, from an ingestion login retried once.
+
+   In the 23 hours after it ended, `unattributed` showed about six `authentication_rejected` an hour: the refused secret
+   reads, which are logged without the collector's name. Anything else is new, so read the log line behind it.
+4. In NetBox, a `discovery`-tagged record that only a collector writes (a Proxmox guest or a pfSense lease) has a
+   `last_updated` inside the last cycle. Without a token, the NetBox Django shell on the NetBox host answers this.
+   `netbox-allocate-ip.yml` in report mode (`reserve=false`) needs `secret/services/netbox:automation_api_token`, so
+   it is blocked until the adjacent blocker above is cleared.
 
 ## Do not
 

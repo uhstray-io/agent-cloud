@@ -9,9 +9,10 @@
 //!
 //! Replaces `platform/tests/test_restart_policy.bats` (plan 24, Phase 1 pilot).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use agent_cloud_tests::repo;
+use agent_cloud_tests::text;
 use agent_cloud_tests::yaml::{self, Node};
 
 const COMPOSE_SPECS: [&str; 4] = [
@@ -153,6 +154,43 @@ fn no_container_is_started_with_restart_unless_stopped() {
         ],
     );
     assert!(hits.is_empty(), "{}", hits.join("\n"));
+}
+
+/// A container started by hand with `run -d` declares its policy on the command line; with none it
+/// stays down after a reboot. The NetBox orb agent was down for 17 days this way (docs/MISTAKES.md
+/// 10.15, occurrence 2). The local-dev bootstrap is exempt: it runs on a workstation, and starts its
+/// own stopped containers when run again.
+#[test]
+fn every_detached_run_names_restart_always() {
+    let hits = repo::grep(
+        "run (-d|--detach)",
+        &[
+            "platform",
+            ":!platform/tests",
+            ":!platform/playbooks/bootstrap-local-dev.yml",
+            ":!*.md",
+        ],
+    );
+    assert!(!hits.is_empty(), "no detached container start was found");
+
+    let files: BTreeSet<&str> = hits
+        .iter()
+        .filter_map(|hit| hit.split(':').next())
+        .collect();
+    let mut missing = Vec::new();
+    for file in files {
+        // One line per command, its backslash continuations joined.
+        let commands = text::read(file).replace("\\\n", " ");
+        for command in commands.lines() {
+            if text::any_line(command, "run (-d|--detach)")
+                && !text::any_line(command, "--restart[= ]+always")
+            {
+                missing.push(format!("{file}: {}", command.trim()));
+            }
+        }
+    }
+
+    assert!(missing.is_empty(), "no `--restart always`: {missing:#?}");
 }
 
 #[test]

@@ -99,7 +99,7 @@ and why.
 | 2.19 | The app healthcheck probed the path nginx serves from the FRONTEND — green across a backend that never bound | False green | 1 | Test (probe path pinned) |
 | 2.20 | Idempotency proven on the wrong steady state: the route retire tool refused the adopted-into-managed case, and a `changed_when` parse hid its message | False-green test | 1 | Test (adopted-state case + rc-guarded parse) |
 | 2.21 | A new deploy playbook shipped without the zero-hosts pre-flight; the orchestrator recorded success with nothing deployed — **x2** | Wrong-reason pass | 2 | Test (`test_deploy_playbooks_preflight.bats` + ratchet) |
-| 2.22 | The controller fixture returned `secrets: []` where live Semaphore omits an empty secret list — **x5** (2026-11-29: the retention test gave a copied `fleecing` as a string, the job list returns an object, and the first production POST was refused; 2026-11-08: positions fixtures wrote only Alloy's one-cursor file; a fresh journal source writes `positions: {}`, and the first production cohort apply rolled back; 2026-11-10: the availability candidate fixture used Docker Compose's long volume form, `podman-compose config` keeps the short form, and the first real enabled o11y deploy refused; 2026-11-10: the post-apply Alloy binding was tested on a hand-written config, and the rendered enabled config's `module = ...` attribute refused every enabled deploy) | False-green fixture | 5 | Shared filter test + playbook fixture + real `podman-compose` output fixture + rendered Alloy config in the binding test; class guard proposed (CI runs pinned `podman-compose config`) |
+| 2.22 | The controller fixture returned `secrets: []` where live Semaphore omits an empty secret list — **x6** (2026-12-24: the SNMP warning line in a log-report test left out its `"error":` field, and the rule missed the real line; 2026-11-29: the retention test gave a copied `fleecing` as a string, the job list returns an object, and the first production POST was refused; 2026-11-08: positions fixtures wrote only Alloy's one-cursor file; a fresh journal source writes `positions: {}`, and the first production cohort apply rolled back; 2026-11-10: the availability candidate fixture used Docker Compose's long volume form, `podman-compose config` keeps the short form, and the first real enabled o11y deploy refused; 2026-11-10: the post-apply Alloy binding was tested on a hand-written config, and the rendered enabled config's `module = ...` attribute refused every enabled deploy) | False-green fixture | 6 | Shared filter test + playbook fixture + real `podman-compose` output fixture + rendered Alloy config in the binding test; class guard proposed (CI runs pinned `podman-compose config`) |
 | 2.23 | Tightened the check under test and left its fixtures alone; three negative cases passed whatever the filters did — **x2** (2026-11-28: merged per-field SMTP guard cases into multi-invalid hosts, #1246) | Vacuous test | 2 | Convention (each instance: mutation-checked) |
 | 2.24 | A local run proved a playbook the production controller or host could not run — **x3** (widened by 2.31) | Wrong-reason pass | 3 | Image references: `test_compose_image_qualified.py`; class: proposal in 2.31 |
 | 2.25 | The zero-hosts pre-flight rule named deploy playbooks only; 60 other group-targeting playbooks lack it (widens 2.21) | Wrong-reason pass | 1 | Test (`mount-caddy-certs.yml`); fleet-wide allow-list proposed |
@@ -140,18 +140,18 @@ and why.
 | 3.11 | Made a deploy stop recreating containers without auditing a step that relied on it; a directory reset under a live bind mount emptied Authentik's custom blueprints in prod | Live state | 1 | Test (`test_no_bind_mount_dir_delete.py` + FORCE_RECREATE case in `test_compose_up_if_changed.bats`); widened by 3.24 |
 | 3.12 | Launched two `(Dev)` deploys through the API without `service_branch`; Semaphore applies survey defaults only in its form, so both hosts checked out `main` under Dev playbooks | Live state | 1 | Playbook guard (`assert-placement-branch.yml`) + launcher default fill + tests (`test_placement_branch_guard.py`, `test_semaphore_launch.py`, mutation-checked) |
 | 3.13 | The `dev` -> `main` promotion merge let the repo's delete-head-branch-on-merge setting delete `dev`, the long-lived integration branch; the main -> dev sync then failed | Live state | 1 | Ruleset (`protect-dev.json`, deletion rule) + test (`test_ruleset_protect_dev.py`); live since 2026-10-08 |
-| 3.14 | Ran a real rollback drill on the strength of a dry run that skips the step that failed; the gateway came up broken and stayed down ~6 minutes | Live state | 1 | Test (`test_rollback_inference_route.py`: validation before recreate, auto-restore on a failed readiness) |
+| 3.14 | **x2** — Ran a real rollback drill on the strength of a dry run that skips the step that failed; the gateway came up broken and stayed down ~6 minutes (x2: 2026-12-24, told the operator an o11y deploy would restart no containers, from a dry run that skips the container step; it recreated seven and Grafana answered 502 for about a minute) | Live state | 2 | Test (`test_rollback_inference_route.py`: validation before recreate, auto-restore on a failed readiness); reading a dry run's change list Convention |
 | 3.15 | **x2** — A real `(Dev)` deploy carried `dev` changes no real run had loaded: o11y telemetry down ~1h45m (2026-10-13); the Dispatch Console crash-looped on a `flows.json` contract split across two PRs (2026-10-30) | Live state | 2 | Convention + contract test for the console case (launcher refusal on unproven changes proposed) |
 | 3.16 | A local Semaphore container recreate minted a new encryption key while its database lived on; every encrypted environment input became undecryptable and the next seed failed | Live state | 1 | Bootstrap (config on the data volume + carry-forward before any recreate) + test (`test_local_semaphore_config_persistence.py`, mutation-checked) |
 | 3.17 | A dry-run-then-real shell loop launched the real Semaphore run after the dry run failed (local; the real run failed at the same check and changed nothing) | Process | 1 | Convention |
 | 3.18 | Knew the Semaphore root was at its limit and routed the guest grow through a review cycle; the root filled and Postgres crashed about 1.5h before an operator-side grow was authorized | Live state | 1 | Convention (root-disk alert proposed, plan 18 Phase 4) |
 | 3.19 | Grew the down Semaphore root, then ran an unbounded diagnostic before restarting it; the restart came ~11.5h later | Live state | 1 | Convention |
-| 3.20 | **x3** — Launched production Semaphore tasks at the top of the hour, into the scheduled burst; the shared inventory file was removed mid-parse, failing my task; the same race may have caused the four scheduled tasks that started with it to fail (inferred, not proven) (x2: three more launches in forbidden minutes, no failure; x3: 2026-12-04, two launches in forbidden minutes, one failed on the empty inventory) | Live state | 3 | Launcher guard proposed as Plane AC-1393; per-task inventory proposed; widened by 3.22 |
+| 3.20 | **x4** — Launched production Semaphore tasks at the top of the hour, into the scheduled burst; the shared inventory file was removed mid-parse, failing my task; the same race may have caused the four scheduled tasks that started with it to fail (inferred, not proven) (x2: three more launches in forbidden minutes, no failure; x3: 2026-12-04, two launches in forbidden minutes, one failed on the empty inventory; x4: 2026-12-24, a launch 40 s after the :15 slot failed on the empty inventory, and the five-minute unseal schedule leaves no minute the rule allows) | Live state | 4 | Launcher guard proposed as Plane AC-1393; per-task inventory proposed; widened by 3.22 |
 | 3.21 | Merged and synced two shared-inventory switches for a mode never run in production (availability probes on, Alloy self-source declared native) before any proof run read them; every `Deploy o11y` refused until both were reverted (related: 3.15) | Live state | 1 | Convention (merge such a switch off; prove it first); read-only pre-enable gate run proposed |
-| 3.22 | **x4** — A manual launch in a minute 3.20 allows ran into the next schedule slot; the scheduled liveness check that started there failed on an empty shared inventory (link inferred from timing, not proven); widens 3.20 (x2: a check-mode run estimated from older runs ended 21 s into the next slot; that slot's task passed; x4: 2026-12-07, a launch went ahead while the read before it showed a scheduled task still running; that task passed) | Live state | 4 | Convention (finish before the next slot, or accept and check); launcher duration check proposed; Plane AC-1402 |
+| 3.22 | **x5** — A manual launch in a minute 3.20 allows ran into the next schedule slot; the scheduled liveness check that started there failed on an empty shared inventory (link inferred from timing, not proven); widens 3.20 (x2: a check-mode run estimated from older runs ended 21 s into the next slot; that slot's task passed; x4: 2026-12-07, a launch went ahead while the read before it showed a scheduled task still running; that task passed; x5: 2026-12-24, a dry run ended three seconds into an OpenBao unseal run, which failed on the empty inventory) | Live state | 5 | Convention (finish before the next slot, or accept and check); launcher duration check proposed; Plane AC-1402 |
 | 3.23 | Ran an 18-minute production drill whose second deploy clones the moving `dev` head against a SHA pinned at launch; three merges landed mid-drill and the restore refused, leaving the drilled projection live | Live state | 1 | Convention |
 | 3.24 | A deploy placed files OPA reads only at startup and never restarted it; production OPA served its 2026-11-01 policies until 2026-11-12, twelve policy commits not live (widens 3.11) | Live state | 1 | Test for OPA (`opa:` cases in `test_compose_up_if_changed.bats`); general form Convention; verify gap AC-845 |
-| 3.25 | A read-only survey reported the latest node-wide Proxmox backup task failing for lack of space on 2026-10-14; it was filed as evidence for an o11y gate, not raised as an incident, and the nightly backups kept failing almost every night for four more weeks | Live state | 1 | Convention; backup-failure and backup-storage alert proposed |
+| 3.25 | **x2** — A read-only survey reported the latest node-wide Proxmox backup task failing for lack of space on 2026-10-14; it was filed as evidence for an o11y gate, not raised as an incident, and the nightly backups kept failing almost every night for four more weeks (x2: 2026-12-24, every node's nightly backup had failed for lack of space for about a week, after a Ceph disk service gave up at a reboot; no alert existed, so nobody saw it) | Live state | 2 | Convention; backup-failure and backup-storage alert proposed |
 | 4.1 | `while read` silently dropped an unterminated final line | Data handling | 1 | Convention |
 | 4.2 | Stored `.env` values without stripping surrounding quotes | Data handling | 1 | Convention |
 | 4.3 | Used a real internal IP address as a test vector | Data leak | 1 | Pre-commit (existing) |
@@ -260,7 +260,7 @@ and why.
 | 10.12 | A numeric id crossed the Ansible→JSON boundary as a string, so an `!==` guard fired on every issue it checked | Silent type coercion | 1 | Test |
 | 10.13 | `tofu validate` + `plan` passed a ruleset attribute the Cloudflare API rejects on create | Schema ≠ API acceptance | 1 | Convention |
 | 10.14 | A source-address allowlist was proven only where it could not fail, then failed closed in prod | Test that cannot fail | 1 | Convention |
-| 10.15 | Reboot survival was asserted for podman containers and never exercised; the boot unit starts only `restart: always`, and its rootless half was never enabled — OpenBao sat down three days | Mechanism never exercised | 1 | Test (restart policy + boot unit, mutation-proven) |
+| 10.15 | **x2** — Reboot survival was asserted for podman containers and never exercised; the boot unit starts only `restart: always`, and its rootless half was never enabled — OpenBao sat down three days (x2: 2026-12-24, the NetBox orb agent had been down 17 days: its playbook ran it with no restart policy, which the test did not refuse) | Mechanism never exercised | 2 | Test (restart policy, detached `run`, boot unit; mutation-proven) |
 | 10.16 | The agentgateway deploy was proven only on ansible-core 2.16, which hid a list-concatenation failure on 2.19+ | Test that cannot fail | 2 | Test (real evaluation, current ansible-core) |
 | 10.17 | A task read `secrets`, which exists only inside manage-secrets' template task: the agentgateway key guard (task 1177) and the step-ca issuer add (task 1971) (widened by 10.32) — **x2** — **x3** (2026-11-09: deploy-console.yml's verify play read a flag defined only in Phase 1's `vars:`, so console deploys after #934 would fail; found by check-mode task 14234) — **x4** (2026-11-09: the console deploy's launch-gate probe sent a bodiless POST, which the gate answers 400 before authenticating, so it could never get its 401; production task 14248) | Mechanism never exercised | 4 | Test (`test_manage_secrets_scope.py`, `test_play_vars_scope.py`, `test_console_gate_probe.py`) |
 | 10.18 | Dry runs of five production playbooks could never pass; a register from a task check mode skips was read later, and nothing had ever run them — **x3** (a dry run reading state it never creates, twice more) | Mechanism never exercised | 3 | Test for #308/#313/#314/#319 and for each later fix; class Convention, **a guard is now owed** (count 3) |
@@ -3113,7 +3113,7 @@ Widened in 2.25.
 
 ### 2.22 Fixture hid Semaphore's empty secret projection
 
-**Occurrences: 5** — (first undated), 2026-11-08, 2026-11-10, 2026-11-10, 2026-11-29
+**Occurrences: 6** — (first undated), 2026-11-08, 2026-11-10, 2026-11-10, 2026-11-29, 2026-12-24
 
 **What happened.** Local Semaphore task 1709 ran the reviewed seed-environment
 provisioner from `dev`, then refused its newly created isolated environment as
@@ -3194,6 +3194,14 @@ was found offline by rendering the template.
 (1.26 occurrence 2), so the test passed while the production POST was refused. Why the rule did not fire: the fixture
 was written from the same input format as the code, and no list response was read. The fixture is now the object,
 red on the previous helper and under a mutation that puts `str()` back.
+
+**Occurrence 6 — 2026-12-24.** The discovery log report got a rule that keeps one harmless SNMP line out of the
+`error` signal, and its test used that line without its `"error":"no mapping entry found"` field. The test passed, and
+the report would still have counted the real line as an error. The security pass on #1349 found it before the merge,
+from the agent's source. Why the rule did not fire: I had read the message text in the container's log and wrote the
+rest of the line from memory. The fixture now holds the real line, and the report was run over 13 hours of the October
+log, which also showed that a working agent logs other errors (`plan/development/04-netbox-discovery.md`,
+"Verification").
 
 ### 2.23 Tightened the check under test, left the fixtures, and three negative cases went vacuous
 
@@ -4501,7 +4509,7 @@ unverified: that it blocks the automatic head-branch deletion in practice; the n
 
 ### 3.14 Ran a real rollback drill on the strength of a dry run that skips the step that failed
 
-**Occurrences: 1** — 2026-10-09
+**Occurrences: 2** — 2026-10-09, 2026-12-24
 
 **What happened.** On 2026-10-09 the `gateway-config` mode of "Rollback Inference Route (Dev)" was
 run for real on production (Semaphore task 3844) after its dry run (task 3843) passed. The run
@@ -4537,6 +4545,13 @@ gateway was recreated without `compose.tls.yml` and its `./certs` mount and exit
 watch configured file paths: /certs/agw-server/current/cert.pem" (see 1.23). Validating the previous
 config first and restoring the replaced one are kept as defence, but neither addressed this failure:
 the previous config was not the problem, and the restore failed the same way.
+
+**Occurrence 2 — 2026-12-24.** Restoring a host mapping after a power outage, I ran `Deploy o11y (Dev)` in check mode
+(Semaphore task 41220). It listed two changes, a checkout and the mapping, and I told the operator that no containers would
+restart. The real run (task 41226) recreated seven containers in its `deploy.sh` step, which check mode skips, and Grafana
+answered 502 from about 17:35:53 to 17:36:31 UTC. The deploy was needed and nothing was lost. Why the rule did not fire: I read
+the list of changed tasks and did not list the skipped ones. "The dry run shows no restart" is not evidence for a deploy that
+runs `deploy.sh` through a `shell` task, because check mode skips that task.
 
 ### 3.15 A proof run deployed unproven `dev` merges to production
 
@@ -4702,7 +4717,7 @@ every remote command in a recovery with `timeout`.
 
 ### 3.20 Launched production tasks into the scheduled burst and broke the shared inventory
 
-**Occurrences: 3** — 2026-11-07, 2026-11-10, 2026-12-04
+**Occurrences: 4** — 2026-11-07, 2026-11-10, 2026-12-04, 2026-12-24
 
 **What happened.** On 2026-11-07, running the journal collector rollout (2.3b.5), I launched
 `Deploy o11y Journal Collector (Dev)` at 21:00:10 UTC (task 13410) and its dry-run apply at 22:00:36
@@ -4756,6 +4771,14 @@ nor 19:53. The rule did not fire because it was not recalled: the first approval
 carried a timing condition that was taken as complete. Three occurrences retire `Convention`; the launcher guard this
 entry proposes is now Plane AC-1393.
 
+**Occurrence 4 — 2026-12-24.** Restoring the inference gateway after a power outage, I launched `Deploy agentgateway
+(Dev)` in check mode at 17:15:40 UTC (task 41212), 40 seconds after the :15 slot. It failed at 17:15:45 on "The inventory
+could not be parsed or contained no hosts". The launch printed the clock but nothing acted on it. The rule could not have been
+followed anyway: `Unseal OpenBao (Dev)` runs at `4-59/5 * * * *`, so with the other schedules a slot falls at least every
+five minutes, and no free minute is five minutes after the last one. The minutes listed in the rule above predate that schedule
+and are wrong today (:09, :29, :39 and :59 are unseal slots). Until the per-task inventory copy exists, launch 25 seconds or
+more after a slot, once no other task is running.
+
 ### 3.21 Shared-inventory switches merged and synced before any run had read them
 
 **What happened.** For observability task 2.3c (endpoint availability probes), site-config PR 157
@@ -4788,7 +4811,7 @@ switch can be proven before it is merged. Related: 3.15 (unproven `dev` changes 
 
 ### 3.22 A launch in an allowed minute ran into the next schedule slot; the liveness check there failed on the shared inventory (link inferred)
 
-**Occurrences: 4** — 2026-11-10, 2026-11-27, 2026-12-02, 2026-12-07
+**Occurrences: 5** — 2026-11-10, 2026-11-27, 2026-12-02, 2026-12-07, 2026-12-24
 
 **What happened.** On 2026-11-10 I launched `Provision VM` at 23:08:00 UTC (task 14728) and `Resize VM` at
 23:09:41 UTC (task 14729), both in check mode, both in minutes 3.20's rule allows (:05 to :09). Each ran past
@@ -4834,6 +4857,14 @@ recent durations, which closes it.
 
 **Occurrence 4 — 2026-12-07.** According to the batch coordinator's record (batch agentgateway-updates, decision 93), the real launch of `Recover VM Guest (Dev)` (Semaphore task 27392) started at 20:35:15 UTC. The read of running tasks at 20:35:10 UTC showed scheduled task 27388 (template 234, 20:30:01 to 20:35:18 UTC) still running, and the launch went ahead because the command did not stop on that read. Task 27388 succeeded. Why the rule did not fire: the running-task read was a separate step whose result nothing acted on, so the launch was sequenced by the clock alone. `scripts/semaphore-launch.py` refuses only while the same template has a running task (`busy` check), not while another template's task runs. The launcher check proposed above (AC-1402) closes this case only if it also refuses while any task in the project is running.
 
+**Occurrence 5 — 2026-12-24.** The first check-mode launch of `Deploy agentgateway (Dev)` after the power outage was created at
+17:13:22 UTC (task 41208) and ended at 17:14:03. `Unseal OpenBao (Dev)` had started at 17:14:01 (task 41209); at 17:14:04 it
+logged "Unable to parse /tmp/semaphore/project_1/inventory_2.yml as an inventory source" and failed. That 41208's finish removed the
+file is inferred from the timing. OpenBao was already unsealed by task 41205 at 17:09:11, and the next unseal run passed (41215,
+17:19), so nothing was lost. It could have been: the job this race broke is the one that brings OpenBao back after an outage, which is
+also when someone is most likely to be launching repairs by hand. Why the rule did not fire: I did not read the schedules in
+`templates.yml` before launching.
+
 ### 3.23 A long drill pinned a SHA at launch but cloned the moving branch for its restore
 
 **What happened.** On 2026-11-12 I launched `Drill o11y Endpoint Availability (Dev)` in absent mode (task 15623, `service:authentik`), pinned to the `dev` head read at launch (`432c137a`). The drill has two deploys, with the alert proof between them (task 15623 ran from 20:35 to about 20:53 UTC). Both clone `service_branch` (`dev`), and both refuse unless the receiver checkout equals `expected_repository_sha`. The `dev` freeze had just been lifted, and three PRs merged between 20:39 and 20:46 UTC. The drilled deploy and its proof ran (the missing-data alert fired, and Discord confirmed it). The restoring deploy then moved the receiver checkout to the new head and re-rendered the Alloy and Prometheus configs (`deploy-o11y.yml:597-610`, `tasks/place-monorepo.yml` with `force: true`). Only then did its checkout assert (`:625-628`) find the checkout differed from the pin, and it refused before changing any secret or container. That left authentik's probe removed and its missing alert firing, under the drill marker, until `Recover o11y Endpoint Drill (Dev)` (task 15629, pinned to the then-current head) restored it, finishing at 21:06 UTC. I asked the active PM sessions to hold `dev` merges during the recovery.
@@ -4876,6 +4907,8 @@ server loaded) is Plane AC-845.
 
 ### 3.25 A survey found the cluster's backups failing for lack of space, and the finding was filed as gate evidence instead of raised
 
+**Occurrences: 2** — 2026-10-14, 2026-12-24
+
 **What happened.** On 2026-10-14 the Dev-bound inspect-only o11y backup survey, Semaphore task 5584, reported that the latest node-wide `vzdump` task within 26 hours had failed, with sanitized failure hint `no_space`. The receipt was recorded in `plan/development/openspec/changes/estate-wide-observability-instrumentation/tasks.md` (the "Read-only backup failure and freshness receipt" bullet) as evidence that the o11y backup gate stays open. On 2026-10-17 inspect-only task 6603 reported the same `no_space` hint with the selected destination below 10% free, recorded the same way in the same file. Neither was raised. On 2026-11-12 the operator's read-only scan of 879 vzdump notification emails showed that the nightly jobs on all six Proxmox nodes, which write to one shared backup storage, had failed almost every night since 2026-10-04: `No space left on device` on the first night, then `vma_queue_write: write error - Broken pipe` with 0 B written. About 40 nights passed with no usable backup of most guests.
 
 **Root cause.** The survey was scoped to one VM's backup gate, and its own rule kept job attribution "unavailable", so a `no_space` failure on the shared backup destination was read only as "this gate is not met". No owner, alert or tracked item covered the estate's backups, and nothing in the platform watches backup job results or backup storage capacity. vzdump prunes a guest only after that guest's archive step succeeds (pve-manager `VZDump.pm`, `exec_backup_task`), so the failing backups freed nothing and the storage stayed full on its own.
@@ -4883,6 +4916,15 @@ server loaded) is Plane AC-845.
 **The rule.** A diagnostic that finds a live failure outside its own scope (here: backups failing for space across the cluster) opens an urgent tracked item that day, naming the task that found it, and tells the operator. Recording it as gate evidence is not enough.
 
 **Enforced by.** Convention. Proposed guard: an o11y alert on backup storage use and on each backup job's last successful run, so the next full backup storage pages instead of waiting to be read. The storage survey is `Survey Proxmox Backup Storage (Dev)` (Plane AC-844).
+
+**Occurrence 2 — 2026-12-24.** Checking services after a power outage, I read the nightly `vzdump` task logs on every running node.
+Each night's backup had failed with "No space left on device" from about 2026-12-16 to 2026-12-24. The cause was not the retention
+settings. One Ceph disk service (`osd.2`) started at its node's reboot on 2026-12-07, failed three times on "failed to fetch mon
+config", and systemd gave up at 18:34 ("Start request repeated too quickly"). Without that disk the others filled to their limit,
+so writes stopped. The storage's total size, not its use, was what had changed: it rose from 825 GB to 1506 GB when today's reboot
+started the service again. The alert proposed above was never built, so a week of failures reached nobody. Two things to take from
+it: a service that must come back after a reboot needs a restart rule without a give-up limit, or an alert on the give-up; and a
+"storage full" reading needs the state of its disks beside it. Nothing is fixed in code yet, and the next reboot can repeat it.
 
 ## 4. Data handling
 
@@ -8115,6 +8157,8 @@ precondition to the deploy playbook when the route carries a source-address matc
 
 ### 10.15 Reboot survival was asserted for podman containers and never exercised
 
+**Occurrences: 2** — 2026-09-22, 2026-12-24
+
 **What happened.** The production OpenBao host rebooted on 2026-09-19. Its container came
 back `Created`, not running, and stayed that way until an operator-authorized SSH session
 started it on 2026-09-22. Every Semaphore deploy that reads OpenBao was blocked for those
@@ -8154,6 +8198,16 @@ include the linger task, and requires that task to link the user unit into
 test of a service host is still not exercised by any automation.
 
 **Enforcement moved — 2026-11-12.** The BATS file was ported to the Rust suite (plan 24) and deleted: `platform/tests/suite/restart_policy.rs::every_services_effective_policy_is_always_or_a_labelled_one_shot_no`, `platform/tests/suite/restart_policy.rs::no_container_is_started_with_restart_unless_stopped`, `platform/tests/suite/restart_policy.rs::the_shared_preamble_includes_the_linger_task` and `platform/tests/suite/restart_policy.rs::the_linger_task_links_podmans_user_boot_unit_as_the_container_user` are its four replacements.
+
+**Occurrence 2 — 2026-12-24.** Checking services after a power outage, I found the NetBox discovery agent (`netbox-orb-agent`)
+stopped since 2026-12-07 20:58 UTC, when its VM was powered down. The network scan had not run for 17 days, and nothing
+alerted. (The pfSense, Proxmox and SNMP collectors had stopped earlier, on 2026-10-15, for another reason:
+`plan/development/04-netbox-discovery.md`, "Correction, 2026-12-24". A restart policy does not fix that.) `platform/playbooks/tasks/deploy-orb-agent.yml` started the container with `docker run -d` and no `--restart`
+flag, so its policy was `no`. The 2026-09-22 fix corrected the flag in `platform/services/netbox/deployment/lib/common.sh`, but
+the playbook started the agent with its own command. The test did not catch it because it refuses `--restart unless-stopped`
+and read compose files; a `run -d` with no flag passed. Fixed in the same change as this entry: the task names
+`--restart always`, and `platform/tests/suite/restart_policy.rs::every_detached_run_names_restart_always` refuses a
+`run -d` under `platform/` that does not, except in the local-dev bootstrap, which starts its own stopped containers.
 
 ### 10.16 The agentgateway deploy was proven only on an executor where its bug could not show
 
