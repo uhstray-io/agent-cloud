@@ -127,6 +127,7 @@
                    else 'would start: ' if ansible_check_mode else 'starting: ')
                   ~ (_down | map(attribute='label') | join(', ')) }}
 
+    # Neither a refused start nor a poll that ends without a result stops the play: each is named below.
     - name: Ask Proxmox to start each one
       ansible.builtin.uri:
         url: "{{ _pve_host }}/api2/json/nodes/{{ item.host }}/ceph/start"
@@ -136,9 +137,11 @@
           service: "{{ item.name }}"
         headers:
           Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
-      loop: "{{ [] if (_noout or ansible_check_mode) else _down }}"
+      loop: "{{ _down }}"
+      when: not _noout and not ansible_check_mode
       register: _starts
-      changed_when: true
+      failed_when: false
+      changed_when: _starts.status == 200
       no_log: true
 
     # The start answers with a task id at once; the task's own result says whether systemd started the service.
@@ -147,19 +150,24 @@
         url: "{{ _pve_host }}/api2/json/nodes/{{ item.item.host }}/tasks/{{ item.json.data | urlencode }}/status"
         headers:
           Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
-      loop: "{{ _starts.results }}"
+      loop: "{{ _starts.results | selectattr('status', 'defined') | selectattr('status', 'equalto', 200) | list }}"
       register: _ended
       until: _ended.json.data.status | default('') == 'stopped'
       retries: 30
       delay: 2
+      ignore_errors: true  # failed_when does not cover an until that runs out
+      check_mode: false
       no_log: true
 
     - name: List the starts that failed
       ansible.builtin.set_fact:
         _failed: >-
           {%- set out = [] -%}
+          {%- for start in _starts.results if start.status | default(200) != 200 -%}
+          {%- set _ = out.append(start.item.label ~ ' did not start: Proxmox answered the request with status ' ~ start.status) -%}
+          {%- endfor -%}
           {%- for end in _ended.results if end.json.data.exitstatus | default('') != 'OK' -%}
-          {%- set _ = out.append(end.item.item.label ~ ' did not start: ' ~ (end.json.data.exitstatus | default('no result'))) -%}
+          {%- set _ = out.append(end.item.item.label ~ ' did not start: ' ~ (end.json.data.exitstatus | default('no result within a minute'))) -%}
           {%- endfor -%}
           {{ out }}
       no_log: true

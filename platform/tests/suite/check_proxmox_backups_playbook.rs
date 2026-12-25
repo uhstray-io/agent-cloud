@@ -7,6 +7,7 @@
 //! - Fresh backups: green, and nothing is posted.
 //! - An old backup: red, with one Discord message naming the guest. Check mode is red too and posts nothing.
 //! - A Proxmox read that fails: red, with one message naming the read, because no news is not good news.
+//! - A storage that only a disabled job names answers 500 on every run: it never decides one.
 //! - The Proxmox secret and the webhook's own secret never appear in the output or in the message.
 
 use agent_cloud_tests::http::{Mock, Server, matchers};
@@ -94,12 +95,14 @@ fn run(hours: u64, jobs_status: u16, check: bool) -> (bool, String, Vec<Value>) 
         (
             "storage",
             200,
-            json!([{"storage": "backups", "type": "cephfs", "content": "backup"}]),
+            json!([{"storage": "backups", "type": "cephfs", "content": "backup"},
+                   {"storage": "old", "type": "dir", "content": "backup"}]),
         ),
         (
             "cluster/backup",
             jobs_status,
-            json!([{"id": "j1", "type": "vzdump", "storage": "backups", "vmid": "100"}]),
+            json!([{"id": "j1", "type": "vzdump", "storage": "backups", "vmid": "100"},
+                   {"id": "j0", "type": "vzdump", "storage": "old", "vmid": "100", "enabled": 0}]),
         ),
         (
             "cluster/resources",
@@ -109,8 +112,10 @@ fn run(hours: u64, jobs_status: u16, check: bool) -> (bool, String, Vec<Value>) 
         (
             "nodes/n1/storage",
             200,
-            json!([{"storage": "backups", "active": 1, "shared": 1, "content": "backup", "total": 100, "used": 50}]),
+            json!([{"storage": "backups", "active": 1, "shared": 1, "content": "backup", "total": 100, "used": 50},
+                   {"storage": "old", "active": 1, "content": "backup", "total": 100, "used": 50}]),
         ),
+        ("nodes/n1/storage/old/content", 500, json!(null)),
         (
             "nodes/n1/storage/backups/content",
             200,

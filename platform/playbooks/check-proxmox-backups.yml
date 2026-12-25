@@ -9,6 +9,7 @@
 #   - Ceph health other than HEALTH_OK, or a Ceph disk that is not up, when a storage sits on this
 #     cluster's Ceph (the health alone goes quiet once Ceph has marked a down disk `out`);
 #   - no enabled job, or an enabled job that names no storage;
+#   - a job that picks its guests by pool or `all` while a node is not online: Proxmox may not list its guests;
 #   - a read that failed, because a check that could not look has not found the backups good.
 # The guests that no enabled job backs up are printed, not failed: that can be a decision.
 # The o11y rules on backup storage and failed jobs overlap with this once o11y_otlp_http_tls_enabled is on;
@@ -158,10 +159,10 @@
           no_log: true
           check_mode: false
 
+        # Any answer is kept here too, so one storage that cannot be read hides no other finding.
         - name: Read the archives on each storage a backup job writes to
           ansible.builtin.uri:
             url: "{{ _pve_host }}/api2/json/nodes/{{ item.node }}/storage/{{ item.storage | urlencode }}/content?content=backup"
-            status_code: [200, 403]
             headers:
               Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
           loop: "{{ _plan.reads | selectattr('storage', 'in',
@@ -169,6 +170,7 @@
           loop_control:
             label: "{{ item.storage }}"
           register: _content_reads
+          failed_when: false
           no_log: true
           check_mode: false
 
@@ -177,6 +179,7 @@
             argv: [python3, "{{ playbook_dir }}/files/check_proxmox_backups.py"]
             stdin: >-
               {{ {'plan': _plan,
+                  'nodes': _nodes,
                   'jobs': _jobs,
                   'vms': _guests,
                   'storage_listings': _node_storage_reads.results,

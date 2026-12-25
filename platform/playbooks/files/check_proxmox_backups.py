@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Decide whether the nightly Proxmox backups worked and still have room (check-proxmox-backups.yml).
 
-JSON on stdin: {plan, jobs, vms, storage_listings, content_reads, ceph_status, ceph_disks, now}. `plan` is
-survey_backup_storage.py's plan, `now` a Unix time, the rest are the play's raw reads.
+JSON on stdin: {plan, nodes, jobs, vms, storage_listings, content_reads, ceph_status, ceph_disks, now}. `plan`
+is survey_backup_storage.py's plan, `now` a Unix time, the rest are the play's raw reads.
 JSON on stdout: {failures: [text], not_backed_up: [text]}. Every text holds names, vmids, storage IDs, ages,
 percentages and Ceph check codes only. A guest in no enabled job is listed, not failed: leaving it out may be
-a decision. Data the check does not recognise exits 1 with {"refusal": text}.
+a decision. An archive or Ceph read that failed is a failure of its own, so it hides no other. Data the check
+does not recognise exits 1 with {"refusal": text}.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ MAX_USED_PERCENT = 80
 
 def _label(vmid, existing):
     guest = existing.get(vmid)
-    return f"{guest.get('name') or 'guest'} ({vmid})" if guest else f"guest {vmid}, which no longer exists,"
+    return f"{guest.get('name') or 'guest'} ({vmid})" if guest else f"guest {vmid}, which Proxmox does not list,"
 
 
 def check(data):
@@ -36,20 +37,33 @@ def check(data):
             if _flag(row.get("active")):
                 active.setdefault(row["storage"], set()).add(listing["item"])
     online = {listing["item"] for listing in data["storage_listings"]}
+    offline = sorted(n["node"] for n in data["nodes"] if n.get("status") != "online")
 
     wanted = {}  # storage ID -> the guests its jobs back up
     for job in jobs:
         if not job.get("storage"):
             failures.append(f"backup job {job.get('id')} names no storage")
             continue
-        wanted.setdefault(job["storage"], set()).update(_job_guests(job, existing)[1])
+        selects, guests = _job_guests(job, existing)
+        wanted.setdefault(job["storage"], set()).update(guests)
+        # Proxmox may leave out the guests of a node that is not online, and only a list still names them.
+        if offline and selects != "list" and job.get("node") not in online:
+            failures.append(f"backup job {job.get('id')} names no guest list and {', '.join(offline)} is not online, "
+                            "so a guest there may be missing from this check")
 
     newest = {}  # (storage ID, vmid) -> the newest archive's time
+    unread = set()
     for read in data["content_reads"]:
         storage = read["item"]["storage"]
         if storage not in wanted:  # only a disabled job names it
             continue
-        for volume in _ok(read, "backups", storage, "Datastore.Audit"):
+        try:
+            volumes = _ok(read, "backups", storage, "Datastore.Audit")
+        except Refusal as exc:
+            failures.append(str(exc).rstrip("."))
+            unread.add(storage)
+            continue
+        for volume in volumes:
             if volume.get("content") == "backup" and volume.get("vmid") is not None:
                 key = (storage, int(volume["vmid"]))
                 newest[key] = max(newest.get(key, 0), int(volume["ctime"]))
@@ -59,7 +73,7 @@ def check(data):
         missing = sorted(nodes - active.get(storage, set()))
         if missing or storage not in active:
             failures.append(f"storage {storage} is not active on {', '.join(missing) or 'any online node'}")
-        for vmid in sorted(guests):
+        for vmid in sorted(guests) if storage not in unread else []:
             age = (data["now"] - newest.get((storage, vmid), 0)) / 3600
             if (storage, vmid) not in newest:
                 failures.append(f"{_label(vmid, existing)} has no backup on {storage}")

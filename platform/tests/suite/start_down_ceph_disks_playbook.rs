@@ -6,7 +6,7 @@
 //! - A disk that is down on an online node is started on its own node, also when Ceph already marked it `out`.
 //! - Nothing is started when every disk is up, when the disk's node is offline, while `noout` is set, or in check
 //!   mode.
-//! - A start that Proxmox reports as failed ends the run red and names the disk.
+//! - Each start that Proxmox refuses, that fails, or that never ends is named, and the run is red.
 //! - A tree in which the play finds no disk ends the run red: it would otherwise read as "every disk is up".
 
 use agent_cloud_tests::http::{Mock, Server, matchers};
@@ -33,6 +33,11 @@ fn play(url: &str) -> Value {
             }
             "Refuse public cleartext OpenBao transport" | "Require Proxmox API over HTTPS" => {
                 *task = json!({"name": name, "ansible.builtin.meta": "noop"});
+            }
+            // The production wait is a minute; the case that never ends would take all of it.
+            "Wait for each start to end" => {
+                task["retries"] = json!(1);
+                task["delay"] = json!(0);
             }
             _ => {}
         }
@@ -105,6 +110,18 @@ fn run(cluster: &Cluster, check: bool) -> (bool, String, Vec<String>) {
             .and(matchers::path("/api2/json/nodes/n2/ceph/start"))
             .respond_with(seed::reply(200, &json!({"data": UPID}))),
     );
+    let (green, out) = exec(&server, check);
+    let posts = server
+        .requests()
+        .iter()
+        .filter(|r| r.method.as_str() != "GET")
+        .map(|r| format!("{} {}", seed::record(r).1, String::from_utf8_lossy(&r.body)))
+        .collect();
+    (green, out, posts)
+}
+
+/// Runs the play against `server`; returns (green, output).
+fn exec(server: &Server, check: bool) -> (bool, String) {
     let tmp = TempDir::new().unwrap();
     let inv = playbook::write(
         tmp.path(),
@@ -123,13 +140,7 @@ fn run(cluster: &Cluster, check: bool) -> (bool, String, Vec<String>) {
     let output = process::run(&mut cmd);
     let out = process::output_text(&output);
     seed::assert_never_printed(&out, &[("api_token", SECRET)]);
-    let posts = server
-        .requests()
-        .iter()
-        .filter(|r| r.method.as_str() != "GET")
-        .map(|r| format!("{} {}", seed::record(r).1, String::from_utf8_lossy(&r.body)))
-        .collect();
-    (output.status.success(), out, posts)
+    (output.status.success(), out)
 }
 
 #[test]
@@ -192,6 +203,49 @@ fn a_start_that_fails_is_red_and_names_the_disk() {
         out.contains("osd.2 on n2 did not start: command failed: exit code 1"),
         "{out}"
     );
+}
+
+#[test]
+fn every_start_that_did_not_work_is_named_and_the_accepted_ones_are_still_followed() {
+    let server = Server::start();
+    let osd = |id: u8| json!({"type": "osd", "name": format!("osd.{id}"), "status": "down"});
+    let get = |path: &str, data: Value| {
+        server.mount(
+            Mock::given(matchers::method("GET"))
+                .and(matchers::path(format!("/api2/json/{path}")))
+                .respond_with(seed::reply(200, &json!({"data": data}))),
+        );
+    };
+    let node = |n: &str| json!({"node": n, "status": "online"});
+    let host = |n: &str, id: u8| json!({"type": "host", "name": n, "children": [osd(id)]});
+    get("nodes", json!([node("n1"), node("n2"), node("n3")]));
+    get(
+        "nodes/n1/ceph/osd",
+        json!({"root": {"children": [{"type": "root", "name": "default",
+            "children": [host("n1", 1), host("n2", 2), host("n3", 3)]}]}}),
+    );
+    // osd.1 is refused, osd.2 is accepted and never ends, osd.3 is accepted and fails.
+    for (n, status) in [("n1", 500), ("n2", 200), ("n3", 200)] {
+        server.mount(
+            Mock::given(matchers::method("POST"))
+                .and(matchers::path(format!("/api2/json/nodes/{n}/ceph/start")))
+                .respond_with(seed::reply(status, &json!({"data": n}))),
+        );
+    }
+    get("nodes/n2/tasks/n2/status", json!({"status": "running"}));
+    get(
+        "nodes/n3/tasks/n3/status",
+        json!({"status": "stopped", "exitstatus": "exit code 1"}),
+    );
+    let (green, out) = exec(&server, false);
+    assert!(!green, "{out}");
+    for said in [
+        "osd.1 on n1 did not start: Proxmox answered the request with status 500",
+        "osd.2 on n2 did not start: no result within a minute",
+        "osd.3 on n3 did not start: exit code 1",
+    ] {
+        assert!(out.contains(said), "{said}: {out}");
+    }
 }
 
 #[test]

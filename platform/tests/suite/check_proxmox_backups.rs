@@ -34,6 +34,7 @@ fn healthy() -> Value {
     let row = json!({"storage": "backups", "active": 1, "shared": 1, "content": "backup"});
     json!({
         "now": NOW,
+        "nodes": [{"node": "n1", "status": "online"}, {"node": "n2", "status": "online"}],
         "jobs": [{"id": "j1", "type": "vzdump", "enabled": 1, "storage": "backups", "vmid": "100,101"}],
         "vms": [
             {"vmid": 100, "name": "vault", "node": "n1"},
@@ -99,7 +100,7 @@ fn each_fault_is_the_one_failure_named() {
         // vzdump fails on a listed guest that was deleted.
         (
             with("/jobs/0/vmid", json!("100,101,900")),
-            "guest 900, which no longer exists, has no backup on backups",
+            "guest 900, which Proxmox does not list, has no backup on backups",
         ),
         // The storage is mounted on one node only, so the other node's guest cannot be backed up tonight.
         (
@@ -136,6 +137,18 @@ fn each_fault_is_the_one_failure_named() {
         (
             with("/ceph_disks/json/data/root/children", json!([])),
             "the Ceph disks could not be read (status 200)",
+        ),
+        // Refused, so the guests' archives are unknown, not missing.
+        (
+            with("/content_reads/0/status", json!(403)),
+            "The Proxmox token may not read backups on storage backups (needs Datastore.Audit there)",
+        ),
+        (
+            with(
+                "/content_reads/0",
+                json!({"item": {"node": "n1", "storage": "backups"}, "status": 500}),
+            ),
+            "Proxmox answered 500 reading backups on storage backups",
         ),
         (
             with("/jobs/0/enabled", json!(0)),
@@ -174,16 +187,37 @@ fn an_archive_of_23_hours_is_fresh_and_one_of_25_is_not() {
 }
 
 #[test]
-fn archives_it_may_not_read_are_refused_not_counted_as_missing() {
-    let (ok, out) = run(&with("/content_reads/0/status", json!(403)));
-    assert!(!ok, "{out}");
-    assert!(
-        out["refusal"]
-            .as_str()
+fn a_job_without_a_guest_list_is_incomplete_while_a_node_is_offline() {
+    let incomplete = "backup job j1 names no guest list and n3 is not online, so a guest there may be missing from \
+                      this check";
+    for (job, offline, failures) in [
+        (
+            json!({"all": 1, "exclude": "102"}),
+            true,
+            json!([incomplete]),
+        ),
+        (json!({"all": 1, "exclude": "102"}), false, json!([])),
+        (json!({"vmid": "100,101"}), true, json!([])),
+        // A job pinned to an online node backs up that node's guests only.
+        (json!({"all": 1, "node": "n1"}), true, json!([])),
+    ] {
+        let mut payload = healthy();
+        let mut entry = json!({"id": "j1", "type": "vzdump", "storage": "backups"});
+        entry
+            .as_object_mut()
             .unwrap()
-            .contains("may not read backups on storage backups"),
-        "{out}"
-    );
+            .extend(job.as_object().unwrap().clone());
+        payload["jobs"] = json!([entry]);
+        if offline {
+            payload["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"node": "n3", "status": "offline"}));
+        }
+        let (ok, out) = run(&payload);
+        assert!(ok, "{out}");
+        assert_eq!(out["failures"], failures, "{job} offline={offline}: {out}");
+    }
 }
 
 #[test]
