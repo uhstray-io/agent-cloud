@@ -962,7 +962,8 @@ def test_pilot_verifier_keeps_console_reads_without_writes(tmp_path):
     "selected", "off", "inventory", "boolean", "real", "override", "multiple", "service", "no-email",
     "member", "member-ambiguous", "member-not-enrolled", "selector-override", "username-override", "email-override",
     "unenrolled-conflicting-email", "missing-username-email-conflict", "implicit-member",
-    "default-username-collision", "default-email-collision", "default-unrelated", "missing-admin-list",
+    "default-username-collision", "default-email-collision", "default-unrelated", "padded-username-collision",
+    "missing-admin-list",
     "recovery", "redirect", "users", "missing", "duplicate", "zero", "invalid", "mismatch", "registration",
     "runtime", "replaced",
 ])
@@ -991,7 +992,7 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
     elif case in (
         "member", "member-ambiguous", "member-not-enrolled", "selector-override", "username-override", "email-override",
         "unenrolled-conflicting-email", "implicit-member", "missing-username-email-conflict",
-        "default-username-collision", "default-email-collision", "default-unrelated",
+        "default-username-collision", "default-email-collision", "default-unrelated", "padded-username-collision",
     ):
         inventory.update(member_username="member", member_email="member@example.invalid")
         users = ["pilot", "member", "other"] if case == "member-ambiguous" else ["pilot", "member"]
@@ -1021,12 +1022,18 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
             inventory["authentik_inference_oauth"] = {"state": "present", "usernames": ["pilot"]}
             inventory["authentik_inference_subject_username"] = "pilot"
             inventory["_uname_decls"] = [["OTHER_USERNAME", "other_username", "other"]]
-            inventory["_email_decls"] = [["OTHER_EMAIL", "other_email", "PILOT@example.invalid"]]
+            inventory["_email_decls"] = [["OTHER_EMAIL", "other_email", "PILOT@example.invalid "]]
         if case == "default-unrelated":
             inventory["authentik_inference_oauth"] = {"state": "present", "usernames": ["pilot"]}
             inventory["authentik_inference_subject_username"] = "pilot"
             inventory["_uname_decls"] = [["OTHER_USERNAME", "other_username", "other"]]
             inventory["_email_decls"] = [["OTHER_EMAIL", "other_email", "other@example.invalid"]]
+        if case == "padded-username-collision":
+            inventory["authentik_inference_oauth"] = {"state": "present", "usernames": ["pilot"]}
+            inventory["authentik_inference_subject_username"] = "pilot"
+            inventory["_uname_decls"] = [["MEMBER_USERNAME", "member_username", "developer"]]
+            inventory["_email_decls"] = [["MEMBER_EMAIL", "member_email", "member@example.invalid"]]
+            inventory.update(member_username=" pilot ", member_email="member@example.invalid")
         if case == "implicit-member":
             inventory.pop("member_username")
             inventory["authentik_inference_oauth"]["usernames"] = ["pilot", "developer"]
@@ -1082,6 +1089,16 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
             ),
             "_uname_decls": inventory.get("_uname_decls", []),
             "_email_decls": inventory.get("_email_decls", []),
+            "_active_usernames": [
+                row["username"].strip()
+                for row in inventory.get("platform_admins", [])
+                if isinstance(row, dict) and isinstance(row.get("username"), str)
+            ] + [
+                str(inventory.get(declaration[1], declaration[2])).strip()
+                for declaration in inventory.get("_uname_decls", [])
+                if not declaration[0].endswith("LEGACY_USERNAME")
+                and str(inventory.get(declaration[1], declaration[2])).strip()
+            ],
             "member_username": inventory.get("member_username", ""),
             "member_email": inventory.get("member_email", ""),
             "other_username": inventory.get("other_username", ""),
@@ -1114,7 +1131,7 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
     if case in (
         "member-not-enrolled", "selector-override", "username-override", "email-override",
         "missing-username-email-conflict", "implicit-member", "default-username-collision",
-        "default-email-collision", "missing-admin-list",
+        "default-email-collision", "padded-username-collision", "missing-admin-list",
     ):
         assert "failed=1" in done.stdout
     if case == "replaced":

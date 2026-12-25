@@ -380,13 +380,13 @@
               - _inference_oauth_usernames | length >= 1
               - _inference_subject_username in _inference_oauth_usernames
               - _inference_oauth_usernames | length == 1 or authentik_inference_subject_username is defined
-              - (_pilot_accounts | from_json) | selectattr('username', 'defined') | map(attribute='username') | select('string') | map('lower') | select('equalto', _inference_subject_username | lower) | list | length == 1
+              - _active_usernames | map('trim') | map('lower') | select('equalto', _inference_subject_username | trim | lower) | list | length == 1
               - _pilot_rows | length == 1
               - _pilot_rows[0].type | default('user') == 'user'
               - _pilot_rows[0].email is string and _pilot_rows[0].email | length > 0
               - _pilot_rows[0].email == _pilot_rows[0].email | trim
               - _pilot_rows[0].username == _pilot_rows[0].username | trim
-              - (_pilot_accounts | from_json) | selectattr('email', 'defined') | map(attribute='email') | select('string') | map('lower') | select('equalto', _pilot_rows[0].email | lower) | list | length == 1
+              - (_pilot_accounts | from_json) | selectattr('email', 'defined') | map(attribute='email') | select('string') | map('trim') | map('lower') | select('equalto', _pilot_rows[0].email | lower) | list | length == 1
             quiet: true
             fail_msg: "Pilot lookup requires one unambiguous enrolled human in managed inventory."
 
