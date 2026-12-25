@@ -89,6 +89,33 @@ fn the_whole_windows_task_file_is_one_block_without_become() {
     );
 }
 
+/// Without a reset, win_ping reuses the open SSH connection and proves nothing about the new rules.
+/// The playbook tests connect locally, so only the text shows that each reset is there.
+#[test]
+fn each_ssh_check_is_preceded_by_a_forced_reconnect() {
+    // Arrange
+    let tasks = text::read(TASKS);
+    let steps = [
+        "Reset the connection so the next SSH handshake uses the new rules",
+        "Verify SSH answers after the declared rules are added",
+        "Remove the template's open SSH rule",
+        "Reset the connection so the next SSH handshake uses the pruned rules",
+        "Verify SSH answers after the template rule and the stale rules are gone",
+    ];
+
+    // Act / Assert
+    for pair in steps.windows(2) {
+        text::assert_precedes(&tasks, pair[0], pair[1]);
+    }
+    for reset in [steps[0], steps[3]] {
+        let block = text::task_block(&tasks, reset);
+        assert!(
+            has_line(&block, "ansible.builtin.meta: reset_connection"),
+            "{reset:?} no longer resets the connection: {block}"
+        );
+    }
+}
+
 #[test]
 fn the_windows_branch_never_sets_no_log() {
     text::refute_text(TASKS, "no_log");

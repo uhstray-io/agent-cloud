@@ -122,6 +122,8 @@ def run_rule(state, args):
                 "local_addresses": "*", "remote_addresses": "*", "profiles": 0,
                 "group": "", "application_name": ""}
         rule.update(fields)
+        if state.get("stores_other_addresses"):  # a host that does not hold the rule as written
+            rule["remote_addresses"] = "198.51.100.200/255.255.255.255"
         state["rules"].append(rule)
         return True
     changed = any(rule.get(key) != value for key, value in fields.items())
@@ -357,6 +359,11 @@ impl Host {
 
     fn connection(mut self, conn: &str) -> Self {
         self.state["connection"] = json!(conn);
+        self
+    }
+
+    fn stores_other_addresses(mut self) -> Self {
+        self.state["stores_other_addresses"] = json!(true);
         self
     }
 
@@ -678,6 +685,11 @@ fn shared_run_cases() {
             "ping-fails",
             Host::new(template_state()).ping_fails_after(1),
         ),
+        // p: Windows stores another address than the one given, so the read-back must stop the run
+        (
+            "stored-differently",
+            Host::new(template_state()).stores_other_addresses(),
+        ),
         // j: a stale SSH tag with no firewall_controller_cidr is refused; with it, it is pruned
         (
             "stale-no-controller",
@@ -826,6 +838,19 @@ fn shared_run_cases() {
         "e upstream-only verdict",
         errors_of(&r.verdict("upstream-only")).is_empty(),
         format!("{}", r.verdict("upstream-only")),
+    );
+
+    // p: the run stops at the read-back: no ping, and the template rule is still there
+    check(
+        "p stopped before the ping",
+        write_order(&r.log("stored-differently")) == ["ssh"]
+            && r.text.contains("failed: [stored-differently]"),
+        format!("{:?}", write_order(&r.log("stored-differently"))),
+    );
+    check(
+        "p template kept",
+        rule_names(&r.state("stored-differently")).contains(&TEMPLATE.to_string()),
+        format!("{:?}", rule_names(&r.state("stored-differently"))),
     );
 
     // g: a failed ping after the adds keeps the template rule, and removes nothing

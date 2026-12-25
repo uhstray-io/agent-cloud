@@ -14,7 +14,7 @@
 # Windows hosts (ansible_shell_type: powershell) take a separate branch in
 # tasks/apply-firewall-windows.yml, which enforces the same declaration with Windows
 # Defender Firewall rules. It refuses declared inputs it does not implement
-# (firewall_allow_egress, firewall_egress_mode: enforce, firewall_allow_groups,
+# (firewall_allow_egress, any firewall_egress_mode but audit, firewall_allow_groups,
 # firewall_allow_rules, firewall_route_rules, firewall_detect_ports: true) rather than
 # ignoring them. The Linux tasks below the include are skipped on Windows.
 #
