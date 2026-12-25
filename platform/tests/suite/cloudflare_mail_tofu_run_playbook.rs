@@ -136,6 +136,13 @@ fn managed_import_entry() -> Value {
     })
 }
 
+fn managed_update_entry() -> Value {
+    json!({
+        "address": "cloudflare_ruleset.managed_firewall",
+        "change": {"actions": ["update"], "before": {}, "after": {}},
+    })
+}
+
 fn noop_show() -> String {
     show_json(vec![
         mail_entry(
@@ -435,12 +442,80 @@ fn a_mixed_managed_import_plan_is_refused_before_apply() {
     let run = tofu_run(tmp.path(), &o);
     assert!(!run.success, "{}", run.out);
     assert!(
-        run.out.contains("Cloudflare apply refused: the saved plan is invalid or its managed firewall import is not isolated."),
+        run.out.contains("Cloudflare apply refused: the saved plan is invalid or its managed firewall action is not isolated."),
         "{}",
         run.out
     );
     assert!(!run.calls.iter().any(|call| call.command == "apply"));
     assert!(!run.out.contains("synthetic-private-import-id"));
+}
+
+#[test]
+fn an_isolated_managed_firewall_update_uses_the_saved_plan() {
+    let tmp = TempDir::new().unwrap();
+    let mut o = opts(
+        false,
+        "apply",
+        false,
+        show_json(vec![managed_update_entry()]),
+    );
+    o.plan_rc = 2;
+    o.plan_stdout = "Plan: 0 to add, 1 to change, 0 to destroy.".to_owned();
+    o.verify_show = Some(show_json(vec![]));
+    let run = tofu_run(tmp.path(), &o);
+    assert!(run.success, "{}", run.out);
+    assert_eq!(
+        args(&run),
+        [
+            INIT,
+            PLAN,
+            SHOW,
+            "apply -input=false -no-color .terraform/edge-dns.tfplan",
+            VERIFY,
+            VERIFY_SHOW
+        ]
+    );
+}
+
+#[test]
+fn a_mixed_managed_firewall_update_is_refused_before_apply() {
+    let tmp = TempDir::new().unwrap();
+    let dns_update = json!({
+        "address": "cloudflare_dns_record.platform[\"example\"]",
+        "change": {"actions": ["update"], "before": {}, "after": {}},
+    });
+    let mut o = opts(
+        false,
+        "apply",
+        false,
+        show_json(vec![managed_update_entry(), dns_update]),
+    );
+    o.plan_rc = 2;
+    o.plan_stdout = "Plan: 0 to add, 2 to change, 0 to destroy.".to_owned();
+    let run = tofu_run(tmp.path(), &o);
+    assert!(!run.success, "{}", run.out);
+    assert!(run.out.contains("Cloudflare apply refused: the saved plan is invalid or its managed firewall action is not isolated."), "{}", run.out);
+    assert!(!run.calls.iter().any(|call| call.command == "apply"));
+}
+
+#[test]
+fn a_managed_firewall_update_with_another_import_is_refused_before_apply() {
+    let tmp = TempDir::new().unwrap();
+    let other_import = json!({
+        "address": "cloudflare_dns_record.platform[\"example\"]",
+        "change": {"actions": ["no-op"], "importing": {"id": "synthetic-import"}},
+    });
+    let mut o = opts(
+        false,
+        "apply",
+        false,
+        show_json(vec![managed_update_entry(), other_import]),
+    );
+    o.plan_rc = 2;
+    o.plan_stdout = "Plan: 1 to import, 0 to add, 1 to change, 0 to destroy.".to_owned();
+    let run = tofu_run(tmp.path(), &o);
+    assert!(!run.success, "{}", run.out);
+    assert!(!run.calls.iter().any(|call| call.command == "apply"));
 }
 
 #[test]

@@ -482,9 +482,8 @@
             - not ansible_check_mode
             - tofu_action == 'apply'
 
-        # Every apply uses the saved plan below. Keep its JSON private because it can contain
-        # resource values. A managed-firewall import is safe only when it is the sole import and
-        # every resource action is no-op; ordinary plans without that import remain available.
+        # Keep plan JSON private. Managed-firewall imports must be isolated, and managed-firewall
+        # updates must be the only change; ordinary plans without either remain available.
         - name: "Inspect the saved plan before apply"
           when:
             - not ansible_check_mode
@@ -499,7 +498,7 @@
                   - (_tf_show_plan.rc | default(1)) == 0
                 fail_msg: "Cloudflare apply refused: a valid saved plan and JSON show are required."
 
-            - name: "Check managed firewall adoption isolation"
+            - name: "Check managed firewall plan isolation"
               ansible.builtin.command:
                 argv: ["{{ ansible_playbook_python }}", "{{ _managed_import_guard_script }}"]
                 stdin: "{{ _tf_show_plan.stdout }}"
@@ -510,10 +509,10 @@
               check_mode: false
               no_log: true
 
-            - name: "Require an isolated managed firewall import"
+            - name: "Require an isolated managed firewall plan"
               ansible.builtin.assert:
                 that: _managed_import_check.rc == 0
-                fail_msg: "Cloudflare apply refused: the saved plan is invalid or its managed firewall import is not isolated."
+                fail_msg: "Cloudflare apply refused: the saved plan is invalid or its managed firewall action is not isolated."
 
         - name: "OpenTofu apply"
           ansible.builtin.command:
