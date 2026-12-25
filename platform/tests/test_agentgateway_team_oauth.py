@@ -638,6 +638,76 @@ def test_reviewed_confirmation_rechecks_and_verifies_the_private_receipt():
     assert confirm["vars"]["_deploy_dir"] == "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}"
 
 
+def test_confirmation_retires_only_the_unchanged_matching_pending_transition():
+    tasks = _phase_one_tasks()
+    names = [task.get("name") for task in tasks]
+    staged = names.index("Stage the expected outcome for an already owned inference OAuth change")
+    observed = tasks[names.index("Observe the pending inference OAuth transition after staging")]
+    assert staged < names.index(observed["name"])
+    assert observed["ansible.builtin.stat"]["checksum_algorithm"] == "sha512"
+
+    confirm = next(
+        task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+        if task.get("name") == "Confirm the applied inference OAuth objects and record their identities"
+    )
+    block = confirm["block"]
+    names = [task.get("name") for task in block]
+    retire = block[names.index("Retire only the exactly confirmed inference OAuth transition")]
+    assert names.index("Require the saved inference OAuth recovery receipt to match confirmation") < names.index(retire["name"])
+    assert "authentik_inference_oauth_recovery_record is not defined" in retire["when"]
+    code = retire["ansible.builtin.command"]["argv"][2]
+@pytest.mark.parametrize("case", ["valid", "malformed", "unrelated", "unsafe_mode", "changed_checksum", "receipt_mismatch", "symlink"])
+def test_transition_removal_checks_synthetic_file_evidence(tmp_path, case):
+    task = next(
+        task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+        if task.get("name") == "Confirm the applied inference OAuth objects and record their identities"
+        for task in task["block"]
+        if task.get("name") == "Retire only the exactly confirmed inference OAuth transition"
+    )
+    code = task["ansible.builtin.command"]["argv"][2]
+    marker = tmp_path / ".inference-oauth.pending"
+    receipt = tmp_path / ".inference-oauth.last-applied"
+    confirmed = b"inference-record:synthetic-confirmed"
+    prior = b"a" * 128
+    pending = b"inference-pending:" + prior + b":" + confirmed
+    marker.write_bytes(pending)
+    receipt.write_bytes(confirmed)
+    marker.chmod(0o600)
+    receipt.chmod(0o600)
+    expected = hashlib.sha512(pending).hexdigest()
+    if case == "malformed":
+        marker.write_bytes(b"inference-pending:malformed:" + confirmed)
+        expected = hashlib.sha512(marker.read_bytes()).hexdigest()
+    elif case == "unrelated":
+        marker.write_bytes(b"inference-pending:" + prior + b":inference-record:other")
+        expected = hashlib.sha512(marker.read_bytes()).hexdigest()
+    elif case == "unsafe_mode":
+        marker.chmod(0o640)
+    elif case == "changed_checksum":
+        marker.write_bytes(b"inference-pending:" + b"b" * 128 + b":" + confirmed)
+    elif case == "symlink":
+        marker.unlink()
+        target = tmp_path / "target"
+        target.write_bytes(pending)
+        marker.symlink_to(target)
+    elif case == "receipt_mismatch":
+        receipt.write_bytes(b"inference-record:other")
+        receipt.chmod(0o600)
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(marker), str(receipt), expected],
+        input=confirmed, capture_output=True, check=False, timeout=30,
+    )
+    if case == "valid":
+        assert result.returncode == 0
+        assert not marker.exists()
+    elif case == "symlink":
+        assert result.returncode != 0
+        assert marker.is_symlink()
+    else:
+        assert result.returncode != 0
+        assert marker.exists()
+
+
 @pytest.mark.parametrize(("verify_rc", "reported"), [(0, True), (2, False)])
 def test_recovery_candidate_is_reported_only_after_managed_verifier_success(tmp_path, verify_rc, reported):
     report = next(task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
