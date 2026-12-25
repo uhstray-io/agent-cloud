@@ -24,6 +24,10 @@
 # the task needs no live user bus and runs the same under --check. Skipped when
 # the host has no podman user unit (a Docker-only host).
 #
+# The container retry (files/agent-cloud-container-retry.*, reasons in its header) is
+# installed and linked the same way, then started on the live user bus outside check mode,
+# so it protects the host before the next reboot.
+#
 # Idempotent: reads the current Linger property first and only enables when off.
 # Requires privilege escalation (become) to set linger for another user.
 #
@@ -85,17 +89,54 @@
   become_user: "{{ linger_user | default(ansible_user) }}"
   vars:
     # getent_passwd[<user>] = [password, uid, gid, gecos, home, shell]
-    _unit_wants_dir: >-
-      {{ ansible_facts.getent_passwd[linger_user | default(ansible_user)][4] }}/.config/systemd/user/default.target.wants
+    _unit_dir: >-
+      {{ ansible_facts.getent_passwd[linger_user | default(ansible_user)][4] }}/.config/systemd/user
+    _unit_uid: "{{ ansible_facts.getent_passwd[linger_user | default(ansible_user)][1] }}"
   block:
-    - name: "Ensure the user unit wants directory exists"
+    - name: "Ensure the user unit wants directories exist"
       ansible.builtin.file:
-        path: "{{ _unit_wants_dir }}"
+        path: "{{ _unit_dir }}/{{ item }}.target.wants"
         state: directory
         mode: "0755"
+      loop: [default, timers]
 
     - name: "Link podman-restart.service into default.target"
       ansible.builtin.file:
         src: /usr/lib/systemd/user/podman-restart.service
-        dest: "{{ _unit_wants_dir }}/podman-restart.service"
+        dest: "{{ _unit_dir }}/default.target.wants/podman-restart.service"
         state: link
+
+    # Plain files, so Jinja never reads the `{{.State.Status}}` in the service.
+    - name: "Install the container retry service and timer"
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/{{ item }}"
+        dest: "{{ _unit_dir }}/{{ item }}"
+        mode: "0644"
+      loop:
+        - agent-cloud-container-retry.service
+        - agent-cloud-container-retry.timer
+      register: _retry_units
+
+    - name: "Link the container retry timer into timers.target"
+      ansible.builtin.file:
+        src: "{{ _unit_dir }}/agent-cloud-container-retry.timer"
+        dest: "{{ _unit_dir }}/timers.target.wants/agent-cloud-container-retry.timer"
+        state: link
+        # On a first install a dry run has not copied the timer, and the module refuses a missing source.
+        force: "{{ ansible_check_mode }}"
+
+    # Live start, so the retry runs before the next reboot too. Retried: on a new host linger was
+    # enabled a moment ago and the user manager may still be starting.
+    - name: "Start the container retry timer"
+      ansible.builtin.systemd_service:
+        name: agent-cloud-container-retry.timer
+        scope: user
+        daemon_reload: true
+        state: "{{ 'restarted' if _retry_units is changed else 'started' }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ _unit_uid }}"
+      register: _retry_timer_start
+      retries: 5
+      delay: 2
+      until: _retry_timer_start is success
+      when: not ansible_check_mode

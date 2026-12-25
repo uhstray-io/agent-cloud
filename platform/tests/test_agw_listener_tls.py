@@ -205,7 +205,9 @@ def test_the_deploy_resolves_the_probe_name_through_the_shared_step(tmp_path, ch
     hf.write_text("127.0.0.1 localhost\n")
     pv = {k: PHASE3["vars"][k] for k in ("_tls", "_agw_server_name", "_agw_probe_ip")}
     hv = {"agw_listener_tls": True, "agw_bind": "0.0.0.0", "dns_site": "dc1", "dns_zone": "example.internal",
-          "ansible_become": False, "_agwr_hosts_file": str(hf)}
+          "ansible_become": False, "_agwr_hosts_file": str(hf),
+          # Scratch path that does not exist: the real /etc/cloud template must never be written here.
+          "_agwr_cloud_template": str(tmp_path / "hosts.debian.tmpl")}
     inv = {"all": {"hosts": {"gw": {"ansible_connection": "local", **hv}}}}
     (tmp_path / "inv.yml").write_text(yaml.safe_dump(inv))
     (tmp_path / "play.yml").write_text(yaml.safe_dump(
