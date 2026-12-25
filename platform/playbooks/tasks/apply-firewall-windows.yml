@@ -119,7 +119,8 @@
       register: _fwwin_before
 
     - name: "Compute the declared rules as Windows firewall rules, SSH first"
-      # Refuses an SSH range that is not an address, a CIDR or any (ufw_windows_rules).
+      # ufw_windows_rules refuses an SSH range that is not an address, a CIDR or any, and a range or
+      # denial that covers one whole address family (0.0.0.0/0, ::/0).
       ansible.builtin.set_fact:
         _fwwin_desired: "{{ _ssh_cidrs | ufw_windows_rules(deny_egress=_deny_egress) }}"
 

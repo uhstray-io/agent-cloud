@@ -884,7 +884,7 @@ fn ufw_filters_give_the_results_their_tests_expect() {
     c.case(
         "windows_a_denial_to_any_address_is_remoteip_any",
         "ufw_windows_rules",
-        json!([[], [{"to": "0.0.0.0/0", "port": 80}]]),
+        json!([[], [{"to": "any", "port": 80}]]),
         Want::Exact(json!([{
             "name": "agent-cloud:out-deny:80/tcp:any", "is_ssh": false, "direction": "out",
             "action": "block", "protocol": "tcp", "remoteip": "any",

@@ -507,7 +507,14 @@ def ufw_windows_rules(ssh_cidrs, deny_egress=()):
 
     A denial with a `port` and `proto: any` is a tcp block and a udp block, because a Windows rule
     for every protocol takes no port.
+
+    `0.0.0.0/0` and `::/0` are refused: the tag spells both `any`, which on Windows is both
+    families, and how Windows stores a range covering one whole family is not proven.
     """
+    for text in [*(ssh_cidrs or []), *(e["to"] for e in deny_egress or [])]:
+        if ufw_address(text) == "any" and str(text).strip() != "any":
+            raise ValueError(f"{text!r} covers one whole address family, which the Windows branch does not "
+                             "implement; declare any for both families, or a narrower range")
     split = []
     for e in deny_egress or []:
         both = "port" in e and e.get("proto", "tcp") == "any"

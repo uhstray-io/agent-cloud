@@ -726,6 +726,18 @@ fn shared_run_cases() {
             "keyword-cidr",
             Host::new(template_state()).var("firewall_ssh_cidrs", json!([SSH, "Internet"])),
         ),
+        // o: one whole address family, as an SSH range and as a denial; `any` would be both families
+        (
+            "one-family-ssh",
+            Host::new(template_state()).var("firewall_ssh_cidrs", json!([SSH, "0.0.0.0/0"])),
+        ),
+        (
+            "one-family-denial",
+            Host::new(template_state()).var(
+                "firewall_deny_egress",
+                json!([{"to": "::/0", "broad": true, "reason": "test"}]),
+            ),
+        ),
     ];
     let r = run(&hosts, false);
     let mut failures: Vec<String> = Vec::new();
@@ -775,7 +787,17 @@ fn shared_run_cases() {
     );
     check("c fatal", r.fatal("empty").is_empty(), r.fatal("empty"));
 
-    // d, e, f, j, k, m: each refusal names its own reason, and nothing is written
+    // c, e: accepted means the branch ran, not that it was skipped
+    for host in ["empty", "upstream-only"] {
+        check(
+            &format!("{host} applied"),
+            r.verdict(host)["active"] == json!(true)
+                && rule_names(&r.state(host)) == [declared_ssh()],
+            format!("{} {}", r.verdict(host), r.state(host)),
+        );
+    }
+
+    // d, e, f, j, k, m, o: each refusal names its own reason, and nothing is written
     for (host, reason) in [
         ("equal", "contains or equals the SSH CIDR"),
         ("broad", "contains or equals the SSH CIDR"),
@@ -791,6 +813,14 @@ fn shared_run_cases() {
         ("no-cidrs", "firewall_ssh_cidrs must list"),
         ("controller-outside", "is not in firewall_ssh_cidrs"),
         ("keyword-cidr", "'Internet' is not an IP address"),
+        (
+            "one-family-ssh",
+            "'0.0.0.0/0' covers one whole address family",
+        ),
+        (
+            "one-family-denial",
+            "'::/0' covers one whole address family",
+        ),
     ] {
         check(
             &format!("{host} refused"),
