@@ -744,6 +744,8 @@ def test_check_mode_counts_a_pending_boot_persistence_change(estate, pending):
         assert proc.returncode == 0, proc.stdout[-4000:]
         assert (result["status"], result["error"]) == ("skip", "")
     assert "changed: [receiver]" not in proc.stdout, proc.stdout[-4000:]
+    if (pending or "").startswith("stale "):  # the compare is check mode only: it reports the file, never rewrites it
+        assert (home / ".config/systemd/user" / pending.removeprefix("stale ")).read_text() == "old\n"
     assert all(c.startswith("inspect ") for c in (bindir / "podman.log").read_text().splitlines())
 
 
