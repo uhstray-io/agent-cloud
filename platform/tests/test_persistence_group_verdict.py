@@ -236,6 +236,8 @@ NO_BOOT_SETTING = "podman-restart.service has no SuccessExitStatus=125"
 def test_verify_podman_names_what_its_boot_unit_lacks_and_never_docker(tmp_path, rootful):
     # Every unit is disabled in this run and no drop-in is installed. A test cannot write a rootful
     # host's drop-in, so -v shows which file the playbook asked for.
+    if rootful and Path("/etc/systemd/system", DROP_IN).exists():
+        pytest.skip(f"this machine has /etc/systemd/system/{DROP_IN}, which the playbook would read")
     proc = _production_run(tmp_path, rootful, "-v")
     result = _result(proc.stdout)
     assert result["status"] == "fail", result

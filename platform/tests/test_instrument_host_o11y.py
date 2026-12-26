@@ -657,7 +657,8 @@ def _production_inventory(estate, binds=None, fake_alpha=False) -> Path:
 
 @needs_ansible
 @pytest.mark.parametrize(
-    "missing", ["linger", "podman-restart.service", "agent-cloud.conf", "agent-cloud-container-retry.timer", None]
+    "missing",
+    ["linger", "podman-restart.service", "agent-cloud.conf", "drop-in text", "agent-cloud-container-retry.timer", None],
 )
 def test_check_mode_counts_a_pending_boot_persistence_change(estate, missing):
     # A production inventory (plan 24): the linger and boot-unit checks are production-only. alpha is rootless podman,
@@ -672,6 +673,7 @@ def test_check_mode_counts_a_pending_boot_persistence_change(estate, missing):
     (bindir / "getent").write_text(f'#!/bin/sh\necho "$2:x:501:20::{home}:/bin/sh"\n')
     for tool in bindir.iterdir():
         tool.chmod(0o755)
+    drop_in = (REPO / "platform/playbooks/files/podman-restart-drop-in.conf").read_text()
     for unit in (
         "default.target.wants/podman-restart.service",
         "podman-restart.service.d/agent-cloud.conf",
@@ -680,7 +682,7 @@ def test_check_mode_counts_a_pending_boot_persistence_change(estate, missing):
         path = home / ".config/systemd/user" / unit
         path.parent.mkdir(parents=True)
         if path.name != missing:
-            path.write_text("")
+            path.write_text(drop_in if path.name == "agent-cloud.conf" and missing != "drop-in text" else "")
     (bindir / "podman.state").write_text(
         json.dumps({"agent-cloud-node-exporter": _spec_hash(PRIVATE_UNROUTED, PRODUCTION_PORTS["alpha"])})
     )

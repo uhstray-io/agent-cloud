@@ -391,11 +391,17 @@
               check_mode: false
 
         # Empty where the read-back was skipped: a skipped item has no stat.
-        - name: "List the user units that are missing"
+        - name: "List the user units that are missing, and the drop-in when it is not the repository's file"
+          vars:
+            _ih_drop_in: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/files/podman-restart-drop-in.conf', rstrip=false) }}"
           ansible.builtin.set_fact:
             _ih_unlinked: >-
-              {{ _ih_boot_links.results | selectattr('stat', 'defined') | rejectattr('stat.exists')
-                 | map(attribute='item') | list }}
+              {{ (_ih_boot_links.results | selectattr('stat', 'defined') | rejectattr('stat.exists')
+                  | map(attribute='item') | list)
+                 + (_ih_boot_links.results | selectattr('stat.checksum', 'defined')
+                    | selectattr('item', 'match', 'podman-restart.service.d/')
+                    | rejectattr('stat.checksum', 'equalto', _ih_drop_in | hash('sha1'))
+                    | map(attribute='item') | list) }}
 
         - name: "Decide whether reboot persistence needs changing"
           ansible.builtin.set_fact:
@@ -408,7 +414,7 @@
             that: not (_ih_persist_change | bool)
             fail_msg: >-
               the exporter would not start after a reboot: linger
-              {{ (_ih_linger.stdout | default('') | trim) or 'unknown' }}, user units missing:
+              {{ (_ih_linger.stdout | default('') | trim) or 'unknown' }}, user units missing or out of date:
               {{ _ih_unlinked | join(', ') or 'none' }}
               (enable-linger.yml installs them only when the host ships
               /usr/lib/systemd/user/podman-restart.service)
