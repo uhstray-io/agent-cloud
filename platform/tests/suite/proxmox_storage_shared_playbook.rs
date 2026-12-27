@@ -1,0 +1,442 @@
+//! The playbook tier of `platform/playbooks/converge-proxmox-storage-shared.yml` (AC-1735).
+//!
+//! - A malformed declaration is refused before any request, and either declaration sent as an extra var is refused in
+//!   every templated spelling of a forgery.
+//! - A dry run sends only GET requests and prints the plan and its sha256. The real run with that sha256 sends one PUT
+//!   with the mark and the digest the plan read, then reads the storage back.
+//! - Taking the mark away is refused, before any write, while a guest volume is not on its guest's node, and while a
+//!   node that is not declared as kept off is offline. A guest on a kept-off node is named as not checked.
+//! - Declaring the old value again undoes the change, and checks no guest.
+//! - A storage that already holds the mark sends no write, whatever confirm_apply holds. A wrong confirm_apply, check
+//!   mode and a storage of another type send no write.
+//! - A write that Proxmox refuses, and a read-back with any other difference, fail the run.
+//! - The API token and the guests' other settings never appear in the output.
+//!
+//! The runs prove the Jinja and the requests, not privilege: the fake API grants everything (L-021).
+
+use agent_cloud_tests::http::{Mock, Server, matchers};
+use agent_cloud_tests::{forgeries, playbook, process, seed, text};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const PLAYBOOK: &str = "platform/playbooks/converge-proxmox-storage-shared.yml";
+const SECRET: &str = "SENTINEL-PVE-SECRET";
+const GUEST_SETTING: &str = "SENTINEL-CLOUD-INIT-USER";
+const DIGEST: &str = "0123456789abcdef0123456789abcdef01234567";
+const STORAGE: &str = "/api2/json/storage/local";
+const DISK: &str = "local:212/vm-212-disk-0.qcow2";
+const REFUSAL_TASK: &str = "Refuse the declarations as extra vars";
+
+/// The play with its tasks, freshly parsed.
+fn play_plain() -> Value {
+    playbook::plays(PLAYBOOK)
+        .into_iter()
+        .find(|p| p.get("tasks").is_some())
+        .expect("the storage play")
+}
+
+/// The play for a fake API at `url`: fake credentials, and the OpenBao transport and HTTPS checks as no-ops.
+fn play(url: &str) -> Value {
+    let mut play = play_plain();
+    for task in play["tasks"].as_array_mut().expect("tasks") {
+        let name = task["name"].as_str().unwrap_or_default().to_owned();
+        match name.as_str() {
+            "Read Proxmox API credentials from OpenBao" => {
+                *task = json!({"name": name, "ansible.builtin.set_fact": {"_pve_data": {
+                    "url": url, "token_id": "t@pve!x", "api_token": SECRET}}, "no_log": true});
+            }
+            "Refuse public cleartext OpenBao transport" | "Require Proxmox API over HTTPS" => {
+                *task = json!({"name": name, "ansible.builtin.meta": "noop"});
+            }
+            _ => {}
+        }
+    }
+    play
+}
+
+struct Run {
+    ok: bool,
+    out: String,
+}
+
+fn run(play: Value, host_vars: Value, extra: Option<String>, check: bool) -> Run {
+    let tmp = TempDir::new().unwrap();
+    let mut vars = json!({"ansible_connection": "local"});
+    vars.as_object_mut()
+        .unwrap()
+        .extend(host_vars.as_object().unwrap().clone());
+    let inv = playbook::write(
+        tmp.path(),
+        "inv.json",
+        &json!({"all": {"hosts": {"localhost": vars}}}),
+    );
+    let path = playbook::write(tmp.path(), "play.json", &json!([play]));
+    let mut cmd = process::ansible_playbook(
+        tmp.path(),
+        &inv.display().to_string(),
+        &path.display().to_string(),
+    );
+    if let Some(extra) = extra {
+        cmd.arg("-e").arg(extra);
+    }
+    if check {
+        cmd.arg("--check");
+    }
+    let output = process::run(&mut cmd);
+    Run {
+        ok: output.status.success(),
+        out: process::output_text(&output),
+    }
+}
+
+/// What the fake Proxmox holds: two online nodes, one node kept off, and four guests.
+struct Api {
+    before: Value,
+    after: Value,
+    nodes: Value,
+    /// What `local` holds on node `beta`, where guest 212 is.
+    on_beta: Value,
+    write: (u16, Value),
+    declared: Value,
+    kept_off: Value,
+}
+
+fn storage(shared: Value) -> Value {
+    json!({"storage": "local", "type": "dir", "path": "/var/lib/vz", "content": "images,iso,backup",
+           "shared": shared, "digest": DIGEST})
+}
+
+/// `local` marked shared and declared not shared; every guest volume is where its guest is.
+fn api() -> Api {
+    let mut after = storage(json!(0));
+    after["digest"] = json!("ffffffffffffffffffffffffffffffffffffffff");
+    after["content"] = json!("backup,images,iso");
+    Api {
+        before: storage(json!(1)),
+        after,
+        nodes: json!([{"node": "alpha", "status": "online"}, {"node": "beta", "status": "online"},
+                      {"node": "parked", "status": "offline"}]),
+        on_beta: json!([{"volid": DISK, "vmid": 212}]),
+        write: (200, json!({"data": {"storage": "local", "type": "dir"}})),
+        declared: json!({"storage": "local", "shared": false}),
+        kept_off: json!(["parked"]),
+    }
+}
+
+fn mount(server: &Server, api: &Api) {
+    let get = |path: &str, data: Value| {
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path(path.to_owned()))
+            .respond_with(seed::reply(200, &json!({"data": data})))
+    };
+    server.mount(
+        get(STORAGE, api.before.clone())
+            .up_to_n_times(1)
+            .with_priority(1),
+    );
+    server.mount(get(STORAGE, api.after.clone()));
+    server.mount(get("/api2/json/nodes", api.nodes.clone()));
+    server.mount(get(
+        "/api2/json/cluster/resources",
+        json!([{"vmid": 212, "name": "idp", "node": "beta", "type": "qemu"},
+               {"vmid": 210, "name": "store", "node": "alpha", "type": "qemu"},
+               {"vmid": 300, "name": "box", "node": "alpha", "type": "lxc"},
+               {"vmid": 106, "node": "parked", "type": "qemu"}]),
+    ));
+    server.mount(get(
+        "/api2/json/nodes/beta/qemu/212/config",
+        json!({"scsi0": format!("{DISK},iothread=1,size=32G"), "ide2": "none,media=cdrom",
+               "ciuser": GUEST_SETTING, "description": "local:not/a-volume", "scsihw": "virtio-scsi-single"}),
+    ));
+    // A guest with no volume on the storage, and a container with one.
+    server.mount(get(
+        "/api2/json/nodes/alpha/qemu/210/config",
+        json!({"scsi0": "vm-lvms:vm-210-disk-0,size=20G"}),
+    ));
+    server.mount(get(
+        "/api2/json/nodes/alpha/lxc/300/config",
+        json!({"rootfs": "local:300/vm-300-disk-0.raw,size=8G"}),
+    ));
+    server.mount(get(
+        "/api2/json/nodes/alpha/storage/local/content",
+        json!([{"volid": "local:300/vm-300-disk-0.raw", "vmid": 300}]),
+    ));
+    server.mount(get(
+        "/api2/json/nodes/beta/storage/local/content",
+        api.on_beta.clone(),
+    ));
+    server.mount(
+        Mock::given(matchers::method("PUT"))
+            .and(matchers::path(STORAGE))
+            .respond_with(seed::reply(api.write.0, &api.write.1)),
+    );
+}
+
+fn converge(api: &Api, confirm: &str, check: bool) -> (Server, Run) {
+    let server = Server::start();
+    mount(&server, api);
+    let out = run(
+        play(&server.url()),
+        json!({"proxmox_storage_shared": api.declared, "proxmox_nodes_kept_off": api.kept_off,
+               "confirm_apply": confirm}),
+        None,
+        check,
+    );
+    assert!(!out.out.contains(SECRET), "the token leaked");
+    assert!(!out.out.contains(GUEST_SETTING), "a guest setting leaked");
+    (server, out)
+}
+
+/// The sha256 a dry run prints: the only run of 64 hexadecimal characters in its output.
+fn dry_sha(api: &Api) -> String {
+    let (server, out) = converge(api, "", false);
+    assert!(out.ok, "{}", out.out);
+    assert!(writes(&server).is_empty());
+    out.out
+        .split(|c: char| !c.is_ascii_hexdigit())
+        .find(|w| w.len() == 64)
+        .unwrap_or_else(|| panic!("no sha256 in the output: {}", out.out))
+        .to_owned()
+}
+
+/// The form fields of each request that is not a GET, sorted, after its method and path.
+fn writes(server: &Server) -> Vec<Vec<String>> {
+    server
+        .requests()
+        .iter()
+        .filter(|r| r.method.as_str() != "GET")
+        .map(|r| {
+            let mut fields: Vec<String> = String::from_utf8_lossy(&r.body)
+                .split('&')
+                .map(str::to_owned)
+                .collect();
+            fields.sort();
+            fields.insert(0, format!("{} {}", r.method, r.url.path()));
+            fields
+        })
+        .collect()
+}
+
+fn refused_before_any_write(server: &Server, out: &Run, part: &str) {
+    assert!(!out.ok, "{}", out.out);
+    assert!(out.out.contains(part), "missing {part:?}: {}", out.out);
+    assert!(writes(server).is_empty(), "{:?}", writes(server));
+}
+
+#[test]
+fn a_dry_run_names_each_volume_and_each_guest_it_could_not_check_and_writes_nothing() {
+    for check in [false, true] {
+        let (server, out) = converge(&api(), "", check);
+        assert!(out.ok, "{}", out.out);
+        assert!(writes(&server).is_empty(), "{:?}", writes(&server));
+        for part in [
+            "write the declared mark",
+            "212 idp on beta: local:212/vm-212-disk-0.qcow2",
+            "300 box on alpha: local:300/vm-300-disk-0.raw",
+            "106",
+        ] {
+            assert!(out.out.contains(part), "missing {part:?}: {}", out.out);
+        }
+        // Guest 210 has no volume on this storage, and a description is not a volume.
+        assert!(!out.out.contains("210 store"), "{}", out.out);
+        assert!(!out.out.contains("a-volume"), "{}", out.out);
+    }
+}
+
+#[test]
+fn the_confirmed_run_sends_one_put_with_the_mark_and_the_digest() {
+    let sha = dry_sha(&api());
+    let (server, out) = converge(&api(), &sha, false);
+    assert!(out.ok, "{}", out.out);
+    assert_eq!(
+        writes(&server),
+        [vec![
+            format!("PUT {STORAGE}"),
+            format!("digest={DIGEST}"),
+            "shared=0".to_owned()
+        ]]
+    );
+}
+
+#[test]
+fn check_mode_with_the_right_sha256_writes_nothing() {
+    let sha = dry_sha(&api());
+    let (server, out) = converge(&api(), &sha, true);
+    assert!(out.ok, "{}", out.out);
+    assert!(writes(&server).is_empty(), "{:?}", writes(&server));
+}
+
+#[test]
+fn a_wrong_confirm_is_refused_and_a_converged_storage_needs_none() {
+    let stale = "a".repeat(64);
+    let (server, out) = converge(&api(), &stale, false);
+    refused_before_any_write(&server, &out, "is not the sha256 this plan prints");
+
+    // An absent mark is the same as 0.
+    for mark in [json!(0), Value::Null] {
+        let mut converged = api();
+        converged.before["shared"] = mark.clone();
+        if mark.is_null() {
+            converged.before.as_object_mut().unwrap().remove("shared");
+        }
+        for confirm in ["", &stale] {
+            let (server, out) = converge(&converged, confirm, false);
+            assert!(out.ok, "{}", out.out);
+            assert!(out.out.contains("nothing to change"), "{}", out.out);
+            assert!(writes(&server).is_empty(), "{:?}", writes(&server));
+        }
+    }
+}
+
+#[test]
+fn a_volume_that_is_not_on_its_guests_node_refuses_the_run() {
+    let mut api = api();
+    api.on_beta = json!([{"volid": "local:212/vm-212-disk-1.qcow2", "vmid": 212}]);
+    let (server, out) = converge(&api, "", false);
+    refused_before_any_write(&server, &out, &format!("212 idp on beta: {DISK}"));
+}
+
+#[test]
+fn an_offline_node_that_is_not_kept_off_refuses_the_run() {
+    let mut api = api();
+    api.kept_off = json!([]);
+    let (server, out) = converge(&api, "", false);
+    refused_before_any_write(&server, &out, "parked is not online");
+}
+
+#[test]
+fn declaring_the_old_value_undoes_the_change_and_checks_no_guest() {
+    let mut api = api();
+    api.before = storage(json!(0));
+    api.after = storage(json!(1));
+    api.declared["shared"] = json!(true);
+    api.on_beta = json!([]);
+    api.kept_off = json!([]);
+    let sha = dry_sha(&api);
+    let (server, out) = converge(&api, &sha, false);
+    assert!(out.ok, "{}", out.out);
+    assert!(writes(&server)[0].contains(&"shared=1".to_owned()));
+    assert!(
+        !server
+            .requests()
+            .iter()
+            .any(|r| r.url.path().ends_with("/config"))
+    );
+}
+
+#[test]
+fn a_storage_of_another_type_is_refused() {
+    let mut api = api();
+    api.before["type"] = json!("cephfs");
+    let (server, out) = converge(&api, "", false);
+    refused_before_any_write(&server, &out, "is of type cephfs");
+}
+
+#[test]
+fn a_refused_write_and_a_read_back_with_another_difference_fail_the_run() {
+    let sha = dry_sha(&api());
+
+    let mut refused = api();
+    refused.write = (
+        500,
+        json!({"data": null, "message": "detected modified configuration"}),
+    );
+    let (_server, out) = converge(&refused, &sha, false);
+    assert!(!out.ok, "{}", out.out);
+    assert!(
+        out.out.contains("detected modified configuration"),
+        "{}",
+        out.out
+    );
+
+    for (key, value) in [
+        ("shared", json!(1)),
+        ("content", json!("images")),
+        ("path", json!("/elsewhere")),
+    ] {
+        let mut differs = api();
+        differs.after[key] = value;
+        let (_server, out) = converge(&differs, &sha, false);
+        assert!(!out.ok, "{key}: {}", out.out);
+        assert!(
+            out.out.contains("does not read back as declared"),
+            "{key}: {}",
+            out.out
+        );
+    }
+}
+
+#[test]
+fn a_malformed_declaration_is_refused_before_any_request() {
+    for (declared, kept_off) in [
+        (json!(null), json!([])),
+        (json!({"storage": "local"}), json!([])),
+        (
+            json!({"storage": "local", "shared": false, "x": 1}),
+            json!([]),
+        ),
+        (json!({"storage": "local", "shared": "false"}), json!([])),
+        (json!({"storage": "local", "shared": 0}), json!([])),
+        (json!({"storage": "../nodes", "shared": false}), json!([])),
+        (json!({"storage": "local\n", "shared": false}), json!([])),
+        (json!({"storage": 5, "shared": false}), json!([])),
+        (
+            json!({"storage": "local", "shared": false}),
+            json!("parked"),
+        ),
+    ] {
+        let mut api = api();
+        api.declared = declared.clone();
+        api.kept_off = kept_off;
+        let (server, out) = converge(&api, "", false);
+        assert!(!out.ok, "{declared}: {}", out.out);
+        assert!(server.requests().is_empty(), "{declared}");
+    }
+}
+
+#[test]
+fn each_declaration_is_refused_as_an_extra_var_in_every_spelling() {
+    let refusal = play_plain()["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == REFUSAL_TASK)
+        .expect("the refusal task")
+        .clone();
+    let single = json!({"hosts": "localhost", "gather_facts": false, "tasks": [refusal]});
+    for (name, value) in [
+        ("proxmox_storage_shared", api().declared),
+        ("proxmox_nodes_kept_off", json!(["parked"])),
+    ] {
+        let from_inventory = run(single.clone(), json!({name: value.clone()}), None, false);
+        assert!(from_inventory.ok, "{}", from_inventory.out);
+        for forgery in forgeries::templated_forgeries(name, value.clone(), json!({})) {
+            let dir = TempDir::new().unwrap();
+            let extra = Some(forgery.extra_vars(dir.path()));
+            let out = run(single.clone(), json!({}), extra, false);
+            assert!(
+                !out.ok && out.out.contains("declared in inventory only"),
+                "{name} {}: {}",
+                forgery.spelling.id(),
+                out.out
+            );
+        }
+    }
+}
+
+#[test]
+fn the_play_runs_behind_the_extra_var_guard_and_the_reviewed_checkout() {
+    let items = playbook::loads(&text::read(PLAYBOOK));
+    assert_eq!(
+        items[0]["ansible.builtin.import_playbook"],
+        "refuse-internal-extra-vars.yml"
+    );
+    assert_eq!(
+        items[1]["ansible.builtin.import_playbook"],
+        "require-reviewed-checkout.yml"
+    );
+    assert_eq!(
+        items[1]["vars"]["_reviewed_checkout_payload_paths"],
+        json!([PLAYBOOK, "platform/semaphore/templates.yml"])
+    );
+}

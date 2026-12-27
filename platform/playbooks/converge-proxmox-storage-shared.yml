@@ -1,0 +1,289 @@
+---
+# converge-proxmox-storage-shared.yml — hold the "shared" mark of one Proxmox directory storage to the inventory
+# declaration (AC-1735).
+#
+# Why: Proxmox copies a guest's disk during a move only when the disk's storage is not marked shared
+# (qemu-server 9.0.16 PVE/API2/Qemu.pm check_vm_disks_local, PVE/QemuMigrate.pm scan_local_volumes). The mark says that
+# every node sees the same files; it does not make that true. A node-local directory marked shared makes Proxmox list no
+# disk to copy, so a move takes the guest's settings to the new node and leaves its disk behind.
+#
+# Input: the inventory variable proxmox_storage_shared (site-config; never an extra var), a mapping with exactly:
+#   proxmox_storage_shared:
+#     storage: <storage id>
+#     shared: <true or false>
+# The storage must be of type dir. The network types (cephfs, nfs, cifs and the like) are shared by nature.
+# proxmox_nodes_kept_off (inventory, optional) lists the nodes kept off on purpose.
+#
+# Before the mark goes to false, every volume a guest uses on that storage must be in the storage on the node the guest
+# is on. A volume that is not there refuses the run, because the mark was then true for that guest. A guest on a node
+# listed in proxmox_nodes_kept_off cannot be read: it is reported as not checked. Any other node that is not online
+# refuses the run. To undo a change, declare the old value and run again; true checks no guest.
+#
+# Dry run and confirm: an empty confirm_apply is a dry run. It sends only GET requests, prints the plan and its sha256,
+# and writes nothing. The real run writes only when confirm_apply equals that sha256. A storage that already holds the
+# declared mark writes nothing, whatever confirm_apply holds.
+#
+# Write: one PUT /storage/<id> with shared and the digest of the storage configuration the plan read, so Proxmox refuses
+# it when that configuration changed in between. It needs Datastore.Allocate on /storage; without it Proxmox refuses the
+# one write and nothing has changed. The storage is then read back: the mark must be the declared one and no other
+# setting may differ. No file is moved or deleted, and the play sends no DELETE.
+#
+# TLS: the Proxmox API requests verify the certificate only when proxmox_validate_certs is true. The default is false, the
+# same switch the other Proxmox plays use.
+
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+
+# The run writes cluster-wide Proxmox configuration with the Proxmox token, so it runs only at the exact commit a review
+# approved (expected_repository_sha).
+- name: Require the exact reviewed checkout
+  ansible.builtin.import_playbook: require-reviewed-checkout.yml
+  vars:
+    _reviewed_checkout_payload_paths:
+      - platform/playbooks/converge-proxmox-storage-shared.yml
+      - platform/semaphore/templates.yml
+
+- name: Converge the shared mark of a Proxmox storage
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  module_defaults:
+    ansible.builtin.uri:
+      validate_certs: "{{ proxmox_validate_certs | default(false) | bool }}"
+      follow_redirects: none
+      method: GET
+      status_code: 200
+  vars:
+    _bao_url: "{{ openbao_addr | default('') }}"
+    _bao_role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
+    _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
+    _kept_off: "{{ proxmox_nodes_kept_off | default([]) }}"
+    # The guest config keys that name a volume (qemu, then lxc).
+    _volume_keys: '^((ide|sata|scsi|virtio|efidisk|tpmstate|unused|mp)[0-9]+|rootfs|vmstate)\Z'
+  tasks:
+    - name: Refuse the declarations as extra vars
+      ansible.builtin.assert:
+        that: "['proxmox_storage_shared', 'proxmox_nodes_kept_off'] | intersect('' | extra_var_names) | length == 0"
+        fail_msg: "proxmox_storage_shared and proxmox_nodes_kept_off are declared in inventory only (site-config), never as extra vars."
+
+    # \Z, not $: Python's $ also matches before a final newline.
+    - name: Require a well-formed declaration
+      ansible.builtin.assert:
+        that:
+          - (proxmox_storage_shared | default(none)) is mapping
+          - proxmox_storage_shared.keys() | sort == ['shared', 'storage']
+          - proxmox_storage_shared.storage is string
+          - proxmox_storage_shared.storage is match('^[A-Za-z][A-Za-z0-9._-]*[A-Za-z0-9]\Z')
+          - proxmox_storage_shared.shared is boolean
+          - _kept_off is sequence and _kept_off is not string and _kept_off is not mapping
+        fail_msg: >-
+          Refused before any request: proxmox_storage_shared must be {storage: <storage id>, shared: <true or false>}, and
+          proxmox_nodes_kept_off a list of node names.
+
+    # Each operator input is read once, here.
+    - name: Keep the declaration and the confirm value
+      ansible.builtin.set_fact:
+        _storage: "{{ proxmox_storage_shared.storage }}"
+        _want: "{{ proxmox_storage_shared.shared | int }}"
+        _confirm: "{{ confirm_apply | default('') | string }}"
+
+    - name: Require confirm_apply to be empty or a sha256
+      ansible.builtin.assert:
+        that: _confirm is match('^([0-9a-f]{64})?\Z')
+        fail_msg: "confirm_apply must be empty (dry run) or the 64-character sha256 a dry run printed."
+
+    - name: Refuse public cleartext OpenBao transport
+      ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
+      vars:
+        _assert_bao_url: "{{ _bao_url }}"
+
+    - name: Read Proxmox API credentials from OpenBao
+      ansible.builtin.set_fact:
+        _pve_data: "{{ lookup('community.hashi_vault.hashi_vault',
+          'secret/data/services/proxmox', url=_bao_url, auth_method='approle',
+          role_id=_bao_role_id, secret_id=_bao_secret_id) }}"
+      no_log: true
+
+    - name: Derive Proxmox API connection values
+      ansible.builtin.set_fact:
+        _pve_host: "{{ _pve_data.url | default('') }}"
+        _pve_token_id: "{{ _pve_data.token_id | default('') }}"
+        _pve_secret: "{{ _pve_data.api_token }}"
+      no_log: true
+
+    - name: Require Proxmox API over HTTPS
+      ansible.builtin.assert:
+        that: _pve_host is match('^https://')
+        fail_msg: "The Proxmox API URL from OpenBao must use HTTPS."
+
+    - name: Require the stored Proxmox token id
+      ansible.builtin.assert:
+        that: _pve_token_id | length > 0
+        fail_msg: >-
+          secret/services/proxmox has no token_id. Store the Proxmox API token id
+          (<user>@<realm>!<token-name>) beside api_token; there is no built-in default.
+
+    - name: Read the storage, the nodes and the guests
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/{{ item }}"
+        headers:
+          Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+      loop: ["storage/{{ _storage }}", nodes, "cluster/resources?type=vm"]
+      register: _reads
+      no_log: true
+      check_mode: false
+
+    # Named once here, so no later task depends on the order of the loop above. A storage limited to some nodes is read
+    # on those nodes only: Proxmox refuses the listing on the others.
+    - name: Keep the storage, the nodes and the guests
+      ansible.builtin.set_fact:
+        _live: "{{ _reads.results[0].json.data }}"
+        _online: "{{ _reads.results[1].json.data | selectattr('status', 'equalto', 'online') | map(attribute='node') | sort }}"
+        _offline: "{{ _reads.results[1].json.data | rejectattr('status', 'equalto', 'online') | map(attribute='node') | sort }}"
+        _guests: "{{ _reads.results[2].json.data | sort(attribute='vmid') }}"
+        _storage_nodes: "{{ (_reads.results[0].json.data.nodes | default('')).split(',') | select | list }}"
+      no_log: true
+
+    - name: Refuse a storage that is not a directory
+      ansible.builtin.assert:
+        that: _live.type == 'dir'
+        fail_msg: "Refused before any write: storage {{ _storage }} is of type {{ _live.type }}, not dir, so its shared mark is not this play's to set."
+
+    - name: Check that every guest volume is on the node its guest is on
+      when: _want | int == 0
+      block:
+        - name: Require every node online or kept off
+          ansible.builtin.assert:
+            that: _offline | difference(_kept_off) | length == 0
+            fail_msg: >-
+              Refused before any write: {{ _offline | difference(_kept_off) | join(', ') }} is not online and not listed in
+              proxmox_nodes_kept_off, so the disks of its guests cannot be checked.
+
+        - name: Read the config of each guest on an online node
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/nodes/{{ item.node }}/{{ item.type }}/{{ item.vmid }}/config"
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          loop: "{{ _guests | selectattr('node', 'in', _online) }}"
+          register: _configs
+          no_log: true
+          check_mode: false
+
+        - name: Read what the storage holds on each online node
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/nodes/{{ item }}/storage/{{ _storage }}/content"
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          loop: "{{ (_online | intersect(_storage_nodes)) if _storage_nodes else _online }}"
+          register: _contents
+          no_log: true
+          check_mode: false
+
+        # Names, nodes and volume ids only leave these reads. A config also holds cloud-init users and keys.
+        - name: List each guest volume on the storage and whether its node holds it
+          ansible.builtin.set_fact:
+            _volumes: >-
+              {%- set held = {} -%}{%- set out = [] -%}
+              {%- for r in _contents.results -%}
+              {%- set _ = held.update({r.item: r.json.data | map(attribute='volid') | list}) -%}
+              {%- endfor -%}
+              {%- for r in _configs.results -%}
+              {%- for key, value in r.json.data.items() if key is match(_volume_keys) -%}
+              {%- set volid = (value | string).split(',')[0] | regex_replace('^(file|volume)=', '') -%}
+              {%- if volid.startswith(_storage ~ ':') -%}
+              {%- set _ = out.append({'here': volid in held.get(r.item.node, []),
+                                      'text': r.item.vmid ~ ' ' ~ (r.item.name | default('?')) ~ ' on ' ~ r.item.node ~ ': ' ~ volid}) -%}
+              {%- endif -%}
+              {%- endfor -%}
+              {%- endfor -%}
+              {{ out }}
+          no_log: true
+
+    - name: Compute the plan
+      ansible.builtin.set_fact:
+        _change: "{{ (_live.shared | default(0) | int) != (_want | int) }}"
+        _plan_sha: "{{ {'storage': _storage, 'shared': _want | int, 'digest': _live.digest} | to_json(sort_keys=True) | hash('sha256') }}"
+        _missing: "{{ _volumes | default([]) | rejectattr('here') | map(attribute='text') | list }}"
+
+    - name: Report the plan
+      ansible.builtin.debug:
+        msg:
+          storage: "{{ _storage }}"
+          shared_now: "{{ _live.shared | default(0) | int }}"
+          shared_declared: "{{ _want | int }}"
+          plan: "{{ 'write the declared mark' if _change | bool else 'nothing to change' }}"
+          guest_volumes_on_their_own_node: "{{ _volumes | default([]) | selectattr('here') | map(attribute='text') | list }}"
+          guest_volumes_not_on_their_node: "{{ _missing }}"
+          guests_not_checked_node_kept_off: >-
+            {{ _guests | selectattr('node', 'in', _offline) | map(attribute='vmid') | list if _want | int == 0 else [] }}
+          sha256: "{{ _plan_sha }}"
+
+    - name: Refuse while a guest volume is not on the node its guest is on
+      ansible.builtin.assert:
+        that: _missing | length == 0
+        fail_msg: >-
+          Refused before any write: storage {{ _storage }} does not hold {{ _missing | join('; ') }}. Find where that disk is
+          first; the storage may really be shared.
+
+    - name: Refuse a confirm_apply that is not the sha256 of this plan
+      ansible.builtin.assert:
+        that: (_confirm | length == 0) or (_confirm == _plan_sha)
+        fail_msg: "confirm_apply is not the sha256 this plan prints. Run the dry run again and pass the sha256 it prints."
+      when: _change | bool
+
+    - name: Write the mark and read it back
+      when:
+        - _change | bool
+        - _confirm | length > 0
+        - not ansible_check_mode
+      block:
+        # no_log: it sends the token header. failed_when false, so the next task can name Proxmox's answer.
+        - name: Write the shared mark
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/storage/{{ _storage }}"
+            method: PUT
+            body_format: form-urlencoded
+            body:
+              shared: "{{ _want | int }}"
+              digest: "{{ _live.digest }}"
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _write
+          failed_when: false
+          no_log: true
+
+        - name: Keep Proxmox's answer to the write
+          ansible.builtin.set_fact:
+            _write_status: "{{ _write.status | default(-1) }}"
+            _write_message: "{{ (_write.json | default({}, true)).message | default('no message') | string | trim }}"
+          no_log: true
+
+        - name: Require Proxmox to accept the write
+          ansible.builtin.assert:
+            that: _write_status | int == 200
+            fail_msg: "Proxmox refused the write to storage {{ _storage }}: HTTP {{ _write_status }}: {{ _write_message }}. Nothing was changed."
+
+        - name: Read the storage back
+          ansible.builtin.uri:
+            url: "{{ _pve_host }}/api2/json/storage/{{ _storage }}"
+            headers:
+              Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          register: _readback
+          no_log: true
+
+        - name: Keep the storage as it is now
+          ansible.builtin.set_fact:
+            _after: "{{ _readback.json.data }}"
+          no_log: true
+
+        # content is a set that Proxmox prints in no fixed order.
+        - name: Require the declared mark and no other difference
+          ansible.builtin.assert:
+            that:
+              - _after.shared | default(0) | int == _want | int
+              - >-
+                _after | dict2items | rejectattr('key', 'in', ['shared', 'digest', 'content']) | sort(attribute='key')
+                == _live | dict2items | rejectattr('key', 'in', ['shared', 'digest', 'content']) | sort(attribute='key')
+              - _after.content.split(',') | sort == _live.content.split(',') | sort
+            fail_msg: "Storage {{ _storage }} does not read back as declared: shared is {{ _after.shared | default(0) }}. Compare its settings in Proxmox."
+            success_msg: "Storage {{ _storage }} now has shared {{ _after.shared | default(0) }}; no other setting changed."
