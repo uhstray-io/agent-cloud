@@ -489,6 +489,6 @@ Note: The legacy pattern is maintained for backward compatibility. All new servi
 
 ## Dependencies
 
-Declared in `collections/requirements.yml` (auto-installed by Semaphore):
+Declared in `collections/requirements.yml` and, with the same content, `platform/playbooks/collections/requirements.yml` (auto-installed by Semaphore from the collections' GitHub repositories, pinned by commit):
 - `community.hashi_vault` — OpenBao/Vault lookups
 - `ansible.posix` — `authorized_key` module

@@ -837,7 +837,7 @@ setup, and the pre-PR checklist.
 
 ## Dependencies
 
-Ansible collections (auto-installed from `collections/requirements.yml`):
+Ansible collections (auto-installed from `collections/requirements.yml`, pinned to commits of their GitHub repositories):
 - `community.hashi_vault` — OpenBao/Vault lookups
 - `ansible.posix` — `authorized_key` module
 
