@@ -1,0 +1,18 @@
+# The daily backup check (check-proxmox-backups.yml): what counts as a failed backup (suite/check_proxmox_backups.rs,
+# cli tier), and the play's Discord message, check mode and failed reads against a fake Proxmox and Discord
+# (suite/check_proxmox_backups_playbook.rs).
+paths:
+  - "platform/playbooks/check-proxmox-backups.yml"
+  # Files its playbook chain loads (lanes test every_file_a_playbook_chain_loads_selects_its_module).
+  - "platform/playbooks/refuse-internal-extra-vars.yml"
+  - "platform/playbooks/files/check_proxmox_backups.py"
+  - "platform/playbooks/files/survey_backup_storage.py"
+  - "platform/playbooks/tasks/assert-bao-transport.yml"
+  # The schedule test reads the template catalog.
+  - "platform/semaphore/templates.yml"
+  # ansible.cfg loads every filter plugin into every playbook run (lanes test
+  # every_playbook_module_runs_when_ansible_cfg_or_a_filter_plugin_changes).
+  - "platform/playbooks/filter_plugins/**"
+tiers:
+  cli: [check_proxmox_backups]
+  playbook: [check_proxmox_backups_playbook]

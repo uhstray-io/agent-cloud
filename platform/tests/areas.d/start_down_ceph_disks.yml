@@ -1,0 +1,12 @@
+# The scheduled start of Ceph disk services that are down (start-down-ceph-disks.yml): which disks it starts, what it
+# leaves alone, and a start that fails, against a fake Proxmox API (suite/start_down_ceph_disks_playbook.rs).
+paths:
+  - "platform/playbooks/start-down-ceph-disks.yml"
+  # Files its playbook chain loads (lanes test every_file_a_playbook_chain_loads_selects_its_module).
+  - "platform/playbooks/refuse-internal-extra-vars.yml"
+  - "platform/playbooks/tasks/assert-bao-transport.yml"
+  # ansible.cfg loads every filter plugin into every playbook run (lanes test
+  # every_playbook_module_runs_when_ansible_cfg_or_a_filter_plugin_changes).
+  - "platform/playbooks/filter_plugins/**"
+tiers:
+  playbook: [start_down_ceph_disks_playbook]

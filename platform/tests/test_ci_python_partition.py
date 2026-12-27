@@ -158,3 +158,16 @@ def test_unit_tests_aggregate_requires_every_test_group_to_succeed():
             values[failed_name] = result_value
             result = subprocess.run(["bash", "-e", "-c", script], env={**os.environ, **values}, check=False)
             assert result.returncode != 0, (failed_name, result_value)
+
+
+def test_both_collection_files_pin_the_same_commits():
+    # Semaphore installs from both files. A Galaxy name or a movable tag in either one brings back the outage
+    # of 2026-12-26 or an unreviewed version.
+    files = [REPO / d / "requirements.yml" for d in ("collections", "platform/playbooks/collections")]
+    root, playbooks = (yaml.safe_load(f.read_text())["collections"] for f in files)
+    assert root == playbooks
+    assert len(root) == 2
+    for entry in root:
+        assert entry["type"] == "git"
+        assert entry["name"].startswith("https://github.com/ansible-collections/")
+        assert re.fullmatch(r"[0-9a-f]{40}", entry["version"])
