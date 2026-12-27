@@ -63,15 +63,28 @@
         - _engine == 'podman'
         - not _rootful
 
-    - name: "Rootful podman: the system boot unit"
-      ansible.builtin.systemd_service:
-        name: podman-restart.service
-        enabled: true
+    - name: "Rootful podman: start at boot, and keep what started when another container fails"
       become: true
       when:
         - _engine == 'podman'
         - _rootful
         - not (groups['all'] | local_dev_inventory)
+      block:
+        - name: "Rootful podman: the boot unit's drop-in directory"
+          ansible.builtin.file:
+            path: /etc/systemd/system/podman-restart.service.d
+            state: directory
+            mode: "0755"
+        - name: "Rootful podman: the boot unit's drop-in"
+          ansible.builtin.copy:
+            src: files/podman-restart-drop-in.conf
+            dest: /etc/systemd/system/podman-restart.service.d/agent-cloud.conf
+            mode: "0644"
+        - name: "Rootful podman: the system boot unit"
+          ansible.builtin.systemd_service:
+            name: podman-restart.service
+            enabled: true
+            daemon_reload: true
 
     - name: "Docker: the engine starts at boot"
       ansible.builtin.systemd_service:
@@ -164,6 +177,8 @@
           [Service]
           Type=oneshot
           RemainAfterExit=true
+          # One container that cannot start must not stop the others (docs/LESSONS.md L-084).
+          SuccessExitStatus=125
           ExecStart=/usr/bin/podman start {{ _needs_unit | join(' ') }}
           ExecStop=/usr/bin/podman stop {{ _needs_unit | join(' ') }}
 

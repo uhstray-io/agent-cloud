@@ -1218,6 +1218,10 @@ ExecStart=/usr/bin/podman $LOGGING start --all --filter restart-policy=always
 | Rootful (`sudo podman`) | system `podman-restart.service` | Shipped enabled on the image |
 | Rootless (the deploy user, or a dedicated account) | user `podman-restart.service` | Ships **disabled**. `tasks/enable-linger.yml` enables it and turns on linger so the user's systemd starts at boot |
 
+Both units get a drop-in with `SuccessExitStatus=125`: `podman start` ends with 125 when one
+container cannot start, and a failed unit takes the other containers' monitors down with it
+(`docs/LESSONS.md` L-084).
+
 Two rules follow, and `platform/tests/suite/restart_policy.rs` enforces both:
 
 1. **Every compose service declares `restart: always`**, or `"no"` for a one-shot

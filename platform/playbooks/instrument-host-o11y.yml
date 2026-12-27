@@ -380,7 +380,7 @@
               failed_when: false
               check_mode: false
 
-            - name: "Rootless podman: read back podman's user boot unit and the container retry timer"
+            - name: "Rootless podman: read back the unit links enable-linger.yml makes"
               ansible.builtin.stat:
                 path: "{{ ansible_facts.getent_passwd[_ih_linger_user][4] }}/.config/systemd/user/{{ item }}"
               loop:
@@ -389,12 +389,26 @@
               register: _ih_boot_links
               check_mode: false
 
-        # Empty where the read-back was skipped: a skipped item has no stat.
-        - name: "List the user units that are not linked"
+            # Always check mode, so it never writes: it reports a file that is missing or not the repository's.
+            - name: "Rootless podman: compare the unit files enable-linger.yml copies"
+              ansible.builtin.copy:
+                src: "{{ playbook_dir }}/files/{{ item.src }}"
+                dest: "{{ ansible_facts.getent_passwd[_ih_linger_user][4] }}/.config/systemd/user/{{ item.dest }}"
+                mode: "0644"
+              loop:
+                - {src: podman-restart-drop-in.conf, dest: podman-restart.service.d/agent-cloud.conf}
+                - {src: agent-cloud-container-retry.service, dest: agent-cloud-container-retry.service}
+                - {src: agent-cloud-container-retry.timer, dest: agent-cloud-container-retry.timer}
+              register: _ih_boot_files
+              check_mode: true
+
+        # Empty where the read-back was skipped: a skipped item has no stat and is not changed.
+        - name: "List the user units that are missing or out of date"
           ansible.builtin.set_fact:
             _ih_unlinked: >-
-              {{ _ih_boot_links.results | selectattr('stat', 'defined') | rejectattr('stat.exists')
-                 | map(attribute='item') | list }}
+              {{ (_ih_boot_links.results | selectattr('stat', 'defined') | rejectattr('stat.exists')
+                  | map(attribute='item') | list)
+                 + (_ih_boot_files.results | selectattr('changed') | map(attribute='item.dest') | list) }}
 
         - name: "Decide whether reboot persistence needs changing"
           ansible.builtin.set_fact:
@@ -407,9 +421,9 @@
             that: not (_ih_persist_change | bool)
             fail_msg: >-
               the exporter would not start after a reboot: linger
-              {{ (_ih_linger.stdout | default('') | trim) or 'unknown' }}, user units not linked:
+              {{ (_ih_linger.stdout | default('') | trim) or 'unknown' }}, user units missing or out of date:
               {{ _ih_unlinked | join(', ') or 'none' }}
-              (enable-linger.yml links them only when the host ships
+              (enable-linger.yml installs them only when the host ships
               /usr/lib/systemd/user/podman-restart.service)
           when: not ansible_check_mode
 
