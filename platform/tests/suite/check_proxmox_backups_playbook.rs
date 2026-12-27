@@ -124,7 +124,7 @@ fn run(hours: u64, jobs_status: u16, check: bool) -> (bool, String, Vec<Value>) 
         (
             "cluster/ceph/status",
             200,
-            json!({"health": {"status": "HEALTH_OK", "checks": {}}}),
+            json!({"health": {"status": "HEALTH_WARN", "checks": {"BLUESTORE_SLOW_OP_ALERT": {"severity": "HEALTH_WARN"}}}}),
         ),
         (
             "nodes/n1/ceph/osd",

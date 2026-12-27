@@ -19,6 +19,9 @@ from survey_backup_storage import Refusal, _enabled, _flag, _health, _job_guests
 # ponytail: one limit for every job, because every job is daily; a weekly job needs its own limit.
 MAX_AGE_HOURS = 24
 MAX_USED_PERCENT = 80
+# By default Ceph raises it after one slow write and keeps it for 24 hours, so nightly backups to spinning disks
+# keep it raised. The price: a failing disk that only gets slow, and never goes down, is not reported here.
+IGNORED_CEPH_CODE = "BLUESTORE_SLOW_OP_ALERT"
 
 
 def _label(vmid, existing):
@@ -98,8 +101,9 @@ def check(data):
         if status.get("status") != 200 or not health["status"]:
             failures.append(f"the Ceph health could not be read (status {status.get('status')})")
         elif health["status"] != "HEALTH_OK":
-            codes = ", ".join(c["code"] for c in health["checks"] or [])
-            failures.append(f"Ceph reports {health['status']}: {codes or 'no check named'}")
+            codes = [c["code"] for c in health["checks"] or [] if c["code"] != IGNORED_CEPH_CODE]
+            if codes or not health["checks"]:
+                failures.append(f"Ceph reports {health['status']}: {', '.join(codes) or 'no check named'}")
         # Ceph's health leaves out a disk it has marked `out`, which it does minutes after the disk goes down
         # (OSDMap::check_health), so the disks are read as well.
         tree = data["ceph_disks"]
