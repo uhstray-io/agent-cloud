@@ -122,6 +122,21 @@ fn each_fault_is_the_one_failure_named() {
             ),
             "Ceph reports HEALTH_WARN: OSD_NEARFULL",
         ),
+        // The ignored slow-write warning hides no other one.
+        (
+            with(
+                "/ceph_status/json/data/health",
+                json!({"status": "HEALTH_WARN", "checks": {"BLUESTORE_SLOW_OP_ALERT": {}, "SLOW_OPS": {}}}),
+            ),
+            "Ceph reports HEALTH_WARN: SLOW_OPS",
+        ),
+        (
+            with(
+                "/ceph_status/json/data/health",
+                json!({"status": "HEALTH_WARN", "checks": {}}),
+            ),
+            "Ceph reports HEALTH_WARN: no check named",
+        ),
         (
             with("/ceph_status", json!({"status": 403})),
             "the Ceph health could not be read (status 403)",
@@ -160,6 +175,16 @@ fn each_fault_is_the_one_failure_named() {
         assert!(ok, "{out}");
         assert_eq!(out["failures"], json!([expected]), "{out}");
     }
+}
+
+#[test]
+fn the_slow_write_warning_every_backup_night_causes_is_no_failure() {
+    let (ok, out) = run(&with(
+        "/ceph_status/json/data/health",
+        json!({"status": "HEALTH_WARN", "checks": {"BLUESTORE_SLOW_OP_ALERT": {"severity": "HEALTH_WARN"}}}),
+    ));
+    assert!(ok, "{out}");
+    assert_eq!(out["failures"], json!([]));
 }
 
 #[test]

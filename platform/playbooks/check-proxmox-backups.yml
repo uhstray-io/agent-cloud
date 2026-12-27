@@ -7,7 +7,8 @@
 #   - a guest in an enabled backup job with no archive, or none younger than 24 hours;
 #   - a job's storage that is not active on a node whose guests it backs up, or is 80% full;
 #   - Ceph health other than HEALTH_OK, or a Ceph disk that is not up, when a storage sits on this
-#     cluster's Ceph (the health alone goes quiet once Ceph has marked a down disk `out`);
+#     cluster's Ceph (the health alone goes quiet once Ceph has marked a down disk `out`). Its warning
+#     about slow writes alone (BLUESTORE_SLOW_OP_ALERT) does not fail: the backups cause it every night;
 #   - no enabled job, or an enabled job that names no storage;
 #   - a job that picks its guests by pool or `all` while a node is not online: Proxmox may not list its guests;
 #   - a read that failed, because a check that could not look has not found the backups good.
