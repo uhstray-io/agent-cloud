@@ -132,6 +132,7 @@ def _kept_last(pairs, backups):
     dated = {}
     for node, storage, v in backups:
         pair = (_vmid(v), storage)
+        # A pair without keep_last (0) is left out here: [-0:] below would keep everything.
         if pairs.get(pair) and not survey._flag(v.get("protected")):
             dated.setdefault(pair, []).append((int(v.get("ctime") or 0), v["volid"], node))
     return {(node, volid) for pair, rows in dated.items() for _, volid, node in sorted(rows)[-pairs[pair]:]}
