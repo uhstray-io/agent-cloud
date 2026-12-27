@@ -28,7 +28,8 @@ fn run(payload: &Value) -> (bool, Value) {
 }
 
 /// Guests 100 (on n1) and 101 (on n2) in one nightly job on the shared storage `backups`, each with an archive one
-/// day and one of 5 hours ago; guest 102 in no job; storage half full; Ceph healthy.
+/// day and one of 5 hours ago; guest 102 in no job; storage half full; Ceph as the live cluster is after every
+/// backup night: only its slow-write warning.
 fn healthy() -> Value {
     let archive = |vmid: u64, hours: i64| json!({"content": "backup", "vmid": vmid, "ctime": NOW - hours * HOUR});
     let row = json!({"storage": "backups", "active": 1, "shared": 1, "content": "backup"});
@@ -49,7 +50,8 @@ fn healthy() -> Value {
         "content_reads": [{"item": {"node": "n1", "storage": "backups"}, "status": 200, "json": {"data": [
             archive(100, 5), archive(100, 29), archive(101, 29), archive(101, 5)
         ]}}],
-        "ceph_status": {"status": 200, "json": {"data": {"health": {"status": "HEALTH_OK", "checks": {}}}}},
+        "ceph_status": {"status": 200, "json": {"data": {"health": {"status": "HEALTH_WARN",
+            "checks": {"BLUESTORE_SLOW_OP_ALERT": {"severity": "HEALTH_WARN"}}}}}},
         "ceph_disks": {"status": 200, "json": {"data": {"root": {"children": [{"type": "root", "name": "default",
             "children": [{"type": "host", "name": "n1", "children": [
                 {"type": "osd", "name": "osd.1", "status": "up", "in": 1}]}]}]}}}}
@@ -67,12 +69,18 @@ fn with(pointer: &str, value: Value) -> Value {
 
 #[test]
 fn fresh_backups_pass_and_a_guest_in_no_job_is_only_listed() {
-    let (ok, out) = run(&healthy());
-    assert!(ok, "{out}");
-    assert_eq!(
-        out,
-        json!({"failures": [], "not_backed_up": ["spare (102)"]})
+    let ceph_ok = with(
+        "/ceph_status/json/data/health",
+        json!({"status": "HEALTH_OK", "checks": {}}),
     );
+    for payload in [healthy(), ceph_ok] {
+        let (ok, out) = run(&payload);
+        assert!(ok, "{out}");
+        assert_eq!(
+            out,
+            json!({"failures": [], "not_backed_up": ["spare (102)"]})
+        );
+    }
 }
 
 #[test]
@@ -130,6 +138,7 @@ fn each_fault_is_the_one_failure_named() {
             ),
             "Ceph reports HEALTH_WARN: SLOW_OPS",
         ),
+        // A health that names no check still fails.
         (
             with(
                 "/ceph_status/json/data/health",
@@ -141,7 +150,7 @@ fn each_fault_is_the_one_failure_named() {
             with("/ceph_status", json!({"status": 403})),
             "the Ceph health could not be read (status 403)",
         ),
-        // Ceph's own health stays HEALTH_OK for a disk it has marked `out`.
+        // Ceph's own health does not name a disk it has marked `out`.
         (
             with(
                 "/ceph_disks/json/data/root/children/0/children/0/children/0",
@@ -175,16 +184,6 @@ fn each_fault_is_the_one_failure_named() {
         assert!(ok, "{out}");
         assert_eq!(out["failures"], json!([expected]), "{out}");
     }
-}
-
-#[test]
-fn the_slow_write_warning_every_backup_night_causes_is_no_failure() {
-    let (ok, out) = run(&with(
-        "/ceph_status/json/data/health",
-        json!({"status": "HEALTH_WARN", "checks": {"BLUESTORE_SLOW_OP_ALERT": {"severity": "HEALTH_WARN"}}}),
-    ));
-    assert!(ok, "{out}");
-    assert_eq!(out["failures"], json!([]));
 }
 
 #[test]

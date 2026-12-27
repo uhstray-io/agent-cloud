@@ -3212,8 +3212,8 @@ hours, so the check would have posted a false alarm every morning. The one run o
 been made while 15 guests lacked a fresh backup, so it was red for them anyway. The warning had been seen on
 the cluster the same day and noted as something to look into later. Found after the merge and before the
 template was published, so nothing was posted. The rule for an alert: before merging, run it on the live data
-of a good day and require it to be silent. The check now ignores that one code when it stands alone
-(`the_slow_write_warning_every_backup_night_causes_is_no_failure`).
+of a good day and require it to be silent. The check now ignores that one code, and the healthy payload is the
+live state (`fresh_backups_pass_and_a_guest_in_no_job_is_only_listed`).
 
 ### 2.23 Tightened the check under test, left the fixtures, and three negative cases went vacuous
 
