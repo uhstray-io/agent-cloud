@@ -1,6 +1,12 @@
 ---
+# From the collections' own GitHub repositories, not Ansible Galaxy: Galaxy was down for more than a day from
+# 2026-12-26, and no pull request could pass CI. Semaphore clones this repository from GitHub already.
+# Each version is a full commit, because a tag can be moved. To update, take the new release's commit.
+# Semaphore installs from both this file and the root collections/requirements.yml: keep them the same.
 collections:
-  - name: community.hashi_vault
-    version: ">=6.0.0"
-  - name: ansible.posix
-    version: ">=1.5.0"
+  - name: https://github.com/ansible-collections/community.hashi_vault.git
+    type: git
+    version: 1b1698a6e065d88663c8cd460bdb1998aca00aeb # 7.1.0
+  - name: https://github.com/ansible-collections/ansible.posix.git
+    type: git
+    version: e98d9a0756458be1ac710988498000973889075c # 2.2.2

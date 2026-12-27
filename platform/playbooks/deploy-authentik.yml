@@ -240,6 +240,12 @@
                | selectattr('type', 'equalto', 'service_account')
                | map(attribute='username') | map('string') | map('trim') | list) }}
 
+    - name: "Read effective Authentik email declarations from the managed template"
+      ansible.builtin.set_fact:
+        _email_decls: >-
+          {{ lookup('file', playbook_dir ~ '/../services/authentik/deployment/templates/env.j2')
+             | regex_findall("([A-Z0-9_]*EMAIL)=\{\{\s*([a-z0-9_]+)\s*\|\s*default\('([^']*)'\)") }}
+
     - name: "Resolve and validate the inventory-only inference OAuth enrollment"
       ansible.builtin.set_fact:
         _inference_oauth_state: >-
@@ -299,7 +305,29 @@
     - name: "Select the single declared inference pilot"
       when: authentik_inference_subject_check | default('false') == 'true'
       vars:
-        _pilot_rows: "{{ platform_admins | selectattr('username', 'equalto', _inference_oauth_usernames | first) | list }}"
+        _pilot_accounts: >-
+          {% set rows = namespace(accounts=[]) %}
+          {% for admin in platform_admins | default([]) %}{% set _ = rows.accounts.append(admin | combine({'selectable': true})) %}{% endfor %}
+          {% for declaration in _uname_decls | default([]) if declaration[0] is not search('LEGACY_USERNAME$') and declaration[1] is search('_username$') %}
+          {% set email_env = declaration[0] | regex_replace('USERNAME$', 'EMAIL') %}
+          {% set email_decl = (_email_decls | selectattr(0, 'equalto', email_env) | list | first | default([])) %}
+          {% set email_name = email_decl[1] | default('') %}
+          {% set username_defined = lookup('varnames', '^' ~ declaration[1] ~ '$') | length > 0 %}
+          {% set email_defined = lookup('varnames', '^' ~ email_name ~ '$') | length > 0 if email_name else false %}
+          {% set username_value = lookup('vars', declaration[1]) if username_defined else declaration[2] %}
+          {% set email_value = lookup('vars', email_name) if email_defined else (email_decl[2] | default('')) %}
+          {% set username = username_value if username_value is string else '' %}
+          {% set email = email_value if email_value is string else '' %}
+          {% if username or email %}{% set _ = rows.accounts.append({'username': username, 'email': email, 'selectable': username_defined and email_defined and (username | length > 0) and (email | length > 0)}) %}{% endif %}
+          {% endfor %}
+          {{ rows.accounts | to_json }}
+        _inference_subject_identity_vars: >-
+          {{ (_uname_decls | default([]) | rejectattr(0, 'search', 'LEGACY_USERNAME$')
+             | map(attribute=1) | list)
+             + (_uname_decls | default([]) | rejectattr(0, 'search', 'LEGACY_USERNAME$')
+                | map(attribute=1) | map('regex_replace', '_username$', '_email') | list) }}
+        _inference_subject_username: "{{ authentik_inference_subject_username | default(_inference_oauth_usernames | first | default('')) }}"
+        _pilot_rows: "{{ (_pilot_accounts | from_json) | selectattr('selectable', 'equalto', true) | selectattr('username', 'equalto', _inference_subject_username) | list }}"
       block:
         - name: "Require an explicit check of one inventory-owned human"
           ansible.builtin.assert:
@@ -310,18 +338,15 @@
               - expected_repository_sha is string and expected_repository_sha is match('^[0-9a-f]{40}\\Z')
               - service_branch | default('main') == 'dev'
               - "'platform_admins' not in ('' | extra_var_names)"
+              - platform_admins is defined and platform_admins is sequence and platform_admins is not string and platform_admins is not mapping
+              - "'authentik_inference_subject_username' not in ('' | extra_var_names)"
+              - _inference_subject_identity_vars | intersect('' | extra_var_names) | length == 0
               - groups['authentik_svc'] | length == 1
               - _inference_oauth_state == 'present'
               - authentik_inference_oauth_recovery_record is not defined
-              - _inference_oauth_usernames | length == 1
-              - platform_admins is defined
-              - _pilot_rows | length == 1
-              - _pilot_rows[0].type | default('user') == 'user'
-              - _pilot_rows[0].email is string and _pilot_rows[0].email | trim | length > 0
-              - _pilot_rows[0].email == _pilot_rows[0].email | trim
-              - platform_admins | selectattr('email', 'defined') | selectattr('email', 'equalto', _pilot_rows[0].email) | list | length == 1
             quiet: true
             fail_msg: "Pilot lookup requires check mode and one unambiguous human in the managed inventory."
+
 
         - name: "Read the reviewed controller checkout revision"
           ansible.builtin.command:
@@ -348,6 +373,22 @@
               - _pilot_controller_changes.stdout | length == 0
             quiet: true
             fail_msg: "Pilot lookup requires the clean controller checkout at the reviewed revision."
+
+        - name: "Require one unambiguous enrolled human after checkout verification"
+          ansible.builtin.assert:
+            that:
+              - _inference_oauth_usernames | length >= 1
+              - _inference_subject_username in _inference_oauth_usernames
+              - _inference_oauth_usernames | length == 1 or authentik_inference_subject_username is defined
+              - _active_usernames | map('trim') | map('lower') | select('equalto', _inference_subject_username | trim | lower) | list | length == 1
+              - _pilot_rows | length == 1
+              - _pilot_rows[0].type | default('user') == 'user'
+              - _pilot_rows[0].email is string and _pilot_rows[0].email | length > 0
+              - _pilot_rows[0].email == _pilot_rows[0].email | trim
+              - _pilot_rows[0].username == _pilot_rows[0].username | trim
+              - (_pilot_accounts | from_json) | selectattr('email', 'defined') | map(attribute='email') | select('string') | map('trim') | map('lower') | select('equalto', _pilot_rows[0].email | lower) | list | length == 1
+            quiet: true
+            fail_msg: "Pilot lookup requires one unambiguous enrolled human in managed inventory."
 
         - name: "Retain only the pilot identity fields for the private lookup"
           ansible.builtin.set_fact:
@@ -701,6 +742,13 @@
       when:
         - _inference_oauth_state in ['present', 'absent']
         - _inference_oauth_collision_preflight.stdout_lines | select('match', '^inference-pending:') | list | length == 1
+
+    - name: "Observe the pending inference OAuth transition after staging"
+      ansible.builtin.stat:
+        path: "{{ _deploy_dir }}/.inference-oauth.pending"
+        checksum_algorithm: sha512
+      register: _inference_oauth_pending_after_stage
+      when: _inference_oauth_state in ['present', 'absent']
 
     - name: "Place the monorepo + ensure podman/compose"
       ansible.builtin.include_tasks: tasks/place-monorepo.yml
@@ -1325,6 +1373,71 @@
             fail_msg: "The saved inference OAuth recovery receipt does not match the confirmed record."
             quiet: true
           when: authentik_inference_oauth_recovery_record is defined
+
+        - name: "Retire only the exactly confirmed inference OAuth transition"
+          ansible.builtin.command:
+            expand_argument_vars: false
+            argv:
+              - python3
+              - -c
+              - |
+                import hashlib
+                import os
+                import re
+                import stat
+                import sys
+
+                marker, receipt, expected_checksum = sys.argv[1:]
+                confirmed = sys.stdin.buffer.read()
+                try:
+                    marker_stat = os.lstat(marker)
+                    receipt_stat = os.lstat(receipt)
+                except FileNotFoundError:
+                    sys.exit("inference OAuth transition files changed or are missing")
+                if (not stat.S_ISREG(marker_stat.st_mode) or marker_stat.st_mode & 0o777 != 0o600
+                        or not stat.S_ISREG(receipt_stat.st_mode) or receipt_stat.st_mode & 0o777 != 0o600):
+                    sys.exit("inference OAuth transition files are unsafe")
+                nofollow = getattr(os, "O_NOFOLLOW", 0)
+                marker_fd = os.open(marker, os.O_RDONLY | nofollow)
+                receipt_fd = os.open(receipt, os.O_RDONLY | nofollow)
+                with os.fdopen(marker_fd, "rb") as marker_stream, os.fdopen(receipt_fd, "rb") as receipt_stream:
+                    marker_open_stat = os.fstat(marker_stream.fileno())
+                    receipt_open_stat = os.fstat(receipt_stream.fileno())
+                    if (not os.path.samestat(marker_stat, marker_open_stat)
+                            or not os.path.samestat(receipt_stat, receipt_open_stat)):
+                        sys.exit("inference OAuth transition files changed during confirmation")
+                    pending = marker_stream.read()
+                    saved = receipt_stream.read()
+                match = re.fullmatch(rb"inference-pending:([0-9a-f]{128}):(inference-record:[^\r\n]+)", pending)
+                if (not match or saved != confirmed
+                        or hashlib.sha512(pending).hexdigest() != expected_checksum):
+                    sys.exit("inference OAuth transition does not match the confirmed receipt")
+                if match.group(2) != confirmed and match.group(1).decode() != hashlib.sha512(confirmed).hexdigest():
+                    sys.exit("inference OAuth transition prior receipt does not match confirmation")
+                current_stat = os.lstat(marker)
+                current_receipt_stat = os.lstat(receipt)
+                if (not os.path.samestat(marker_stat, current_stat)
+                        or not os.path.samestat(receipt_stat, current_receipt_stat)
+                        or current_stat.st_mtime_ns != marker_open_stat.st_mtime_ns
+                        or current_stat.st_size != marker_open_stat.st_size
+                        or current_receipt_stat.st_mtime_ns != receipt_open_stat.st_mtime_ns
+                        or current_receipt_stat.st_size != receipt_open_stat.st_size):
+                    sys.exit("inference OAuth transition files changed before retirement")
+                if match.group(2) == confirmed:
+                    os.unlink(marker)
+                    print("retired")
+                else:
+                    print("preserved")
+              - "{{ _deploy_dir }}/.inference-oauth.pending"
+              - "{{ _deploy_dir }}/.inference-oauth.last-applied"
+              - "{{ _inference_oauth_pending_after_stage.stat.checksum | default('') }}"
+            stdin: "{{ _inference_oauth_verified.stdout_lines | select('match', '^inference-record:') | first }}"
+            stdin_add_newline: false
+          changed_when: _inference_oauth_transition_retirement.stdout == 'retired'
+          register: _inference_oauth_transition_retirement
+          when:
+            - authentik_inference_oauth_recovery_record is not defined
+            - _inference_oauth_pending_after_stage.stat.exists | default(false)
 
     - name: "Blueprint verify: result"
       ansible.builtin.debug:

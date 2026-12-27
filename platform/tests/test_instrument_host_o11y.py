@@ -656,25 +656,47 @@ def _production_inventory(estate, binds=None, fake_alpha=False) -> Path:
 
 
 @needs_ansible
-@pytest.mark.parametrize("missing", ["linger", "podman-restart.service", "agent-cloud-container-retry.timer", None])
-def test_check_mode_counts_a_pending_boot_persistence_change(estate, missing):
+@pytest.mark.parametrize(
+    "pending",
+    [
+        "linger",
+        "missing default.target.wants/podman-restart.service",
+        "missing timers.target.wants/agent-cloud-container-retry.timer",
+        "missing agent-cloud-container-retry.service",
+        "stale agent-cloud-container-retry.timer",
+        "stale podman-restart.service.d/agent-cloud.conf",
+        None,
+    ],
+)
+def test_check_mode_counts_a_pending_boot_persistence_change(estate, pending):
     # A production inventory (plan 24): the linger and boot-unit checks are production-only. alpha is rootless podman,
-    # its exporter already current, so only linger and the two user unit links can differ. Both hosts bind an unrouted
+    # its exporter already current, so only linger and the five user unit paths can differ. Both hosts bind an unrouted
     # private address, so the receiver's probe cannot reach them: a dry run that would change persistence verifies
     # nothing live and records skip; one with nothing to change runs the probe and fails.
     tmp = estate["tmp"]
     bindir, home = tmp / "bin", tmp / "home"
     bindir.mkdir()
     (bindir / "podman").write_text(FAKE_ENGINE)
-    (bindir / "loginctl").write_text(f"#!/bin/sh\necho Linger={'no' if missing == 'linger' else 'yes'}\n")
+    (bindir / "loginctl").write_text(f"#!/bin/sh\necho Linger={'no' if pending == 'linger' else 'yes'}\n")
     (bindir / "getent").write_text(f'#!/bin/sh\necho "$2:x:501:20::{home}:/bin/sh"\n')
     for tool in bindir.iterdir():
         tool.chmod(0o755)
-    for target, unit in (("default", "podman-restart.service"), ("timers", "agent-cloud-container-retry.timer")):
-        path = home / f".config/systemd/user/{target}.target.wants" / unit
-        path.parent.mkdir(parents=True)
-        if path.name != missing:
-            path.write_text("")
+    units = {
+        "default.target.wants/podman-restart.service": None,
+        "timers.target.wants/agent-cloud-container-retry.timer": None,
+        "podman-restart.service.d/agent-cloud.conf": "podman-restart-drop-in.conf",
+        "agent-cloud-container-retry.service": "agent-cloud-container-retry.service",
+        "agent-cloud-container-retry.timer": "agent-cloud-container-retry.timer",
+    }
+    for unit, source in units.items():
+        path = home / ".config/systemd/user" / unit
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if pending == f"missing {unit}":
+            continue
+        path.write_text((REPO / "platform/playbooks/files" / source).read_text() if source else "")
+        path.chmod(0o644)
+        if pending == f"stale {unit}":
+            path.write_text("old\n")
     (bindir / "podman.state").write_text(
         json.dumps({"agent-cloud-node-exporter": _spec_hash(PRIVATE_UNROUTED, PRODUCTION_PORTS["alpha"])})
     )
@@ -714,7 +736,7 @@ def test_check_mode_counts_a_pending_boot_persistence_change(estate, missing):
     proc = _run_inventory(inventory, "--check", "-e", json.dumps(PRODUCTION_BUDGETS), path_prefix=bindir)
     result = _result(proc)
     assert result["evidence"]["exporter_running"] == {"alpha": True, "beta": True}, proc.stdout[-4000:]
-    if missing is None:
+    if pending is None:
         assert proc.returncode != 0
         assert result["status"] == "fail"
         assert "The receiver got no HTTP 200 from alpha" in result["error"]
@@ -722,6 +744,8 @@ def test_check_mode_counts_a_pending_boot_persistence_change(estate, missing):
         assert proc.returncode == 0, proc.stdout[-4000:]
         assert (result["status"], result["error"]) == ("skip", "")
     assert "changed: [receiver]" not in proc.stdout, proc.stdout[-4000:]
+    if (pending or "").startswith("stale "):  # the compare is check mode only: it reports the file, never rewrites it
+        assert (home / ".config/systemd/user" / pending.removeprefix("stale ")).read_text() == "old\n"
     assert all(c.startswith("inspect ") for c in (bindir / "podman.log").read_text().splitlines())
 
 

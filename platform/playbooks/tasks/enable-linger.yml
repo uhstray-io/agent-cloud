@@ -93,12 +93,12 @@
       {{ ansible_facts.getent_passwd[linger_user | default(ansible_user)][4] }}/.config/systemd/user
     _unit_uid: "{{ ansible_facts.getent_passwd[linger_user | default(ansible_user)][1] }}"
   block:
-    - name: "Ensure the user unit wants directories exist"
+    - name: "Ensure the user unit directories exist"
       ansible.builtin.file:
-        path: "{{ _unit_dir }}/{{ item }}.target.wants"
+        path: "{{ _unit_dir }}/{{ item }}"
         state: directory
         mode: "0755"
-      loop: [default, timers]
+      loop: [default.target.wants, timers.target.wants, podman-restart.service.d]
 
     - name: "Link podman-restart.service into default.target"
       ansible.builtin.file:
@@ -106,7 +106,13 @@
         dest: "{{ _unit_dir }}/default.target.wants/podman-restart.service"
         state: link
 
-    # Plain files, so Jinja never reads the `{{.State.Status}}` in the service.
+    - name: "Keep the containers that started when another one fails to start at boot"  # docs/LESSONS.md L-084
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/podman-restart-drop-in.conf"
+        dest: "{{ _unit_dir }}/podman-restart.service.d/agent-cloud.conf"
+        mode: "0644"
+
+    # Plain files, so Jinja never reads podman's own templates in the service.
     - name: "Install the container retry service and timer"
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/files/{{ item }}"

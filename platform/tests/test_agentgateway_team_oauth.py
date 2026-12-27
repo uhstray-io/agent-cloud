@@ -216,9 +216,7 @@ def _ansible(tmp_path, play, extra=None, inventory=None, *, check=False, pilot=F
 
 @pytest.mark.parametrize("case", ["omitted", "malformed", "different", "inventory", "dirty"])
 def test_pilot_selector_refuses_an_unreviewed_controller(tmp_path, case):
-    all_tasks = _phase_one_tasks()
-    selected = next(task for task in all_tasks if task.get("name") == "Select the single declared inference pilot")
-    tasks = [selected]
+    tasks = _task_slice("Validate the inference subject survey value", "Select the single declared inference pilot")
     play = {"hosts": "localhost", "connection": "local", "gather_facts": False,
             "vars": {"_inference_oauth_state": "present", "_inference_oauth_usernames": ["pilot"]},
             "tasks": tasks}
@@ -640,6 +638,153 @@ def test_reviewed_confirmation_rechecks_and_verifies_the_private_receipt():
     assert confirm["vars"]["_deploy_dir"] == "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}"
 
 
+def test_confirmation_retires_only_the_unchanged_matching_pending_transition():
+    tasks = _phase_one_tasks()
+    names = [task.get("name") for task in tasks]
+    staged = names.index("Stage the expected outcome for an already owned inference OAuth change")
+    observed = tasks[names.index("Observe the pending inference OAuth transition after staging")]
+    assert staged < names.index(observed["name"])
+    assert observed["ansible.builtin.stat"]["checksum_algorithm"] == "sha512"
+
+    confirm = next(
+        task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+        if task.get("name") == "Confirm the applied inference OAuth objects and record their identities"
+    )
+    block = confirm["block"]
+    names = [task.get("name") for task in block]
+    retire = block[names.index("Retire only the exactly confirmed inference OAuth transition")]
+    assert names.index("Require the saved inference OAuth recovery receipt to match confirmation") < names.index(
+        retire["name"]
+    )
+    assert "authentik_inference_oauth_recovery_record is not defined" in retire["when"]
+    assert retire["ansible.builtin.command"]["expand_argument_vars"] is False
+    assert retire["changed_when"] == "_inference_oauth_transition_retirement.stdout == 'retired'"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid", "malformed", "unrelated", "unsafe_mode", "changed_checksum",
+        "receipt_mismatch", "missing_receipt", "symlink", "rollback", "rollback_mismatch",
+    ],
+)
+def test_transition_removal_checks_synthetic_file_evidence(tmp_path, case):
+    task = next(
+        task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+        if task.get("name") == "Confirm the applied inference OAuth objects and record their identities"
+        for task in task["block"]
+        if task.get("name") == "Retire only the exactly confirmed inference OAuth transition"
+    )
+    code = task["ansible.builtin.command"]["argv"][2]
+    marker = tmp_path / ".inference-oauth.pending"
+    receipt = tmp_path / ".inference-oauth.last-applied"
+    confirmed = b"inference-record:synthetic-confirmed"
+    prior = b"a" * 128
+    pending = b"inference-pending:" + prior + b":" + confirmed
+    marker.write_bytes(pending)
+    receipt.write_bytes(confirmed)
+    marker.chmod(0o600)
+    receipt.chmod(0o600)
+    expected = hashlib.sha512(pending).hexdigest()
+    if case == "malformed":
+        marker.write_bytes(b"inference-pending:malformed:" + confirmed)
+        expected = hashlib.sha512(marker.read_bytes()).hexdigest()
+    elif case == "unrelated":
+        marker.write_bytes(b"inference-pending:" + prior + b":inference-record:other")
+        expected = hashlib.sha512(marker.read_bytes()).hexdigest()
+    elif case == "unsafe_mode":
+        marker.chmod(0o640)
+    elif case == "changed_checksum":
+        marker.write_bytes(b"inference-pending:" + b"b" * 128 + b":" + confirmed)
+    elif case == "symlink":
+        marker.unlink()
+        target = tmp_path / "target"
+        target.write_bytes(pending)
+        marker.symlink_to(target)
+    elif case == "receipt_mismatch":
+        receipt.write_bytes(b"inference-record:other")
+        receipt.chmod(0o600)
+    elif case == "missing_receipt":
+        receipt.unlink()
+    elif case in {"rollback", "rollback_mismatch"}:
+        pending = b"inference-pending:" + (
+            hashlib.sha512(confirmed).hexdigest().encode() if case == "rollback" else prior
+        ) + b":inference-record:synthetic-older-target"
+        marker.write_bytes(pending)
+        expected = hashlib.sha512(pending).hexdigest()
+    code = "import io, sys\nsys.stdin = io.TextIOWrapper(io.BytesIO(" + repr(confirmed) + "))\n" + code
+    environment = {key: value for key, value in harness_sandbox.env_for(tmp_path).items()
+                   if not key.startswith("GIT_")}
+    environment["HOME"] = str(tmp_path)
+    environment["TMPDIR"] = str(tmp_path)
+    result = harness_sandbox.run(
+        [sys.executable, "-c", code, str(marker), str(receipt), expected],
+        tmp_path, cwd=tmp_path, env=environment, timeout=30,
+    )
+    if case == "valid":
+        assert result.returncode == 0
+        assert not marker.exists()
+        assert result.stdout == "retired\n"
+    elif case == "rollback":
+        assert result.returncode == 0
+        assert marker.read_bytes() == pending
+        assert result.stdout == "preserved\n"
+    elif case == "symlink":
+        assert result.returncode != 0
+        assert marker.is_symlink()
+    else:
+        assert result.returncode != 0
+        assert marker.exists()
+        assert "inference OAuth transition" in result.stderr
+        assert confirmed.decode() not in result.stderr
+
+
+def test_pending_transition_survives_check_then_retires_idempotently(tmp_path):
+    tasks = _phase_one_tasks()
+    observe = next(task for task in tasks
+                   if task.get("name") == "Observe the pending inference OAuth transition after staging")
+    confirm = next(task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
+                   if task.get("name") == "Confirm the applied inference OAuth objects and record their identities")
+    save = next(task for task in confirm["block"]
+                if task.get("name") == "Save the verified inference OAuth record outside the watched directory")
+    retire = next(task for task in confirm["block"]
+                  if task.get("name") == "Retire only the exactly confirmed inference OAuth transition")
+    record = "inference-record:synthetic-confirmed"
+    directory = tmp_path / "deploy"
+    directory.mkdir()
+    marker = directory / ".inference-oauth.pending"
+    receipt = directory / ".inference-oauth.last-applied"
+    pending = f"inference-pending:{hashlib.sha512(record.encode()).hexdigest()}:{record}"
+    marker.write_text(pending)
+    receipt.write_text(record)
+    marker.chmod(0o600)
+    receipt.chmod(0o600)
+    play = {
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": {
+            "_deploy_dir": str(directory),
+            "_inference_oauth_state": "present",
+            "_users_verify": {"rc": 0},
+            "_inference_oauth_verified": {"stdout_lines": [record]},
+        },
+        "tasks": [observe, {"block": [save, retire], "when": confirm["when"]}],
+    }
+    preview = _ansible(tmp_path, play, check=True)
+    assert preview.returncode == 0, preview.stdout + preview.stderr
+    assert "changed=0" in preview.stdout
+    assert marker.exists()
+
+    applied = _ansible(tmp_path, play)
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert "changed=1" in applied.stdout
+    assert not marker.exists()
+
+    repeated = _ansible(tmp_path, play)
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert "changed=0" in repeated.stdout
+    assert not marker.exists()
+
+
 @pytest.mark.parametrize(("verify_rc", "reported"), [(0, True), (2, False)])
 def test_recovery_candidate_is_reported_only_after_managed_verifier_success(tmp_path, verify_rc, reported):
     report = next(task for play in yaml.safe_load(DEPLOY.read_text()) for task in play.get("tasks", [])
@@ -962,6 +1107,10 @@ def test_pilot_verifier_keeps_console_reads_without_writes(tmp_path):
 
 @pytest.mark.parametrize("case", [
     "selected", "off", "inventory", "boolean", "real", "override", "multiple", "service", "no-email",
+    "member", "member-ambiguous", "member-not-enrolled", "selector-override", "username-override", "email-override",
+    "unenrolled-conflicting-email", "missing-username-email-conflict", "implicit-member",
+    "default-username-collision", "default-email-collision", "default-unrelated", "padded-username-collision",
+    "missing-admin-list",
     "recovery", "redirect", "users", "missing", "duplicate", "zero", "invalid", "mismatch", "registration",
     "runtime", "replaced",
 ])
@@ -971,7 +1120,8 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
     admin = {"username": "pilot", "email": "pilot@example.invalid"}
     inventory = {"platform_admins": [admin]}
     extra = {selector: "true"}
-    lines = ["inference-pilot:" + subject]
+    member_subject = "123e4567-e89b-42d3-a456-426614174124"
+    lines = ["inference-pilot:" + (member_subject if case == "member" else subject)]
     if case == "off":
         extra[selector] = "false"
     elif case == "inventory":
@@ -984,6 +1134,67 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         admin["type"] = "service_account"
     elif case == "no-email":
         del admin["email"]
+    elif case == "missing-admin-list":
+        inventory.pop("platform_admins")
+    elif case in (
+        "member", "member-ambiguous", "member-not-enrolled", "selector-override", "username-override", "email-override",
+        "unenrolled-conflicting-email", "implicit-member", "missing-username-email-conflict",
+        "default-username-collision", "default-email-collision", "default-unrelated", "padded-username-collision",
+    ):
+        inventory.update(member_username="member", member_email="member@example.invalid")
+        users = ["pilot", "member", "other"] if case == "member-ambiguous" else ["pilot", "member"]
+        inventory["authentik_inference_oauth"] = {"state": "present", "usernames": users}
+        inventory["authentik_inference_subject_username"] = "member"
+        inventory["_uname_decls"] = [["MEMBER_USERNAME", "member_username", "developer"]]
+        inventory["_email_decls"] = [["MEMBER_EMAIL", "member_email", "member@example.invalid"]]
+        if case == "member-ambiguous":
+            inventory.update(other_username="other", other_email="member@example.invalid")
+            inventory["_uname_decls"].append(["OTHER_USERNAME", "other_username", "developer"])
+            inventory["_email_decls"].append(["OTHER_EMAIL", "other_email", "member@example.invalid"])
+        if case == "unenrolled-conflicting-email":
+            inventory["authentik_inference_oauth"]["usernames"] = ["pilot", "member"]
+            inventory.update(other_username="other", other_email="member@example.invalid")
+            inventory["_uname_decls"].append(["OTHER_USERNAME", "other_username", "developer"])
+            inventory["_email_decls"].append(["OTHER_EMAIL", "other_email", "member@example.invalid"])
+        if case == "missing-username-email-conflict":
+            inventory["_uname_decls"].append(["OTHER_USERNAME", "other_username", ""])
+            inventory["_email_decls"].append(["OTHER_EMAIL", "other_email", "other@example.invalid"])
+            inventory["other_email"] = "member@example.invalid"
+        if case == "default-username-collision":
+            inventory["authentik_inference_oauth"] = {"state": "present", "usernames": ["pilot"]}
+            inventory["authentik_inference_subject_username"] = "pilot"
+            inventory["_uname_decls"] = [["OTHER_USERNAME", "other_username", "PILOT"]]
+            inventory["_email_decls"] = [["OTHER_EMAIL", "other_email", "other@example.invalid"]]
+        if case == "default-email-collision":
+            inventory["authentik_inference_oauth"] = {"state": "present", "usernames": ["pilot"]}
+            inventory["authentik_inference_subject_username"] = "pilot"
+            inventory["_uname_decls"] = [["OTHER_USERNAME", "other_username", "other"]]
+            inventory["_email_decls"] = [["OTHER_EMAIL", "other_email", "PILOT@example.invalid "]]
+        if case == "default-unrelated":
+            inventory["authentik_inference_oauth"] = {"state": "present", "usernames": ["pilot"]}
+            inventory["authentik_inference_subject_username"] = "pilot"
+            inventory["_uname_decls"] = [["OTHER_USERNAME", "other_username", "other"]]
+            inventory["_email_decls"] = [["OTHER_EMAIL", "other_email", "other@example.invalid"]]
+        if case == "padded-username-collision":
+            inventory["authentik_inference_oauth"] = {"state": "present", "usernames": ["pilot"]}
+            inventory["authentik_inference_subject_username"] = "pilot"
+            inventory["_uname_decls"] = [["MEMBER_USERNAME", "member_username", "developer"]]
+            inventory["_email_decls"] = [["MEMBER_EMAIL", "member_email", "member@example.invalid"]]
+            inventory.update(member_username=" pilot ", member_email="member@example.invalid")
+        if case == "implicit-member":
+            inventory.pop("member_username")
+            inventory["authentik_inference_oauth"]["usernames"] = ["pilot", "developer"]
+            inventory["authentik_inference_subject_username"] = "developer"
+        if case == "member-not-enrolled":
+            inventory["authentik_inference_oauth"]["usernames"] = ["pilot"]
+        if case == "selector-override":
+            extra["authentik_inference_subject_username"] = "pilot"
+        if case == "username-override":
+            extra["member_username"] = "spoofed"
+        if case == "email-override":
+            extra["member_email"] = "spoofed@example.invalid"
+    if case in ("selected", "member"):
+        inventory["platform_admins"].append({"username": "service-fixture", "type": "service_account"})
     elif case == "recovery":
         inventory["authentik_inference_oauth_recovery_record"] = "synthetic"
     elif case == "missing":
@@ -1001,6 +1212,7 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
                    if t.get("register") == "_pilot_initial")
     # Replace only the private container command. Exercise the real result checks and publication.
     lookup = publish["block"][1]
+    initial_subject = subject[:-1] + "4" if case == "replaced" else member_subject if case == "member" else subject
     probe = next(t for t in _phase_one_tasks() if t.get("register") == "_inference_oauth_collision_preflight")
     assert not probe.get("no_log")
     assert lookup["ansible.builtin.command"]["argv"] == probe["ansible.builtin.command"]["argv"]
@@ -1008,8 +1220,7 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
     for task in (initial, lookup):
         assert task["no_log"] is True and task["check_mode"] is False
     initial["ansible.builtin.command"] = {
-        "argv": [sys.executable, "-c", "import sys; print(sys.argv[1])",
-                 "inference-pilot:" + (subject[:-1] + "4" if case == "replaced" else subject)],
+        "argv": [sys.executable, "-c", "import sys; print(sys.argv[1])", "inference-pilot:" + initial_subject],
     }
     rc = {"mismatch": 3, "registration": 4, "runtime": 1}.get(case, 0)
     lookup["ansible.builtin.command"] = {
@@ -1020,15 +1231,58 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         "hosts": "localhost", "connection": "local", "gather_facts": False,
         "vars": {
             "_inference_oauth_state": "present",
-            "_inference_oauth_usernames": ["pilot", "other"] if case == "multiple" else ["pilot"],
+            "_inference_oauth_usernames": inventory.get("authentik_inference_oauth", {}).get(
+                "usernames", ["pilot", "other"] if case == "multiple" else ["pilot"]
+            ),
+            "_uname_decls": inventory.get("_uname_decls", []),
+            "_email_decls": inventory.get("_email_decls", []),
+            "_active_usernames": [
+                row["username"].strip()
+                for row in inventory.get("platform_admins", [])
+                if isinstance(row, dict) and isinstance(row.get("username"), str)
+            ] + [
+                str(inventory.get(declaration[1], declaration[2])).strip()
+                for declaration in inventory.get("_uname_decls", [])
+                if not declaration[0].endswith("LEGACY_USERNAME")
+                and str(inventory.get(declaration[1], declaration[2])).strip()
+            ],
+            "member_username": inventory.get("member_username", ""),
+            "member_email": inventory.get("member_email", ""),
+            "other_username": inventory.get("other_username", ""),
+            "other_email": inventory.get("other_email", ""),
             "_users_verify": {"rc": 2 if case == "users" else 0},
             "_oidc_redirect_verified": case != "redirect",
             "_inference_oauth_collision_preflight": {"rc": 0},
         },
-        "tasks": [*tasks, initial, publish],
+        "tasks": [
+            *tasks,
+            {"name": "Assert selected synthetic member", "ansible.builtin.assert": {
+                "that": ["_inference_pilot.username == 'member'", "_inference_pilot.email == 'member@example.invalid'"],
+                "quiet": True,
+            }, "when": case == "member"},
+            initial,
+            publish,
+        ],
     }
+    if case in ("default-username-collision", "default-email-collision", "default-unrelated"):
+        play["vars"].pop("other_username", None)
+        play["vars"].pop("other_email", None)
+    elif case == "missing-username-email-conflict":
+        play["vars"].pop("other_username", None)
+    elif case == "implicit-member":
+        play["vars"].pop("member_username", None)
+    if "authentik_inference_subject_username" in inventory:
+        play["vars"]["authentik_inference_subject_username"] = inventory["authentik_inference_subject_username"]
     done = _ansible(tmp_path, play, extra=extra, inventory=inventory, check=case != "real", pilot=True)
-    assert (done.returncode == 0) == (case in ("selected", "off")), done.stdout + done.stderr
+    assert (done.returncode == 0) == (case in ("selected", "off", "member", "default-unrelated")), (
+        done.stdout + done.stderr
+    )
+    if case in (
+        "member-not-enrolled", "selector-override", "username-override", "email-override",
+        "missing-username-email-conflict", "implicit-member", "default-username-collision",
+        "default-email-collision", "padded-username-collision", "missing-admin-list",
+    ):
+        assert "failed=1" in done.stdout
     if case == "replaced":
         assert "changed during verification" in done.stdout
         assert subject[:-1] + "4" not in done.stdout + done.stderr
@@ -1038,9 +1292,14 @@ def test_pilot_selector_and_operator_only_publication(tmp_path, case):
         assert "no longer linked to its registered user_uuid provider" in done.stdout
     if case == "runtime":
         assert "Check the Authentik runtime" in done.stdout
-    assert ("inference_oauth_pilot_subject" in done.stdout) == (case == "selected")
-    assert done.stdout.count(subject) == int(case == "selected")
+    selected_subject = member_subject if case == "member" else subject
+    assert ("inference_oauth_pilot_subject" in done.stdout) == (case in ("selected", "member", "default-unrelated"))
+    assert done.stdout.count(selected_subject) == int(case in ("selected", "member", "default-unrelated"))
+    if case == "member":
+        assert "member" in done.stdout
     assert "pilot@example.invalid" not in done.stdout + done.stderr
+    assert "member@example.invalid" not in done.stdout + done.stderr
+    assert "other@example.invalid" not in done.stdout + done.stderr
 
 
 def test_recovery_verifier_suppresses_account_and_policy_details(tmp_path, monkeypatch, capsys):

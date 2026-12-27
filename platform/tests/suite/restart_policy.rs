@@ -275,6 +275,10 @@ fn retry_starts(states: [&str; 2], held: &[&str], needs: &[(&str, &str)]) -> Vec
         .find_map(|l| l.strip_prefix("ExecStart=/bin/sh -c '"))
         .and_then(|l| l.strip_suffix('\''))
         .expect("ExecStart runs one single-quoted /bin/sh command");
+    // systemd rewrites these before the shell sees them, and this test does not.
+    for special in ["%", "${", "$$", "\\"] {
+        assert!(!command.contains(special), "{special} in ExecStart");
+    }
     let dir = tempfile::tempdir().unwrap();
     for (n, text) in states.iter().enumerate() {
         std::fs::write(dir.path().join(format!("state{n}")), text).unwrap();
@@ -446,6 +450,42 @@ fn the_linger_task_installs_links_and_starts_the_retry_timer_as_the_container_us
                 .get("become_user")
                 .and_then(Node::as_str),
             Some("{{ linger_user | default(ansible_user) }}")
+        );
+    }
+}
+
+#[test]
+fn one_container_that_cannot_start_at_boot_does_not_take_the_others_down() {
+    // `podman start` ends with 125 then; a failed unit loses the monitors of what did start (L-084).
+    const DROP_IN: &str = "files/podman-restart-drop-in.conf";
+    text::assert_precedes(
+        &text::read(&format!("platform/playbooks/{DROP_IN}")),
+        r"^\[Service\]$",
+        "^SuccessExitStatus=125$",
+    );
+
+    for (playbook, unit_dir) in [
+        (
+            "platform/playbooks/tasks/enable-linger.yml",
+            "{{ _unit_dir }}",
+        ),
+        (
+            "platform/playbooks/ensure-service-persistence.yml",
+            "/etc/systemd/system",
+        ),
+    ] {
+        let dest = format!("{unit_dir}/podman-restart.service.d/agent-cloud.conf");
+        assert!(
+            repo::tasks(playbook).iter().any(|t| {
+                let arg = |key| {
+                    t.get("ansible.builtin.copy")
+                        .and_then(|c| c.get(key))
+                        .and_then(Node::as_str)
+                };
+                arg("dest") == Some(dest.as_str())
+                    && arg("src").is_some_and(|src| src.ends_with(DROP_IN))
+            }),
+            "{playbook} does not install {dest}"
         );
     }
 }
