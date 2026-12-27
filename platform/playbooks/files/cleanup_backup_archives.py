@@ -19,7 +19,8 @@ Three modes, JSON on stdin, JSON on stdout:
                          a pair whose guest the listing does not show is also refused when an enabled pool
                          or `all` job covers its storage and is not pinned to an online node. A pair with
                          `keep_last: N` keeps that guest's N newest unprotected archives on the storage
-                         (counted, kept_last) and lists only the older ones.
+                         (counted, kept_last) and lists only the older ones. It is refused when one of
+                         them has no creation time, or when they are read through several nodes.
              A listed archive read through a node that is not online is refused.
              A protected archive, an archive with no vmid, and every other archive are never listed,
              only counted. Refused when the backup jobs could not be read (403: needs Sys.Audit on /).
@@ -128,14 +129,23 @@ def _pairs(raw, storages):
 
 
 def _kept_last(pairs, backups):
-    """The (node, volid) of each keep_last pair's newest unprotected archives, which are never listed."""
+    """The volids of each keep_last pair's newest unprotected archives, which are never listed."""
     dated = {}
     for node, storage, v in backups:
         pair = (_vmid(v), storage)
         # A pair without keep_last (0) is left out here: [-0:] below would keep everything.
         if pairs.get(pair) and not survey._flag(v.get("protected")):
-            dated.setdefault(pair, []).append((int(v.get("ctime") or 0), v["volid"], node))
-    return {(node, volid) for pair, rows in dated.items() for _, volid, node in sorted(rows)[-pairs[pair]:]}
+            ctime = int(v.get("ctime") or 0)
+            if ctime <= 0:
+                raise Refusal(f"An archive of guest {pair[0]} on {storage} has no creation time, so keep_last "
+                              "cannot tell which are the newest.")
+            dated.setdefault(pair, set()).add((ctime, v["volid"], node))
+    for (vmid, storage), rows in dated.items():
+        # The same name on two nodes is one file on a common mount, or two files: the count needs to know which.
+        if len({node for _, _, node in rows}) > 1:
+            raise Refusal(f"The archives of guest {vmid} on {storage} are read through several nodes, so keep_last "
+                          "cannot count them.")
+    return {volid for pair, rows in dated.items() for _, volid, _ in sorted(rows)[-pairs[pair]:]}
 
 
 def _storage_id(storage, storages, variable, kind):
@@ -257,7 +267,7 @@ def list_archives(data):
             bucket = "no_vmid"
         elif source and survey._flag(v.get("protected")):
             bucket = "protected"
-        elif (node, v["volid"]) in kept_last:
+        elif v["volid"] in kept_last:
             bucket = "kept_last"
         # While a node is not online the guest may live there unseen, so the archive is counted, never listed.
         elif source == "gone" and node_off:
