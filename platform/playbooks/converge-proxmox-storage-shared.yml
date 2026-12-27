@@ -17,7 +17,8 @@
 # Before the mark goes to false, every volume a guest uses on that storage must be in the storage on the node the guest
 # is on. A volume that is not there refuses the run, because the mark was then true for that guest. A guest on a node
 # listed in proxmox_nodes_kept_off cannot be read: it is reported as not checked. Any other node that is not online
-# refuses the run. To undo a change, declare the old value and run again; true checks no guest.
+# refuses the run, and so does a token without VM.Audit on /vms, because Proxmox leaves a guest it may not see out of the
+# listing. To undo a change, declare the old value and run again; true checks no guest.
 #
 # Dry run and confirm: an empty confirm_apply is a dry run. It sends only GET requests, prints the plan and its sha256,
 # and writes nothing. The real run writes only when confirm_apply equals that sha256. A storage that already holds the
@@ -58,8 +59,6 @@
     _bao_role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
     _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
     _kept_off: "{{ proxmox_nodes_kept_off | default([]) }}"
-    # The guest config keys that name a volume (qemu, then lxc).
-    _volume_keys: '^((ide|sata|scsi|virtio|efidisk|tpmstate|unused|mp)[0-9]+|rootfs|vmstate)\Z'
   tasks:
     - name: Refuse the declarations as extra vars
       ansible.builtin.assert:
@@ -123,12 +122,12 @@
           secret/services/proxmox has no token_id. Store the Proxmox API token id
           (<user>@<realm>!<token-name>) beside api_token; there is no built-in default.
 
-    - name: Read the storage, the nodes and the guests
+    - name: Read the storage, the nodes, the guests and the token's privileges on them
       ansible.builtin.uri:
         url: "{{ _pve_host }}/api2/json/{{ item }}"
         headers:
           Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
-      loop: ["storage/{{ _storage }}", nodes, "cluster/resources?type=vm"]
+      loop: ["storage/{{ _storage }}", nodes, "cluster/resources?type=vm", "access/permissions?path=/vms"]
       register: _reads
       no_log: true
       check_mode: false
@@ -142,6 +141,8 @@
         _offline: "{{ _reads.results[1].json.data | rejectattr('status', 'equalto', 'online') | map(attribute='node') | sort }}"
         _guests: "{{ _reads.results[2].json.data | sort(attribute='vmid') }}"
         _storage_nodes: "{{ (_reads.results[0].json.data.nodes | default('')).split(',') | select | list }}"
+        _sees_guests: "{{ (_reads.results[3].json.data['/vms'] | default({}))['VM.Audit'] | default(0) | int == 1 }}"
+        _change: "{{ (_reads.results[0].json.data.shared | default(0) | int) != (_want | int) }}"
       no_log: true
 
     - name: Refuse a storage that is not a directory
@@ -150,7 +151,9 @@
         fail_msg: "Refused before any write: storage {{ _storage }} is of type {{ _live.type }}, not dir, so its shared mark is not this play's to set."
 
     - name: Check that every guest volume is on the node its guest is on
-      when: _want | int == 0
+      when:
+        - _change | bool
+        - _want | int == 0
       block:
         - name: Require every node online or kept off
           ansible.builtin.assert:
@@ -158,6 +161,13 @@
             fail_msg: >-
               Refused before any write: {{ _offline | difference(_kept_off) | join(', ') }} is not online and not listed in
               proxmox_nodes_kept_off, so the disks of its guests cannot be checked.
+
+        - name: Require a token that sees every guest
+          ansible.builtin.assert:
+            that: _sees_guests | bool
+            fail_msg: >-
+              Refused before any write: the token lacks VM.Audit on /vms, so Proxmox may leave guests out of its listing and
+              their disks would not be checked.
 
         - name: Read the config of each guest on an online node
           ansible.builtin.uri:
@@ -174,24 +184,22 @@
             url: "{{ _pve_host }}/api2/json/nodes/{{ item }}/storage/{{ _storage }}/content"
             headers:
               Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
-          loop: "{{ (_online | intersect(_storage_nodes)) if _storage_nodes else _online }}"
+          loop: "{{ _online | intersect(_storage_nodes or _online) }}"
           register: _contents
           no_log: true
           check_mode: false
 
-        # Names, nodes and volume ids only leave these reads. A config also holds cloud-init users and keys.
+        # Names, nodes and volume ids only leave these reads. A config also holds cloud-init users and keys. A volume is
+        # found by its value, in every setting but the free text, so a kind of disk this play does not know is checked too.
         - name: List each guest volume on the storage and whether its node holds it
           ansible.builtin.set_fact:
             _volumes: >-
-              {%- set held = {} -%}{%- set out = [] -%}
-              {%- for r in _contents.results -%}
-              {%- set _ = held.update({r.item: r.json.data | map(attribute='volid') | list}) -%}
-              {%- endfor -%}
+              {%- set held = _contents.results | items2dict(key_name='item', value_name='json') -%}{%- set out = [] -%}
               {%- for r in _configs.results -%}
-              {%- for key, value in r.json.data.items() if key is match(_volume_keys) -%}
+              {%- for key, value in r.json.data.items() if key != 'description' -%}
               {%- set volid = (value | string).split(',')[0] | regex_replace('^(file|volume)=', '') -%}
               {%- if volid.startswith(_storage ~ ':') -%}
-              {%- set _ = out.append({'here': volid in held.get(r.item.node, []),
+              {%- set _ = out.append({'here': volid in (held[r.item.node].data | default([]) | map(attribute='volid')),
                                       'text': r.item.vmid ~ ' ' ~ (r.item.name | default('?')) ~ ' on ' ~ r.item.node ~ ': ' ~ volid}) -%}
               {%- endif -%}
               {%- endfor -%}
@@ -201,7 +209,6 @@
 
     - name: Compute the plan
       ansible.builtin.set_fact:
-        _change: "{{ (_live.shared | default(0) | int) != (_want | int) }}"
         _plan_sha: "{{ {'storage': _storage, 'shared': _want | int, 'digest': _live.digest} | to_json(sort_keys=True) | hash('sha256') }}"
         _missing: "{{ _volumes | default([]) | rejectattr('here') | map(attribute='text') | list }}"
 
@@ -215,7 +222,7 @@
           guest_volumes_on_their_own_node: "{{ _volumes | default([]) | selectattr('here') | map(attribute='text') | list }}"
           guest_volumes_not_on_their_node: "{{ _missing }}"
           guests_not_checked_node_kept_off: >-
-            {{ _guests | selectattr('node', 'in', _offline) | map(attribute='vmid') | list if _want | int == 0 else [] }}
+            {{ _guests | selectattr('node', 'in', _offline) | map(attribute='vmid') | list if (_change | bool) and _want | int == 0 else [] }}
           sha256: "{{ _plan_sha }}"
 
     - name: Refuse while a guest volume is not on the node its guest is on

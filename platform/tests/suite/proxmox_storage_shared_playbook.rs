@@ -5,9 +5,10 @@
 //! - A dry run sends only GET requests and prints the plan and its sha256. The real run with that sha256 sends one PUT
 //!   with the mark and the digest the plan read, then reads the storage back.
 //! - Taking the mark away is refused, before any write, while a guest volume is not on its guest's node, and while a
-//!   node that is not declared as kept off is offline. A guest on a kept-off node is named as not checked.
+//!   node that is not declared as kept off is offline, and while the token may not see every guest. A guest on a
+//!   kept-off node is named as not checked.
 //! - Declaring the old value again undoes the change, and checks no guest.
-//! - A storage that already holds the mark sends no write, whatever confirm_apply holds. A wrong confirm_apply, check
+//! - A storage that already holds the mark checks no guest and sends no write, whatever confirm_apply holds. A wrong confirm_apply, check
 //!   mode and a storage of another type send no write.
 //! - A write that Proxmox refuses, and a read-back with any other difference, fail the run.
 //! - The API token and the guests' other settings never appear in the output.
@@ -97,6 +98,8 @@ struct Api {
     /// What `local` holds on node `beta`, where guest 212 is.
     on_beta: Value,
     write: (u16, Value),
+    /// The token's privileges on `/vms`.
+    privileges: Value,
     declared: Value,
     kept_off: Value,
 }
@@ -118,6 +121,7 @@ fn api() -> Api {
                       {"node": "parked", "status": "offline"}]),
         on_beta: json!([{"volid": DISK, "vmid": 212}]),
         write: (200, json!({"data": {"storage": "local", "type": "dir"}})),
+        privileges: json!({"/vms": {"VM.Audit": 1}}),
         declared: json!({"storage": "local", "shared": false}),
         kept_off: json!(["parked"]),
     }
@@ -136,6 +140,7 @@ fn mount(server: &Server, api: &Api) {
     );
     server.mount(get(STORAGE, api.after.clone()));
     server.mount(get("/api2/json/nodes", api.nodes.clone()));
+    server.mount(get("/api2/json/access/permissions", api.privileges.clone()));
     server.mount(get(
         "/api2/json/cluster/resources",
         json!([{"vmid": 212, "name": "idp", "node": "beta", "type": "qemu"},
@@ -145,7 +150,8 @@ fn mount(server: &Server, api: &Api) {
     ));
     server.mount(get(
         "/api2/json/nodes/beta/qemu/212/config",
-        json!({"scsi0": format!("{DISK},iothread=1,size=32G"), "ide2": "none,media=cdrom",
+        // nvme0 is no Proxmox disk key today: a volume is found by its value, whatever its key.
+        json!({"nvme0": format!("{DISK},iothread=1,size=32G"), "ide2": "none,media=cdrom",
                "ciuser": GUEST_SETTING, "description": "local:not/a-volume", "scsihw": "virtio-scsi-single"}),
     ));
     // A guest with no volume on the storage, and a container with one.
@@ -279,6 +285,8 @@ fn a_wrong_confirm_is_refused_and_a_converged_storage_needs_none() {
         if mark.is_null() {
             converged.before.as_object_mut().unwrap().remove("shared");
         }
+        // Nothing is to change, so an offline node is no reason to refuse.
+        converged.kept_off = json!([]);
         for confirm in ["", &stale] {
             let (server, out) = converge(&converged, confirm, false);
             assert!(out.ok, "{}", out.out);
@@ -302,6 +310,14 @@ fn an_offline_node_that_is_not_kept_off_refuses_the_run() {
     api.kept_off = json!([]);
     let (server, out) = converge(&api, "", false);
     refused_before_any_write(&server, &out, "parked is not online");
+}
+
+#[test]
+fn a_token_that_may_not_see_every_guest_refuses_the_run() {
+    let mut api = api();
+    api.privileges = json!({"/vms": {"VM.Backup": 1}});
+    let (server, out) = converge(&api, "", false);
+    refused_before_any_write(&server, &out, "lacks VM.Audit on /vms");
 }
 
 #[test]
@@ -429,7 +445,7 @@ fn the_play_runs_behind_the_extra_var_guard_and_the_reviewed_checkout() {
     let items = playbook::loads(&text::read(PLAYBOOK));
     assert_eq!(
         items[0]["ansible.builtin.import_playbook"],
-        "refuse-internal-extra-vars.yml"
+        playbook::OVERRIDE_GUARD
     );
     assert_eq!(
         items[1]["ansible.builtin.import_playbook"],
