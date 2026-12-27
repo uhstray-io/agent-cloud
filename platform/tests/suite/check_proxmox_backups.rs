@@ -147,6 +147,13 @@ fn each_fault_is_the_one_failure_named() {
             "Ceph reports HEALTH_WARN: no check named",
         ),
         (
+            with(
+                "/ceph_status/json/data/health",
+                json!({"status": "HEALTH_WARN", "checks": null}),
+            ),
+            "Ceph reports HEALTH_WARN: no check named",
+        ),
+        (
             with("/ceph_status", json!({"status": 403})),
             "the Ceph health could not be read (status 403)",
         ),

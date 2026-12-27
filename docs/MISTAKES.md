@@ -3206,14 +3206,15 @@ log, which also showed that a working agent logs other errors (`plan/development
 "Verification").
 
 **Occurrence 7 — 2026-12-27.** `Check Proxmox Backups (Dev)` (#1355) fails on any Ceph health other than
-`HEALTH_OK`, and its tests' healthy payload says `HEALTH_OK`. The live cluster does not say that: every
-backup night makes its two large spinning disks raise `BLUESTORE_SLOW_OP_ALERT`, which Ceph keeps up for 24
-hours, so the check would have posted a false alarm every morning. The one run of the helper on real data had
+`HEALTH_OK`, and its tests' healthy payload says `HEALTH_OK`. The live cluster does not say that: the
+nightly backups make its two large spinning disks raise `BLUESTORE_SLOW_OP_ALERT`, which Ceph keeps up for 24
+hours, so the check would have posted a false alarm after each such night. The one run of the helper on real data had
 been made while 15 guests lacked a fresh backup, so it was red for them anyway. The warning had been seen on
 the cluster the same day and noted as something to look into later. Found after the merge and before the
 template was published, so nothing was posted. The rule for an alert: before merging, run it on the live data
-of a good day and require it to be silent. The check now ignores that one code, and the healthy payload is the
-live state (`fresh_backups_pass_and_a_guest_in_no_job_is_only_listed`).
+of a good day and require it to be silent. The check now ignores that one code. Before its merge it was run on
+the live data of 2026-12-27 and named nothing, where the version on `dev` named that code. The helper tests'
+healthy payload is the live state (`fresh_backups_pass_and_a_guest_in_no_job_is_only_listed`).
 
 ### 2.23 Tightened the check under test, left the fixtures, and three negative cases went vacuous
 
