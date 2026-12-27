@@ -2623,7 +2623,8 @@ templates:
 
   # DESTRUCTIVE: deletes Proxmox backup archives of guests that no longer exist, on the storages declared
   # in site-config's proxmox_backup_exclusive_storages only, and of the
-  # (vmid, storage) pairs declared in site-config's proxmox_backup_cleanup_pairs. Dry run first: it
+  # (vmid, storage) pairs declared in site-config's proxmox_backup_cleanup_pairs (all but the newest N
+  # where a pair sets keep_newest). Dry run first: it
   # prints the list and its sha256 and deletes nothing; the real run deletes only when confirm_delete
   # equals that sha256.
   - name: Clean Up Proxmox Backup Archives (Dev)

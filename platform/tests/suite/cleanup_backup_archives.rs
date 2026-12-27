@@ -237,6 +237,27 @@ fn malformed_declared_pairs_are_refused() {
             json!([{"vmid": 100, "storage": "../x"}]),
             "malformed storage",
         ),
+        (
+            json!([{"vmid": 100, "storage": "backups", "keep_newest": 0}]),
+            "keep_newest that is not a positive integer",
+        ),
+        (
+            json!([{"vmid": 100, "storage": "backups", "keep_newest": true}]),
+            "keep_newest that is not a positive integer",
+        ),
+        (
+            json!([{"vmid": 100, "storage": "backups", "keep_newest": "3"}]),
+            "keep_newest that is not a positive integer",
+        ),
+        (
+            json!([{"vmid": 100, "storage": "backups", "keep_newest": null}]),
+            "keep_newest that is not a positive integer",
+        ),
+        (
+            json!([{"vmid": 100, "storage": "backups"},
+                   {"vmid": 100, "storage": "backups", "keep_newest": 3}]),
+            "twice with a different keep_newest",
+        ),
     ] {
         // Arrange: an archive that would otherwise be listed as gone, so only the pair refuses.
         let mut p = base(vec![read(
@@ -250,6 +271,76 @@ fn malformed_declared_pairs_are_refused() {
         // Assert
         assert!(text.contains(needle), "{text}");
     }
+}
+
+#[test]
+fn a_pair_with_keep_newest_lists_only_the_older_archives() {
+    // Arrange: guest 100 has archives 8 to 11 (11 newest; by name, 10 and 11 sort before 8), one of them on
+    // `local`, which no pair names. Guest 900 is gone and its archive is the oldest.
+    let mut p = base(vec![
+        read(
+            "n1",
+            "backups",
+            vec![
+                archive("backups", 100, 10),
+                archive("backups", 100, 8),
+                archive("backups", 900, 1),
+                archive("backups", 100, 11),
+                archive("backups", 100, 9),
+            ],
+        ),
+        read("n1", "local", vec![archive("local", 100, 12)]),
+    ]);
+    p["pairs"] = json!([{"vmid": 100, "storage": "backups", "keep_newest": 3}]);
+    // Act
+    let out = ok("list", &p);
+    // Assert: the newest three on `backups` stay, whatever `local` holds; the gone guest is unaffected.
+    assert_eq!(
+        volids(&out),
+        [
+            "backups:backup/vzdump-qemu-100-8.vma.zst",
+            "backups:backup/vzdump-qemu-900-1.vma.zst"
+        ]
+    );
+    assert_eq!(
+        out["not_listed"]["backups"]["kept_newest"],
+        json!({"count": 3, "gib": 30.0})
+    );
+    assert_eq!(out["not_listed"]["local"]["kept"]["count"], 1);
+}
+
+#[test]
+fn a_protected_archive_does_not_use_up_a_keep_newest_place() {
+    // Arrange: the newest archive is protected, so it stays anyway; keep_newest 1 must still keep the next.
+    let mut newest = archive("backups", 100, 3);
+    newest["protected"] = json!(1);
+    let mut p = base(vec![read(
+        "n1",
+        "backups",
+        vec![
+            archive("backups", 100, 1),
+            archive("backups", 100, 2),
+            newest,
+        ],
+    )]);
+    p["pairs"] = json!([{"vmid": 100, "storage": "backups", "keep_newest": 1}]);
+    // Act
+    let out = ok("list", &p);
+    // Assert
+    assert_eq!(volids(&out), ["backups:backup/vzdump-qemu-100-1.vma.zst"]);
+    assert_eq!(out["not_listed"]["backups"]["protected"]["count"], 1);
+    assert_eq!(out["not_listed"]["backups"]["kept_newest"]["count"], 1);
+}
+
+#[test]
+fn a_pair_with_no_more_archives_than_keep_newest_lists_nothing() {
+    let mut p = base(vec![read(
+        "n1",
+        "backups",
+        vec![archive("backups", 100, 1), archive("backups", 100, 2)],
+    )]);
+    p["pairs"] = json!([{"vmid": 100, "storage": "backups", "keep_newest": 3}]);
+    assert_eq!(ok("list", &p)["count"], 0);
 }
 
 /// The helper's raw stdout in `mode` on `payload`: the bytes the play reads, key order included.
