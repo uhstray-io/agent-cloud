@@ -3212,9 +3212,9 @@ hours, so the check would have posted a false alarm after each such night. The o
 been made while 15 guests lacked a fresh backup, so it was red for them anyway. The warning had been seen on
 the cluster the same day and noted as something to look into later. Found after the merge and before the
 template was published, so nothing was posted. The rule for an alert: before merging, run it on the live data
-of a good day and require it to be silent. The check now ignores that one code. Before its merge it was run on
-the live data of 2026-12-27 and named nothing, where the version on `dev` named that code. The helper tests'
-healthy payload is the live state (`fresh_backups_pass_and_a_guest_in_no_job_is_only_listed`).
+of a good day and require it to be silent. The fix was run that way before its merge, on the
+evening after the first night with every backup fresh, and was silent. The tests' healthy payload is now the
+live state (`fresh_backups_pass_and_a_guest_in_no_job_is_only_listed`).
 
 ### 2.23 Tightened the check under test, left the fixtures, and three negative cases went vacuous
 

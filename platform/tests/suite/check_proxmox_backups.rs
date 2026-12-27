@@ -92,6 +92,12 @@ fn each_fault_is_the_one_failure_named() {
         ])
     };
     let archives = "/content_reads/0/json/data";
+    let ceph_warns = |checks: Value| {
+        with(
+            "/ceph_status/json/data/health",
+            json!({"status": "HEALTH_WARN", "checks": checks}),
+        )
+    };
     for (payload, expected) in [
         // One night missed: the newest archive is last night's but one.
         (
@@ -124,33 +130,21 @@ fn each_fault_is_the_one_failure_named() {
             "storage backups reports no size",
         ),
         (
-            with(
-                "/ceph_status/json/data/health",
-                json!({"status": "HEALTH_WARN", "checks": {"OSD_NEARFULL": {"severity": "HEALTH_WARN"}}}),
-            ),
+            ceph_warns(json!({"OSD_NEARFULL": {"severity": "HEALTH_WARN"}})),
             "Ceph reports HEALTH_WARN: OSD_NEARFULL",
         ),
         // The ignored slow-write warning hides no other one.
         (
-            with(
-                "/ceph_status/json/data/health",
-                json!({"status": "HEALTH_WARN", "checks": {"BLUESTORE_SLOW_OP_ALERT": {}, "SLOW_OPS": {}}}),
-            ),
+            ceph_warns(json!({"BLUESTORE_SLOW_OP_ALERT": {}, "SLOW_OPS": {}})),
             "Ceph reports HEALTH_WARN: SLOW_OPS",
         ),
         // A health that names no check still fails.
         (
-            with(
-                "/ceph_status/json/data/health",
-                json!({"status": "HEALTH_WARN", "checks": {}}),
-            ),
+            ceph_warns(json!({})),
             "Ceph reports HEALTH_WARN: no check named",
         ),
         (
-            with(
-                "/ceph_status/json/data/health",
-                json!({"status": "HEALTH_WARN", "checks": null}),
-            ),
+            ceph_warns(json!(null)),
             "Ceph reports HEALTH_WARN: no check named",
         ),
         (

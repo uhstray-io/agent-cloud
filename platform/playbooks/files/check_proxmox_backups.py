@@ -19,8 +19,8 @@ from survey_backup_storage import Refusal, _enabled, _flag, _health, _job_guests
 # ponytail: one limit for every job, because every job is daily; a weekly job needs its own limit.
 MAX_AGE_HOURS = 24
 MAX_USED_PERCENT = 80
-# By default Ceph raises it after one slow write and keeps it for 24 hours, so the nightly backups hold it up for
-# good on spinning disks. The price: a failing disk that only gets slow, and never goes down, is not reported here.
+# By default Ceph raises it after one slow write and keeps it for 24 hours, so nightly backups to spinning disks
+# keep it raised. The price: a failing disk that only gets slow, and never goes down, is not reported here.
 IGNORED_CEPH_CODE = "BLUESTORE_SLOW_OP_ALERT"
 
 
