@@ -360,6 +360,26 @@ fn keep_last_refuses_archives_it_cannot_rank_or_count() {
 }
 
 #[test]
+fn an_archive_reported_twice_uses_up_one_keep_last_place() {
+    // Arrange
+    let mut p = base(vec![read(
+        "n1",
+        "backups",
+        vec![
+            archive("backups", 100, 1),
+            archive("backups", 100, 2),
+            archive("backups", 100, 3),
+            archive("backups", 100, 3),
+        ],
+    )]);
+    p["pairs"] = json!([{"vmid": 100, "storage": "backups", "keep_last": 2}]);
+    // Act
+    let out = ok("list", &p);
+    // Assert
+    assert_eq!(volids(&out), ["backups:backup/vzdump-qemu-100-1.vma.zst"]);
+}
+
+#[test]
 fn a_pair_with_no_more_archives_than_keep_last_lists_nothing() {
     let mut p = base(vec![read(
         "n1",
