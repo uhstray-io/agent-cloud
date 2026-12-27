@@ -26,6 +26,7 @@ PLAYBOOKS = REPO / "platform/playbooks"
 TOKEN_ID_VAR = {
     "attach-pbs-data-disk.yml": "_pve_token_id",
     "backup-o11y-to-pbs.yml": "_pve_token_id",
+    "check-proxmox-backups.yml": "_pve_token_id",
     "cleanup-o11y-isolated-restore.yml": "_cleanup_pve_token_id",
     "cleanup-proxmox-backup-archives.yml": "_pve_token_id",
     "configure-pbs-backup-access.yml": "_pve_token_id",
@@ -53,6 +54,7 @@ TOKEN_ID_VAR = {
     "restore-o11y-isolated.yml": "_restore_pve_token_id",
     "resize-vm.yml": "_pve_token_id",
     "snapshot-vm.yml": "_pve_tid",
+    "start-down-ceph-disks.yml": "_pve_token_id",
     "survey-o11y-backup-artifact.yml": "_pve_token_id",
     "survey-o11y-backup-readiness.yml": "_pve_token_id",
     "survey-pbs-vm-census.yml": "_pve_token_id",
