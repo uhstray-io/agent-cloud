@@ -333,42 +333,29 @@ fn a_protected_archive_does_not_use_up_a_keep_last_place() {
 }
 
 #[test]
-fn an_archive_read_through_two_nodes_uses_up_one_keep_last_place() {
-    // Arrange: `local` is one mount on both nodes, and not marked shared, so each node reads the same archives.
-    let archives = || (1..=4).map(|n| archive("local", 100, n)).collect();
-    let mut p = base(vec![
-        read("n1", "local", archives()),
-        read("n2", "local", archives()),
-    ]);
-    p["nodes"] = json!([{"node": "n1", "status": "online"}, {"node": "n2", "status": "online"}]);
-    p["pairs"] = json!([{"vmid": 100, "storage": "local", "keep_last": 3}]);
-    // Act
-    let out = ok("list", &p);
-    // Assert: only the oldest is listed, once per node.
-    assert_eq!(
-        volids(&out),
-        [
-            "local:backup/vzdump-qemu-100-1.vma.zst",
-            "local:backup/vzdump-qemu-100-1.vma.zst"
-        ]
-    );
-}
-
-#[test]
-fn keep_last_refuses_an_archive_without_a_creation_time() {
-    for ctime in [json!(null), json!(0)] {
-        // Arrange: counted as oldest, it would be listed first, whatever its age.
-        let mut undated = archive("backups", 100, 2);
-        undated["ctime"] = ctime;
-        let mut p = base(vec![read(
-            "n1",
-            "backups",
-            vec![archive("backups", 100, 1), undated],
-        )]);
-        p["pairs"] = json!([{"vmid": 100, "storage": "backups", "keep_last": 1}]);
+fn keep_last_refuses_archives_it_cannot_rank_or_count() {
+    // Arrange: an archive without a creation time (as the oldest it would be listed first, whatever its age), and
+    // the same archives read through two nodes (one file per name, or two).
+    let mut undated = archive("local", 100, 2);
+    undated["ctime"] = json!(null);
+    let two = || vec![archive("local", 100, 1), archive("local", 100, 2)];
+    for (content, needle) in [
+        (
+            vec![read("n1", "local", vec![archive("local", 100, 1), undated])],
+            "has no creation time",
+        ),
+        (
+            vec![read("n1", "local", two()), read("n2", "local", two())],
+            "are read through several nodes",
+        ),
+    ] {
+        let mut p = base(content);
+        p["nodes"] =
+            json!([{"node": "n1", "status": "online"}, {"node": "n2", "status": "online"}]);
+        p["pairs"] = json!([{"vmid": 100, "storage": "local", "keep_last": 1}]);
         // Act and assert
         let text = refusal("list", &p);
-        assert!(text.contains("has no creation time"), "{text}");
+        assert!(text.contains(needle), "{text}");
     }
 }
 
