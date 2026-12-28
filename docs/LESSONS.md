@@ -519,6 +519,12 @@ Superseded by L-033
 - **DERIVED:** The kernel's CephFS client makes every write synchronous while any one Ceph disk is over the near-full mark, 85% by default (`IOCB_DSYNC` in Linux `fs/ceph/file.c`), far below the 95% at which Ceph refuses writes. On 2026-12-25 one disk at 85.3% took the nightly backups from about 80 MiB/s to between 1 and 4. A slow backup holds more than itself: the next job on the same node waits for the node's lock, and the machine being copied writes slowly too, here the orchestrator, whose scheduled runs then collided. Plan the space so that no disk passes 85% with the largest one missing, not so that the total fits. Ceph's health names a dead disk only until Ceph marks it out, so a check must read every disk itself.
 - **APPLIES TO:** backup storage on CephFS, the retention and the number of guests in the Proxmox backup jobs, and playbooks that read `nodes/<node>/ceph/osd`.
 
+### L-086 · 2026-12-27 · proxmox
+
+- **ACCEPTED:** the pull request titled with AC-1735 that adds `Converge Proxmox Storage Shared Mark (Dev)`, found while planning to move two service VMs to other nodes.
+- **DERIVED:** Proxmox decides which disks to copy during a move from the storage's `shared` mark, never from where the files are. The built-in directory storage was marked shared on this cluster, so the move's own pre-check answered with an empty `local_disks` for two guests whose disks exist on one node only. That answer is not an error: Proxmox would have moved the settings and left the disk. Before moving a guest, compare the disks in its config with `local_disks`, and treat a disk that is missing there as a refusal. Proxmox checks nothing when the mark is set or removed, so a play that changes it checks each guest's volume on the guest's own node first.
+- **APPLIES TO:** `migrate-vm.yml`, `provision-vm.yml` where it moves a clone, and any storage declared in the Proxmox cluster configuration.
+
 ### L-087 · 2026-12-27 · netbox
 
 - **ACCEPTED:** the pull request titled with AC-1733 that names the tenant in every reference of the Proxmox discovery.

@@ -266,13 +266,14 @@ fn a_dry_run_init_failure_fails_the_run_and_still_writes_nothing() {
 #[test]
 fn a_missing_or_malformed_guard_receipt_has_a_fixed_refusal() {
     // Empty, invalid, and incomplete receipts fail closed: the guard prints the receipt and exits
-    // 1, and the run refuses with the fixed message and never repeats the receipt.
+    // 1, and the run refuses with the fixed message and never repeats the receipt. The fake reads its
+    // input as the real guard does, else its receipt can get lost (docs/MISTAKES.md 2.50).
     for (case, receipt) in [("empty", ""), ("invalid", "not-json"), ("incomplete", "{}")] {
         let tmp = TempDir::new().unwrap();
         let guard_script = tmp.path().join("bad_guard.py");
         std::fs::write(
             &guard_script,
-            format!("import sys\nsys.stdout.write('{receipt}')\nsys.exit(1)\n"),
+            format!("import sys\nsys.stdin.read()\nsys.stdout.write('{receipt}')\nsys.exit(1)\n"),
         )
         .unwrap();
         let run = tofu_run(
