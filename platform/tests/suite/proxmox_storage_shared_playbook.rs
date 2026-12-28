@@ -237,6 +237,11 @@ fn writes(server: &Server) -> Vec<Vec<String>> {
         .collect()
 }
 
+fn guests_read(server: &Server) -> bool {
+    let requests = server.requests();
+    requests.iter().any(|r| r.url.path().ends_with("/pending"))
+}
+
 fn refused_before_any_write(server: &Server, out: &Run, part: &str) {
     assert!(!out.ok, "{}", out.out);
     assert!(out.out.contains(part), "missing {part:?}: {}", out.out);
@@ -374,18 +379,14 @@ fn a_token_that_may_not_see_every_guest_refuses_the_run() {
 
 #[test]
 fn a_disk_of_a_guest_that_is_not_listed_refuses_the_run() {
-    for content in ["images", "rootdir"] {
-        let mut api = api();
-        let hidden =
-            json!({"volid": "local:400/vm-400-disk-0.raw", "vmid": 400, "content": content});
-        api.on_beta.as_array_mut().unwrap().push(hidden);
-        let (server, out) = converge(&api, "", &[]);
-        refused_before_any_write(
-            &server,
-            &out,
-            "lists no guest for local:400/vm-400-disk-0.raw on beta",
-        );
-    }
+    let mut api = api();
+    api.on_beta.as_array_mut().unwrap().extend([
+        json!({"volid": "local:400/vm-400-disk-0.raw", "vmid": 400, "content": "images"}),
+        json!({"volid": "local:401/vm-401-disk-0.raw", "vmid": 401, "content": "rootdir"}),
+    ]);
+    let (server, out) = converge(&api, "", &[]);
+    let named = "lists no guest for local:400/vm-400-disk-0.raw on beta; local:401/vm-401-disk-0.raw on beta.";
+    refused_before_any_write(&server, &out, named);
 }
 
 #[test]
@@ -393,12 +394,17 @@ fn a_verify_run_passes_only_on_the_declared_mark_and_never_writes() {
     let sha = dry_sha(&api());
     let (server, out) = converge(&api(), &sha, &["--tags", "verify"]);
     refused_before_any_write(&server, &out, "Storage local has shared 1, declared 0");
+    assert!(!guests_read(&server));
 
     let mut converged = api();
     converged.before["shared"] = json!(0);
     let (server, out) = converge(&converged, "", &["--tags", "verify"]);
     assert!(out.ok, "{}", out.out);
     assert!(!server.requests().is_empty(), "the verify run read nothing");
+    assert!(
+        !out.out.contains("Report the plan"),
+        "the verify run went past its end"
+    );
     assert!(writes(&server).is_empty(), "{:?}", writes(&server));
 }
 
@@ -414,12 +420,7 @@ fn declaring_the_old_value_undoes_the_change_and_checks_no_guest() {
     let (server, out) = converge(&api, &sha, &[]);
     assert!(out.ok, "{}", out.out);
     assert!(writes(&server)[0].contains(&"shared=1".to_owned()));
-    assert!(
-        !server
-            .requests()
-            .iter()
-            .any(|r| r.url.path().ends_with("/pending"))
-    );
+    assert!(!guests_read(&server));
 }
 
 #[test]

@@ -16,8 +16,8 @@
 #
 # Before the mark goes to false, every volume a guest uses on that storage, now or after its pending changes, must be in
 # the storage on the node the guest is on. A volume that is not there refuses the run, because the mark was then true for
-# that guest. While a node listed in proxmox_nodes_kept_off is offline, its guests cannot be read: they are reported as not
-# checked. Any other node that is not online refuses the run. Proxmox leaves a guest the token may not see out of its
+# that guest. While a node listed in proxmox_nodes_kept_off is offline, its guests and its files cannot be read: its listed
+# guests are reported as not checked. Any other node that is not online refuses the run. Proxmox leaves a guest the token may not see out of its
 # listing, so a token without VM.Audit on /vms refuses the run, and so does a disk on the storage that belongs to no listed
 # guest. To undo a change, declare the old value and run again; true checks no guest.
 #
@@ -30,7 +30,8 @@
 # one write. The storage is then read back: the mark must be the declared one and no other setting may differ. No file is
 # moved or deleted, and the play sends no DELETE.
 #
-# Verify: --tags verify sends only GET requests and fails unless the storage holds the declared mark.
+# Verify: --tags verify sends only GET requests and fails unless the storage holds the declared mark. It ends before the
+# guests are read and before the write, so a task added after that point never runs in it.
 #
 # TLS: the Proxmox API requests verify the certificate only when proxmox_validate_certs is true. The default is false, the
 # same switch the other Proxmox plays use.
@@ -143,7 +144,7 @@
 
     # Named once here, so no later task depends on the order of the loop above. A storage limited to some nodes is read
     # on those nodes only: Proxmox refuses the listing on the others. VM.Audit must be 1, not just present: 0 grants it on
-    # /vms alone and not on the guests below it.
+    # /vms alone and not on the guests below it. Nothing is below the storage's path, so there presence is enough.
     - name: Keep the storage, the nodes and the guests
       ansible.builtin.set_fact:
         _live: "{{ _reads.results[0].json.data }}"
@@ -161,6 +162,16 @@
       ansible.builtin.assert:
         that: _live.type == 'dir'
         fail_msg: "Refused before any write: storage {{ _storage }} is of type {{ _live.type }}, not dir, so its shared mark is not this play's to set."
+
+    - name: Require the declared mark on a verify run
+      ansible.builtin.assert:
+        that: not (_change | bool)
+        fail_msg: "Storage {{ _storage }} has shared {{ _live.shared | default(0) }}, declared {{ _want }}. A verify run writes nothing."
+      when: "'verify' in ansible_run_tags"
+
+    - name: End a verify run here
+      ansible.builtin.meta: end_play
+      when: "'verify' in ansible_run_tags"
 
     - name: Check that every guest volume is on the node its guest is on
       when: _check_guests | bool
@@ -276,7 +287,6 @@
         - _change | bool
         - _confirm | length > 0
         - not ansible_check_mode
-        - "'verify' not in ansible_run_tags"
       block:
         # no_log: it sends the token header. failed_when false, so the next task can name Proxmox's answer.
         - name: Write the shared mark
@@ -328,9 +338,3 @@
               - _after.content.split(',') | sort == _live.content.split(',') | sort
             fail_msg: "Storage {{ _storage }} does not read back as declared: shared is {{ _after.shared | default(0) }}. Compare its settings in Proxmox."
             success_msg: "Storage {{ _storage }} now has shared {{ _after.shared | default(0) }}; no other setting changed."
-
-    - name: Require the declared mark on a verify run
-      ansible.builtin.assert:
-        that: not (_change | bool)
-        fail_msg: "Storage {{ _storage }} has shared {{ _live.shared | default(0) }}, declared {{ _want }}. A verify run writes nothing."
-      when: "'verify' in ansible_run_tags"
