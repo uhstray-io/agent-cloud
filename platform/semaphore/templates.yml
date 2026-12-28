@@ -2712,6 +2712,27 @@ templates:
         type: string
         required: false
 
+  # Holds the shared mark of one Proxmox directory storage to site-config's proxmox_storage_shared (an inventory var,
+  # refused as an extra var). A node-local directory marked shared makes Proxmox leave a guest's disk behind when it
+  # moves the guest. Dry run first: it prints the plan and its sha256 and writes nothing; the real run writes only when
+  # confirm_apply equals that sha256. Before it takes the mark away, every guest volume on the storage must be on the node
+  # its guest is on. To undo it, declare the old value and run it again.
+  - name: Converge Proxmox Storage Shared Mark (Dev)
+    playbook: platform/playbooks/converge-proxmox-storage-shared.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the storage mark convergence"
+        type: string
+        required: true
+      - name: confirm_apply
+        title: "Confirm apply (sha256)"
+        description: "Leave empty with Semaphore's Dry run on for the first run. For the real run (Dry run off): the sha256 the dry run printed."
+        type: string
+        required: false
+
   # Holds each Proxmox VM's start-at-boot settings (onboot, and startup order and up) and each named node's boot delay
   # to the declarations in site-config's proxmox_vm_boot and proxmox_node_boot_delay (inventory vars, refused as extra
   # vars). Dry run first: it prints the plan and its sha256 and writes nothing; the real run writes only when confirm_apply
