@@ -17,7 +17,10 @@ Three modes, JSON on stdin, JSON on stdout:
                declared  an archive matching a declared (vmid, storage) pair, refused when an enabled
                          vzdump job on that storage still backs up that guest. While a node is not online,
                          a pair whose guest the listing does not show is also refused when an enabled pool
-                         or `all` job covers its storage and is not pinned to an online node.
+                         or `all` job covers its storage and is not pinned to an online node. A pair with
+                         `keep_last: N` keeps that guest's N newest unprotected archives on the storage
+                         (counted, kept_last) and lists only the older ones. It is refused when one of
+                         them has no creation time, or when they are read through several nodes.
              A listed archive read through a node that is not online is refused.
              A protected archive, an archive with no vmid, and every other archive are never listed,
              only counted. Refused when the backup jobs could not be read (403: needs Sys.Audit on /).
@@ -100,22 +103,49 @@ def _backups(content_reads):
 
 
 def _pairs(raw, storages):
-    """The declared (vmid, storage) pairs, validated; a set of (int, str)."""
+    """The declared (vmid, storage) pairs, validated: {(int, str): how many of the newest archives to keep, or 0}."""
     if raw is None:
-        return set()
+        return {}
     if not isinstance(raw, list):
         raise Refusal("proxmox_backup_cleanup_pairs must be a list of {vmid, storage}.")
-    pairs = set()
+    pairs = {}
     for entry in raw:
-        if not isinstance(entry, dict) or set(entry) != {"vmid", "storage"}:
-            raise Refusal("Each proxmox_backup_cleanup_pairs entry must have exactly the keys vmid and storage.")
+        if not isinstance(entry, dict) or set(entry) - {"keep_last"} != {"vmid", "storage"}:
+            raise Refusal("Each proxmox_backup_cleanup_pairs entry must have exactly the keys vmid and storage, "
+                          "and optionally keep_last.")
         vmid = entry["vmid"]
         if isinstance(vmid, str) and survey._is_vmid(vmid):
             vmid = int(vmid)
         if isinstance(vmid, bool) or not isinstance(vmid, int) or vmid <= 0:
             raise Refusal(f"proxmox_backup_cleanup_pairs has a vmid that is not a positive integer: {vmid!r}.")
-        pairs.add((vmid, _storage_id(entry["storage"], storages, "proxmox_backup_cleanup_pairs", "storage")))
+        keep = entry.get("keep_last", 0)
+        if "keep_last" in entry and (isinstance(keep, bool) or not isinstance(keep, int) or keep <= 0):
+            raise Refusal(f"proxmox_backup_cleanup_pairs has a keep_last that is not a positive integer: {keep!r}.")
+        pair = (vmid, _storage_id(entry["storage"], storages, "proxmox_backup_cleanup_pairs", "storage"))
+        if pairs.setdefault(pair, keep) != keep:
+            raise Refusal(f"proxmox_backup_cleanup_pairs declares guest {vmid} on {pair[1]} twice "
+                          "with a different keep_last.")
     return pairs
+
+
+def _kept_last(pairs, backups):
+    """The volids of each keep_last pair's newest unprotected archives, which are never listed."""
+    dated = {}
+    for node, storage, v in backups:
+        pair = (_vmid(v), storage)
+        # A pair without keep_last (0) is left out here: [-0:] below would keep everything.
+        if pairs.get(pair) and not survey._flag(v.get("protected")):
+            ctime = int(v.get("ctime") or 0)
+            if ctime <= 0:
+                raise Refusal(f"An archive of guest {pair[0]} on {storage} has no creation time, so keep_last "
+                              "cannot tell which are the newest.")
+            dated.setdefault(pair, set()).add((ctime, v["volid"], node))
+    for (vmid, storage), rows in dated.items():
+        # The same name on two nodes is one file on a common mount, or two files: the count needs to know which.
+        if len({node for _, _, node in rows}) > 1:
+            raise Refusal(f"The archives of guest {vmid} on {storage} are read through several nodes, so keep_last "
+                          "cannot count them.")
+    return {volid for pair, rows in dated.items() for _, volid, _ in sorted(rows)[-pairs[pair]:]}
 
 
 def _storage_id(storage, storages, variable, kind):
@@ -217,7 +247,11 @@ def list_archives(data):
     bucket_names = ["protected", "no_vmid", "gone_not_exclusive", "kept"]
     if node_off:
         bucket_names.append("gone_while_node_off")
-    for node, storage, v in _backups(data["content_reads"]):
+    if any(pairs.values()):
+        bucket_names.append("kept_last")
+    backups = _backups(data["content_reads"])
+    kept_last = _kept_last(pairs, backups)
+    for node, storage, v in backups:
         tally = kept.setdefault(storage, {b: [0, 0] for b in bucket_names})
         vmid = _vmid(v)
         size = int(v.get("size") or 0)
@@ -233,6 +267,8 @@ def list_archives(data):
             bucket = "no_vmid"
         elif source and survey._flag(v.get("protected")):
             bucket = "protected"
+        elif v["volid"] in kept_last:
+            bucket = "kept_last"
         # While a node is not online the guest may live there unseen, so the archive is counted, never listed.
         elif source == "gone" and node_off:
             bucket = "gone_while_node_off"

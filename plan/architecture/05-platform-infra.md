@@ -1218,6 +1218,10 @@ ExecStart=/usr/bin/podman $LOGGING start --all --filter restart-policy=always
 | Rootful (`sudo podman`) | system `podman-restart.service` | Shipped enabled on the image |
 | Rootless (the deploy user, or a dedicated account) | user `podman-restart.service` | Ships **disabled**. `tasks/enable-linger.yml` enables it and turns on linger so the user's systemd starts at boot |
 
+Both units get a drop-in with `SuccessExitStatus=125`: `podman start` ends with 125 when one
+container cannot start, and a failed unit takes the other containers' monitors down with it
+(`docs/LESSONS.md` L-084).
+
 Two rules follow, and `platform/tests/suite/restart_policy.rs` enforces both:
 
 1. **Every compose service declares `restart: always`**, or `"no"` for a one-shot
@@ -1293,6 +1297,25 @@ Ceph `noout` set around it and proves that the node rebooted and that its declar
 guests run again. `Reboot Host (Dev)` (`platform/playbooks/reboot-host.yml`) reboots one service
 host and proves it by its kernel boot id. The recovery steps after a power loss, and a planned
 reboot, are in `docs/runbooks/power-outage-recovery.md`.
+
+### The shared mark of a Proxmox storage
+
+Each Proxmox storage has a `shared` mark. It says that every node sees the same files; it does not make
+that true. When Proxmox moves a guest it copies only the disks on storages that are not marked shared
+(qemu-server 9.0.16, `check_vm_disks_local` in `PVE/API2/Qemu.pm` and `scan_local_volumes` in
+`PVE/QemuMigrate.pm`). A node-local directory with the mark on therefore lists no disk to copy: the guest's
+settings arrive on the new node and its disk stays on the old one.
+
+- Set the mark only on a storage that every node really reads from the same place. The network types, such as
+  CephFS and NFS, are shared by nature.
+- `platform/playbooks/converge-proxmox-storage-shared.yml` (template `Converge Proxmox Storage Shared Mark
+  (Dev)`) holds the mark of one `dir` storage to site-config's `proxmox_storage_shared`. Before it takes the
+  mark away it checks that every guest volume on the storage is on the node its guest is on. It cannot check a
+  guest whose node is kept off (`proxmox_nodes_kept_off`) and offline: the dry run lists those under
+  `guests_not_checked_node_kept_off`. Read that list before the real run. Do not move a guest during the real
+  run: it fails when a guest moved after its disks were checked, but the new mark then stays.
+- Before a move, read the disks Proxmox says it will copy: `GET /nodes/<node>/qemu/<vmid>/migrate?target=<node>`,
+  field `local_disks`. An empty list for a guest with a disk on node-local storage is this fault.
 
 ### What this does not cover
 

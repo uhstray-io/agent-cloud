@@ -13,7 +13,8 @@
 #               are counted (gone_not_exclusive) and kept unless declared as a pair;
 #   - declared: an archive matching a (vmid, storage) pair in the inventory variable
 #               proxmox_backup_cleanup_pairs (site-config; never an extra var). A pair that an enabled
-#               vzdump job still backs up to that storage is refused, naming the job.
+#               vzdump job still backs up to that storage is refused, naming the job. A pair with
+#               keep_last: N keeps that guest's N newest unprotected archives there and lists the older.
 # What it never deletes: a protected archive, an archive with no vmid, and every other archive; those
 # are only counted per storage. Nothing at all is listed while a node is not online, unless the inventory
 # variable proxmox_nodes_kept_off (site-config; never an extra var) names it as kept off on purpose. While
