@@ -95,6 +95,8 @@ struct Api {
     before: Value,
     after: Value,
     nodes: Value,
+    /// The disk of guest 212, as the `pending` answer shows it.
+    disk: Value,
     /// What `local` holds on node `beta`, where guest 212 is.
     on_beta: Value,
     write: (u16, Value),
@@ -119,6 +121,8 @@ fn api() -> Api {
         after,
         nodes: json!([{"node": "alpha", "status": "online"}, {"node": "beta", "status": "online"},
                       {"node": "parked", "status": "offline"}]),
+        // nvme0 is no Proxmox disk key today: a volume is found by its value, whatever its key and wherever in the value.
+        disk: json!({"key": "nvme0", "value": format!("{DISK},iothread=1,size=32G")}),
         on_beta: json!([{"volid": DISK, "vmid": 212}, {"volid": "local:snippets/meta.yaml"},
                         {"volid": "local:snippets/user.yaml"}]),
         write: (200, json!({"data": {"storage": "local", "type": "dir"}})),
@@ -150,20 +154,20 @@ fn mount(server: &Server, api: &Api) {
                {"vmid": 106, "node": "parked", "type": "qemu"}]),
     ));
     server.mount(get(
-        "/api2/json/nodes/beta/qemu/212/config",
-        // nvme0 is no Proxmox disk key today: a volume is found by its value, whatever its key and wherever in the value.
-        json!({"nvme0": format!("{DISK},iothread=1,size=32G"), "ide2": "none,media=cdrom",
-               "cicustom": "meta=local:snippets/meta.yaml,user=local:snippets/user.yaml",
-               "ciuser": GUEST_SETTING, "description": "local:not/a-volume", "scsihw": "virtio-scsi-single"}),
+        "/api2/json/nodes/beta/qemu/212/pending",
+        json!([api.disk, {"key": "ide2", "value": "none,media=cdrom"},
+               {"key": "cicustom", "value": "meta=local:snippets/meta.yaml,user=local:snippets/user.yaml"},
+               {"key": "ciuser", "value": GUEST_SETTING}, {"key": "description", "value": "local:not/a-volume"},
+               {"key": "cores", "value": 4, "pending": 8}, {"key": "hotplug", "pending": "disk"}]),
     ));
     // A guest with no volume on the storage, and a container with one.
     server.mount(get(
-        "/api2/json/nodes/alpha/qemu/210/config",
-        json!({"scsi0": "vm-lvms:vm-210-disk-0,size=20G"}),
+        "/api2/json/nodes/alpha/qemu/210/pending",
+        json!([{"key": "scsi0", "value": "vm-lvms:vm-210-disk-0,size=20G"}]),
     ));
     server.mount(get(
-        "/api2/json/nodes/alpha/lxc/300/config",
-        json!({"rootfs": "local:300/vm-300-disk-0.raw,size=8G"}),
+        "/api2/json/nodes/alpha/lxc/300/pending",
+        json!([{"key": "rootfs", "value": "local:300/vm-300-disk-0.raw,size=8G"}]),
     ));
     server.mount(get(
         "/api2/json/nodes/alpha/storage/local/content",
@@ -319,6 +323,22 @@ fn a_volume_that_is_not_on_its_guests_node_refuses_the_run() {
 }
 
 #[test]
+fn a_disk_is_checked_as_it_is_in_use_and_as_it_will_be() {
+    let elsewhere = "local:212/vm-212-disk-9.qcow2";
+    for disk in [
+        json!({"key": "scsi0", "value": elsewhere, "delete": 1}),
+        json!({"key": "scsi0", "value": elsewhere, "pending": DISK}),
+        json!({"key": "scsi0", "value": DISK, "pending": elsewhere}),
+        json!({"key": "scsi0", "pending": elsewhere}),
+    ] {
+        let mut api = api();
+        api.disk = disk;
+        let (server, out) = converge(&api, "", false);
+        refused_before_any_write(&server, &out, &format!("212 idp on beta: {elsewhere}"));
+    }
+}
+
+#[test]
 fn an_offline_node_that_is_not_kept_off_refuses_the_run() {
     let mut api = api();
     api.kept_off = json!([]);
@@ -353,7 +373,7 @@ fn declaring_the_old_value_undoes_the_change_and_checks_no_guest() {
         !server
             .requests()
             .iter()
-            .any(|r| r.url.path().ends_with("/config"))
+            .any(|r| r.url.path().ends_with("/pending"))
     );
 }
 
@@ -381,6 +401,7 @@ fn a_refused_write_and_a_read_back_with_another_difference_fail_the_run() {
         "{}",
         out.out
     );
+    assert!(out.out.contains("Run the dry run"), "{}", out.out);
 
     for (key, value) in [
         ("shared", json!(1)),
