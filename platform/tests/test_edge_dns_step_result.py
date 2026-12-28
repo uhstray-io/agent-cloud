@@ -319,7 +319,11 @@ def test_a_valid_unsafe_receipt_keeps_its_sanitized_reason(tmp_path):
                "resource": plan_guard.RESOURCE, "rule_ref": plan_guard.RULE_REF, "position": plan_guard.RULE_INDEX,
                "actions": [], "digest_matches": False, "root_field_changes": []}
     guard_script = tmp_path / "refusing_guard.py"
-    guard_script.write_text(f"import sys\nsys.stdout.write({json.dumps(json.dumps(receipt))})\nsys.exit(1)\n")
+    # It reads its input as the real guard does: Ansible drops the output of a command that exits before
+    # its stdin is written, which a busy machine lets happen (docs/MISTAKES.md 2.50).
+    guard_script.write_text(
+        f"import sys\nsys.stdin.read()\nsys.stdout.write({json.dumps(json.dumps(receipt))})\nsys.exit(1)\n"
+    )
     proc, _, _, _ = _tofu_run(tmp_path, check=False, guard_script=guard_script, grafana_guard=True)
     assert proc.returncode != 0
     assert "other_resource_changes" in proc.stdout

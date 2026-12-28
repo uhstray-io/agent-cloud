@@ -127,6 +127,7 @@ and why.
 | 2.47 | A rewrite replaced a pinned refusal message with a check that a message is printed, and called every reworded message equivalent; an empty message, which prints no reason, passed (widens 2.43, 2.44) — **x17** (2026-11-29, recorded late, twice on #1264, and 2026-12-07 on #1264's `.env` samples: `.gitignore` and host-guard pins rewritten as `git check-ignore` and playbook runs passed narrowed and widened rules; three base bodies restored; 2026-11-29 on #1265: a commit-lane entry matched per line, a ratchet pattern tested on invented names, an unbalanced brace and a redirect in a flag passed; four base bodies restored; twice on #1261: a recreate count, a whitespace-stripped comparison and an unpinned register passed; three base bodies restored; twice on #1306, occurrences 8 and 9; three times on #1303, occurrences 10 to 12; twice on #1304, occurrences 13 and 14; 2026-12-07 three times on #1305: parts of a Jinja line, mutant values that crash or do not extend the old one, and a whole-line regex whose dots matched any character) | False-green coverage claim | 17 | Test (`platform/tests/suite/authentik_outpost_perms.rs::script_refuses_without_the_grant_and_rereads_after_the_repair`; the restored base bodies, each named under **Enforced by**: #1264's three; #1265's four; #1261's three; #1306's two; #1303's two); class guard proposed: AC-1546, with mutants derived from the base pin: AC-1542 |
 | 2.48 | The verifier fixture hid Authentik's end-user list filtering; the pilot failed before saving its ownership record (widens 2.22) | False-green fixture | 1 | Test (`test_rendered_verifier_accepts_exact_registration_and_bindings` plus the pinned application-list query) |
 | 2.49 | The recovery parser treated checked-out source literals as legacy debug evidence | Parser false refusal | 1 | Test (`platform/tests/test_semaphore_authentik_record.py`) |
+| 2.50 | A test's fake guard printed its receipt without reading the stdin the task sends; on a loaded machine it exited first, Ansible dropped its output, and the test blocked two unrelated pushes | Flaky test | 1 | Test (the fake reads its input); class Convention |
 | 3.1 | Wrote a probe value over a real credential in a live secret store | Live-state damage | 1 | OPA (`agent_actions.rego`; inert until callers send fields) |
 | 3.2 | Attempted to mutate a shared orchestrator credential without asking | Live-state damage | 1 | Sandbox + OPA (`agent_actions.rego`; inert until callers send grants) |
 | 3.3 | Treated failed workstation login as a controller access prerequisite | Wrong executor boundary | 1 | Test + convention |
@@ -4079,6 +4080,25 @@ a target's own `cluster` and `environment` overriding the inventory's in the mis
 **The rule.** Ignore a legacy marker only when it is a counted source line in a Git diff hunk emitted by the exact checkout task. Require file modes in file-operation and optional index headers to be exactly six octal digits. Continue refusing markers in ordinary output, outside a hunk, in malformed diffs, and in later tasks. The structured step result remains the only recovery evidence.
 
 **Enforced by.** `platform/tests/test_semaphore_authentik_record.py` covers changed and context source lines, valid and malformed file modes, new and deleted files, ANSI output across rows, and real marker refusals outside hunks and after a later task.
+
+### 2.50 A fake command that did not read its stdin lost its output on a loaded machine
+
+**Occurrences: 1** — 2026-12-27
+
+**What happened.** `test_a_valid_unsafe_receipt_keeps_its_sanitized_reason` replaces the Cloudflare plan guard with
+a script that prints a fixed receipt. The task sends the plan on `stdin`, and the script never read it. The test
+passed alone and in CI, and failed on 2026-12-27 in the pre-push run of two branches that do not touch it, with
+"safe plan receipt is missing or malformed" instead of the receipt's own reason.
+
+**Root cause.** Ansible starts the command and then writes `stdin`. On a loaded machine the script had already exited, so
+the write failed with a broken pipe and `run_command` returned no output. Shown with ansible-core's own
+`run_command` and a one-second delay before the write: the output is lost when the child does not read, and kept
+when it does. The real guards read their whole input first, so production is not affected.
+
+**The rule.** A fake for a command that gets `stdin` reads it to the end before it prints or exits. A test that fails
+only under load is a race to explain, not a run to repeat.
+
+**Enforced by.** The fake reads its input. The class: convention.
 
 ## 3. Acting on live state
 
