@@ -1,0 +1,17 @@
+# The Proxmox storage mark convergence (converge-proxmox-storage-shared.yml): the declaration refusals, the check that
+# every guest volume is on its guest's node, the plan and its sha256, and the write and read-back. The playbook tier
+# (suite/proxmox_storage_shared_playbook.rs) runs the play against a fake Proxmox API.
+paths:
+  - "platform/playbooks/converge-proxmox-storage-shared.yml"
+  # Files its playbook chain loads (lanes test every_file_a_playbook_chain_loads_selects_its_module).
+  - "platform/playbooks/refuse-internal-extra-vars.yml"
+  - "platform/playbooks/require-reviewed-checkout.yml"
+  # The checkout gate pipes this file to python3 through a playbook_dir lookup, which the chain test does not follow.
+  # Listed so a change to it selects this area; the playbook tier does not run the gate (test_reviewed_checkout.py does).
+  - "platform/playbooks/files/reviewed-checkout.py"
+  - "platform/playbooks/tasks/assert-bao-transport.yml"
+  # ansible.cfg loads every filter plugin into every playbook run (lanes test
+  # every_playbook_module_runs_when_ansible_cfg_or_a_filter_plugin_changes).
+  - "platform/playbooks/filter_plugins/**"
+tiers:
+  playbook: [proxmox_storage_shared_playbook]
