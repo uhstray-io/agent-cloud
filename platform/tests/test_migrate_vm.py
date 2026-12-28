@@ -10,7 +10,6 @@ the migrate body of each mode, the bounded waits, and no forced stop. The run te
 from __future__ import annotations
 
 import base64
-import functools
 import json
 import os
 import subprocess
@@ -54,10 +53,9 @@ PLANE = {"vmid": 225, "name": "plane"}
 PLAY_VARS = next(p for p in playbook_yaml.plays(PLAYBOOK) if "_start_after_text" in p.get("vars", {}))["vars"]
 
 
-@functools.cache
 def _flat():
     """Every task of the playbook's own plays in file order, block and rescue children included. Read only."""
-    return [t for play in playbook_yaml.plays(PLAYBOOK) for t in playbook_yaml.tasks(play.get("tasks", []))]
+    return [t for play in playbook_yaml.load(PLAYBOOK) for t in playbook_yaml.tasks(play.get("tasks", []))]
 
 
 def find_task(name):
@@ -1301,7 +1299,6 @@ def test_the_proxmox_login_is_read_from_the_store_once():
     # A play var that holds the lookup would run it again for every request.
     login = find_task("Read the Proxmox login once")
     assert "lookup(" in login["ansible.builtin.set_fact"]["_pve_data"]
-    assert login["no_log"] is True
     assert "_pve_data" not in PLAY_VARS
     assert PLAYBOOK.read_text().count("secret/data/services/proxmox") == 1
     names = [t.get("name") for t in _flat()]

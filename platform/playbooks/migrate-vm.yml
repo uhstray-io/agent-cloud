@@ -80,8 +80,8 @@
 # SAFETY PROPERTIES, each deliberate:
 #   * Idempotent. Already on vm_node → no move; started only when start_after and it is stopped
 #     (an HA-managed VM is refused, never passed).
-#   * Refuse before shutdown. Every refusal above comes before the guest is touched, so a refused move
-#     leaves the VM running as it was.
+#   * Refuse before shutdown. Every check under WHAT IT REFUSES comes before the guest is touched, so a
+#     refused move leaves the VM running as it was.
 #   * A guest that is shut down is shut down cleanly; a forced stop is never sent.
 #   * The Proxmox login is read from OpenBao once, not again for each request, so waiting for a move
 #     does not need OpenBao. The guard before each write still reads it.
@@ -547,8 +547,8 @@
 
     # Proxmox moves a stopped guest offline even when asked for an online move, and refuses a snapshot
     # only after the move has begun. The host CPU model is the source node's own, so the guest could
-    # fail on a different CPU. The listing's 'current' entry is the present state, not a snapshot. Whether
-    # the guest runs comes from the precondition, which is read after the listing _was_running comes from.
+    # fail on a different CPU. The listing's 'current' entry is the present state, not a snapshot. The
+    # precondition says whether the guest runs now; _was_running is older, from the cluster listing.
     - name: "Refuse to move this guest while it runs when Proxmox cannot do that"
       ansible.builtin.assert:
         that:
