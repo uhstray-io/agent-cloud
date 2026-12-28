@@ -95,8 +95,8 @@ struct Api {
     before: Value,
     after: Value,
     nodes: Value,
-    /// The disk of guest 212, as the `pending` answer shows it.
-    disk: Value,
+    /// The disks of guest 212, as the `pending` answer shows them.
+    disks: Vec<Value>,
     /// What `local` holds on node `beta`, where guest 212 is.
     on_beta: Value,
     write: (u16, Value),
@@ -122,7 +122,7 @@ fn api() -> Api {
         nodes: json!([{"node": "alpha", "status": "online"}, {"node": "beta", "status": "online"},
                       {"node": "parked", "status": "offline"}]),
         // nvme0 is no Proxmox disk key today: a volume is found by its value, whatever its key and wherever in the value.
-        disk: json!({"key": "nvme0", "value": format!("{DISK},iothread=1,size=32G")}),
+        disks: vec![json!({"key": "nvme0", "value": format!("{DISK},iothread=1,size=32G")})],
         on_beta: json!([{"volid": DISK, "vmid": 212}, {"volid": "local:snippets/meta.yaml"},
                         {"volid": "local:snippets/user.yaml"}]),
         write: (200, json!({"data": {"storage": "local", "type": "dir"}})),
@@ -153,12 +153,18 @@ fn mount(server: &Server, api: &Api) {
                {"vmid": 300, "name": "box", "node": "alpha", "type": "lxc"},
                {"vmid": 106, "node": "parked", "type": "qemu"}]),
     ));
+    let mut settings = api.disks.clone();
+    settings.extend([
+        json!({"key": "ide2", "value": "none,media=cdrom"}),
+        json!({"key": "cicustom", "value": "meta=local:snippets/meta.yaml,user=local:snippets/user.yaml"}),
+        json!({"key": "ciuser", "value": GUEST_SETTING}),
+        json!({"key": "description", "value": "local:not/a-volume"}),
+        json!({"key": "cores", "value": 4, "pending": 8}),
+        json!({"key": "hotplug", "pending": "disk"}),
+    ]);
     server.mount(get(
         "/api2/json/nodes/beta/qemu/212/pending",
-        json!([api.disk, {"key": "ide2", "value": "none,media=cdrom"},
-               {"key": "cicustom", "value": "meta=local:snippets/meta.yaml,user=local:snippets/user.yaml"},
-               {"key": "ciuser", "value": GUEST_SETTING}, {"key": "description", "value": "local:not/a-volume"},
-               {"key": "cores", "value": 4, "pending": 8}, {"key": "hotplug", "pending": "disk"}]),
+        settings.into(),
     ));
     // A guest with no volume on the storage, and a container with one.
     server.mount(get(
@@ -324,17 +330,18 @@ fn a_volume_that_is_not_on_its_guests_node_refuses_the_run() {
 
 #[test]
 fn a_disk_is_checked_as_it_is_in_use_and_as_it_will_be() {
-    let elsewhere = "local:212/vm-212-disk-9.qcow2";
-    for disk in [
-        json!({"key": "scsi0", "value": elsewhere, "delete": 1}),
-        json!({"key": "scsi0", "value": elsewhere, "pending": DISK}),
-        json!({"key": "scsi0", "value": DISK, "pending": elsewhere}),
-        json!({"key": "scsi0", "pending": elsewhere}),
-    ] {
-        let mut api = api();
-        api.disk = disk;
-        let (server, out) = converge(&api, "", false);
-        refused_before_any_write(&server, &out, &format!("212 idp on beta: {elsewhere}"));
+    // None of these four is in the storage on beta, so one run must name each.
+    let missing = [6, 7, 8, 9].map(|n| format!("local:212/vm-212-disk-{n}.qcow2"));
+    let mut api = api();
+    api.disks = vec![
+        json!({"key": "scsi6", "value": missing[0], "delete": 1}),
+        json!({"key": "scsi7", "value": missing[1], "pending": DISK}),
+        json!({"key": "scsi8", "value": DISK, "pending": missing[2]}),
+        json!({"key": "scsi9", "pending": missing[3]}),
+    ];
+    let (server, out) = converge(&api, "", false);
+    for volume in &missing {
+        refused_before_any_write(&server, &out, &format!("212 idp on beta: {volume}"));
     }
 }
 

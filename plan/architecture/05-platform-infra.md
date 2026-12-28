@@ -1311,7 +1311,7 @@ settings arrive on the new node and its disk stays on the old one.
 - `platform/playbooks/converge-proxmox-storage-shared.yml` (template `Converge Proxmox Storage Shared Mark
   (Dev)`) holds the mark of one `dir` storage to site-config's `proxmox_storage_shared`. Before it takes the
   mark away it checks that every guest volume on the storage is on the node its guest is on. It cannot check a
-  guest on a node that is kept off (`proxmox_nodes_kept_off`): the dry run lists those under
+  guest whose node is kept off (`proxmox_nodes_kept_off`) and offline: the dry run lists those under
   `guests_not_checked_node_kept_off`. Read that list before the real run.
 - Before a move, read the disks Proxmox says it will copy: `GET /nodes/<node>/qemu/<vmid>/migrate?target=<node>`,
   field `local_disks`. An empty list for a guest with a disk on node-local storage is this fault.

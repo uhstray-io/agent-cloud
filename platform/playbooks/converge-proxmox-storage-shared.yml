@@ -16,9 +16,10 @@
 #
 # Before the mark goes to false, every volume a guest uses on that storage, now or after its pending changes, must be in
 # the storage on the node the guest is on. A volume that is not there refuses the run, because the mark was then true for
-# that guest. A guest on a node listed in proxmox_nodes_kept_off cannot be read: it is reported as not checked. Any other
-# node that is not online refuses the run, and so does a token without VM.Audit on /vms, because Proxmox leaves a guest it
-# may not see out of the listing. To undo a change, declare the old value and run again; true checks no guest.
+# that guest. While a node listed in proxmox_nodes_kept_off is offline, its guests cannot be read: they are reported as not
+# checked. Any other node that is not online refuses the run, and so does a token without VM.Audit on /vms, because
+# Proxmox leaves a guest it may not see out of the listing. To undo a change, declare the old value and run again; true
+# checks no guest.
 #
 # Dry run and confirm: an empty confirm_apply is a dry run. It sends only GET requests, prints the plan and its sha256,
 # and writes nothing. The real run writes only when confirm_apply equals that sha256. A storage that already holds the
@@ -176,7 +177,7 @@
             headers:
               Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
           loop: "{{ _guests | selectattr('node', 'in', _online) }}"
-          register: _configs
+          register: _settings
           no_log: true
           check_mode: false
 
@@ -190,13 +191,13 @@
           no_log: true
           check_mode: false
 
-        # Names, nodes and volume ids only leave these reads. A config also holds cloud-init users and keys. A volume is
+        # Names, nodes and volume ids only leave these reads. The settings also hold cloud-init users and keys. A volume is
         # found by its value, in every setting but the free text, so a kind of disk this play does not know is checked too.
         - name: List each guest volume on the storage and whether its node holds it
           ansible.builtin.set_fact:
             _volumes: >-
               {%- set held = _contents.results | items2dict(key_name='item', value_name='json') -%}{%- set out = [] -%}
-              {%- for r in _configs.results -%}
+              {%- for r in _settings.results -%}
               {%- for row in r.json.data if row.key != 'description' -%}
               {%- for volid in (row.value | default('') ~ ',' ~ row.pending | default('')).split(',') | map('regex_replace', '^[a-z]+=', '') if volid.startswith(_storage ~ ':') -%}
               {%- set _ = out.append({'here': volid in (held.get(r.item.node, {'data': []}).data | map(attribute='volid')),
