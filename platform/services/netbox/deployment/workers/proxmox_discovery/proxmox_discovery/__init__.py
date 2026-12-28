@@ -448,15 +448,12 @@ class ProxmoxDiscoveryBackend(_Backend):
     # ── Device reference helper ───────────────────────────────────
 
     def _device_ref(self, name, site_name):
-        """Minimal Device reference for linking interfaces/IPs."""
-        return Device(
-            name=name,
-            device_type=DeviceType(
-                model="Proxmox",
-                manufacturer=Manufacturer(name=MANUFACTURER),
-            ),
-            site=Site(name=site_name),
-        )
+        """Device reference for linking interfaces/IPs: the fields NetBox identifies the record by, and nothing else.
+
+        Without the tenant it names another record (the one that has none), which NetBox then tries to create. Any
+        further field would be written over the record that _build_node describes.
+        """
+        return Device(name=name, site=Site(name=site_name), tenant=self._tenant_or_none())
 
     # ── Interface + IP entity builder (physical devices) ────────────
 
@@ -505,7 +502,10 @@ class ProxmoxDiscoveryBackend(_Backend):
     # ── VMInterface + IP entity builder (virtual machines) ────────
 
     def _vm_ref(self, name, site_name):
-        """Minimal VirtualMachine reference for linking VMInterfaces/IPs."""
+        """VirtualMachine reference for linking VMInterfaces/IPs.
+
+        The tenant is part of its identity, as in _device_ref.
+        """
         return VirtualMachine(
             name=name,
             cluster=Cluster(
@@ -513,6 +513,7 @@ class ProxmoxDiscoveryBackend(_Backend):
                 type=ClusterType(name=CLUSTER_TYPE),
             ),
             site=Site(name=site_name),
+            tenant=self._tenant_or_none(),
         )
 
     def _build_vm_iface_entities(self, iface_name, vm_ref, hw_addr=None, ips=None):
