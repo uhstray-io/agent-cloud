@@ -1,7 +1,8 @@
 ---
-# migrate-vm.yml — move ONE declared, EXISTING Proxmox VM OFFLINE to the node its inventory
-# now declares (vm_node), as code, with the refusals that make a live move safe to offer as a
-# Semaphore template.
+# migrate-vm.yml — move ONE declared, EXISTING Proxmox VM to the node its inventory now declares
+# (vm_node), as code, with the refusals that make a move safe to offer as a Semaphore template.
+# move_mode says how: stopped (the default) shuts the guest down for the move, running moves it
+# while it runs and copies its disks along.
 #
 # Why it exists: provision-vm.yml migrates only a FRESH clone off the template's node, and it
 # refuses an existing VM that sits on another node ("Refuse to adopt a DIFFERENT VM"). Nothing
@@ -19,9 +20,12 @@
 # The survey default is "", so a template launch cannot move a VM by accident.
 #
 # Usage (via Semaphore): the "Migrate VM" template (survey: target_service, target_host,
-# confirm_migrate, start_after).
+# confirm_migrate, move_mode, start_after).
 #
 # OPTIONS (extra vars or survey, all bounded):
+#   move_mode                default stopped: a running guest is shut down, moved offline and started
+#                            again. running: the guest keeps running while Proxmox copies its memory
+#                            and disks; nothing is shut down and nothing is started.
 #   start_after              default true. The guest ENDS RUNNING on vm_node: a guest that was
 #                            stopped before the run is started there after the move, and a VM
 #                            already on vm_node that is stopped is started. false leaves a stopped
@@ -44,7 +48,12 @@
 #   * a local device (local_resources) or a CD drive other than the cloud-init drive (local_disks):
 #     the move would carry them, so they are named and the move is refused before any shutdown;
 #   * a configured or declared vm_cpu of x86-64-v3/v4 the destination node cannot back
-#     (tasks/assert-node-cpu-model.yml), checked for the declared model and for the live one.
+#     (tasks/assert-node-cpu-model.yml), checked for the declared model and for the live one;
+#   * a drive of the guest that is missing from Proxmox's own list of disks to copy (local_disks):
+#     its storage is marked shared, so the move would take the settings and leave the disk behind;
+#   * move_mode stopped for the VM of OpenBao or Semaphore: this run needs both to finish;
+#   * move_mode running for a guest that is not running (Proxmox would move it offline without
+#     saying so), that has a snapshot, or whose CPU model is host.
 # A VM already on vm_node passes without a move; it is started only under start_after (see above).
 # An HA-managed VM is refused on every path, already-there included: a start there would
 # rewrite its HA requested state.
@@ -55,6 +64,8 @@
 # with-local-disks, which is live storage migration) → wait (bounded) for the task, fail unless its
 # exit status is OK → wait until unlocked → re-check the identity (name, and node = vm_node) → guard
 # → start the guest on vm_node when it was running or start_after is true → wait (bounded) until running.
+# With move_mode running there is no shutdown and no start: the same POST also carries online and
+# with-local-disks, and the run ends only when the guest is seen running on vm_node.
 #
 # RECOVERY. The write sequence runs in a block. When it fails, the rescue reads the VM's live record,
 # then the state the guest reports on the node it is on, and starts the guest again ONLY when all of
@@ -65,14 +76,16 @@
 # is locked. The failure message says where the VM is, whether this run started it and whether it
 # runs, the migrate task's exit status, and when a shutdown request was delivered that it may still
 # be acted on. Then the play fails. A guest that was not running when the run began is never started
-# by the rescue.
+# by the rescue. OpenBao's own VM is never started by the rescue either: the guard before a start
+# reads OpenBao. The message then says to start it in the Proxmox page.
 #
 # SAFETY PROPERTIES, each deliberate:
 #   * Idempotent. Already on vm_node → no move; started only when start_after and it is stopped
 #     (an HA-managed VM is refused, never passed).
 #   * Refuse before shutdown. The destination, the HA state, the local devices and the CPU models are
 #     checked before the guest is touched, so a refused move leaves the VM running as it was.
-#   * Offline only. A running guest is shut down cleanly; a forced stop is never sent.
+#   * A guest that is shut down is shut down cleanly; a forced stop is never sent.
+#   * The Proxmox login is read from OpenBao once, so the run does not need OpenBao while its VM moves.
 #   * Read-only dry run. Under --check it reports the planned move and stops before any write.
 #   * Every write is preceded by a fresh reserved-target guard (tasks/guard-o11y-restore-target.yml).
 #
@@ -95,7 +108,7 @@
     preflight_group: "{{ target_service ~ '_svc' }}"
     preflight_group_expected: "{{ target_service ~ '_svc' }}"
 
-- name: "Migrate a declared VM to its declared node (offline)"
+- name: "Migrate a declared VM to its declared node"
   hosts: localhost
   connection: local
   gather_facts: false
@@ -135,6 +148,8 @@
     # start_after as text, trimmed and case-folded. It is refused unless it is true or false, and only
     # then read as a boolean (a task below), so a value such as "yes" is never silently taken as false.
     _start_after_text: "{{ (start_after | default('true')) | string | trim | lower }}"
+    # move_mode the same way. A blank survey field means the default.
+    _move_mode_text: "{{ (move_mode | default('stopped', true)) | string | trim | lower }}"
     # The migrate task is polled every 10 s for migrate_wait_minutes (default 60).
     _migrate_wait_retries: "{{ (migrate_wait_minutes | default(60) | int) * 6 }}"
     # Started guests are polled every 5 s for start_wait_retries (default 24).
@@ -146,6 +161,13 @@
       ansible.builtin.include_tasks: tasks/assert-bao-transport.yml
       vars:
         _assert_bao_url: "{{ _bao_url }}"
+
+    # A play var that holds a lookup is read again by every request. This one is kept as a fact, because
+    # the VM being moved may be the one OpenBao runs on.
+    - name: "Read the Proxmox login once"
+      ansible.builtin.set_fact:
+        _pve_data: "{{ _pve_data }}"
+      no_log: true
 
     # The Proxmox token is used for writes; it must not cross public cleartext either.
     - name: "Refuse a cleartext Proxmox endpoint"
@@ -228,6 +250,18 @@
       ansible.builtin.set_fact:
         _start_after: "{{ _start_after_text == 'true' }}"
 
+    # move_mode decides whether a running guest is shut down, so it is refused by name in the same way.
+    - name: "Refuse a move_mode that is not stopped or running"
+      ansible.builtin.assert:
+        that: _move_mode_text in ['stopped', 'running']
+        fail_msg: >-
+          move_mode must be stopped or running (case and surrounding spaces ignored); it was
+          '{{ _move_mode_text }}'. Nothing was moved.
+
+    - name: "Read move_mode, now that it has been validated"
+      ansible.builtin.set_fact:
+        _live_move: "{{ _move_mode_text == 'running' }}"
+
     - name: "Guard declared VMID before any migration side effect"
       ansible.builtin.include_tasks: tasks/guard-o11y-restore-target.yml
       vars:
@@ -296,7 +330,7 @@
     - name: "Work out whether a start is due on the declared node, and whether one is due after the move"
       ansible.builtin.set_fact:
         _converge: "{{ (_already_there | bool) and (_dest_state == 'stopped') and (_start_after | bool) }}"
-        _start_now: "{{ (_was_running | bool) or (_start_after | bool) }}"
+        _start_now: "{{ (not (_live_move | bool)) and ((_was_running | bool) or (_start_after | bool)) }}"
 
     - name: "Already on the declared node: report what is left to do"
       ansible.builtin.debug:
@@ -366,7 +400,17 @@
       ansible.builtin.meta: end_play
       when: _already_there | bool
 
-    # ── A move is due. Proxmox's own answer on whether the destination is allowed ──
+    # ── A move is due ──
+    # A shutdown of either VM ends this run halfway: Semaphore executes it, and the guard before each
+    # write reads OpenBao.
+    - name: "Refuse to shut down the VM this run depends on"
+      ansible.builtin.assert:
+        that: (_live_move | bool) or (_decl_host not in (groups['openbao_svc'] | default([])) + (groups['semaphore_svc'] | default([])))
+        fail_msg: >-
+          Refusing: this run needs OpenBao and Semaphore, and '{{ _name }}' (vmid {{ _vmid }}) is one of
+          them, so it must not be shut down for the move. Use move_mode running. Nothing was moved.
+
+    # Proxmox's own answer on whether the destination is allowed.
     # Read-only. Taken from the source node: the API excludes the node it is asked on.
     - name: "Read Proxmox's migration precondition for the declared destination"
       ansible.builtin.uri:
@@ -409,6 +453,39 @@
              else 'The destination is not listed as allowed.' }}
           Nothing was shut down or moved.
 
+    # The guest's configured drives and CPU model. The move keeps the CPU model, so the destination must
+    # be able to run it as well as the declared one (both are checked below).
+    - name: "Read the guest's configuration on its source node (its drives and its CPU model)"
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/nodes/{{ _from_node }}/qemu/{{ _vmid }}/config"
+        method: GET
+      register: _cfg
+      check_mode: false
+
+    # Proxmox copies only what it lists in local_disks, and it leaves out every volume on a storage
+    # marked shared, whether or not the nodes really share it (qemu-server check_vm_disks_local). A CD
+    # image is not the guest's disk; the cloud-init drive is.
+    # ponytail: a disk on storage that really is shared is refused too; no guest here has one. When one
+    # does, compare with the storages declared as really shared.
+    - name: "Work out which of the guest's drives the move would leave behind"
+      ansible.builtin.set_fact:
+        _left_behind: >-
+          {{ _cfg.json.data | dict2items
+             | selectattr('key', 'match', '^(scsi|virtio|sata|ide|efidisk|tpmstate|unused)[0-9]+$')
+             | map(attribute='value') | map('string')
+             | reject('match', '^(?!.*cloudinit).*,media=cdrom')
+             | map('regex_replace', '^(file=)?([^,]+).*$', '\2')
+             | difference(_pre.json.data.local_disks | default([]) | map(attribute='volid'))
+             | sort }}
+
+    - name: "Refuse a move that leaves one of the guest's drives behind"
+      ansible.builtin.assert:
+        that: _left_behind | length == 0
+        fail_msg: >-
+          Refusing before any change: Proxmox would move the settings of '{{ _name }}' (vmid {{ _vmid }}) and
+          leave {{ _left_behind | join(', ') }} on {{ _from_node }}, because its storage is marked shared.
+          Correct that mark first (Converge Proxmox Storage Shared Mark). Nothing was shut down or moved.
+
     # Read-only: what on the source the move would carry. Cloud-init is recognised by its volume name,
     # the same name the repository's playbooks detect (provision-pbs-debian-template.yml sets ide2 to
     # <storage>:cloudinit). Every other cdrom, and every local device, blocks the move.
@@ -429,15 +506,6 @@
           that the move would carry. Remove or detach them, then re-run. A running guest is checked for
           live-migration resources; shut it down cleanly and re-run if those are offline-movable.
           Nothing was shut down or moved.
-
-    # The CPU model the guest is CONFIGURED with on its source node: the move keeps it, so the
-    # destination must be able to run it as well as the declared model (both are checked below).
-    - name: "Read the guest's configuration on its source node (its CPU model)"
-      ansible.builtin.uri:
-        url: "{{ _pve_host }}/api2/json/nodes/{{ _from_node }}/qemu/{{ _vmid }}/config"
-        method: GET
-      register: _cfg
-      check_mode: false
 
     - name: "Split the configured CPU property string"
       ansible.builtin.set_fact:
@@ -466,13 +534,39 @@
       when: _cpu | length > 0
       tags: [always]
 
+    - name: "Read the guest's snapshots (only for a move while it runs)"
+      ansible.builtin.uri:
+        url: "{{ _pve_host }}/api2/json/nodes/{{ _from_node }}/qemu/{{ _vmid }}/snapshot"
+        method: GET
+      register: _snaps
+      check_mode: false
+      when: _live_move | bool
+
+    # Proxmox moves a stopped guest offline even when asked for an online move, and refuses a snapshot
+    # only after the move has begun. The host CPU model is the source node's own, so the guest could
+    # fail on a different CPU. The listing's 'current' entry is the present state, not a snapshot.
+    - name: "Refuse to move this guest while it runs when Proxmox cannot do that"
+      ansible.builtin.assert:
+        that:
+          - _pre.json.data.running | default(0) | int == 1
+          - _snaps.json.data | rejectattr('name', 'equalto', 'current') | list | length == 0
+          - _live_cpu != 'host'
+        fail_msg: >-
+          Refusing before any change: move_mode running needs a running guest without snapshots and with a CPU
+          model other than host. '{{ _name }}' (vmid {{ _vmid }}): running
+          {{ _pre.json.data.running | default(0) }}, snapshots
+          {{ _snaps.json.data | rejectattr('name', 'equalto', 'current') | map(attribute='name') | join(', ') | default('none', true) }},
+          CPU model {{ _live_cpu | default('the default', true) }}. Nothing was moved.
+      when: _live_move | bool
+
     # Dry run: report the plan and stop before the first write.
     - name: "Dry run: report the planned move"
       ansible.builtin.debug:
         msg: >-
           check mode: '{{ _name }}' (vmid {{ _vmid }}) on {{ _from_node }} would be
-          {{ 'shut down, ' if _was_running else '' }}moved offline to {{ _dest_node }}
-          (disk storage {{ _storage }}){{ (', then started on ' ~ _dest_node) if _start_now | bool else ', and left stopped' }}.
+          {{ 'moved while it runs' if _live_move | bool else ('shut down, ' if _was_running else '') ~ 'moved offline' }} to {{ _dest_node }}
+          (disk storage {{ _storage }}){{ '' if _live_move | bool else (', then started on ' ~ _dest_node) if _start_now | bool else ', and left stopped' }}.
+          Disks Proxmox will copy: {{ _pre.json.data.local_disks | default([]) | map(attribute='volid') | sort | join(', ') | default('none', true) }}.
           Nothing was changed.
       when: ansible_check_mode
 
@@ -482,7 +576,7 @@
 
     # The write sequence. Any failure is caught by the rescue below, which recovers the guest
     # before the play fails, so the run never leaves a running guest powered off by this move.
-    - name: "Move the VM: shut down if running, migrate offline, start after the move when due"
+    - name: "Move the VM: shut down if the mode asks for it, migrate, start after the move when due"
       block:
         - name: "Refresh reserved-target guard before shutdown"
           ansible.builtin.include_tasks: tasks/guard-o11y-restore-target.yml
@@ -490,7 +584,7 @@
             _o11y_restore_target_guard_candidates: ["{{ _vmid }}"]
           tags: [always]
 
-        - name: "Shut the guest down cleanly (a move takes a stopped guest only)"
+        - name: "Shut the guest down cleanly (move_mode stopped)"
           ansible.builtin.uri:
             url: "{{ _pve_host }}/api2/json/nodes/{{ _from_node }}/qemu/{{ _vmid }}/status/shutdown"
             method: POST
@@ -503,9 +597,10 @@
           when:
             - not ansible_check_mode
             - _was_running | bool
+            - not (_live_move | bool)
 
-        # Waits for the stop and for the lock to clear. A guest that was already stopped needs only
-        # the unlock. Retries cover the shutdown timeout with a margin.
+        # Waits for the stop and for the lock to clear. A guest that was already stopped, or that moves
+        # while it runs, needs only the unlock. Retries cover the shutdown timeout with a margin.
         - name: "Wait for the guest to stop and the VM to unlock"
           ansible.builtin.uri:
             url: "{{ _pve_host }}/api2/json/nodes/{{ _from_node }}/qemu/{{ _vmid }}/status/current"
@@ -513,7 +608,7 @@
           register: _cur
           until: >-
             (_cur is succeeded) and ((_cur.json.data.lock | default('')) == '') and
-            (((_cur.json.data.status | default('')) == 'stopped') or not (_was_running | bool))
+            (((_cur.json.data.status | default('')) == 'stopped') or not (_was_running | bool) or (_live_move | bool))
           retries: "{{ ((_shutdown_timeout | int) // 5) + 2 }}"
           delay: 5
           changed_when: false
@@ -525,16 +620,16 @@
             _o11y_restore_target_guard_candidates: ["{{ _vmid }}"]
           tags: [always]
 
-        # OFFLINE. The body names the destination and its storage and nothing else: no online (the
-        # guest is stopped by now) and no with-local-disks (live storage migration).
-        - name: "Migrate the VM offline to the declared node (target and targetstorage only)"
+        # move_mode stopped names the destination and its storage and nothing else. move_mode running adds
+        # online (keep the guest running) and with-local-disks (copy its disks while it runs).
+        - name: "Migrate the VM to the declared node"
           ansible.builtin.uri:
             url: "{{ _pve_host }}/api2/json/nodes/{{ _from_node }}/qemu/{{ _vmid }}/migrate"
             method: POST
             body_format: form-urlencoded
-            body:
-              target: "{{ _dest_node }}"
-              targetstorage: "{{ _storage }}"
+            body: >-
+              {{ {'target': _dest_node, 'targetstorage': _storage}
+                 | combine({'online': 1, 'with-local-disks': 1} if _live_move | bool else {}) }}
             status_code: [200]
           register: _migrate_result
           changed_when: _migrate_result.json.data is defined
@@ -623,13 +718,16 @@
             url: "{{ _pve_host }}/api2/json/nodes/{{ _dest_node }}/qemu/{{ _vmid }}/status/current"
             method: GET
           register: _start_wait
-          until: (_start_wait.json.data.status | default('')) == 'running'
+          # qmpstatus: status alone also says running for a guest that arrived paused.
+          until: >-
+            (_start_wait is succeeded) and (_start_wait.json.data.status | default('') == 'running')
+            and (_start_wait.json.data.qmpstatus | default('') == 'running')
           retries: "{{ _start_wait_retries }}"
           delay: 5
           changed_when: false
           when:
             - not ansible_check_mode
-            - _start_now | bool
+            - (_start_now | bool) or (_live_move | bool)
 
       rescue:
         # Read the real state rather than assume which step failed. Every read here is allowed to fail:
@@ -669,6 +767,7 @@
         - name: "Recovery: take the guest's state from that read"
           ansible.builtin.set_fact:
             _rescue_status: "{{ ((_rescue_cur.json | default({})).data | default({})).status | default('unknown') }}"
+            _rescue_qmp: "{{ ((_rescue_cur.json | default({})).data | default({})).qmpstatus | default('') }}"
 
         # A shutdown was delivered only when the request succeeded and PVE returned its task (a UPID). A
         # refused request answers with an error body whose data is null (e.g. "VM is paused"), which is not.
@@ -688,10 +787,12 @@
         # Start only what this run found running, now stopped, unlocked, still named as declared, and on
         # one of the two nodes this run owns: the one it started from (the move failed) or the declared
         # one (the move landed and the start after it failed). Anywhere else is not ours to start.
+        # OpenBao's VM is not started: the guard before the start reads OpenBao, which is then down.
         - name: "Recovery: decide whether a start is safe"
           ansible.builtin.set_fact:
             _rescue_start_ok: >-
               {{ (_was_running | bool)
+                 and (_decl_host not in (groups['openbao_svc'] | default([])))
                  and (_rescue_node in [_from_node, _dest_node])
                  and (_rescue_status == 'stopped')
                  and (not (_rescue_locked | bool))
@@ -752,6 +853,8 @@
               {% elif (_start_sent | bool) and (_rescue_status == 'running') %}The start after the move was sent to {{ _dest_node }} and the guest reports running.
               {% elif _start_sent | bool %}The start after the move was sent to {{ _dest_node }}, but the guest is not confirmed running (it reports '{{ _rescue_status }}'): check it by hand.
               {% elif not (_was_running | bool) %}It was not running before this run, so nothing was started.
+              {% elif (_decl_host in (groups['openbao_svc'] | default([]))) and (_rescue_status == 'stopped') %}This run cannot start it,
+              because the check before a start reads OpenBao: start vmid {{ _vmid }} on {{ _rescue_node }} in the Proxmox page.
               {% elif _rescue_node not in [_from_node, _dest_node] %}It is on {{ _rescue_node }}, neither {{ _from_node }} nor {{ _dest_node }}: nothing was started. Check it by hand.
               {% elif (_rescue_status == 'running') and (_shutdown_sent | bool) and (_rescue_node == _from_node) %}A shutdown request was delivered and may still be acted on by the guest;
               check its state on {{ _rescue_node }}.
@@ -764,7 +867,8 @@
             msg: >-
               Migrate of vmid {{ _vmid }} ('{{ _name }}') from {{ _from_node }} to {{ _dest_node }} failed at
               '{{ ansible_failed_task.name | default('a task') }}': {{ ansible_failed_result.msg | default('failed') }}.
-              Migrate task exit status: {{ _mig_exit }}. The guest is now {{ _rescue_status }} on
+              Migrate task exit status: {{ _mig_exit }}. The guest is now {{ _rescue_status }}{{
+              (' (' ~ _rescue_qmp ~ ')') if _rescue_qmp not in ['', _rescue_status] else '' }} on
               {{ _rescue_node }}{{ ' (locked)' if (_rescue_locked | bool) else '' }}.
               {{ _start_note }}
 
@@ -773,7 +877,8 @@
         msg: >-
           Moved '{{ _name }}' (vmid {{ _vmid }}) from {{ _from_node }} to {{ _dest_node }}
           (disk storage {{ _storage }}).
-          {{ ('It was running, so it was shut down for the move and started again on ' ~ _dest_node ~ '.')
+          {{ ('It kept running during the move and runs on ' ~ _dest_node ~ ' now.') if _live_move | bool else
+             ('It was running, so it was shut down for the move and started again on ' ~ _dest_node ~ '.')
              if _was_running else ('It was stopped and was started on ' ~ _dest_node ~ ' (start_after is true).'
              if _start_now | bool else 'It was stopped before the move and stays stopped (start_after is false).') }}
           The CPU model is not changed here. Run Resize VM to converge vm_cpu
