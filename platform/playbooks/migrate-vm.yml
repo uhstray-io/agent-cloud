@@ -50,8 +50,8 @@
 #   * a drive of the guest that is missing from Proxmox's own list of disks to copy (local_disks):
 #     its storage is marked shared, so the move would take the settings and leave the disk behind;
 #   * move_mode stopped for the VM of OpenBao or Semaphore: this run needs both to finish;
-#   * move_mode running for a guest that is not running (Proxmox would move it offline without
-#     saying so), that has a snapshot, or whose CPU model is host.
+#   * move_mode running for a guest that is not running (Proxmox would move it offline and only warn
+#     in its own task log), that has a snapshot, or whose CPU model is host.
 # A VM already on vm_node passes without a move; it is started only under start_after (see above).
 # An HA-managed VM is refused on every path, already-there included: a start there would
 # rewrite its HA requested state.
@@ -75,7 +75,7 @@
 # runs, the migrate task's exit status, and when a shutdown request was delivered that it may still
 # be acted on. Then the play fails. A guest that was not running when the run began is never started
 # by the rescue. When the guard before that start fails, as it does while OpenBao does not answer,
-# nothing is started either, and the message says to start the guest in the Proxmox page.
+# nothing is started either, and the message gives the guard's reason and what to do.
 #
 # SAFETY PROPERTIES, each deliberate:
 #   * Idempotent. Already on vm_node → no move; started only when start_after and it is stopped
@@ -83,7 +83,8 @@
 #   * Refuse before shutdown. The destination, the HA state, the local devices and the CPU models are
 #     checked before the guest is touched, so a refused move leaves the VM running as it was.
 #   * A guest that is shut down is shut down cleanly; a forced stop is never sent.
-#   * The Proxmox login is read from OpenBao once, so the run does not need OpenBao while its VM moves.
+#   * The Proxmox login is read from OpenBao once, not again for each request, so waiting for a move
+#     does not need OpenBao. The guard before each write still reads it.
 #   * Read-only dry run. Under --check it reports the planned move and stops before any write.
 #   * Every write is preceded by a fresh reserved-target guard (tasks/guard-o11y-restore-target.yml).
 #
@@ -143,6 +144,10 @@
 
     # Seconds the guest gets to shut down cleanly before the run gives up on the move.
     _shutdown_timeout: "{{ migrate_shutdown_timeout | default(180) | int }}"
+    # A failure as a recovery may print it: what a no_log task said stays hidden.
+    _failure_text: >-
+      {{ '(details hidden: the task is no_log)' if (ansible_failed_task.no_log | default(false) | bool)
+         else (ansible_failed_result.msg | default('failed')) }}
     # start_after as text, trimmed and case-folded. It is refused unless it is true or false, and only
     # then read as a boolean (a task below), so a value such as "yes" is never silently taken as false.
     _start_after_text: "{{ (start_after | default('true')) | string | trim | lower }}"
@@ -463,7 +468,8 @@
 
     # Proxmox copies only what it lists in local_disks, and it leaves out every volume on a storage
     # marked shared, whether or not the nodes really share it (qemu-server check_vm_disks_local). A CD
-    # image is not the guest's disk; the cloud-init drive is.
+    # image is not the guest's disk; the cloud-init drive is. The keys are those of qemu-server's
+    # valid_drive_names_with_unused (PVE/QemuServer/Drive.pm).
     # ponytail: a disk on storage that really is shared is refused too; no guest here has one. When one
     # does, compare with the storages declared as really shared.
     - name: "Work out which of the guest's drives the move would leave behind"
@@ -735,7 +741,7 @@
         - name: "Recovery: keep the failure this recovery is for"
           ansible.builtin.set_fact:
             _failed_at: "{{ ansible_failed_task.name | default('a task') }}"
-            _failed_why: "{{ ansible_failed_result.msg | default('failed') }}"
+            _failed_why: "{{ _failure_text }}"
 
         # Read the real state rather than assume which step failed. Every read here is allowed to fail:
         # the rescue then starts nothing it cannot see.
@@ -821,7 +827,7 @@
             - name: "Recovery: start nothing when the guard fails"
               ansible.builtin.set_fact:
                 _rescue_start_ok: false
-                _rescue_guard_failed: true
+                _rescue_guard_failed: "{{ _failure_text }}"
 
         # Its own task, so a refused start is recorded and the report below still runs.
         - name: "Recovery: start the guest again where it is"
@@ -867,8 +873,8 @@
               {% elif (_start_sent | bool) and (_rescue_status == 'running') %}The start after the move was sent to {{ _dest_node }} and the guest reports running.
               {% elif _start_sent | bool %}The start after the move was sent to {{ _dest_node }}, but the guest is not confirmed running (it reports '{{ _rescue_status }}'): check it by hand.
               {% elif not (_was_running | bool) %}It was not running before this run, so nothing was started.
-              {% elif _rescue_guard_failed | default(false) %}The guard before a start failed, so nothing was started. It reads OpenBao: when
-              OpenBao does not answer, start vmid {{ _vmid }} on {{ _rescue_node }} in the Proxmox page.
+              {% elif _rescue_guard_failed is defined %}The guard before a start failed, so nothing was started: {{ _rescue_guard_failed }}
+              If OpenBao does not answer, start vmid {{ _vmid }} on {{ _rescue_node }} in the Proxmox page. Otherwise clear the reason and run this again.
               {% elif _rescue_node not in [_from_node, _dest_node] %}It is on {{ _rescue_node }}, neither {{ _from_node }} nor {{ _dest_node }}: nothing was started. Check it by hand.
               {% elif (_rescue_status == 'running') and (_shutdown_sent | bool) and (_rescue_node == _from_node) %}A shutdown request was delivered and may still be acted on by the guest;
               check its state on {{ _rescue_node }}.

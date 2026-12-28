@@ -50,7 +50,7 @@ PRE_ALLOWED = {
 }
 PRE_CLEAN = {"json": {"data": {"allowed_nodes": ["apollo", "ariel"], "local_resources": [], "local_disks": []}}}
 PLANE = {"vmid": 225, "name": "plane"}
-PLAY_VARS = yaml.safe_load(PLAYBOOK.read_text())[3]["vars"]
+PLAY_VARS = next(p for p in playbook_yaml.plays(PLAYBOOK) if "_start_after_text" in p.get("vars", {}))["vars"]
 
 
 def _flat():
@@ -195,11 +195,10 @@ def test_the_template_is_a_dev_variant_with_its_own_environment_and_no_default_c
 
 
 def test_the_play_defines_the_start_after_text_and_the_bounded_waits():
-    play_vars = PLAY_VARS
-    assert play_vars["_start_after_text"] == "{{ (start_after | default('true')) | string | trim | lower }}"
-    assert "_start_after" not in play_vars, "start_after is read as a boolean only after it is validated"
-    assert play_vars["_migrate_wait_retries"] == "{{ (migrate_wait_minutes | default(60) | int) * 6 }}"
-    assert play_vars["_start_wait_retries"] == "{{ start_wait_retries | default(24) | int }}"
+    assert PLAY_VARS["_start_after_text"] == "{{ (start_after | default('true')) | string | trim | lower }}"
+    assert "_start_after" not in PLAY_VARS, "start_after is read as a boolean only after it is validated"
+    assert PLAY_VARS["_migrate_wait_retries"] == "{{ (migrate_wait_minutes | default(60) | int) * 6 }}"
+    assert PLAY_VARS["_start_wait_retries"] == "{{ start_wait_retries | default(24) | int }}"
 
 
 START_AFTER_TEXT = PLAY_VARS["_start_after_text"]
@@ -1461,15 +1460,26 @@ def test_a_guard_that_fails_in_the_rescue_starts_nothing_and_the_first_failure_i
 
     rescue = next(t["rescue"] for t in _flat() if t.get("name", "").startswith("Move the VM: shut down"))
     assert next(t for t in rescue if t["name"] == "Recovery: guard the start")["when"] == "_rescue_start_ok | bool"
-    broken = {"name": "Migrate the VM to the declared node", "fail": {"msg": "the node went away"}}
+    # The second case also hides the first failure: what a no_log task said must not reach the report.
+    hidden = not guard_fails
+    broken = {"name": "Migrate the VM to the declared node", "fail": {"msg": "the node went away"}, "no_log": hidden}
     stopped = {"json": {"data": {"status": "stopped"}}}
     rc, out = run_play(
         tmp_path,
-        {"_rescue_live": _rec(status="stopped"), "_rescue_cur": stopped, "_rescue_start": {}, "_rescue_wait": stopped},
+        {
+            "_failure_text": PLAY_VARS["_failure_text"],
+            "_rescue_live": _rec(status="stopped"),
+            "_rescue_cur": stopped,
+            "_rescue_start": {},
+            "_rescue_wait": stopped,
+        },
         [{"block": [broken], "rescue": [t for t in map(offline, rescue) if t]}],
     )
     said = " ".join(out.split())
     assert rc != 0, out
-    assert "failed at 'Migrate the VM to the declared node': the node went away." in said, out
+    why = "(details hidden: the task is no_log)" if hidden else "the node went away"
+    assert f"failed at 'Migrate the VM to the declared node': {why}." in said, out
+    assert ("the node went away" in out) is not hidden, out
     assert ("WRITE REACHED" in out) is not guard_fails, out
     assert ("start vmid 225 on ariel in the Proxmox page" in said) is guard_fails, out
+    assert ("nothing was started: OpenBao did not answer" in said) is guard_fails, out
