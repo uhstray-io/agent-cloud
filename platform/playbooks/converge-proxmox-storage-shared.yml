@@ -133,7 +133,8 @@
       check_mode: false
 
     # Named once here, so no later task depends on the order of the loop above. A storage limited to some nodes is read
-    # on those nodes only: Proxmox refuses the listing on the others.
+    # on those nodes only: Proxmox refuses the listing on the others. VM.Audit must be 1, not just present: 0 grants it on
+    # /vms alone and not on the guests below it.
     - name: Keep the storage, the nodes and the guests
       ansible.builtin.set_fact:
         _live: "{{ _reads.results[0].json.data }}"
@@ -143,6 +144,7 @@
         _storage_nodes: "{{ (_reads.results[0].json.data.nodes | default('')).split(',') | select | list }}"
         _sees_guests: "{{ (_reads.results[3].json.data['/vms'] | default({}))['VM.Audit'] | default(0) | int == 1 }}"
         _change: "{{ (_reads.results[0].json.data.shared | default(0) | int) != (_want | int) }}"
+        _check_guests: "{{ (_reads.results[0].json.data.shared | default(0) | int == 1) and (_want | int == 0) }}"
       no_log: true
 
     - name: Refuse a storage that is not a directory
@@ -151,9 +153,7 @@
         fail_msg: "Refused before any write: storage {{ _storage }} is of type {{ _live.type }}, not dir, so its shared mark is not this play's to set."
 
     - name: Check that every guest volume is on the node its guest is on
-      when:
-        - _change | bool
-        - _want | int == 0
+      when: _check_guests | bool
       block:
         - name: Require every node online or kept off
           ansible.builtin.assert:
@@ -197,11 +197,10 @@
               {%- set held = _contents.results | items2dict(key_name='item', value_name='json') -%}{%- set out = [] -%}
               {%- for r in _configs.results -%}
               {%- for key, value in r.json.data.items() if key != 'description' -%}
-              {%- set volid = (value | string).split(',')[0] | regex_replace('^(file|volume)=', '') -%}
-              {%- if volid.startswith(_storage ~ ':') -%}
-              {%- set _ = out.append({'here': volid in (held[r.item.node].data | default([]) | map(attribute='volid')),
+              {%- for volid in (value | string).split(',') | map('regex_replace', '^[a-z]+=', '') if volid.startswith(_storage ~ ':') -%}
+              {%- set _ = out.append({'here': volid in (held.get(r.item.node, {'data': []}).data | map(attribute='volid')),
                                       'text': r.item.vmid ~ ' ' ~ (r.item.name | default('?')) ~ ' on ' ~ r.item.node ~ ': ' ~ volid}) -%}
-              {%- endif -%}
+              {%- endfor -%}
               {%- endfor -%}
               {%- endfor -%}
               {{ out }}
@@ -222,7 +221,7 @@
           guest_volumes_on_their_own_node: "{{ _volumes | default([]) | selectattr('here') | map(attribute='text') | list }}"
           guest_volumes_not_on_their_node: "{{ _missing }}"
           guests_not_checked_node_kept_off: >-
-            {{ _guests | selectattr('node', 'in', _offline) | map(attribute='vmid') | list if (_change | bool) and _want | int == 0 else [] }}
+            {{ _guests | selectattr('node', 'in', _offline) | map(attribute='vmid') | list if _check_guests | bool else [] }}
           sha256: "{{ _plan_sha }}"
 
     - name: Refuse while a guest volume is not on the node its guest is on

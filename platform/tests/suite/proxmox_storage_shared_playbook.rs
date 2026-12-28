@@ -8,8 +8,8 @@
 //!   node that is not declared as kept off is offline, and while the token may not see every guest. A guest on a
 //!   kept-off node is named as not checked.
 //! - Declaring the old value again undoes the change, and checks no guest.
-//! - A storage that already holds the mark checks no guest and sends no write, whatever confirm_apply holds. A wrong confirm_apply, check
-//!   mode and a storage of another type send no write.
+//! - A storage that already holds the mark checks no guest and sends no write, whatever confirm_apply holds.
+//! - A wrong confirm_apply, check mode and a storage of another type send no write.
 //! - A write that Proxmox refuses, and a read-back with any other difference, fail the run.
 //! - The API token and the guests' other settings never appear in the output.
 //!
@@ -119,7 +119,8 @@ fn api() -> Api {
         after,
         nodes: json!([{"node": "alpha", "status": "online"}, {"node": "beta", "status": "online"},
                       {"node": "parked", "status": "offline"}]),
-        on_beta: json!([{"volid": DISK, "vmid": 212}]),
+        on_beta: json!([{"volid": DISK, "vmid": 212}, {"volid": "local:snippets/meta.yaml"},
+                        {"volid": "local:snippets/user.yaml"}]),
         write: (200, json!({"data": {"storage": "local", "type": "dir"}})),
         privileges: json!({"/vms": {"VM.Audit": 1}}),
         declared: json!({"storage": "local", "shared": false}),
@@ -150,8 +151,9 @@ fn mount(server: &Server, api: &Api) {
     ));
     server.mount(get(
         "/api2/json/nodes/beta/qemu/212/config",
-        // nvme0 is no Proxmox disk key today: a volume is found by its value, whatever its key.
+        // nvme0 is no Proxmox disk key today: a volume is found by its value, whatever its key and wherever in the value.
         json!({"nvme0": format!("{DISK},iothread=1,size=32G"), "ide2": "none,media=cdrom",
+               "cicustom": "meta=local:snippets/meta.yaml,user=local:snippets/user.yaml",
                "ciuser": GUEST_SETTING, "description": "local:not/a-volume", "scsihw": "virtio-scsi-single"}),
     ));
     // A guest with no volume on the storage, and a container with one.
@@ -238,6 +240,8 @@ fn a_dry_run_names_each_volume_and_each_guest_it_could_not_check_and_writes_noth
         for part in [
             "write the declared mark",
             "212 idp on beta: local:212/vm-212-disk-0.qcow2",
+            "212 idp on beta: local:snippets/meta.yaml",
+            "212 idp on beta: local:snippets/user.yaml",
             "300 box on alpha: local:300/vm-300-disk-0.raw",
             "106",
         ] {
@@ -302,6 +306,16 @@ fn a_volume_that_is_not_on_its_guests_node_refuses_the_run() {
     api.on_beta = json!([{"volid": "local:212/vm-212-disk-1.qcow2", "vmid": 212}]);
     let (server, out) = converge(&api, "", false);
     refused_before_any_write(&server, &out, &format!("212 idp on beta: {DISK}"));
+
+    // The storage is not offered on the guest's node at all.
+    let mut api = self::api();
+    api.before["nodes"] = json!("alpha");
+    let (server, out) = converge(&api, "", false);
+    refused_before_any_write(
+        &server,
+        &out,
+        &format!("does not hold 212 idp on beta: {DISK}"),
+    );
 }
 
 #[test]
@@ -314,10 +328,13 @@ fn an_offline_node_that_is_not_kept_off_refuses_the_run() {
 
 #[test]
 fn a_token_that_may_not_see_every_guest_refuses_the_run() {
-    let mut api = api();
-    api.privileges = json!({"/vms": {"VM.Backup": 1}});
-    let (server, out) = converge(&api, "", false);
-    refused_before_any_write(&server, &out, "lacks VM.Audit on /vms");
+    // The value is the propagate flag: 0 does not reach the guests below /vms.
+    for held in [json!({"VM.Backup": 1}), json!({"VM.Audit": 0})] {
+        let mut api = api();
+        api.privileges = json!({"/vms": held});
+        let (server, out) = converge(&api, "", false);
+        refused_before_any_write(&server, &out, "lacks VM.Audit on /vms");
+    }
 }
 
 #[test]
