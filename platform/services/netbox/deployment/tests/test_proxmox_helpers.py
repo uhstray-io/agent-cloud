@@ -198,9 +198,7 @@ def _references(message, kind):
 @pytest.mark.parametrize("build, kind", [("_build_vm", "VirtualMachine"), ("_build_lxc", "VirtualMachine"),
                                          ("_build_node", "Device")])
 def test_every_reference_names_the_record_it_points_at(monkeypatch, build, kind, tenant):
-    # NetBox keeps one name per cluster (or site) and tenant, and a second set for records without a tenant. Diode reads
-    # a reference without the tenant as "the one that has none", so it creates a second machine, and for a node it asks
-    # for the fields of a new device and rejects the interface.
+    # A reference that leaves out an identifying field names another record (docs/LESSONS.md L-087).
     backend = ProxmoxDiscoveryBackend()
     backend._cluster_name, backend._site_name = "test-cluster", "test-site"
     backend._rack_assignments, backend._default_rack = {}, ""
@@ -225,8 +223,9 @@ def test_every_reference_names_the_record_it_points_at(monkeypatch, build, kind,
 
     refs = [ref for entity in entities for ref in _references(entity, kind)]
     assert len(refs) == 3, "the record, its interface and its address each name it once"
-    parent = "cluster" if kind == "VirtualMachine" else "site"
-    assert {(r.name, r.site.name, getattr(r, parent).name, r.tenant.name) for r in refs} == {
-        ("box", "test-site", "test-cluster" if kind == "VirtualMachine" else "test-site", tenant)}
-    # A reference is only a name: any other field it carried would be written over the real record.
-    assert kind != "Device" or not any(ref.HasField("device_type") for ref in refs[1:])
+    assert {(ref.name, ref.site.name, ref.tenant.name) for ref in refs} == {("box", "test-site", tenant)}
+    if kind == "VirtualMachine":
+        assert {ref.cluster.name for ref in refs} == {"test-cluster"}
+    else:
+        # Any further field of a reference would be written over the real record, so only the record has a type.
+        assert [ref.HasField("device_type") for ref in refs] == [True, False, False]

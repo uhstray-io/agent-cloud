@@ -343,7 +343,20 @@ class _Named:
         self.name = name
 
 
+class _Field:
+    def __init__(self, name, default=lambda: None):
+        self.name = name
+        self.get_default = default
+
+    def value_from_object(self, vm):
+        return vm._data.get(self.name, self.get_default())
+
+
 class VirtualMachine:
+    class _meta:
+        concrete_fields = [_Field("id"), _Field("name"), _Field("interface_count", int), _Field("role"),
+                           _Field("status", lambda: "active"), _Field("custom_field_data", dict)]
+
     def __init__(self, data):
         object.__setattr__(self, "_data", data)
 
@@ -394,7 +407,7 @@ class _VMQuery:
                 if row["id"] == pk:
                     row["interface_count"] = 1
                     row["real_interfaces"] = 1
-                    row["holds"] = {**row.get("holds", {}), "late": ["ipam.ipaddress"]}
+                    row["holds"] = {"data": ["ipam.ipaddress"]}
         if self._lock and os.environ.get("FAKE_RACE_SHAPE") == str(pk):
             # A concurrent change that makes the bare record stop matching the bare shape.
             for row in STATE["vms"]:
@@ -520,7 +533,7 @@ class Collector:
             holds = vm._data.get("holds", {})
             self.data[_model("virtualization.virtualmachine")] = {vm}
             self.data[_model("ipam.service")] = set()
-            for label in holds.get("data", []) + holds.get("late", []):
+            for label in holds.get("data", []):
                 self.data[_model(label)] = {label}
             for label, count in [("extras.journalentry", 0)] + [(label, 1) for label in holds.get("fast", [])]:
                 query = _Rows(count)
@@ -1167,17 +1180,18 @@ def test_the_reconciler_rows_cannot_change_the_origin_of_a_pair(tmp_path):
 # --- the second kind of pair: a reference record discovery created beside its own record ----------------------
 
 
-def _reference_pair(name="dns", ref_id=30, disc_id=31, *, creators=("diode",), disc_creators=(), ref=None, disc=None):
+def _reference_pair(name="dns", ref_id=30, disc_id=31, *, creators=("diode",), disc_creators=(), ref=None):
     # As in production: the reference record has an interface with a MAC address and no tenant. The discovery record's
     # create entry is older than the changelog, or the recorder's.
-    ref_row = _vm(ref_id, name, bare=True, tenant=None, interfaces=1, real_interfaces=1)
-    ref_row.update(description="", interface_names=["eth0"])
-    ref_row["holds"] = {"data": ["virtualization.vminterface"], "fast": ["dcim.macaddress"]}
-    ref_row.update(ref or {})
-    disc_row = _vm(disc_id, name, bare=False, cf=RUN_OLD, interfaces=1, real_interfaces=1, ip4=7)
-    disc_row.update(interface_names=["eth0"])
-    disc_row.update(disc or {})
-    return {"vms": [ref_row, disc_row], "changes": _creates(ref_id, creators) + _creates(disc_id, disc_creators)}
+    interface = {"interfaces": 1, "real_interfaces": 1}
+    state = _pair(name, ref_id, disc_id, bare_creators=creators, disc_creators=disc_creators, bare_cf=None,
+                  bare_kw=interface, disc_kw={**interface, "ip4": 7})
+    holds = {"data": ["virtualization.vminterface"], "fast": ["dcim.macaddress"]}
+    state["vms"][0].update(tenant_name=None, description="", interface_names=["eth0"], holds=holds)
+    state["vms"][0]["custom_field_data"] = {"ac_failed_steps": None}
+    state["vms"][0].update(ref or {})
+    state["vms"][1].update(interface_names=["eth0"])
+    return state
 
 
 def test_the_account_of_a_reference_record_is_the_one_diodes_plugin_writes_with():
@@ -1218,8 +1232,11 @@ def test_a_dry_run_lists_a_reference_record_and_writes_nothing(tmp_path):
         ),
         ({"holds": {"fast": ["extras.taggeditem"]}}, "its delete would remove extras.taggeditem"),
         ({"interface_names": ["eth0", "eth1"]}, "has an interface the discovery record lacks"),
+        ({"role": 3}, "has its own role"),
+        ({"status": "planned"}, "has its own status"),
+        ({"custom_field_data": {"owner": "someone"}}, "has its own custom_field_data"),
     ],
-    ids=["address", "tag-in-a-fast-delete", "own-interface"],
+    ids=["address", "tag-in-a-fast-delete", "own-interface", "role", "status", "custom-field"],
 )
 def test_a_reference_record_whose_delete_would_lose_something_is_refused(tmp_path, ref, reason, dry_run):
     before = _reference_pair(ref=ref)
