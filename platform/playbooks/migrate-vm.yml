@@ -80,8 +80,8 @@
 # SAFETY PROPERTIES, each deliberate:
 #   * Idempotent. Already on vm_node → no move; started only when start_after and it is stopped
 #     (an HA-managed VM is refused, never passed).
-#   * Refuse before shutdown. The destination, the HA state, the local devices and the CPU models are
-#     checked before the guest is touched, so a refused move leaves the VM running as it was.
+#   * Refuse before shutdown. Every refusal above comes before the guest is touched, so a refused move
+#     leaves the VM running as it was.
 #   * A guest that is shut down is shut down cleanly; a forced stop is never sent.
 #   * The Proxmox login is read from OpenBao once, not again for each request, so waiting for a move
 #     does not need OpenBao. The guard before each write still reads it.
@@ -124,10 +124,6 @@
     _bao_url: "{{ hostvars[_openbao_host].service_url | default('') if _openbao_host else '' }}"
     _bao_role_id: "{{ lookup('env', 'BAO_ROLE_ID') }}"
     _bao_secret_id: "{{ lookup('env', 'BAO_SECRET_ID') }}"
-    _pve_data: "{{ lookup('community.hashi_vault.hashi_vault',
-      'secret/data/services/proxmox',
-      url=_bao_url, auth_method='approle',
-      role_id=_bao_role_id, secret_id=_bao_secret_id) }}"
     _pve_host: "{{ _pve_data.url | default('') }}"
     _pve_token_id: "{{ _pve_data.token_id | default('') }}"
     _pve_secret: "{{ _pve_data.api_token }}"
@@ -165,11 +161,13 @@
       vars:
         _assert_bao_url: "{{ _bao_url }}"
 
-    # A play var that holds a lookup is read again by every request. This one is kept as a fact, because
-    # the VM being moved may be the one OpenBao runs on.
+    # A fact, not a play var: a play var that holds a lookup is read again by every request, and the VM
+    # being moved may be the one OpenBao runs on.
     - name: "Read the Proxmox login once"
       ansible.builtin.set_fact:
-        _pve_data: "{{ _pve_data }}"
+        _pve_data: "{{ lookup('community.hashi_vault.hashi_vault',
+          'secret/data/services/proxmox', url=_bao_url, auth_method='approle',
+          role_id=_bao_role_id, secret_id=_bao_secret_id) }}"
       no_log: true
 
     # The Proxmox token is used for writes; it must not cross public cleartext either.
@@ -479,7 +477,7 @@
              | selectattr('key', 'match', '^(scsi|virtio|sata|ide|efidisk|tpmstate|unused)[0-9]+$')
              | map(attribute='value') | map('string')
              | reject('match', '^(?!.*cloudinit).*,media=cdrom')
-             | map('regex_replace', '^file=', '') | map('split', ',') | map('first')
+             | map('regex_replace', '^file=|,.*$', '')
              | difference(_pre.json.data.local_disks | default([]) | map(attribute='volid'))
              | sort }}
 
@@ -549,7 +547,8 @@
 
     # Proxmox moves a stopped guest offline even when asked for an online move, and refuses a snapshot
     # only after the move has begun. The host CPU model is the source node's own, so the guest could
-    # fail on a different CPU. The listing's 'current' entry is the present state, not a snapshot.
+    # fail on a different CPU. The listing's 'current' entry is the present state, not a snapshot. Whether
+    # the guest runs comes from the precondition, which is read after the listing _was_running comes from.
     - name: "Refuse to move this guest while it runs when Proxmox cannot do that"
       ansible.builtin.assert:
         that:
