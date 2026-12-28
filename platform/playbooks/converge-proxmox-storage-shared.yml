@@ -17,9 +17,9 @@
 # Before the mark goes to false, every volume a guest uses on that storage, now or after its pending changes, must be in
 # the storage on the node the guest is on. A volume that is not there refuses the run, because the mark was then true for
 # that guest. While a node listed in proxmox_nodes_kept_off is offline, its guests cannot be read: they are reported as not
-# checked. Any other node that is not online refuses the run, and so does a token without VM.Audit on /vms, because
-# Proxmox leaves a guest it may not see out of the listing. To undo a change, declare the old value and run again; true
-# checks no guest.
+# checked. Any other node that is not online refuses the run. Proxmox leaves a guest the token may not see out of its
+# listing, so a token without VM.Audit on /vms refuses the run, and so does a disk on the storage that belongs to no listed
+# guest. To undo a change, declare the old value and run again; true checks no guest.
 #
 # Dry run and confirm: an empty confirm_apply is a dry run. It sends only GET requests, prints the plan and its sha256,
 # and writes nothing. The real run writes only when confirm_apply equals that sha256. A storage that already holds the
@@ -29,6 +29,8 @@
 # it when that configuration changed in between. It needs Datastore.Allocate on /storage; without it Proxmox refuses the
 # one write. The storage is then read back: the mark must be the declared one and no other setting may differ. No file is
 # moved or deleted, and the play sends no DELETE.
+#
+# Verify: --tags verify sends only GET requests and fails unless the storage holds the declared mark.
 #
 # TLS: the Proxmox API requests verify the certificate only when proxmox_validate_certs is true. The default is false, the
 # same switch the other Proxmox plays use.
@@ -49,6 +51,7 @@
   hosts: localhost
   connection: local
   gather_facts: false
+  tags: [verify]
   module_defaults:
     ansible.builtin.uri:
       validate_certs: "{{ proxmox_validate_certs | default(false) | bool }}"
@@ -123,12 +126,17 @@
           secret/services/proxmox has no token_id. Store the Proxmox API token id
           (<user>@<realm>!<token-name>) beside api_token; there is no built-in default.
 
-    - name: Read the storage, the nodes, the guests and the token's privileges on them
+    - name: Read the storage, the nodes, the guests and the token's privileges
       ansible.builtin.uri:
         url: "{{ _pve_host }}/api2/json/{{ item }}"
         headers:
           Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
-      loop: ["storage/{{ _storage }}", nodes, "cluster/resources?type=vm", "access/permissions?path=/vms"]
+      loop:
+        - "storage/{{ _storage }}"
+        - nodes
+        - cluster/resources?type=vm
+        - access/permissions?path=/vms
+        - "access/permissions?path=/storage/{{ _storage }}"
       register: _reads
       no_log: true
       check_mode: false
@@ -144,6 +152,7 @@
         _guests: "{{ _reads.results[2].json.data | sort(attribute='vmid') }}"
         _storage_nodes: "{{ (_reads.results[0].json.data.nodes | default('')).split(',') | select | list }}"
         _sees_guests: "{{ (_reads.results[3].json.data['/vms'] | default({}))['VM.Audit'] | default(0) | int == 1 }}"
+        _sees_volumes: "{{ 'Datastore.Allocate' in (_reads.results[4].json.data['/storage/' ~ _storage] | default({})) }}"
         _change: "{{ (_reads.results[0].json.data.shared | default(0) | int) != (_want | int) }}"
         _check_guests: "{{ (_reads.results[0].json.data.shared | default(0) | int == 1) and (_want | int == 0) }}"
       no_log: true
@@ -169,6 +178,13 @@
             fail_msg: >-
               Refused before any write: the token lacks VM.Audit on /vms, so Proxmox may leave guests out of its listing and
               their disks would not be checked.
+
+        - name: Require a token that sees every volume on the storage
+          ansible.builtin.assert:
+            that: _sees_volumes | bool
+            fail_msg: >-
+              Refused before any write: the token lacks Datastore.Allocate on /storage/{{ _storage }}. The write needs it, and
+              without it Proxmox may leave the volumes of a guest out of its listing.
 
         # pending answers with the value in use and the one that waits for the guest's next start. config holds only the second.
         - name: Read the settings of each guest on an online node
@@ -206,7 +222,23 @@
               {%- endfor -%}
               {%- endfor -%}
               {{ out }}
+            _unlisted: >-
+              {%- set out = [] -%}
+              {%- for r in _contents.results -%}
+              {%- for v in r.json.data if v.content in ['images', 'rootdir'] and v.vmid not in (_guests | map(attribute='vmid')) -%}
+              {%- set _ = out.append(v.volid ~ ' on ' ~ r.item) -%}
+              {%- endfor -%}
+              {%- endfor -%}
+              {{ out }}
           no_log: true
+
+        # The one sign of a guest hidden from this token on its own path: its disk is listed, the guest is not.
+        - name: Require a listed guest for every disk on the storage
+          ansible.builtin.assert:
+            that: _unlisted | length == 0
+            fail_msg: >-
+              Refused before any write: Proxmox lists no guest for {{ _unlisted | join('; ') }}. Either the token may not see
+              that guest, or the disk is left over from a deleted one. Give the token VM.Audit on the guest, or remove the disk.
 
     - name: Compute the plan
       ansible.builtin.set_fact:
@@ -244,6 +276,7 @@
         - _change | bool
         - _confirm | length > 0
         - not ansible_check_mode
+        - "'verify' not in ansible_run_tags"
       block:
         # no_log: it sends the token header. failed_when false, so the next task can name Proxmox's answer.
         - name: Write the shared mark
@@ -295,3 +328,9 @@
               - _after.content.split(',') | sort == _live.content.split(',') | sort
             fail_msg: "Storage {{ _storage }} does not read back as declared: shared is {{ _after.shared | default(0) }}. Compare its settings in Proxmox."
             success_msg: "Storage {{ _storage }} now has shared {{ _after.shared | default(0) }}; no other setting changed."
+
+    - name: Require the declared mark on a verify run
+      ansible.builtin.assert:
+        that: not (_change | bool)
+        fail_msg: "Storage {{ _storage }} has shared {{ _live.shared | default(0) }}, declared {{ _want }}. A verify run writes nothing."
+      when: "'verify' in ansible_run_tags"

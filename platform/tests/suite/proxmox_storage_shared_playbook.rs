@@ -5,11 +5,12 @@
 //! - A dry run sends only GET requests and prints the plan and its sha256. The real run with that sha256 sends one PUT
 //!   with the mark and the digest the plan read, then reads the storage back.
 //! - Taking the mark away is refused, before any write, while a guest volume is not on its guest's node, and while a
-//!   node that is not declared as kept off is offline, and while the token may not see every guest. A guest on a
-//!   kept-off node is named as not checked.
+//!   node that is not declared as kept off is offline, and while the token may not see every guest: by its rights, or
+//!   because a disk on the storage belongs to no listed guest. A guest on a kept-off node is named as not checked.
 //! - Declaring the old value again undoes the change, and checks no guest.
 //! - A storage that already holds the mark checks no guest and sends no write, whatever confirm_apply holds.
 //! - A wrong confirm_apply, check mode and a storage of another type send no write.
+//! - A verify run passes only when the storage holds the declared mark, and never writes.
 //! - A write that Proxmox refuses, and a read-back with any other difference, fail the run.
 //! - The API token and the guests' other settings never appear in the output.
 //!
@@ -60,7 +61,7 @@ struct Run {
     out: String,
 }
 
-fn run(play: Value, host_vars: Value, extra: Option<String>, check: bool) -> Run {
+fn run(play: Value, host_vars: Value, extra: Option<String>, args: &[&str]) -> Run {
     let tmp = TempDir::new().unwrap();
     let mut vars = json!({"ansible_connection": "local"});
     vars.as_object_mut()
@@ -80,9 +81,7 @@ fn run(play: Value, host_vars: Value, extra: Option<String>, check: bool) -> Run
     if let Some(extra) = extra {
         cmd.arg("-e").arg(extra);
     }
-    if check {
-        cmd.arg("--check");
-    }
+    cmd.args(args);
     let output = process::run(&mut cmd);
     Run {
         ok: output.status.success(),
@@ -100,7 +99,7 @@ struct Api {
     /// What `local` holds on node `beta`, where guest 212 is.
     on_beta: Value,
     write: (u16, Value),
-    /// The token's privileges on `/vms`.
+    /// The token's privileges on `/vms` and on the storage: the answer to both permission reads.
     privileges: Value,
     declared: Value,
     kept_off: Value,
@@ -123,10 +122,13 @@ fn api() -> Api {
                       {"node": "parked", "status": "offline"}]),
         // nvme0 is no Proxmox disk key today: a volume is found by its value, whatever its key and wherever in the value.
         disks: vec![json!({"key": "nvme0", "value": format!("{DISK},iothread=1,size=32G")})],
-        on_beta: json!([{"volid": DISK, "vmid": 212}, {"volid": "local:snippets/meta.yaml"},
-                        {"volid": "local:snippets/user.yaml"}]),
+        // A backup may outlive its guest, so the one of 999 is no sign of a hidden guest.
+        on_beta: json!([{"volid": DISK, "vmid": 212, "content": "images"},
+                        {"volid": "local:snippets/meta.yaml", "content": "snippets"},
+                        {"volid": "local:snippets/user.yaml", "content": "snippets"},
+                        {"volid": "local:backup/vzdump-qemu-999.vma.zst", "vmid": 999, "content": "backup"}]),
         write: (200, json!({"data": {"storage": "local", "type": "dir"}})),
-        privileges: json!({"/vms": {"VM.Audit": 1}}),
+        privileges: json!({"/vms": {"VM.Audit": 1}, "/storage/local": {"Datastore.Allocate": 1}}),
         declared: json!({"storage": "local", "shared": false}),
         kept_off: json!(["parked"]),
     }
@@ -177,7 +179,7 @@ fn mount(server: &Server, api: &Api) {
     ));
     server.mount(get(
         "/api2/json/nodes/alpha/storage/local/content",
-        json!([{"volid": "local:300/vm-300-disk-0.raw", "vmid": 300}]),
+        json!([{"volid": "local:300/vm-300-disk-0.raw", "vmid": 300, "content": "rootdir"}]),
     ));
     server.mount(get(
         "/api2/json/nodes/beta/storage/local/content",
@@ -190,7 +192,7 @@ fn mount(server: &Server, api: &Api) {
     );
 }
 
-fn converge(api: &Api, confirm: &str, check: bool) -> (Server, Run) {
+fn converge(api: &Api, confirm: &str, args: &[&str]) -> (Server, Run) {
     let server = Server::start();
     mount(&server, api);
     let out = run(
@@ -198,7 +200,7 @@ fn converge(api: &Api, confirm: &str, check: bool) -> (Server, Run) {
         json!({"proxmox_storage_shared": api.declared, "proxmox_nodes_kept_off": api.kept_off,
                "confirm_apply": confirm}),
         None,
-        check,
+        args,
     );
     assert!(!out.out.contains(SECRET), "the token leaked");
     assert!(!out.out.contains(GUEST_SETTING), "a guest setting leaked");
@@ -207,7 +209,7 @@ fn converge(api: &Api, confirm: &str, check: bool) -> (Server, Run) {
 
 /// The sha256 a dry run prints: the only run of 64 hexadecimal characters in its output.
 fn dry_sha(api: &Api) -> String {
-    let (server, out) = converge(api, "", false);
+    let (server, out) = converge(api, "", &[]);
     assert!(out.ok, "{}", out.out);
     assert!(writes(&server).is_empty());
     out.out
@@ -243,8 +245,8 @@ fn refused_before_any_write(server: &Server, out: &Run, part: &str) {
 
 #[test]
 fn a_dry_run_names_each_volume_and_each_guest_it_could_not_check_and_writes_nothing() {
-    for check in [false, true] {
-        let (server, out) = converge(&api(), "", check);
+    for args in [&[][..], &["--check"]] {
+        let (server, out) = converge(&api(), "", args);
         assert!(out.ok, "{}", out.out);
         assert!(writes(&server).is_empty(), "{:?}", writes(&server));
         for part in [
@@ -266,7 +268,7 @@ fn a_dry_run_names_each_volume_and_each_guest_it_could_not_check_and_writes_noth
 #[test]
 fn the_confirmed_run_sends_one_put_with_the_mark_and_the_digest() {
     let sha = dry_sha(&api());
-    let (server, out) = converge(&api(), &sha, false);
+    let (server, out) = converge(&api(), &sha, &[]);
     assert!(out.ok, "{}", out.out);
     assert_eq!(
         writes(&server),
@@ -281,7 +283,7 @@ fn the_confirmed_run_sends_one_put_with_the_mark_and_the_digest() {
 #[test]
 fn check_mode_with_the_right_sha256_writes_nothing() {
     let sha = dry_sha(&api());
-    let (server, out) = converge(&api(), &sha, true);
+    let (server, out) = converge(&api(), &sha, &["--check"]);
     assert!(out.ok, "{}", out.out);
     assert!(writes(&server).is_empty(), "{:?}", writes(&server));
 }
@@ -289,7 +291,7 @@ fn check_mode_with_the_right_sha256_writes_nothing() {
 #[test]
 fn a_wrong_confirm_is_refused_and_a_converged_storage_needs_none() {
     let stale = "a".repeat(64);
-    let (server, out) = converge(&api(), &stale, false);
+    let (server, out) = converge(&api(), &stale, &[]);
     refused_before_any_write(&server, &out, "is not the sha256 this plan prints");
 
     // An absent mark is the same as 0.
@@ -302,7 +304,7 @@ fn a_wrong_confirm_is_refused_and_a_converged_storage_needs_none() {
         // Nothing is to change, so an offline node is no reason to refuse.
         converged.kept_off = json!([]);
         for confirm in ["", &stale] {
-            let (server, out) = converge(&converged, confirm, false);
+            let (server, out) = converge(&converged, confirm, &[]);
             assert!(out.ok, "{}", out.out);
             assert!(out.out.contains("nothing to change"), "{}", out.out);
             assert!(writes(&server).is_empty(), "{:?}", writes(&server));
@@ -313,14 +315,15 @@ fn a_wrong_confirm_is_refused_and_a_converged_storage_needs_none() {
 #[test]
 fn a_volume_that_is_not_on_its_guests_node_refuses_the_run() {
     let mut api = api();
-    api.on_beta = json!([{"volid": "local:212/vm-212-disk-1.qcow2", "vmid": 212}]);
-    let (server, out) = converge(&api, "", false);
+    api.on_beta =
+        json!([{"volid": "local:212/vm-212-disk-1.qcow2", "vmid": 212, "content": "images"}]);
+    let (server, out) = converge(&api, "", &[]);
     refused_before_any_write(&server, &out, &format!("212 idp on beta: {DISK}"));
 
     // The storage is not offered on the guest's node at all.
     let mut api = self::api();
     api.before["nodes"] = json!("alpha");
-    let (server, out) = converge(&api, "", false);
+    let (server, out) = converge(&api, "", &[]);
     refused_before_any_write(
         &server,
         &out,
@@ -339,7 +342,7 @@ fn a_disk_is_checked_as_it_is_in_use_and_as_it_will_be() {
         json!({"key": "scsi8", "value": DISK, "pending": missing[2]}),
         json!({"key": "scsi9", "pending": missing[3]}),
     ];
-    let (server, out) = converge(&api, "", false);
+    let (server, out) = converge(&api, "", &[]);
     for volume in &missing {
         refused_before_any_write(&server, &out, &format!("212 idp on beta: {volume}"));
     }
@@ -349,7 +352,7 @@ fn a_disk_is_checked_as_it_is_in_use_and_as_it_will_be() {
 fn an_offline_node_that_is_not_kept_off_refuses_the_run() {
     let mut api = api();
     api.kept_off = json!([]);
-    let (server, out) = converge(&api, "", false);
+    let (server, out) = converge(&api, "", &[]);
     refused_before_any_write(&server, &out, "parked is not online");
 }
 
@@ -358,10 +361,45 @@ fn a_token_that_may_not_see_every_guest_refuses_the_run() {
     // The value is the propagate flag: 0 does not reach the guests below /vms.
     for held in [json!({"VM.Backup": 1}), json!({"VM.Audit": 0})] {
         let mut api = api();
-        api.privileges = json!({"/vms": held});
-        let (server, out) = converge(&api, "", false);
+        api.privileges["/vms"] = held;
+        let (server, out) = converge(&api, "", &[]);
         refused_before_any_write(&server, &out, "lacks VM.Audit on /vms");
     }
+
+    let mut api = api();
+    api.privileges["/storage/local"] = json!({"Datastore.Audit": 1});
+    let (server, out) = converge(&api, "", &[]);
+    refused_before_any_write(&server, &out, "lacks Datastore.Allocate on /storage/local");
+}
+
+#[test]
+fn a_disk_of_a_guest_that_is_not_listed_refuses_the_run() {
+    for content in ["images", "rootdir"] {
+        let mut api = api();
+        let hidden =
+            json!({"volid": "local:400/vm-400-disk-0.raw", "vmid": 400, "content": content});
+        api.on_beta.as_array_mut().unwrap().push(hidden);
+        let (server, out) = converge(&api, "", &[]);
+        refused_before_any_write(
+            &server,
+            &out,
+            "lists no guest for local:400/vm-400-disk-0.raw on beta",
+        );
+    }
+}
+
+#[test]
+fn a_verify_run_passes_only_on_the_declared_mark_and_never_writes() {
+    let sha = dry_sha(&api());
+    let (server, out) = converge(&api(), &sha, &["--tags", "verify"]);
+    refused_before_any_write(&server, &out, "Storage local has shared 1, declared 0");
+
+    let mut converged = api();
+    converged.before["shared"] = json!(0);
+    let (server, out) = converge(&converged, "", &["--tags", "verify"]);
+    assert!(out.ok, "{}", out.out);
+    assert!(!server.requests().is_empty(), "the verify run read nothing");
+    assert!(writes(&server).is_empty(), "{:?}", writes(&server));
 }
 
 #[test]
@@ -373,7 +411,7 @@ fn declaring_the_old_value_undoes_the_change_and_checks_no_guest() {
     api.on_beta = json!([]);
     api.kept_off = json!([]);
     let sha = dry_sha(&api);
-    let (server, out) = converge(&api, &sha, false);
+    let (server, out) = converge(&api, &sha, &[]);
     assert!(out.ok, "{}", out.out);
     assert!(writes(&server)[0].contains(&"shared=1".to_owned()));
     assert!(
@@ -388,7 +426,7 @@ fn declaring_the_old_value_undoes_the_change_and_checks_no_guest() {
 fn a_storage_of_another_type_is_refused() {
     let mut api = api();
     api.before["type"] = json!("cephfs");
-    let (server, out) = converge(&api, "", false);
+    let (server, out) = converge(&api, "", &[]);
     refused_before_any_write(&server, &out, "is of type cephfs");
 }
 
@@ -401,7 +439,7 @@ fn a_refused_write_and_a_read_back_with_another_difference_fail_the_run() {
         500,
         json!({"data": null, "message": "detected modified configuration"}),
     );
-    let (_server, out) = converge(&refused, &sha, false);
+    let (_server, out) = converge(&refused, &sha, &[]);
     assert!(!out.ok, "{}", out.out);
     assert!(
         out.out.contains("detected modified configuration"),
@@ -417,7 +455,7 @@ fn a_refused_write_and_a_read_back_with_another_difference_fail_the_run() {
     ] {
         let mut differs = api();
         differs.after[key] = value;
-        let (_server, out) = converge(&differs, &sha, false);
+        let (_server, out) = converge(&differs, &sha, &[]);
         assert!(!out.ok, "{key}: {}", out.out);
         assert!(
             out.out.contains("does not read back as declared"),
@@ -449,7 +487,7 @@ fn a_malformed_declaration_is_refused_before_any_request() {
         let mut api = api();
         api.declared = declared.clone();
         api.kept_off = kept_off;
-        let (server, out) = converge(&api, "", false);
+        let (server, out) = converge(&api, "", &[]);
         assert!(!out.ok, "{declared}: {}", out.out);
         assert!(server.requests().is_empty(), "{declared}");
     }
@@ -469,12 +507,12 @@ fn each_declaration_is_refused_as_an_extra_var_in_every_spelling() {
         ("proxmox_storage_shared", api().declared),
         ("proxmox_nodes_kept_off", json!(["parked"])),
     ] {
-        let from_inventory = run(single.clone(), json!({name: value.clone()}), None, false);
+        let from_inventory = run(single.clone(), json!({name: value.clone()}), None, &[]);
         assert!(from_inventory.ok, "{}", from_inventory.out);
         for forgery in forgeries::templated_forgeries(name, value.clone(), json!({})) {
             let dir = TempDir::new().unwrap();
             let extra = Some(forgery.extra_vars(dir.path()));
-            let out = run(single.clone(), json!({}), extra, false);
+            let out = run(single.clone(), json!({}), extra, &[]);
             assert!(
                 !out.ok && out.out.contains("declared in inventory only"),
                 "{name} {}: {}",
