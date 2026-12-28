@@ -11,5 +11,5 @@
         ]
       }
     ]
-  ,"SessionStart":[{"hooks":[{"type":"command","command":"bash .huhhb/packages/plane-work-tracking/hooks/plane-binding.sh"}]}]}
+  ,"SessionStart":[{"hooks":[{"type":"command","command":"bash -c 'unset CDPATH GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; p=\"$CLAUDE_PROJECT_DIR\"; printf -v backslash \"\\134\"; case \"$p\" in /*) ;; [A-Za-z]:/*|[A-Za-z]:\"$backslash\"*) [[ $OSTYPE == msys* || $OSTYPE == cygwin* ]] || exit 0;; *) exit 0;; esac; root=$(git -C \"$p\" rev-parse --show-toplevel 2>/dev/null) || exit 0; [[ -n $root ]] && cd -P -- \"$root\" 2>/dev/null && [[ . -ef \"$(git rev-parse --show-toplevel 2>/dev/null)\" ]] || exit 0; lock=.huhhb/manifest.lock; [[ -f $lock && ! -L $lock && -f $0 ]] || exit 0; part=$0; while [[ $part == */* ]]; do [[ ! -L $part ]] || exit 0; part=${part%/*}; done; [[ ! -L $part ]] || exit 0; if command -v sha256sum >/dev/null; then sum=$(sha256sum < \"$0\") || exit 0; else sum=$(shasum -a 256 < \"$0\") || exit 0; fi; [[ $(grep -F \"write|$0|\" \"$lock\") == \"write|$0|${sum%% *}\" ]] || exit 0; exec bash \"$PWD/$0\"' .huhhb/packages/plane-work-tracking/hooks/plane-binding.sh"}]}]}
 }
