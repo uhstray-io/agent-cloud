@@ -41,10 +41,9 @@
 #             caches decide the plan; under the row lock the real relations (interfaces, virtualdisks) decide again, so a
 #             stale counter cannot let a record with children through. The other pairs of the run proceed, and the play
 #             fails after printing the plan.
-#             A reference record always holds an interface, so it is refused when a column of its own was set (a role, a
-#             custom field), when Django's delete collector lists anything but the record, its interfaces and their MAC
-#             addresses, or when it holds an interface name the discovery record lacks. Read in the plan and again under
-#             the lock.
+#             A reference record is refused when a column of its own was set (a role, a status, a custom field), when
+#             Django's delete collector lists anything but the record, its interfaces and their MAC addresses, or when it
+#             holds an interface name the discovery record lacks. Read in the plan and again under the lock.
 #   write     DELETE each verified bare record, then check that it is gone. A real run writes; a dry run does not.
 #   verify    the delete must have its own changelog row, by workflow-vm-reconciler, under this run's request id, inside
 #             the transaction. A missing row rolls the run back. After the commit the bare record is read back.
@@ -233,7 +232,8 @@
                   bares = [(kind, r) for r in group for kind, fits in SHAPES.items() if fits(r)]
                   discs = [r for r in group if is_disc(r)]
                   if len(group) == 2 and len(bares) == 1 and len(discs) == 1:
-                      candidates.append((*bares[0], discs[0]))
+                      kind, bare = bares[0]
+                      candidates.append((kind, bare, discs[0]))
                   else:
                       ambiguous.append({
                           "name": group[0]["name"],
@@ -242,7 +242,7 @@
                           "records": [signals(r) for r in sorted(group, key=lambda r: r["id"])],
                       })
 
-              ids = [row["id"] for _, *pair in candidates for row in pair]
+              ids = [row["id"] for _, bare, disc in candidates for row in (bare, disc)]
               creators = {}
               if ids:
                   changes = ObjectChange.objects.filter(

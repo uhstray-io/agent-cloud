@@ -407,7 +407,7 @@ class _VMQuery:
                 if row["id"] == pk:
                     row["interface_count"] = 1
                     row["real_interfaces"] = 1
-                    row["holds"] = {"data": ["ipam.ipaddress"]}
+                    row.setdefault("holds", {}).setdefault("data", []).append("ipam.ipaddress")
         if self._lock and os.environ.get("FAKE_RACE_SHAPE") == str(pk):
             # A concurrent change that makes the bare record stop matching the bare shape.
             for row in STATE["vms"]:
@@ -1184,11 +1184,10 @@ def _reference_pair(name="dns", ref_id=30, disc_id=31, *, creators=("diode",), d
     # As in production: the reference record has an interface with a MAC address and no tenant. The discovery record's
     # create entry is older than the changelog, or the recorder's.
     interface = {"interfaces": 1, "real_interfaces": 1}
-    state = _pair(name, ref_id, disc_id, bare_creators=creators, disc_creators=disc_creators, bare_cf=None,
-                  bare_kw=interface, disc_kw={**interface, "ip4": 7})
+    state = _pair(name, ref_id, disc_id, bare_creators=creators, disc_creators=disc_creators,
+                  bare_cf={"ac_failed_steps": None}, bare_kw=interface, disc_kw={**interface, "ip4": 7})
     holds = {"data": ["virtualization.vminterface"], "fast": ["dcim.macaddress"]}
     state["vms"][0].update(tenant_name=None, description="", interface_names=["eth0"], holds=holds)
-    state["vms"][0]["custom_field_data"] = {"ac_failed_steps": None}
     state["vms"][0].update(ref or {})
     state["vms"][1].update(interface_names=["eth0"])
     return state
