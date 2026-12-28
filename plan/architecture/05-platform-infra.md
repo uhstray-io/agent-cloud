@@ -1312,7 +1312,8 @@ settings arrive on the new node and its disk stays on the old one.
   (Dev)`) holds the mark of one `dir` storage to site-config's `proxmox_storage_shared`. Before it takes the
   mark away it checks that every guest volume on the storage is on the node its guest is on. It cannot check a
   guest whose node is kept off (`proxmox_nodes_kept_off`) and offline: the dry run lists those under
-  `guests_not_checked_node_kept_off`. Read that list before the real run.
+  `guests_not_checked_node_kept_off`. Read that list before the real run. Do not move a guest during the real
+  run: it fails when a guest moved after its disks were checked, but the new mark then stays.
 - Before a move, read the disks Proxmox says it will copy: `GET /nodes/<node>/qemu/<vmid>/migrate?target=<node>`,
   field `local_disks`. An empty list for a guest with a disk on node-local storage is this fault.
 
