@@ -68,8 +68,8 @@
     _bao_role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
     _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
     _kept_off: "{{ proxmox_nodes_kept_off | default([]) }}"
-    # Where Proxmox lists each guest, read from _guests at each use. A move takes the migrate lock before it looks at the
-    # guest's disks, and the guest stays on its old node in the listing until the move ends.
+    # Where Proxmox lists each guest, read from _guests at each use. A guest that is being moved holds the migrate lock and
+    # stays listed on its old node until the move ends.
     _places: >-
       {%- set out = [] -%}
       {%- for g in _guests -%}
@@ -195,10 +195,13 @@
               Refused before any write: {{ _offline | difference(_kept_off) | join(', ') }} is not online and not listed in
               proxmox_nodes_kept_off, so the disks of its guests cannot be checked.
 
+        # A move reads the storage configuration before it takes its lock, so one under way still follows the old mark.
         - name: Refuse while a guest is being moved
           ansible.builtin.assert:
-            that: _places | select('search', ' is leaving ') | length == 0
-            fail_msg: "Refused before any write: guest {{ _places | select('search', ' is leaving ') | join(', ') }}. Run again when the move has ended."
+            that: _moving | length == 0
+            fail_msg: "Refused before any write: guest {{ _moving | join(', ') }} is being moved. Run again when the move has ended."
+          vars:
+            _moving: "{{ _guests | selectattr('lock', 'defined') | selectattr('lock', 'equalto', 'migrate') | map(attribute='vmid') | list }}"
 
         - name: Require a token that sees every guest
           ansible.builtin.assert:
@@ -335,21 +338,17 @@
             that: _write_status | int == 200
             fail_msg: "Proxmox did not confirm the write to storage {{ _storage }}: HTTP {{ _write_status }}: {{ _write_message }}. Run the dry run: shared_now is the mark it holds."
 
-        - name: Read the storage and the guests back
+        - name: Read the storage back
           ansible.builtin.uri:
-            url: "{{ _pve_host }}/api2/json/{{ item }}"
+            url: "{{ _pve_host }}/api2/json/storage/{{ _storage }}"
             headers:
               Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
-          loop:
-            - "storage/{{ _storage }}"
-            - cluster/resources?type=vm
           register: _readback
           no_log: true
 
-        - name: Keep the storage and the guests as they are now
+        - name: Keep the storage as it is now
           ansible.builtin.set_fact:
-            _after: "{{ _readback.results[0].json.data }}"
-            _guests: "{{ _readback.results[1].json.data | sort(attribute='vmid') }}"
+            _after: "{{ _readback.json.data }}"
           no_log: true
 
         # content is a set that Proxmox prints in no fixed order.
@@ -365,13 +364,28 @@
             success_msg: "Storage {{ _storage }} now has shared {{ _after.shared | default(0) }}; no other setting changed."
 
         # A guest that moved while the storage was still marked shared left its disk on the old node.
-        - name: Require every guest where its disks were checked
-          ansible.builtin.assert:
-            that: _places == _places_checked
-            fail_msg: >-
-              The new mark is written, but the guests are not where their disks were checked. Checked:
-              {{ _places_checked | difference(_places) | join(', ') or 'none' }}. Now:
-              {{ _places | difference(_places_checked) | join(', ') or 'none' }}. A guest that moved in between may
-              have left its disk in storage {{ _storage }} on the node it was checked on. Find the disk before you start or
-              move that guest.
+        - name: Check that no guest moved since its disks were checked
           when: _check_guests | bool
+          block:
+            - name: Read the guests again
+              ansible.builtin.uri:
+                url: "{{ _pve_host }}/api2/json/cluster/resources?type=vm"
+                headers:
+                  Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+              register: _guests_again
+              no_log: true
+
+            - name: Keep the guests as they are now
+              ansible.builtin.set_fact:
+                _guests: "{{ _guests_again.json.data | sort(attribute='vmid') }}"
+              no_log: true
+
+            - name: Require every guest where its disks were checked
+              ansible.builtin.assert:
+                that: _places == _places_checked
+                fail_msg: >-
+                  The new mark is written, but the guests are not where their disks were checked. Checked:
+                  {{ _places_checked | difference(_places) | join(', ') or 'none' }}. Now:
+                  {{ _places | difference(_places_checked) | join(', ') or 'none' }}. A guest that moved in between may
+                  have left its disk in storage {{ _storage }} on the node it was checked on. Find the disk before you
+                  start or move that guest: a new run has nothing to change and does not check this again.

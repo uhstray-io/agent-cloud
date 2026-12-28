@@ -404,20 +404,22 @@ fn a_guest_that_moves_refuses_the_run_or_fails_it_after_the_write() {
     let mut leaving = api();
     leaving.guests[0]["lock"] = json!("migrate");
     let (server, out) = converge(&leaving, "", &[]);
-    refused_before_any_write(&server, &out, "guest 212 is leaving beta.");
+    refused_before_any_write(&server, &out, "guest 212 is being moved.");
 
     let sha = dry_sha(&api());
-    for (key, value, now) in [
-        ("node", "alpha", "212 on alpha"),
-        ("lock", "migrate", "212 is leaving beta"),
+    let mut moved = api();
+    moved.guests_after[0]["node"] = json!("alpha");
+    moved.guests_after[1]["lock"] = json!("migrate");
+    let (server, out) = converge(&moved, &sha, &[]);
+    assert!(!out.ok, "{}", out.out);
+    assert_eq!(writes(&server).len(), 1);
+    for part in [
+        "The new mark is written",
+        "212 on beta",
+        "212 on alpha",
+        "210 is leaving alpha",
     ] {
-        let mut moved = api();
-        moved.guests_after[0][key] = json!(value);
-        let (server, out) = converge(&moved, &sha, &[]);
-        assert!(!out.ok, "{key}: {}", out.out);
-        assert_eq!(writes(&server).len(), 1);
-        let named = format!("Checked: 212 on beta. Now: {now}.");
-        assert!(out.out.contains(&named), "{key}: {}", out.out);
+        assert!(out.out.contains(part), "missing {part:?}: {}", out.out);
     }
 }
 
