@@ -3831,9 +3831,12 @@ templates:
         description: >-
           stopped (default): a running guest is shut down for the move and started again.
           running: the guest keeps running; needs a running guest without snapshots.
-        type: string
+        type: enum
         required: false
-        default_value: "stopped"
+        default_value: stopped
+        values:
+          - { name: "Stopped: shut down, move, start", value: "stopped" }
+          - { name: "Running: move while it runs", value: "running" }
       - name: start_after
         title: "Start after the move"
         description: >-

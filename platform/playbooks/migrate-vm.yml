@@ -1,8 +1,6 @@
 ---
 # migrate-vm.yml — move ONE declared, EXISTING Proxmox VM to the node its inventory now declares
 # (vm_node), as code, with the refusals that make a move safe to offer as a Semaphore template.
-# move_mode says how: stopped (the default) shuts the guest down for the move, running moves it
-# while it runs and copies its disks along.
 #
 # Why it exists: provision-vm.yml migrates only a FRESH clone off the template's node, and it
 # refuses an existing VM that sits on another node ("Refuse to adopt a DIFFERENT VM"). Nothing
@@ -76,8 +74,8 @@
 # is locked. The failure message says where the VM is, whether this run started it and whether it
 # runs, the migrate task's exit status, and when a shutdown request was delivered that it may still
 # be acted on. Then the play fails. A guest that was not running when the run began is never started
-# by the rescue. OpenBao's own VM is never started by the rescue either: the guard before a start
-# reads OpenBao. The message then says to start it in the Proxmox page.
+# by the rescue. When the guard before that start fails, as it does while OpenBao does not answer,
+# nothing is started either, and the message says to start the guest in the Proxmox page.
 #
 # SAFETY PROPERTIES, each deliberate:
 #   * Idempotent. Already on vm_node → no move; started only when start_after and it is stopped
@@ -405,7 +403,7 @@
     # write reads OpenBao.
     - name: "Refuse to shut down the VM this run depends on"
       ansible.builtin.assert:
-        that: (_live_move | bool) or (_decl_host not in (groups['openbao_svc'] | default([])) + (groups['semaphore_svc'] | default([])))
+        that: (_live_move | bool) or (_decl_host not in _openbao_hosts + (groups['semaphore_svc'] | default([])))
         fail_msg: >-
           Refusing: this run needs OpenBao and Semaphore, and '{{ _name }}' (vmid {{ _vmid }}) is one of
           them, so it must not be shut down for the move. Use move_mode running. Nothing was moved.
@@ -475,7 +473,7 @@
              | selectattr('key', 'match', '^(scsi|virtio|sata|ide|efidisk|tpmstate|unused)[0-9]+$')
              | map(attribute='value') | map('string')
              | reject('match', '^(?!.*cloudinit).*,media=cdrom')
-             | map('regex_replace', '^(file=)?([^,]+).*$', '\2')
+             | map('regex_replace', '^file=', '') | map('split', ',') | map('first')
              | difference(_pre.json.data.local_disks | default([]) | map(attribute='volid'))
              | sort }}
 
@@ -550,14 +548,15 @@
       ansible.builtin.assert:
         that:
           - _pre.json.data.running | default(0) | int == 1
-          - _snaps.json.data | rejectattr('name', 'equalto', 'current') | list | length == 0
+          - _snapshots | length == 0
           - _live_cpu != 'host'
         fail_msg: >-
           Refusing before any change: move_mode running needs a running guest without snapshots and with a CPU
           model other than host. '{{ _name }}' (vmid {{ _vmid }}): running
-          {{ _pre.json.data.running | default(0) }}, snapshots
-          {{ _snaps.json.data | rejectattr('name', 'equalto', 'current') | map(attribute='name') | join(', ') | default('none', true) }},
+          {{ _pre.json.data.running | default(0) }}, snapshots {{ _snapshots | join(', ') | default('none', true) }},
           CPU model {{ _live_cpu | default('the default', true) }}. Nothing was moved.
+      vars:
+        _snapshots: "{{ _snaps.json.data | map(attribute='name') | difference(['current']) }}"
       when: _live_move | bool
 
     # Dry run: report the plan and stop before the first write.
@@ -584,6 +583,7 @@
           vars:
             _o11y_restore_target_guard_candidates: ["{{ _vmid }}"]
           tags: [always]
+          when: not (_live_move | bool)
 
         - name: "Shut the guest down cleanly (move_mode stopped)"
           ansible.builtin.uri:
@@ -731,6 +731,12 @@
             - (_start_now | bool) or (_live_move | bool)
 
       rescue:
+        # A guard that fails below replaces Ansible's own record of the failure.
+        - name: "Recovery: keep the failure this recovery is for"
+          ansible.builtin.set_fact:
+            _failed_at: "{{ ansible_failed_task.name | default('a task') }}"
+            _failed_why: "{{ ansible_failed_result.msg | default('failed') }}"
+
         # Read the real state rather than assume which step failed. Every read here is allowed to fail:
         # the rescue then starts nothing it cannot see.
         - name: "Recovery: read the VM's live record"
@@ -788,12 +794,10 @@
         # Start only what this run found running, now stopped, unlocked, still named as declared, and on
         # one of the two nodes this run owns: the one it started from (the move failed) or the declared
         # one (the move landed and the start after it failed). Anywhere else is not ours to start.
-        # OpenBao's VM is not started: the guard before the start reads OpenBao, which is then down.
         - name: "Recovery: decide whether a start is safe"
           ansible.builtin.set_fact:
             _rescue_start_ok: >-
               {{ (_was_running | bool)
-                 and (_decl_host not in (groups['openbao_svc'] | default([])))
                  and (_rescue_node in [_from_node, _dest_node])
                  and (_rescue_status == 'stopped')
                  and (not (_rescue_locked | bool))
@@ -803,12 +807,21 @@
                  if (_migrate_task is defined and _migrate_task.json is defined and _migrate_task.json.data is defined)
                  else 'not reported' }}
 
-        - name: "Recovery: refresh reserved-target guard before the start"
-          ansible.builtin.include_tasks: tasks/guard-o11y-restore-target.yml
-          vars:
-            _o11y_restore_target_guard_candidates: ["{{ _vmid }}"]
-          tags: [always]
+        # The guard reads OpenBao, which may be what is down. Then nothing is started, and the report
+        # below still runs.
+        - name: "Recovery: guard the start"
           when: _rescue_start_ok | bool
+          block:
+            - name: "Recovery: refresh reserved-target guard before the start"
+              ansible.builtin.include_tasks: tasks/guard-o11y-restore-target.yml
+              vars:
+                _o11y_restore_target_guard_candidates: ["{{ _vmid }}"]
+              tags: [always]
+          rescue:
+            - name: "Recovery: start nothing when the guard fails"
+              ansible.builtin.set_fact:
+                _rescue_start_ok: false
+                _rescue_guard_failed: true
 
         # Its own task, so a refused start is recorded and the report below still runs.
         - name: "Recovery: start the guest again where it is"
@@ -854,8 +867,8 @@
               {% elif (_start_sent | bool) and (_rescue_status == 'running') %}The start after the move was sent to {{ _dest_node }} and the guest reports running.
               {% elif _start_sent | bool %}The start after the move was sent to {{ _dest_node }}, but the guest is not confirmed running (it reports '{{ _rescue_status }}'): check it by hand.
               {% elif not (_was_running | bool) %}It was not running before this run, so nothing was started.
-              {% elif (_decl_host in (groups['openbao_svc'] | default([]))) and (_rescue_status == 'stopped') %}This run cannot start it,
-              because the check before a start reads OpenBao: start vmid {{ _vmid }} on {{ _rescue_node }} in the Proxmox page.
+              {% elif _rescue_guard_failed | default(false) %}The guard before a start failed, so nothing was started. It reads OpenBao: when
+              OpenBao does not answer, start vmid {{ _vmid }} on {{ _rescue_node }} in the Proxmox page.
               {% elif _rescue_node not in [_from_node, _dest_node] %}It is on {{ _rescue_node }}, neither {{ _from_node }} nor {{ _dest_node }}: nothing was started. Check it by hand.
               {% elif (_rescue_status == 'running') and (_shutdown_sent | bool) and (_rescue_node == _from_node) %}A shutdown request was delivered and may still be acted on by the guest;
               check its state on {{ _rescue_node }}.
@@ -867,7 +880,7 @@
           ansible.builtin.fail:
             msg: >-
               Migrate of vmid {{ _vmid }} ('{{ _name }}') from {{ _from_node }} to {{ _dest_node }} failed at
-              '{{ ansible_failed_task.name | default('a task') }}': {{ ansible_failed_result.msg | default('failed') }}.
+              '{{ _failed_at }}': {{ _failed_why }}.
               Migrate task exit status: {{ _mig_exit }}. The guest is now {{ _rescue_status }}{{
               (' (' ~ _rescue_qmp ~ ')') if _rescue_qmp not in ['', _rescue_status] else '' }} on
               {{ _rescue_node }}{{ ' (locked)' if (_rescue_locked | bool) else '' }}.
