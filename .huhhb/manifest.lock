@@ -1,12 +1,14 @@
 agents|claude
-asset|plane-work-tracking|skills/plane-work-tracking/README.md|Reference for plane-work-tracking (README.md)|7395eab8011a3474629ad825961f1bd6d709f61f7904180b5ae489f82b5a66ad
+asset|plane-work-tracking|skills/plane-work-tracking/README.md|Reference for plane-work-tracking (README.md)|3d3cf26c3c284bd64fc7d6da7078e61dbbf2b8944b9409795fefdb1963f1523a
 base|.claude/settings.json|263:1005|045265061e132a4e07a3736c7cf55553d7f9c4c6e4471df590368feece4a16a5
-hook|plane-work-tracking|hooks/plane-binding.sh|Report the bound Plane module and open work|1a13f6eb1faf9fac5492536e3a118201499d27c1750922907f01f9dca0ef7728|SessionStart
-package|plane-work-tracking|0.1.7|-|Coordinate Plane work items with repository sessions
-pin|plane-work-tracking|direct|254d632ba1d07b5593f1698286cad41a9efd1b7c
-skill|plane-work-tracking|skills/plane-work-tracking/SKILL.md|Coordinate Plane work items with repository sessions|51f96d21fbb8af303e78db07cc86b278047fe79a85974db3c976346e90b98398
+hook|plane-work-tracking|hooks/plane-binding.sh|Report the bound Plane module and open work|3b3ef0b38a806b30395b7dbaed044e568664aa675ff6a8c401b16de129f4b080|SessionStart
+package|plane-work-tracking|0.1.9|-|Coordinate Plane work items with repository sessions using Bash and Git
+pin|plane-work-tracking|direct|b42a19035493b5f81facb5fde5d935805f4b0eba
+script|plane-work-tracking|skills/plane-work-tracking/scripts/claim.sh|Run with Bash during tracking to reserve claims and record work log progress in local Git configuration|f20adf71fe1245ff02c2f14b810a5b66f50d59247f7dae1d528b2bc66952a007
+skill|plane-work-tracking|skills/plane-work-tracking/SKILL.md|Coordinate Plane work items with repository sessions using Bash and Git|c498e012b25a29e3df27ceb1df5d30eb5786646f52c92ee258e03235e3f45f5a
 source|plane-work-tracking|first-party|https://github.com/uhstray-io/huhhb|packages/plane-work-tracking|self|Uhstray.io|MIT|Use the files declared by this manifest at the selected hub commit
 write|.claude/settings.json|cf01e295c7873167a934ad522288f14d3f27b41ce2e94276e23934c4e78233b6
-write|.claude/skills/plane-work-tracking/README.md|7395eab8011a3474629ad825961f1bd6d709f61f7904180b5ae489f82b5a66ad
-write|.claude/skills/plane-work-tracking/SKILL.md|51f96d21fbb8af303e78db07cc86b278047fe79a85974db3c976346e90b98398
-write|.huhhb/packages/plane-work-tracking/hooks/plane-binding.sh|1a13f6eb1faf9fac5492536e3a118201499d27c1750922907f01f9dca0ef7728
+write|.claude/skills/plane-work-tracking/README.md|3d3cf26c3c284bd64fc7d6da7078e61dbbf2b8944b9409795fefdb1963f1523a
+write|.claude/skills/plane-work-tracking/SKILL.md|c498e012b25a29e3df27ceb1df5d30eb5786646f52c92ee258e03235e3f45f5a
+write|.claude/skills/plane-work-tracking/scripts/claim.sh|f20adf71fe1245ff02c2f14b810a5b66f50d59247f7dae1d528b2bc66952a007
+write|.huhhb/packages/plane-work-tracking/hooks/plane-binding.sh|3b3ef0b38a806b30395b7dbaed044e568664aa675ff6a8c401b16de129f4b080

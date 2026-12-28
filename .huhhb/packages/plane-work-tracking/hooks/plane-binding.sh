@@ -11,7 +11,7 @@
 # never committed:
 #   branch.<b>.planeProject    Plane project UUID
 #   branch.<b>.planeModule     Plane module UUID
-#   branch.<b>.planeItem       identifier of the claimed work item (e.g. AC-612), set at claim
+#   branch.<b>.planeItem       identifier of the claimed work item (e.g. EXAMPLE-123), set at claim
 #   branch.<b>.planeItemStart  epoch seconds of the claim, for the wall-clock work log
 # Git matches these keys case-insensitively. Reads only; never writes; always exits 0.
 
@@ -24,7 +24,7 @@ esac
 [ -f "$HOME/.claude/plane-tracking.on" ] && on=1
 [ "$on" = "1" ] || exit 0
 
-git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0
+[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || exit 0
 b=$(git branch --show-current 2>/dev/null)
 
 if [ -z "$b" ]; then
@@ -42,12 +42,32 @@ else
 
   if [ -n "$item" ]; then
     case "$start" in ''|*[!0-9]*) since="an unrecorded time" ;;
-      *) since=$(date -r "$start" '+%Y-%m-%d %H:%M %Z' 2>/dev/null || date -d "@$start" '+%Y-%m-%d %H:%M %Z' 2>/dev/null || printf 'epoch %s' "$start") ;;
+      *)
+        # GNU -r reads a file. Choose the epoch syntax before using the claim value.
+        if [ "$(date -d '@0' '+%s' 2>/dev/null)" = 0 ]; then
+          since=$(date -d "@$start" '+%Y-%m-%d %H:%M %Z' 2>/dev/null) || since="epoch $start"
+        else
+          since=$(date -r "$start" '+%Y-%m-%d %H:%M %Z' 2>/dev/null) || since="epoch $start"
+        fi ;;
     esac
-    ctx="$ctx OPEN CLAIM: work item $item has been claimed since $since. Either keep working it, or finish its close-out (time log, outcome, read-back) before claiming anything else. Close it out before any branch or worktree cleanup, which deletes this config."
+    ctx="$ctx OPEN CLAIM: work item $item has been claimed since $since. Use the skill to verify ownership and reconcile any log attempt before continuing. Finish close-out (time log, outcome, read-back) before another claim or branch cleanup."
   fi
 fi
 
-esc=$(printf '%s' "$ctx" | sed 's/\\/\\\\/g; s/"/\\"/g')
+# Git values can contain every JSON control byte except NUL. Preserve UTF-8 bytes.
+esc=$(printf '%s\n' "$ctx" | LC_ALL=C awk '
+  BEGIN {
+    for (i = 1; i < 32; i++) escape[sprintf("%c", i)] = sprintf("\\u%04x", i)
+    escape["\""] = "\\\""
+    escape["\\"] = "\\\\"
+  }
+  NR > 1 { printf "\\n" }
+  {
+    for (i = 1; i <= length; i++) {
+      c = substr($0, i, 1)
+      printf "%s", (c in escape ? escape[c] : c)
+    }
+  }
+') || exit 0
 printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$esc"
 exit 0

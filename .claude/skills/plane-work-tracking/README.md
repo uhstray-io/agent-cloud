@@ -1,17 +1,15 @@
 # Plane work tracking
 
-author: Joseph A. Wisneski IV
-
 ## 1. What this is
 
-Uhstray.io tracks work in Plane, a self-hosted project tracker that replaced tududi. Plane syncs both ways with GitHub issues and pull requests. This document sets out how we use Plane when Claude Code works on one of our repositories: which fields an item carries, how labels, modules and milestones are named, how an item moves through its states, and how time is logged. The `plane-work-tracking` skill holds the step-by-step runbook that Claude Code follows (`SKILL.md`, beside this file). This README is the reference a teammate can read without it.
+Plane is a project tracker. This guide describes the `plane-work-tracking` package's workflow for agents and operators working in a repository connected to a Plane project: which fields an item carries, how labels, modules and milestones are handled, how items move through states, and how time is logged. Integrations and naming conventions vary by project, so check that project's approved labels and private configuration before applying project-specific values. The `plane-work-tracking` skill holds the step-by-step runbook (`SKILL.md`, beside this file). This README is the reference for the conventions and their rationale.
 
 ## 2. Setup
 
-1. Add the `plane-work-tracking` package with the huhhb manager.
+1. Install the `plane-work-tracking` package using the Hub manager.
 2. In your agent, invoke `plane-work-tracking` and ask it to set up Plane work tracking. It shows each change for your approval, then does two things:
    - It writes a block into the selected agent’s personal instructions, between BEGIN and END markers, so every session knows the convention. The block also repeats the PR-title rule from section 9, so agents that open pull requests without loading the skill still follow it.
-   - The session hook stays silent until this marker exists or the environment variable `HUHHB_PLANE` is set to `1`, `true`, `on` or `yes`.
+   - The session hook stays silent until the marker `~/.claude/plane-tracking.on` exists or the environment variable `HUHHB_PLANE` is set to `1`, `true`, `on` or `yes`.
 3. Check that the Plane connection works. Run `codex mcp list` or `claude mcp list` and confirm that `plane` shows as connected.
 
 The full setup steps are in the Setup section of [SKILL.md](SKILL.md).
@@ -20,7 +18,7 @@ The full setup steps are in the Setup section of [SKILL.md](SKILL.md).
 
 - **Work one item at a time.** Claim one work item, finish it or close it out, and only then claim the next one.
 - **Update the item before you move on.** Close-out is part of the work. The time log, the outcome comment and the state come before any other item.
-- **Create work items in Plane, not as GitHub issues.** Plane is the only tracker for new work. GitHub issues reach Plane only when labelled `plane` (section 9).
+- **Create new work items in Plane.** If the project imports GitHub issues, the configured integration determines which issues reach Plane (section 9).
 - **Pull requests are still created on GitHub.** Plane follows them once they are open.
 - **No bulk backfill.** Existing items are conformed to this convention when a session touches them. Nobody sweeps the backlog in one pass.
 - **Priority is never `none` on an item a session touches.** See section 6.
@@ -31,10 +29,10 @@ The full setup steps are in the Setup section of [SKILL.md](SKILL.md).
 |---|---|---|
 | Assignee | The person doing the work. When Claude Code claims an item, it assigns the Plane user it is signed in as. | Section 3 |
 | Priority | One of the four levels in the rubric. Never `none`. | Section 6 |
-| Type label | Exactly one type label. | Section 5 |
-| Area label | One or more area labels for the product the item belongs to. | Section 5 |
-| Module | The module the work belongs to. | Section 7 |
-| Milestone | The release the work ships in. | Section 8 |
+| Type label | Exactly one type label from the project's approved set. | Section 5 |
+| Area label | One or more area labels from the project's approved set. | Section 5 |
+| Module | The module the work belongs to, using the project's convention. | Section 7 |
+| Milestone | The release tag for the work. | Section 8 |
 | Relations | Dependencies and links to other items. | Section 12 |
 | Parent | Set only on a sub-item created for work found mid-item. | Section 11 |
 | Time log | Elapsed minutes logged when the session leaves the item. | Section 10 |
@@ -43,7 +41,7 @@ The full setup steps are in the Setup section of [SKILL.md](SKILL.md).
 
 Labels come in two layers.
 
-**Type labels** say what kind of change an item is. Every item gets exactly one. We reuse the names of GitHub's existing labels where they fit.
+**Type labels** say what kind of change an item is. Every item gets exactly one. The names below are generic examples; use the project's approved type-label names.
 
 | Label | Use it for |
 |---|---|
@@ -57,17 +55,16 @@ Labels come in two layers.
 | `security` | A security fix or hardening change. |
 | `dependencies` | Updating a dependency. |
 
-The shared type labels are declared in `platform/services/plane/schema.yml` in the agent-cloud repository. They are declared under `labels:` only. They are not listed under `item_labels`, because each session picks a type for each item. They reach Plane after the `dev` branch is promoted to `main` and the sync runs. Until then, a session that needs a missing type label creates it in Plane under the same name, and the sync adopts it by name.
+Use the project's approved type-label set. The names above are generic examples; check the project's current labels and private configuration for the exact available names and any creation process. If a needed label is missing, follow that project's documented policy or ask its maintainer before creating one.
 
-**Area labels** say which product an item belongs to. They are created per project, and they reuse the names of that repository's existing GitHub labels. An item can carry more than one.
+**Area labels** say which product or area an item belongs to. An item can carry more than one. Use the connected project's approved area labels; do not assume they match another repository's labels or an external tracker.
 
-| Project | Area labels |
-|---|---|
-| agent-cloud | `platform`, `playbooks`, `semaphore`, `netbox`, `go` |
-| zerds | `rust`, `github_actions`, `batch-1-polish`, `batch-2-bug`, `batch-3-feature`, `needs-owner`, `needs-windows` |
-| huhhb | `skills` |
+| Placeholder | Meaning | Where it comes from |
+|---|---|---|
+| `<project-key>` | A stand-in for the key used by a connected Plane project in project-specific examples. | The selected project's settings or approved private configuration. |
+| `<area-label>` | A stand-in for an area label available to that project. | The project's approved labels and private configuration. |
 
-A new area is proposed to the owner, confirmed, and then created with the same name as its GitHub label. Label names are permanent. The sync matches labels by name and never deletes them, so choose a name you can live with.
+Propose a new area label to the project owner and get confirmation before creating it. Follow the project's naming and integration rules, since labels may be used by other workflows.
 
 ## 6. Priority rubric
 
@@ -82,7 +79,7 @@ A new area is proposed to the owner, confirmed, and then created with the same n
 
 ## 7. Modules and worktrees
 
-**Modules.** In a repository that uses OpenSpec, a module is an OpenSpec change. The sync creates these modules, so you do not create them by hand. In repositories that do not use OpenSpec (zerds, today), a module is one feature or one plan phase. A session creates it through the Plane MCP server after the owner confirms the name.
+**Modules.** Module meaning and creation depend on the project. Where a project's sync creates modules from OpenSpec changes, use the synced module rather than creating a duplicate by hand. Otherwise, follow the project's module convention and get the required confirmation before creating one.
 
 **Binding a worktree to a module.** Each worktree works on one module. The binding lives in git config on the worktree's branch, so it travels with the worktree and is never committed:
 
@@ -93,30 +90,28 @@ git config branch.<branch>.planeModule <module-id>
 
 The session hook reads these keys at session start and tells the session which module the branch is bound to. If the branch has no module, the hook says so, and the session asks which module to use before it claims any tracked work. The session then records the answer with the two commands above.
 
-**Working through a module.** Open items in the bound module are picked in this order:
+**Working through a module.** Open items in the bound module are picked in this order, adapted to the project's planning convention:
 
 1. Items with no open `blocked_by` relation come first.
-2. Among those, work follows the OpenSpec task number order.
+2. Among those, use the project's task order; for OpenSpec tasks, compare task numbers numerically.
 3. If every open item is blocked, the session stops and asks. It never starts a blocked item.
 
-A branch holds one claim at a time. A session that finds a claim already recorded on its branch, left by another session or an earlier one, never overwrites it. At close-out a session clears only its own claim.
+A branch holds one claim at a time. Use the skill's `scripts/claim.sh` helper for all claim changes. It reserves the branch under a short Git-directory lock before the session changes the assignee or state. All writers must follow that protocol. If a reservation exists, verify the earlier session has stopped and reconcile its work before continuing. A shared Plane account does not identify a session.
 
 Before you write a filter for Plane, check the query syntax with the `get_pql_reference` tool of the Plane MCP server.
 
 ## 8. Milestones are releases
 
-- A milestone's title is the exact tag the work ships in, for example `v0.15.0`.
+- A milestone's title is the exact release tag the work ships in.
 - Its `target_date` is the planned cut date for that release.
-- Prereleases tagged `-dev.N` are not milestones.
-- agent-cloud tags releases as `vX.Y.Z`, with `-dev.N` prereleases. zerds tags releases as `vX.Y.Z`. Neither repository uses GitHub milestones.
-- Plane's Releases feature is not available on our plan (the API returns HTTP 402). Milestones stand in for releases until that changes.
-- When no existing milestone fits the work, the session proposes the next version, based on the latest tag. The repository owner confirms the version before the milestone is created.
+- Prereleases tagged with a `-dev.N` suffix are not milestones.
+- Use the project's current release tags and version rule. When no existing milestone fits the work, propose the next version and get the repository owner's confirmation before creating it.
 
 ## 9. Lifecycle and GitHub mapping
 
 **Pickup.** Claiming an item moves it to In Progress.
 
-**After a pull request opens, Plane owns the state.** Plane's GitHub integration moves the item as the pull request moves. Do not fight it by setting the state back by hand. The mapping for pull requests is:
+**After a pull request opens, Plane may own the state.** Where configured, the GitHub integration moves the item as the pull request moves. Do not fight an active mapping by setting the state back by hand. For example, a project may use this pull request mapping.
 
 | GitHub pull request state | Plane state |
 |---|---|
@@ -127,52 +122,40 @@ Before you write a filter for Plane, check the query syntax with the `get_pql_re
 | Merged | Done |
 | Closed | Cancelled |
 
-The mapping for issues is:
+The same project may use this issue mapping.
 
 | GitHub issue state | Plane state |
 |---|---|
 | Open | Todo |
 | Closed | Done |
 
-**Issue sync is label-gated in both directions** ([docs.plane.so/integrations/github](https://docs.plane.so/integrations/github)):
+**Issue sync is label-gated in both directions** ([Plane GitHub integration documentation](https://docs.plane.so/integrations/github)):
 
-- **Plane to GitHub: we don't use it.** Plane is the only tracker for new work. A Plane item becomes a GitHub issue only if it carries the `github` label, and we never add that label.
-- **GitHub to Plane: label the issue `plane`.** A GitHub issue reaches Plane only when it carries the `plane` label. When a session meets an open GitHub issue that has no Plane item, it handles that one issue:
-  1. It creates the `plane` label in the repository if the label is missing.
-  2. It adds the label to the issue.
-  3. It conforms the resulting Plane item like any other.
+- **Plane to GitHub:** The package never adds the `github` label to Plane items, so it does not create GitHub issues from Plane.
+- **GitHub to Plane:** The package default uses the `plane` label for an individual issue import. Verify that label and mapping in the project's approved integration documentation and private configuration first; use the project's documented label if it differs. Handle one qualifying issue at a time and conform its Plane item like any other. Never label or import a backlog in bulk.
 
-  Sessions never label the backlog in bulk.
+Mappings are project-specific. Treat the tables above as examples, not as a record of any project's configuration. Check the project's approved integration documentation and private configuration; if the mapping is not documented, ask a project administrator.
 
-A side effect is expected. Opening a pull request moves the item to Todo, or to Backlog for a draft. If you see that after a pull request opens, the mapping is working as intended.
+**Pull request titles.** Where the project uses Plane's documented reference format, a pull request title carries exactly one work item ID in square brackets at the end of the summary. For example, `feat(scope): update the guide [EXAMPLE-123]`. A bracketed ID links the item and may trigger the configured state mapping. A bare ID, such as `EXAMPLE-456` with no brackets, only creates a link. Other related items appear as bare IDs in the body. Check the project's approved pull request convention and Plane's [reference formats](https://docs.plane.so/integrations/github#reference-formats).
 
-The mapping is set per project in Plane's admin screens, and the Plane API does not expose it. The tables above record the intended configuration. If an item's state does not follow the table after a pull request, tell the repository owner.
-
-**Pull request titles.** A pull request title carries exactly one work item ID in square brackets, at the end of the summary. For example, `feat(plane): add work-tracking skill [AC-123]`. The bracketed form links the item and runs the state mapping above. A bare ID, such as `AC-123` with no brackets, only creates the link. Other items that the pull request relates to appear as bare IDs in the body. Plane's documentation of these formats is at [docs.plane.so/integrations/github#reference-formats](https://docs.plane.so/integrations/github#reference-formats).
-
-**Close-out states.** A session sets the state by hand only where automation does not own it: Cancelled, or Done when the work has no pull request.
+**Close-out states.** Leave state changes to a confirmed active PR mapping. Otherwise follow the project's manual state process, even when a pull request names the item.
 
 ## 10. Time tracking
 
-Time is wall clock. The session records the start time when it claims an item, and it logs the elapsed minutes when it leaves the item. Plane's work log takes a duration in minutes, not a start and end time, so the start time is kept in git config until close-out. Time tracking is a per-project setting in Plane. If it is off, the work log is refused. The session turns it on for that project and logs the time. If the session is not allowed to change project settings, it asks a project admin to enable time tracking and keeps the claim until it can log.
+The skill records wall-clock seconds locally and logs whole minutes in Plane. Each work interval has a unique segment ID. The helper records a pending attempt before the session sends the log with that ID. The session verifies the entry in Plane before marking it logged. A later failure in commenting or cleanup does not authorize another log. If the outcome is uncertain, preserve the claim and reconcile it. If tracking is disabled, ask the project administrator to enable it.
 
-If a session finds a claim left open by an earlier session, it first logs that earlier stretch.
-
-- It takes the later of the branch's last commit time and the newest change to an uncommitted or untracked file as the end of that stretch, rather than the present, so overnight idle time does not count as work. It does not ask you to confirm it.
-- If that end is older than the claim, or neither time can be read, the session logs the item's time estimate in minutes or hours, or 1 minute when the item has none, and names that basis in the work log.
-
-It then restarts the clock and either carries on with the item or closes it out.
+For an interrupted session, use the later available time from its last branch commit and the newest uncommitted or untracked change. Skip idle time. If either endpoint is missing, invalid or in the future, or the end precedes the start, use the item's time estimate in minutes or hours, or one minute without a time estimate. Record the basis. Confirm the earlier segment before restarting the clock or finishing close-out. See the runbook's logging and interrupted claims section for exact commands.
 
 ## 11. New work found mid-item
 
 When work turns up in the middle of an item, create a sub-item for it:
 
-1. Choose its milestone. It is normally the parent's milestone. If the parent's release has already shipped, the session proposes the next open milestone, and the owner confirms it before anything is created, even when that milestone already exists.
+1. Choose its milestone. It is normally the parent's milestone. If the parent's release has already shipped, propose the next open release milestone and get the owner's confirmation before creating anything, even when that milestone already exists.
 2. Create the work item in Plane, with its parent set to the item you are working on.
 3. Give it the parent's module and the milestone from step 1.
 4. Conform it like any other item: priority, type and area labels, relations.
 
-Edit the OpenSpec change's `tasks.md` only when the plan's scope changes. The sync reads OpenSpec changes from the default branch only. Adding discovered work to `tasks.md` on a feature branch would create a second copy of an item that already exists as a sub-item.
+Where the project syncs OpenSpec tasks, edit the change's `tasks.md` only when the plan's scope changes. Follow the project's documented sync source and avoid adding a duplicate task for work already represented as a sub-item.
 
 ## 12. Relations
 
@@ -192,12 +175,12 @@ Dependencies use `blocked_by` and `blocking`. The `high` priority in section 6 i
 
 Before you move to any other item, and before any branch or worktree cleanup, work through this list.
 
-- [ ] Log the elapsed minutes as a work log entry, with a one-line description.
+- [ ] Verify one log for the segment, including its ID and time basis.
 - [ ] Comment on the item with the outcome and the pull request link.
-- [ ] Set the state only where automation does not own it (Cancelled, or Done with no pull request).
+- [ ] Verify which state changes automation owns. Follow the project's manual process for the rest.
 - [ ] Bring the relations up to date.
 - [ ] Read the item back and check every field in section 4.
-- [ ] Clear `planeItem` and `planeItemStart` from the branch's git config.
+- [ ] Use the helper to close only the matching branch, item, start and segment after read-back.
 
 Run this checklist before any branch or worktree cleanup. `git branch -d` deletes the branch's `branch.<b>.*` config, start time included, so close-out must come first.
 
@@ -205,9 +188,9 @@ If a session ends before close-out, the next session start shows an open claim a
 
 ## 14. Opting out
 
-1. Delete the marker file `~/.claude/plane-tracking.on`. The session hook then stays silent.
+1. Delete the marker file `~/.claude/plane-tracking.on`, if you enabled tracking with it. The hook stays silent when both opt-ins are off.
 2. Unset `HUHHB_PLANE` if you set it.
-3. Remove the block between the BEGIN and END markers in `~/.claude/CLAUDE.md`.
-4. Optionally, remove the branch keys with `git config --unset branch.<branch>.planeProject` and the matching `planeModule`, `planeItem` and `planeItemStart` keys. The hook ignores them while it is off.
+3. Remove the block between the BEGIN and END markers from the personal instructions file updated during setup.
+4. Keep outstanding claims intact. Once the helper has closed the last claim, you may remove the branch’s project and module bindings. The hook ignores them while it is off.
 
-The session hook is `.huhhb/packages/plane-work-tracking/hooks/plane-binding.sh`.
+The package hook source is `hooks/plane-binding.sh`.
