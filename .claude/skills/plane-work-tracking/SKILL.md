@@ -21,8 +21,13 @@ Run when asked to "set up Plane work tracking". Show every change before writing
 - [ ] `member me` (Plane MCP) returns your user. Never hard-code a member id; resolve it per session.
 - [ ] Resolve the active personal instructions file (Codex `$CODEX_HOME/AGENTS.md`, default `~/.codex/AGENTS.md`, respecting an active `AGENTS.override.md`; Claude Code `~/.claude/CLAUDE.md` or its configured equivalent). Back it up if present, then add the block below between its own markers. Replace an
       existing copy of the block; never touch the rest of the file. Show the diff, write on approval.
-- [ ] Set `HUHHB_PLANE=1` in the agent environment or use the existing Claude marker `~/.claude/plane-tracking.on`. This enables the package's SessionStart hook that reports the
-      worktree's binding and any open claim.
+- [ ] Set `HUHHB_PLANE=1` or use the existing marker `~/.claude/plane-tracking.on` to enable
+      an installed SessionStart hook. Neither opt-in installs a hook. With `--agents claude`,
+      only Claude receives the hook. Codex has no hook from that installation.
+- [ ] On a host without a reminder, verify `branch=$(git branch --show-current)` is nonempty.
+      Read each binding and claim field with `git config --local --get "branch.$branch.$field"`
+      for `planeProject`, `planeModule`, `planeItem`, `planeItemStart` and `planeItemLog`.
+      Check the log field even if the item is absent. Reconcile any receipt before claiming.
 
 ```markdown
 # >>> PLANE WORK TRACKING (BEGIN — delete this whole block to revert) >>>
@@ -123,6 +128,13 @@ and links before redoing close-out.
 - **Logged** (`logged:<segment>`). Skip creation even if a later step failed. Finish close-out
   or run `track resume "$item" "$start" "$segment"` to start fresh work. Save its new segment
   and start. Never log the previous interval a second time.
+- **Resuming** (`resuming:<new-start>:<item>:<start>:<segment>`). Confirm the original owner
+  and logged interval. Retry `track resume "$item" "$start" "$segment"` with the **original**
+  values. A retry uses the retry time if the original start remains and preserves a new start
+  already written. To finish instead, complete outcome and
+  read-back and run `track close` with the same original arguments. Never log again or edit
+  the start by hand. If the new `ready` record was written but the output was lost, read the
+  new segment and start from the verified branch before continuing. Stop on any mismatch.
 - **Closing** (`closing:<item>:<start>:<segment>`). If cleanup was interrupted, verify the
   original owner and completed read-back. Repeat only the identical `track close` command
   using the recorded values, even if the start or item has already been cleared. Never

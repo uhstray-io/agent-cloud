@@ -88,7 +88,7 @@ git config branch.<branch>.planeProject <project-id>
 git config branch.<branch>.planeModule <module-id>
 ```
 
-The session hook reads these keys at session start and tells the session which module the branch is bound to. If the branch has no module, the hook says so, and the session asks which module to use before it claims any tracked work. The session then records the answer with the two commands above.
+On a host where it is installed and enabled, the session hook reads these keys at session start and tells the session which module the branch is bound to. If the branch has no module, the hook says so, and the session asks which module to use before it claims any tracked work. The session then records the answer with the two commands above.
 
 **Working through a module.** Open items in the bound module are picked in this order, adapted to the project's planning convention:
 
@@ -184,7 +184,9 @@ Before you move to any other item, and before any branch or worktree cleanup, wo
 
 Run this checklist before any branch or worktree cleanup. `git branch -d` deletes the branch's `branch.<b>.*` config, start time included, so close-out must come first.
 
-If a session ends before close-out, the next session start shows an open claim and asks you to finish it before you claim anything new.
+A missing reminder does not prove that cleanup finished. The hook stops reporting an open claim once the item is cleared, even if the final receipt remains. Before claiming, set `branch` to the verified, nonempty output of `git branch --show-current`. Before deletion, set `branch` to the name of the branch being deleted. In either case, run `git config --local --get "branch.$branch.planeItemLog"`. If a receipt remains, finish close-out on the original branch before deleting it.
+
+If only `closing:<item>:<start>:<segment>` remains, verify the original owner, log and completed read-back. Retry the identical `track close "$item" "$start" "$segment"` from [the runbook](SKILL.md) with the original values. Never create another log or clear the receipt by hand. If the common Git directory still contains `plane-claim.lock`, stop until the owner confirms no operation is active and reconciles the claim before removing a stale lock.
 
 ## 14. Opting out
 

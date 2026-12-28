@@ -63,6 +63,40 @@ fi
 token=${4:-}
 [[ $token =~ ^segment\.[A-Za-z0-9]+$ && $record == *:"$token" ]] || fail 'Segment changed.'
 
+# Reserve the new start before changing either field. Only the final ready write
+# publishes a new segment, so a retry never needs to recreate the previous log.
+if [[ $action == resume && $# == 4 && $record == "logged:$token" ]]; then
+  matches || fail 'Item or start changed.'
+  record="resuming:$now:$item:$expected:$token"
+  set_key planeItemLog "$record"
+fi
+if [[ $record == resuming:* ]]; then
+  target=${record#resuming:}
+  target=${target%%:*}
+  [[ $# == 4 && $target =~ ^[1-9][0-9]*$ && $record == "resuming:$target:$item:$expected:$token" &&
+     $current == "$item" && ( $start == "$expected" || $start == "$target" ) ]] || fail 'Resume ownership changed.'
+  case $action in
+    resume)
+      # A failed start write must not charge the wait until retry.
+      if [[ $start == "$expected" && $target != "$now" ]]; then
+        target=$now
+        set_key planeItemLog "resuming:$target:$item:$expected:$token"
+      fi
+      start=$target
+      set_key planeItemStart "$start"
+      new_segment
+      exit 0 ;;
+    close)
+      # Restore the original pair before handing off to retryable cleanup.
+      if [[ $start != "$expected" ]]; then
+        start=$expected
+        set_key planeItemStart "$start"
+      fi
+      record="logged:$token" ;;
+    *) fail 'Finish the interrupted resume or close first.' ;;
+  esac
+fi
+
 # Keep a receipt until the last unset so a retry can verify already-cleared fields.
 if [[ $action == close && $# == 4 ]]; then
   receipt="closing:$item:$expected:$token"
@@ -110,10 +144,5 @@ case $action in
     else
       set_key planeItemLog "ready:$token"
     fi ;;
-  resume)
-    [[ $# == 4 && $record == "logged:$token" ]] || fail 'Confirm the log first.'
-    start=$now
-    set_key planeItemStart "$start"
-    new_segment ;;
   *) fail 'Expected claim, adopt, begin-log, confirm-log, rejected-log, resume or close.' ;;
 esac
