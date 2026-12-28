@@ -19,16 +19,20 @@
 # that guest. While a node listed in proxmox_nodes_kept_off is offline, its guests and its files cannot be read: its listed
 # guests are reported as not checked. Any other node that is not online refuses the run. Proxmox leaves a guest the token may not see out of its
 # listing, so a token without VM.Audit on /vms refuses the run, and so does a disk on the storage that belongs to no listed
-# guest. To undo a change, declare the old value and run again; true checks no guest.
+# guest. A guest that is being moved refuses the run too. To undo a change, declare the old value and run again; true
+# checks no guest.
 #
 # Dry run and confirm: an empty confirm_apply is a dry run. It sends only GET requests, prints the plan and its sha256,
-# and writes nothing. The real run writes only when confirm_apply equals that sha256. A storage that already holds the
-# declared mark writes nothing, whatever confirm_apply holds.
+# and writes nothing. The real run writes only when confirm_apply equals that sha256. When guests are checked, the sha256
+# also covers the node of each guest and the nodes that are offline, so a guest that moved or could no longer be checked
+# since the dry run needs a new one. A storage that already holds the declared mark writes nothing, whatever confirm_apply
+# holds.
 #
 # Write: one PUT /storage/<id> with shared and the digest of the storage configuration the plan read, so Proxmox refuses
 # it when that configuration changed in between. It needs Datastore.Allocate on /storage; without it Proxmox refuses the
-# one write. The storage is then read back: the mark must be the declared one and no other setting may differ. No file is
-# moved or deleted, and the play sends no DELETE.
+# one write. The storage is then read back: the mark must be the declared one and no other setting may differ. When guests
+# were checked, they are listed again too, and the run fails when one moved, or began to, after its disks were checked. That
+# failure leaves the new mark in place. No file is moved or deleted, and the play sends no DELETE.
 #
 # Verify: --tags verify sends only GET requests and fails unless the storage holds the declared mark. It ends before the
 # guests are read and before the write, so a task added after that point never runs in it.
@@ -64,6 +68,14 @@
     _bao_role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
     _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
     _kept_off: "{{ proxmox_nodes_kept_off | default([]) }}"
+    # Where Proxmox lists each guest, read from _guests at each use. A move takes the migrate lock before it looks at the
+    # guest's disks, and the guest stays on its old node in the listing until the move ends.
+    _places: >-
+      {%- set out = [] -%}
+      {%- for g in _guests -%}
+      {%- set _ = out.append(g.vmid ~ (' is leaving ' if g.lock | default('') == 'migrate' else ' on ') ~ g.node) -%}
+      {%- endfor -%}
+      {{ out }}
   tasks:
     - name: Refuse the declarations as extra vars
       ansible.builtin.assert:
@@ -183,6 +195,11 @@
               Refused before any write: {{ _offline | difference(_kept_off) | join(', ') }} is not online and not listed in
               proxmox_nodes_kept_off, so the disks of its guests cannot be checked.
 
+        - name: Refuse while a guest is being moved
+          ansible.builtin.assert:
+            that: _places | select('search', ' is leaving ') | length == 0
+            fail_msg: "Refused before any write: guest {{ _places | select('search', ' is leaving ') | join(', ') }}. Run again when the move has ended."
+
         - name: Require a token that sees every guest
           ansible.builtin.assert:
             that: _sees_guests | bool
@@ -253,7 +270,11 @@
 
     - name: Compute the plan
       ansible.builtin.set_fact:
-        _plan_sha: "{{ {'storage': _storage, 'shared': _want | int, 'digest': _live.digest} | to_json(sort_keys=True) | hash('sha256') }}"
+        _places_checked: "{{ _places }}"
+        _plan_sha: >-
+          {{ {'storage': _storage, 'shared': _want | int, 'digest': _live.digest,
+              'checked': {'places': _places, 'offline': _offline} if _check_guests | bool else {}}
+             | to_json(sort_keys=True) | hash('sha256') }}
         _missing: "{{ _volumes | default([]) | rejectattr('here') | map(attribute='text') | list }}"
 
     - name: Report the plan
@@ -314,17 +335,21 @@
             that: _write_status | int == 200
             fail_msg: "Proxmox did not confirm the write to storage {{ _storage }}: HTTP {{ _write_status }}: {{ _write_message }}. Run the dry run: shared_now is the mark it holds."
 
-        - name: Read the storage back
+        - name: Read the storage and the guests back
           ansible.builtin.uri:
-            url: "{{ _pve_host }}/api2/json/storage/{{ _storage }}"
+            url: "{{ _pve_host }}/api2/json/{{ item }}"
             headers:
               Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
+          loop:
+            - "storage/{{ _storage }}"
+            - cluster/resources?type=vm
           register: _readback
           no_log: true
 
-        - name: Keep the storage as it is now
+        - name: Keep the storage and the guests as they are now
           ansible.builtin.set_fact:
-            _after: "{{ _readback.json.data }}"
+            _after: "{{ _readback.results[0].json.data }}"
+            _guests: "{{ _readback.results[1].json.data | sort(attribute='vmid') }}"
           no_log: true
 
         # content is a set that Proxmox prints in no fixed order.
@@ -338,3 +363,15 @@
               - _after.content.split(',') | sort == _live.content.split(',') | sort
             fail_msg: "Storage {{ _storage }} does not read back as declared: shared is {{ _after.shared | default(0) }}. Compare its settings in Proxmox."
             success_msg: "Storage {{ _storage }} now has shared {{ _after.shared | default(0) }}; no other setting changed."
+
+        # A guest that moved while the storage was still marked shared left its disk on the old node.
+        - name: Require every guest where its disks were checked
+          ansible.builtin.assert:
+            that: _places == _places_checked
+            fail_msg: >-
+              The new mark is written, but the guests are not where their disks were checked. Checked:
+              {{ _places_checked | difference(_places) | join(', ') or 'none' }}. Now:
+              {{ _places | difference(_places_checked) | join(', ') or 'none' }}. A guest that moved in between may
+              have left its disk in storage {{ _storage }} on the node it was checked on. Find the disk before you start or
+              move that guest.
+          when: _check_guests | bool

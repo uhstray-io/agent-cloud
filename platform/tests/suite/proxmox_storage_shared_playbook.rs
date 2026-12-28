@@ -7,6 +7,8 @@
 //! - Taking the mark away is refused, before any write, while a guest volume is not on its guest's node, and while a
 //!   node that is not declared as kept off is offline, and while the token may not see every guest: by its rights, or
 //!   because a disk on the storage belongs to no listed guest. A guest on a kept-off node is named as not checked.
+//! - A guest that is being moved refuses the run. The sha256 covers where each guest is and which nodes are offline, and a
+//!   guest that moved during the run fails it after the write.
 //! - Declaring the old value again undoes the change, and checks no guest.
 //! - A storage that already holds the mark checks no guest and sends no write, whatever confirm_apply holds.
 //! - A wrong confirm_apply, check mode and a storage of another type send no write.
@@ -94,6 +96,9 @@ struct Api {
     before: Value,
     after: Value,
     nodes: Value,
+    /// The guests Proxmox lists before the write, and after it.
+    guests: Value,
+    guests_after: Value,
     /// The disks of guest 212, as the `pending` answer shows them.
     disks: Vec<Value>,
     /// What `local` holds on node `beta`, where guest 212 is.
@@ -115,11 +120,17 @@ fn api() -> Api {
     let mut after = storage(json!(0));
     after["digest"] = json!("ffffffffffffffffffffffffffffffffffffffff");
     after["content"] = json!("backup,images,iso");
+    let guests = json!([{"vmid": 212, "name": "idp", "node": "beta", "type": "qemu"},
+                        {"vmid": 210, "name": "store", "node": "alpha", "type": "qemu", "lock": "backup"},
+                        {"vmid": 300, "name": "box", "node": "alpha", "type": "lxc"},
+                        {"vmid": 106, "node": "parked", "type": "qemu"}]);
     Api {
         before: storage(json!(1)),
         after,
         nodes: json!([{"node": "alpha", "status": "online"}, {"node": "beta", "status": "online"},
                       {"node": "parked", "status": "offline"}]),
+        guests: guests.clone(),
+        guests_after: guests,
         // nvme0 is no Proxmox disk key today: a volume is found by its value, whatever its key and wherever in the value.
         disks: vec![json!({"key": "nvme0", "value": format!("{DISK},iothread=1,size=32G")})],
         // A backup may outlive its guest, so the one of 999 is no sign of a hidden guest.
@@ -140,21 +151,20 @@ fn mount(server: &Server, api: &Api) {
             .and(matchers::path(path.to_owned()))
             .respond_with(seed::reply(200, &json!({"data": data})))
     };
-    server.mount(
-        get(STORAGE, api.before.clone())
-            .up_to_n_times(1)
-            .with_priority(1),
-    );
-    server.mount(get(STORAGE, api.after.clone()));
+    // The first read of each gets the state before the write, every later one the state after it.
+    for (path, before, after) in [
+        (STORAGE, &api.before, &api.after),
+        (
+            "/api2/json/cluster/resources",
+            &api.guests,
+            &api.guests_after,
+        ),
+    ] {
+        server.mount(get(path, before.clone()).up_to_n_times(1).with_priority(1));
+        server.mount(get(path, after.clone()));
+    }
     server.mount(get("/api2/json/nodes", api.nodes.clone()));
     server.mount(get("/api2/json/access/permissions", api.privileges.clone()));
-    server.mount(get(
-        "/api2/json/cluster/resources",
-        json!([{"vmid": 212, "name": "idp", "node": "beta", "type": "qemu"},
-               {"vmid": 210, "name": "store", "node": "alpha", "type": "qemu"},
-               {"vmid": 300, "name": "box", "node": "alpha", "type": "lxc"},
-               {"vmid": 106, "node": "parked", "type": "qemu"}]),
-    ));
     let mut settings = api.disks.clone();
     settings.extend([
         json!({"key": "ide2", "value": "none,media=cdrom"}),
@@ -390,6 +400,43 @@ fn a_disk_of_a_guest_that_is_not_listed_refuses_the_run() {
 }
 
 #[test]
+fn a_guest_that_moves_refuses_the_run_or_fails_it_after_the_write() {
+    let mut leaving = api();
+    leaving.guests[0]["lock"] = json!("migrate");
+    let (server, out) = converge(&leaving, "", &[]);
+    refused_before_any_write(&server, &out, "guest 212 is leaving beta.");
+
+    let sha = dry_sha(&api());
+    for (key, value, now) in [
+        ("node", "alpha", "212 on alpha"),
+        ("lock", "migrate", "212 is leaving beta"),
+    ] {
+        let mut moved = api();
+        moved.guests_after[0][key] = json!(value);
+        let (server, out) = converge(&moved, &sha, &[]);
+        assert!(!out.ok, "{key}: {}", out.out);
+        assert_eq!(writes(&server).len(), 1);
+        let named = format!("Checked: 212 on beta. Now: {now}.");
+        assert!(out.out.contains(&named), "{key}: {}", out.out);
+    }
+}
+
+#[test]
+fn the_sha256_covers_where_each_guest_is_and_which_nodes_are_offline() {
+    let sha = dry_sha(&api());
+    let mut moved = api();
+    moved.guests[3]["node"] = json!("alpha2");
+    let mut offline = api();
+    let nodes = offline.nodes.as_array_mut().unwrap();
+    nodes.push(json!({"node": "gamma", "status": "offline"}));
+    offline.kept_off = json!(["parked", "gamma"]);
+    for changed in [moved, offline] {
+        let (server, out) = converge(&changed, &sha, &[]);
+        refused_before_any_write(&server, &out, "is not the sha256 this plan prints");
+    }
+}
+
+#[test]
 fn a_verify_run_passes_only_on_the_declared_mark_and_never_writes() {
     let sha = dry_sha(&api());
     let (server, out) = converge(&api(), &sha, &["--tags", "verify"]);
@@ -417,6 +464,8 @@ fn declaring_the_old_value_undoes_the_change_and_checks_no_guest() {
     api.on_beta = json!([]);
     api.kept_off = json!([]);
     let sha = dry_sha(&api);
+    // Where the guests are plays no part in this direction.
+    api.guests[0]["node"] = json!("alpha");
     let (server, out) = converge(&api, &sha, &[]);
     assert!(out.ok, "{}", out.out);
     assert!(writes(&server)[0].contains(&"shared=1".to_owned()));
