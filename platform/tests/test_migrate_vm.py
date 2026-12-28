@@ -1,14 +1,15 @@
-"""migrate-vm.yml moves ONE declared VM offline to its declared node, and refuses before any write.
+"""migrate-vm.yml moves ONE declared VM to its declared node, stopped or running, and refuses before any write.
 
 The decision tests run the playbook's OWN tasks, found by name, through ansible-playbook on localhost
 against synthetic cluster, precondition, configuration and recovery data, so a refusal, a no-write
 path or a rescue decision is exercised, not only read. The structural pins read the playbook's own
 order: every write after a fresh guard and after a dry-run stop, the checks before the first write,
-the offline body, the bounded waits, and no forced stop. The run tests need ansible-playbook.
+the migrate body of each mode, the bounded waits, and no forced stop. The run tests need ansible-playbook.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -31,8 +32,8 @@ NODE_INCLUDE = "tasks/assert-node-cpu-model.yml"
 # and the rescue's start.
 WRITE_NAMES = (
     "Start the guest on its declared node (already there, stopped, start_after true)",
-    "Shut the guest down cleanly (a move takes a stopped guest only)",
-    "Migrate the VM offline to the declared node (target and targetstorage only)",
+    "Shut the guest down cleanly (move_mode stopped)",
+    "Migrate the VM to the declared node",
     "Start the guest on its declared node after the move",
     "Recovery: start the guest again where it is",
 )
@@ -49,11 +50,12 @@ PRE_ALLOWED = {
 }
 PRE_CLEAN = {"json": {"data": {"allowed_nodes": ["apollo", "ariel"], "local_resources": [], "local_disks": []}}}
 PLANE = {"vmid": 225, "name": "plane"}
+PLAY_VARS = next(p for p in playbook_yaml.plays(PLAYBOOK) if "_start_after_text" in p.get("vars", {}))["vars"]
 
 
 def _flat():
-    """Every task of the playbook's own plays in file order, block and rescue children included."""
-    return [t for play in playbook_yaml.plays(PLAYBOOK) for t in playbook_yaml.tasks(play.get("tasks", []))]
+    """Every task of the playbook's own plays in file order, block and rescue children included. Read only."""
+    return [t for play in playbook_yaml.load(PLAYBOOK) for t in playbook_yaml.tasks(play.get("tasks", []))]
 
 
 def find_task(name):
@@ -96,6 +98,7 @@ DEFAULTS = {
     "_was_running": True,
     "_start_after": True,
     "_start_now": True,
+    "_live_move": False,
     "_live": {"node": "ariel", "name": "plane", "type": "qemu", "status": "running"},
     "_pre": PRE_CLEAN,
     "_at_dest": {"json": {"data": {"status": "running", "lock": ""}}},
@@ -153,6 +156,14 @@ def _result(out, key="RESULT="):
     return line.split(key, 1)[1].rstrip('"')
 
 
+def _results(tmp_path, expr, cases):
+    """What expr renders for each case's variables, in one run."""
+    tasks = [{**_echo(expr, f"CASE-{i}="), "vars": case} for i, case in enumerate(cases)]
+    rc, out = run_play(tmp_path, {}, tasks)
+    assert rc == 0, out
+    return [_result(out, f"CASE-{i}=") for i in range(len(cases))]
+
+
 # ── structure: the playbook's own order ──────────────────────────────────────────────────────────
 
 
@@ -171,24 +182,26 @@ def test_the_template_is_a_dev_variant_with_its_own_environment_and_no_default_c
     assert tpl["dev_variant"] is True
     assert tpl["isolated_environment"] == "Migrate VM inputs"
     survey = {v["name"]: v for v in tpl["survey_vars"]}
-    assert set(survey) == {"target_service", "target_host", "confirm_migrate", "start_after"}
+    assert set(survey) == {"target_service", "target_host", "confirm_migrate", "move_mode", "start_after"}
     assert survey["target_service"]["required"] is True
     assert survey["target_host"]["required"] is False
     assert survey["confirm_migrate"]["required"] is True
     assert "default_value" not in survey["confirm_migrate"]
+    assert survey["move_mode"]["required"] is False
+    assert survey["move_mode"]["default_value"] == "stopped"
+    assert [v["value"] for v in survey["move_mode"]["values"]] == ["stopped", "running"]
     assert survey["start_after"]["required"] is False
     assert survey["start_after"]["default_value"] == "true"
 
 
 def test_the_play_defines_the_start_after_text_and_the_bounded_waits():
-    play_vars = yaml.safe_load(PLAYBOOK.read_text())[3]["vars"]
-    assert play_vars["_start_after_text"] == "{{ (start_after | default('true')) | string | trim | lower }}"
-    assert "_start_after" not in play_vars, "start_after is read as a boolean only after it is validated"
-    assert play_vars["_migrate_wait_retries"] == "{{ (migrate_wait_minutes | default(60) | int) * 6 }}"
-    assert play_vars["_start_wait_retries"] == "{{ start_wait_retries | default(24) | int }}"
+    assert PLAY_VARS["_start_after_text"] == "{{ (start_after | default('true')) | string | trim | lower }}"
+    assert "_start_after" not in PLAY_VARS, "start_after is read as a boolean only after it is validated"
+    assert PLAY_VARS["_migrate_wait_retries"] == "{{ (migrate_wait_minutes | default(60) | int) * 6 }}"
+    assert PLAY_VARS["_start_wait_retries"] == "{{ start_wait_retries | default(24) | int }}"
 
 
-START_AFTER_TEXT = yaml.safe_load(PLAYBOOK.read_text())[3]["vars"]["_start_after_text"]
+START_AFTER_TEXT = PLAY_VARS["_start_after_text"]
 START_AFTER_TASKS = (
     "Refuse a start_after that is not true or false",
     "Read start_after as a boolean, now that it has been validated",
@@ -244,13 +257,16 @@ def test_the_checks_all_run_before_the_first_write_in_this_order():
         "Record the source node, whether the guest is running, and whether it is already on the declared node",
         "Work out whether a start is due on the declared node, and whether one is due after the move",
         "End play when the VM is already on the declared node",
+        "Refuse to shut down the VM this run depends on",
         "Read Proxmox's migration precondition for the declared destination",
         "Refuse when the migrate precondition reports the VM as HA-managed",
         "Refuse a destination Proxmox does not allow",
+        "Read the guest's configuration on its source node (its drives and its CPU model)",
+        "Refuse a move that leaves one of the guest's drives behind",
         "Refuse a move that carries a local device or a CD drive other than cloud-init",
-        "Read the guest's configuration on its source node (its CPU model)",
         "Refuse a live CPU model the destination node cannot provide",
         "Refuse a named CPU model the destination node cannot provide",
+        "Refuse to move this guest while it runs when Proxmox cannot do that",
         "Dry run: report the planned move",
         WRITE_NAMES[1],
     ]
@@ -280,22 +296,27 @@ def test_the_configured_cpu_model_is_checked_on_the_destination_when_it_differs_
     assert include["when"] == "(_live_cpu | length > 0) and (_live_cpu != _cpu)"
 
 
-def test_the_source_configuration_is_read_without_check_mode():
-    read = find_task("Read the guest's configuration on its source node (its CPU model)")
-    assert read["ansible.builtin.uri"]["url"] == (
-        "{{ _pve_host }}/api2/json/nodes/{{ _from_node }}/qemu/{{ _vmid }}/config"
-    )
+@needs_ansible
+def test_the_source_configuration_is_the_one_the_guest_has_during_the_move(tmp_path):
+    read = find_task("Read the guest's configuration on its source node (its drives and its CPU model)")
     assert read["check_mode"] is False
+    case = {"_pve_host": "https://pve", "_url": read["ansible.builtin.uri"]["url"]}
+    stopped, running = _results(tmp_path, "_url", [{**case, "_live_move": live} for live in (False, True)])
+    assert stopped.endswith("/qemu/225/config")
+    assert running.endswith("/qemu/225/config?current=1")
 
 
-def test_the_move_is_offline_and_its_body_names_only_the_destination_and_its_storage():
-    task = find_task("Migrate the VM offline to the declared node (target and targetstorage only)")
-    uri = task["ansible.builtin.uri"]
+@needs_ansible
+def test_the_migrate_body_asks_for_a_running_move_only_in_that_mode(tmp_path):
+    uri = find_task(WRITE_NAMES[2])["ansible.builtin.uri"]
     assert uri["method"] == "POST"
     assert uri["url"] == "{{ _pve_host }}/api2/json/nodes/{{ _from_node }}/qemu/{{ _vmid }}/migrate"
-    assert uri["body"] == {"target": "{{ _dest_node }}", "targetstorage": "{{ _storage }}"}
-    assert "online" not in uri["body"]
-    assert "with-local-disks" not in json.dumps(task)
+    cases = [{"_body": uri["body"], "_live_move": live} for live in (False, True)]
+    stopped, running = (
+        json.loads(base64.b64decode(b)) for b in _results(tmp_path, "_body | to_json | b64encode", cases)
+    )
+    assert stopped == {"target": "apollo", "targetstorage": "local-lvm"}
+    assert running == {**stopped, "online": 1, "with-local-disks": 1}
 
 
 def test_no_forced_stop_is_ever_sent():
@@ -304,8 +325,12 @@ def test_no_forced_stop_is_ever_sent():
     assert "forceStop" not in text
 
 
-def test_the_shutdown_only_happens_for_a_guest_that_was_running():
-    assert "_was_running | bool" in find_task(WRITE_NAMES[1])["when"]
+def test_the_shutdown_only_happens_for_a_guest_that_was_running_and_is_moved_stopped():
+    when = find_task(WRITE_NAMES[1])["when"]
+    assert "_was_running | bool" in when
+    assert "not (_live_move | bool)" in when
+    # Its guard reads OpenBao, so it runs only when the shutdown does.
+    assert find_task("Refresh reserved-target guard before shutdown")["when"] == "not (_live_move | bool)"
 
 
 def test_the_start_after_the_move_is_due_when_it_was_running_or_start_after_is_set():
@@ -331,7 +356,7 @@ def test_the_write_sequence_is_a_block_whose_rescue_recovers_before_it_fails():
     (block,) = (
         t
         for t in _flat()
-        if t.get("name") == "Move the VM: shut down if running, migrate offline, start after the move when due"
+        if t.get("name") == "Move the VM: shut down if the mode asks for it, migrate, start after the move when due"
     )
     child_names = [c.get("name") for c in block["block"]]
     assert child_names.index(WRITE_NAMES[2]) < child_names.index("Re-check the VM's identity after the move")
@@ -368,10 +393,11 @@ def test_the_rescue_waits_boundedly_for_a_started_guest_and_never_fails_on_that_
 
 
 def test_the_playbook_is_documented_with_its_options_and_the_cpu_is_checked_not_written():
-    head = "\n".join(PLAYBOOK.read_text().splitlines()[:90])
+    head = PLAYBOOK.read_text().split("\n- name:", 1)[0]
     assert "-e target_service=plane -e confirm_migrate=225" in head
     assert "only CHECKED here, never written" in head
-    for option in ("start_after", "migrate_wait_minutes", "start_wait_retries", "migrate_shutdown_timeout"):
+    waits = ("migrate_wait_minutes", "start_wait_retries", "migrate_shutdown_timeout")
+    for option in ("move_mode", "start_after", *waits):
         assert option in head, option
     assert "one of the two nodes this run owns" in head
 
@@ -993,6 +1019,7 @@ def test_the_dry_run_reports_the_plan_and_changes_nothing(tmp_path):
     )
     assert rc == 0, out
     assert "would be shut down, moved offline to apollo (disk storage local-lvm), then started on apollo" in out
+    assert "Disks Proxmox will copy: none." in out
     assert "Nothing was changed." in out
     assert "WRITE REACHED" not in out
 
@@ -1220,3 +1247,228 @@ def test_the_already_there_guard_and_start_are_structurally_gated_on_converge():
     )
     wait = find_task("Wait for the guest to be running on the declared node")
     assert wait["retries"] == "{{ _start_wait_retries }}"
+
+
+# ── the drives a move would leave behind, and the move of a running guest ────────────────────────
+
+LEFT_BEHIND = (
+    "Work out which of the guest's drives the move would leave behind",
+    "Refuse a move that leaves one of the guest's drives behind",
+)
+# The answers a real cluster gave on 2026-12-27, reduced to the fields read here: a guest whose disk and
+# cloud-init drive are on a node-local storage marked shared, and one on an LVM storage that is not.
+MARKED_SHARED = {
+    "scsihw": "virtio-scsi-pci",
+    "scsi0": "local:212/vm-212-disk-0.qcow2,size=40G",
+    "ide0": "local:212/vm-212-cloudinit.qcow2,media=cdrom,size=4M",
+    "ide2": "ISOs:iso/installer.iso,media=cdrom,size=3G",
+}
+NODE_LOCAL = {
+    "scsihw": "virtio-scsi-pci",
+    "scsi0": "vm-lvms:vm-210-disk-0,size=40G",
+    "ide2": "vm-lvms:vm-210-cloudinit,media=cdrom,size=4M",
+    "sata1": "none,media=cdrom",
+}
+
+
+@needs_ansible
+@pytest.mark.parametrize(
+    "config, listed, left",
+    [
+        (MARKED_SHARED, [], ["local:212/vm-212-cloudinit.qcow2", "local:212/vm-212-disk-0.qcow2"]),
+        (NODE_LOCAL, ["vm-lvms:vm-210-disk-0", "vm-lvms:vm-210-cloudinit"], []),
+        (NODE_LOCAL, ["vm-lvms:vm-210-disk-0"], ["vm-lvms:vm-210-cloudinit"]),
+        ({"virtio1": "file=big:vm-1-disk-1,size=1G"}, [], ["big:vm-1-disk-1"]),
+        ({"unused0": "big:vm-1-disk-2"}, [], ["big:vm-1-disk-2"]),
+        ({"efidisk0": "big:vm-1-efi,size=4M", "tpmstate0": "big:vm-1-tpm"}, ["big:vm-1-efi"], ["big:vm-1-tpm"]),
+    ],
+    ids=["marked-shared", "all-listed", "cloud-init-not-listed", "file-key", "unused-disk", "efi-listed-tpm-not"],
+)
+def test_a_drive_proxmox_does_not_list_for_the_copy_refuses_the_move(tmp_path, config, listed, left):
+    pre = {"json": {"data": {"allowed_nodes": ["apollo"], "local_disks": [{"volid": v} for v in listed]}}}
+    tasks = [*(find_task(n) for n in LEFT_BEHIND), _sentinel()]
+    rc, out = run_play(tmp_path, {"_cfg": {"json": {"data": config}}, "_pre": pre}, tasks)
+    assert (rc == 0) is (not left), out
+    assert ("WRITE REACHED" in out) is (not left), out
+    if left:
+        assert f"leave {', '.join(left)} on ariel" in out, out
+        assert "ISOs:iso" not in out, "a CD image is not the guest's disk"
+
+
+def test_the_proxmox_login_is_read_from_the_store_once():
+    # A play var that holds the lookup would run it again for every request.
+    login = find_task("Read the Proxmox login once")
+    assert "lookup(" in login["ansible.builtin.set_fact"]["_pve_data"]
+    assert "_pve_data" not in PLAY_VARS
+    assert PLAYBOOK.read_text().count("secret/data/services/proxmox") == 1
+    names = [t.get("name") for t in _flat()]
+    assert names.index(login["name"]) < names.index("Refuse a cleartext Proxmox endpoint")
+
+
+MOVE_MODE_TEXT = PLAY_VARS["_move_mode_text"]
+MOVE_MODE_TASKS = (
+    "Refuse a move_mode that is not stopped or running",
+    "Read move_mode, now that it has been validated",
+)
+
+
+@needs_ansible
+@pytest.mark.parametrize("value, running", [("running", True), (" Running ", True), ("stopped", False), ("", False)])
+def test_move_mode_is_read_by_name_and_blank_means_stopped(tmp_path, value, running):
+    tasks = [*(find_task(n) for n in MOVE_MODE_TASKS), _echo("_live_move | bool")]
+    rc, out = run_play(tmp_path, {"move_mode": value, "_move_mode_text": MOVE_MODE_TEXT}, tasks)
+    assert rc == 0, out
+    assert _result(out) == str(running), out
+
+
+@needs_ansible
+@pytest.mark.parametrize("value", ["true", "online", "live", "runing"])
+def test_any_other_move_mode_is_refused_by_name(tmp_path, value):
+    tasks = [*(find_task(n) for n in MOVE_MODE_TASKS), _sentinel()]
+    rc, out = run_play(tmp_path, {"move_mode": value, "_move_mode_text": MOVE_MODE_TEXT}, tasks)
+    assert rc != 0 and "move_mode must be stopped or running" in out, out
+    assert "WRITE REACHED" not in out
+
+
+@needs_ansible
+@pytest.mark.parametrize(
+    "group, live_move, ok",
+    [
+        ("openbao_svc", False, False),
+        ("semaphore_svc", False, False),
+        ("openbao_svc", True, True),
+        ("plane_svc", False, True),
+    ],
+)
+def test_the_vm_this_run_depends_on_is_never_shut_down_for_a_move(tmp_path, group, live_move, ok):
+    inventory = tmp_path / "hosts.yml"
+    inventory.write_text(yaml.safe_dump({"all": {"children": {group: {"hosts": {"moved-1": {}}}}}}))
+    rc, out = run_play(
+        tmp_path,
+        {"_decl_host": "moved-1", "_live_move": live_move, "_openbao_hosts": PLAY_VARS["_openbao_hosts"]},
+        [find_task("Refuse to shut down the VM this run depends on"), _sentinel()],
+        extra=["-i", str(inventory)],
+    )
+    assert (rc == 0) is ok, out
+    if not ok:
+        assert "Use move_mode running" in out and "WRITE REACHED" not in out, out
+
+
+CURRENT = {"name": "current"}
+
+
+@needs_ansible
+@pytest.mark.parametrize(
+    "running, snapshots, cpu, ok, named",
+    [
+        (1, [CURRENT], "x86-64-v2-AES", True, None),
+        (1, [CURRENT], "", True, None),
+        (0, [CURRENT], "x86-64-v2-AES", False, "running 0, snapshots none"),
+        (1, [CURRENT, {"name": "before"}], "x86-64-v2-AES", False, "snapshots before"),
+        (1, [CURRENT], "host", False, "CPU model host"),
+    ],
+    ids=["movable", "default-cpu", "stopped", "snapshot", "host-cpu"],
+)
+def test_a_guest_proxmox_cannot_move_while_it_runs_is_refused(tmp_path, running, snapshots, cpu, ok, named):
+    play_vars = {
+        "_live_move": True,
+        "_live_cpu": cpu,
+        "_pre": {"json": {"data": {"running": running}}},
+        "_snaps": {"json": {"data": snapshots}},
+    }
+    task = find_task("Refuse to move this guest while it runs when Proxmox cannot do that")
+    rc, out = run_play(tmp_path, play_vars, [task, _sentinel()])
+    assert (rc == 0) is ok, out
+    if named:
+        assert named in out and "WRITE REACHED" not in out, out
+
+
+@needs_ansible
+def test_a_running_move_starts_nothing_and_says_so(tmp_path):
+    tasks = [
+        find_task("Work out whether a start is due on the declared node, and whether one is due after the move"),
+        _echo("_start_now | bool"),
+        find_task("Dry run: report the planned move"),
+        find_task("Report"),
+    ]
+    pre = {"json": {"data": {"local_disks": [{"volid": "vm-lvms:vm-225-disk-0"}]}}}
+    rc, out = run_play(
+        tmp_path,
+        {"_live_move": True, "_already_there": False, "_dest_state": "unknown", "_pre": pre},
+        tasks,
+        extra=["--check"],
+    )
+    assert rc == 0, out
+    assert _result(out) == "False", out
+    assert "would be moved while it runs to apollo (disk storage local-lvm)." in out, out
+    assert "Disks Proxmox will copy: vm-lvms:vm-225-disk-0." in out, out
+    assert "It kept running during the move and runs on apollo now." in out, out
+
+
+@needs_ansible
+def test_the_wait_before_the_move_ends_on_the_state_the_mode_needs(tmp_path):
+    until = find_task("Wait for the guest to stop and the VM to unlock")["until"]
+    cases = [
+        ({"status": "stopped"}, False, True),
+        ({"status": "running"}, False, False),
+        ({"status": "running"}, True, True),
+        ({"status": "running", "lock": "backup"}, True, False),
+    ]
+    seen = _results(
+        tmp_path, f"({until}) | bool", [{"_cur": {"json": {"data": s}}, "_live_move": live} for s, live, _ in cases]
+    )
+    assert seen == [str(done) for *_, done in cases]
+
+
+@needs_ansible
+def test_the_run_ends_only_when_the_guest_really_runs_on_the_declared_node(tmp_path):
+    wait = find_task("Wait for the guest to be running on its declared node after the move")
+    assert "(_start_now | bool) or (_live_move | bool)" in wait["when"]
+    cases = [
+        ({"status": "running", "qmpstatus": "running"}, True),
+        ({"status": "running", "qmpstatus": "paused"}, False),
+        ({"status": "stopped", "qmpstatus": "stopped"}, False),
+    ]
+    seen = _results(tmp_path, f"({wait['until']}) | bool", [{"_start_wait": {"json": {"data": s}}} for s, _ in cases])
+    assert seen == [str(done) for _, done in cases]
+
+
+@needs_ansible
+@pytest.mark.parametrize("guard_fails", [True, False])
+def test_a_guard_that_fails_in_the_rescue_starts_nothing_and_the_first_failure_is_still_reported(tmp_path, guard_fails):
+    # The rescue as it is, with its requests answered from play vars, its guard replaced and its start announced.
+    def offline(task):
+        if "block" in task:
+            return {**task, "block": [offline(t) for t in task["block"]]}
+        if _is_guard(task):
+            guard = {"fail": {"msg": "OpenBao did not answer"}} if guard_fails else {"meta": "noop"}
+            return {"name": task["name"], **guard}
+        if _is_write(task):
+            return {"name": task["name"], "debug": {"msg": "WRITE REACHED"}, "when": task["when"]}
+        return None if "ansible.builtin.uri" in task else task
+
+    rescue = next(t["rescue"] for t in _flat() if t.get("name", "").startswith("Move the VM: shut down"))
+    assert next(t for t in rescue if t["name"] == "Recovery: guard the start")["when"] == "_rescue_start_ok | bool"
+    # The second case also hides the first failure: what a no_log task said must not reach the report.
+    hidden = not guard_fails
+    broken = {"name": "Migrate the VM to the declared node", "fail": {"msg": "the node went away"}, "no_log": hidden}
+    stopped = {"json": {"data": {"status": "stopped"}}}
+    rc, out = run_play(
+        tmp_path,
+        {
+            "_failure_text": PLAY_VARS["_failure_text"],
+            "_rescue_live": _rec(status="stopped"),
+            "_rescue_cur": stopped,
+            "_rescue_start": {},
+            "_rescue_wait": stopped,
+        },
+        [{"block": [broken], "rescue": [t for t in map(offline, rescue) if t]}],
+    )
+    said = " ".join(out.split())
+    assert rc != 0, out
+    why = "(details hidden: the task is no_log)" if hidden else "the node went away"
+    assert f"failed at 'Migrate the VM to the declared node': {why}." in said, out
+    assert ("the node went away" in out) is not hidden, out
+    assert ("WRITE REACHED" in out) is not guard_fails, out
+    assert ("start vmid 225 on ariel in the Proxmox page" in said) is guard_fails, out
+    assert ("nothing was started: OpenBao did not answer" in said) is guard_fails, out

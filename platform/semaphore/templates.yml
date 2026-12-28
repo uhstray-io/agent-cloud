@@ -3824,9 +3824,10 @@ templates:
     # AppRole as env secrets only (PR #728). `Provision Seed Environment (Dev)` gives the (Dev)
     # copy its own environment holding an encrypted AppRole (plan 03 / pbs-vm-and-restore-gate).
     isolated_environment: Migrate VM inputs
-    # OFFLINE MOVE of ONE existing declared VM to the node its inventory declares (vm_node). A
-    # running guest is SHUT DOWN for the move and started again on its declared node. A stopped guest
-    # is started there too by default (start_after defaults to true; false keeps it stopped).
+    # MOVE of ONE existing declared VM to the node its inventory declares (vm_node). With move_mode
+    # stopped (the default) a running guest is SHUT DOWN for the move and started again on its declared
+    # node. With move_mode running it keeps running while Proxmox copies its memory and disks. A stopped
+    # guest is started there too by default (start_after defaults to true; false keeps it stopped).
     # confirm_migrate must name the declared vmid. Does not change the CPU model: Resize VM converges
     # vm_cpu afterwards.
     dev_variant: true
@@ -3843,9 +3844,20 @@ templates:
         required: false
       - name: confirm_migrate
         title: "Confirm: vmid to migrate"
-        description: "Type the declared vm_vmid. Anything else refuses. The VM is SHUT DOWN for the move when it is running. No default on purpose."
+        description: "Type the declared vm_vmid. Anything else refuses. With move_mode stopped, a running VM is SHUT DOWN for the move. No default on purpose."
         type: string
         required: true
+      - name: move_mode
+        title: "Move mode"
+        description: >-
+          stopped (default): a running guest is shut down for the move and started again.
+          running: the guest keeps running; needs a running guest without snapshots.
+        type: enum
+        required: false
+        default_value: stopped
+        values:
+          - { name: "Stopped: shut down, move, start", value: "stopped" }
+          - { name: "Running: move while it runs", value: "running" }
       - name: start_after
         title: "Start after the move"
         description: >-
