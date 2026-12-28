@@ -454,10 +454,11 @@
           Nothing was shut down or moved.
 
     # The guest's configured drives and CPU model. The move keeps the CPU model, so the destination must
-    # be able to run it as well as the declared one (both are checked below).
+    # be able to run it as well as the declared one (both are checked below). A guest that keeps running keeps
+    # the settings it has now (current); one that is shut down starts with its pending changes.
     - name: "Read the guest's configuration on its source node (its drives and its CPU model)"
       ansible.builtin.uri:
-        url: "{{ _pve_host }}/api2/json/nodes/{{ _from_node }}/qemu/{{ _vmid }}/config"
+        url: "{{ _pve_host }}/api2/json/nodes/{{ _from_node }}/qemu/{{ _vmid }}/config{{ '?current=1' if _live_move | bool else '' }}"
         method: GET
       register: _cfg
       check_mode: false

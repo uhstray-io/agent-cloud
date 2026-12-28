@@ -287,12 +287,15 @@ def test_the_configured_cpu_model_is_checked_on_the_destination_when_it_differs_
     assert include["when"] == "(_live_cpu | length > 0) and (_live_cpu != _cpu)"
 
 
-def test_the_source_configuration_is_read_without_check_mode():
+@needs_ansible
+@pytest.mark.parametrize("live_move, query", [(False, ""), (True, "?current=1")], ids=["stopped", "running"])
+def test_the_source_configuration_is_the_one_the_guest_has_during_the_move(tmp_path, live_move, query):
     read = find_task("Read the guest's configuration on its source node (its drives and its CPU model)")
-    assert read["ansible.builtin.uri"]["url"] == (
-        "{{ _pve_host }}/api2/json/nodes/{{ _from_node }}/qemu/{{ _vmid }}/config"
-    )
     assert read["check_mode"] is False
+    url = read["ansible.builtin.uri"]["url"]
+    rc, out = run_play(tmp_path, {"_live_move": live_move, "_pve_host": "https://pve", "_url": url}, [_echo("_url")])
+    assert rc == 0, out
+    assert _result(out).endswith(f"/qemu/225/config{query}")
 
 
 @needs_ansible
