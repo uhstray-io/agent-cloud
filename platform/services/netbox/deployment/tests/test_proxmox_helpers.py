@@ -179,3 +179,53 @@ def test_vm_prefers_usable_guest_agent_ipv4(monkeypatch):
     assert entities[0].virtual_machine.primary_ip4.address == "198.51.100.10/24"
     assert entities[1].vm_interface.name == "ens18"
     assert entities[2].ip_address.assigned_object_vm_interface.name == "ens18"
+
+
+def _references(message, kind):
+    """Every object of this kind named anywhere in an entity, the record itself included."""
+    found = []
+    for descriptor, value in message.ListFields():
+        if descriptor.type != descriptor.TYPE_MESSAGE:
+            continue
+        for item in [value] if hasattr(value, "ListFields") else list(value):
+            if descriptor.message_type.name == kind:
+                found.append(item)
+            found.extend(_references(item, kind))
+    return found
+
+
+@pytest.mark.parametrize("tenant", ["Example Org", ""])
+@pytest.mark.parametrize("build, kind", [("_build_vm", "VirtualMachine"), ("_build_lxc", "VirtualMachine"),
+                                         ("_build_node", "Device")])
+def test_every_reference_names_the_record_it_points_at(monkeypatch, build, kind, tenant):
+    # A reference that leaves out an identifying field names another record (docs/LESSONS.md L-087).
+    backend = ProxmoxDiscoveryBackend()
+    backend._cluster_name, backend._site_name = "test-cluster", "test-site"
+    backend._rack_assignments, backend._default_rack = {}, ""
+    backend._tenant_name = tenant
+    monkeypatch.setattr(discovery, "_reverse_dns", lambda _address: "")
+    nic = {"name": "eth0", "ip-addresses": [{"ip-address": "192.0.2.10", "prefix": 24}]}
+    guest = SimpleNamespace(
+        config=SimpleNamespace(get=lambda: {"net0": "name=eth0,ip=192.0.2.10/24"}),
+        agent=lambda _command: SimpleNamespace(get=lambda: {"result": [nic]}),
+        interfaces=SimpleNamespace(get=lambda: [{"name": "eth0", "inet": "192.0.2.10/24"}]),
+    )
+    node = SimpleNamespace(
+        qemu=lambda _vmid: guest, lxc=lambda _vmid: guest,
+        status=SimpleNamespace(get=dict), config=SimpleNamespace(get=dict),
+        network=SimpleNamespace(get=lambda: [{"iface": "vmbr0", "cidr": "192.0.2.10/24"}]),
+    )
+    prox = SimpleNamespace(nodes=lambda _node: node)
+    data = {"vmid": 42, "name": "box", "node": "box", "status": "online" if kind == "Device" else "running"}
+    args = (data, prox, "test-site") if kind == "Device" else (data, "node", prox, "test-site")
+
+    entities = getattr(backend, build)(*args)
+
+    refs = [ref for entity in entities for ref in _references(entity, kind)]
+    assert len(refs) == 3, "the record, its interface and its address each name it once"
+    assert {(ref.name, ref.site.name, ref.tenant.name) for ref in refs} == {("box", "test-site", tenant)}
+    if kind == "VirtualMachine":
+        assert {ref.cluster.name for ref in refs} == {"test-cluster"}
+    else:
+        # Any further field of a reference would be written over the real record, so only the record has a type.
+        assert [ref.HasField("device_type") for ref in refs] == [True, False, False]

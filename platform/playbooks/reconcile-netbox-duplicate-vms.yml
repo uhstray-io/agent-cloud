@@ -8,9 +8,14 @@
 # with "VMID:" and its vcpus is set: platform/services/netbox/deployment/workers/proxmox_discovery/proxmox_discovery/__init__.py
 # writes both). Any other group of more than one record is ambiguous and is never touched.
 #
+# A second kind of pair is discovery's own leftover, a REFERENCE record: a VM with no tenant, vcpus, comments or
+# description, made for a reference that left the tenant out (docs/LESSONS.md L-087). Deploy the corrected discovery
+# (Deploy Orb Agent) and wait one cycle first: until then the record comes back, and it may still hold an address that
+# belongs on the discovery record.
+#
 # This playbook NEVER writes a workflow field. Only the conformance collector writes the workflow status fields (spec
 # "Only the collector writes status"; platform/tests/test_workflow_registry.py enforces it). A real run therefore deletes
-# each verified bare record and nothing else. The discovery record keeps its own fields. The collector rewrites them on
+# each verified bare or reference record and nothing else. The discovery record keeps its own fields. The collector rewrites them on
 # its next 15-minute run, from the Semaphore history. The bare record's workflow status is not moved. A status older
 # than that history window that only the bare record held is lost. That loss is accepted.
 #
@@ -30,10 +35,15 @@
 # For each candidate pair, inside one transaction (nothing is written before the whole plan is known):
 #   origin    bare: its only create entry in the changelog is by workflow-vm-recorder. Discovery: created by another
 #             account. Anything else, including a pruned changelog, is unverified_origin and untouched.
+#             Reference: its only create entry is by diode, the account Diode's NetBox plugin writes with. The other
+#             record's create entry is not read: it may be the recorder's, or older than the changelog.
 #   refusal   a bare record holding an interface, a virtual disk or a primary IP is refused and untouched. The counter
 #             caches decide the plan; under the row lock the real relations (interfaces, virtualdisks) decide again, so a
 #             stale counter cannot let a record with children through. The other pairs of the run proceed, and the play
 #             fails after printing the plan.
+#             A reference record is refused when a column of its own was set (a role, a status, a custom field), when
+#             Django's delete collector lists anything but the record, its interfaces and their MAC addresses, or when it
+#             holds an interface name the discovery record lacks. Read in the plan and again under the lock.
 #   write     DELETE each verified bare record, then check that it is gone. A real run writes; a dry run does not.
 #   verify    the delete must have its own changelog row, by workflow-vm-reconciler, under this run's request id, inside
 #             the transaction. A missing row rolls the run back. After the commit the bare record is read back.
@@ -69,7 +79,7 @@
 - name: "Refuse extra vars that set internal names"
   ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
 
-- name: "Reconcile duplicate NetBox VM records (workflow bare record deleted, discovery record kept)"
+- name: "Reconcile duplicate NetBox VM records (bare or reference record deleted, discovery record kept)"
   hosts: netbox_svc
   gather_facts: false
   become: false
@@ -86,6 +96,7 @@
       from core.models import ObjectChange
       from django.contrib.auth import get_user_model
       from django.db import transaction
+      from django.db.models.deletion import Collector
       from netbox.context_managers import event_tracking
       from users.models import ObjectPermission, Token
       from utilities.request import NetBoxFakeRequest
@@ -93,7 +104,10 @@
 
       MARKER = "Declared by the service deployment workflow (validate-address)"
       RECORDER = "workflow-vm-recorder"
+      INGESTER = "diode"
       RECONCILER = "workflow-vm-reconciler"
+      A_REFERENCE_HAS = {"id", "created", "last_updated", "name", "cluster", "site", "interface_count"}
+      GOES_WITH_A_REFERENCE = {"virtualization.virtualmachine", "virtualization.vminterface", "dcim.macaddress"}
       PREFIX = "RECONCILE_RESULT "
 
 
@@ -104,6 +118,7 @@
               "cluster_id": vm.cluster_id,
               "cluster": vm.cluster.name if vm.cluster else "none",
               "tenant": vm.tenant.name if vm.tenant else "none",
+              "has_tenant": vm.tenant is not None,
               "created": str(vm.created),
               "description": vm.description or "",
               "vcpus": vm.vcpus,
@@ -123,6 +138,14 @@
           return row["comments"].startswith("VMID:") and row["vcpus"] is not None
 
 
+      def is_reference(row):
+          return (not row["has_tenant"] and row["vcpus"] is None and row["comments"] == ""
+                  and row["description"] == "")
+
+
+      SHAPES = {"bare": is_bare, "reference": is_reference}
+
+
       def signals(row):
           # The per-record flags an ambiguous group reports, so the operator sees why it did not qualify. Metadata only:
           # never the description, the comments, an address or an address id.
@@ -130,8 +153,8 @@
               "id": row["id"],
               "tenant": row["tenant"],
               "created": row["created"],
-              "bare": is_bare(row),
               "discovery": is_disc(row),
+              **{kind: fits(row) for kind, fits in SHAPES.items()},
               "marker": row["description"] == MARKER,
               "vcpus_set": row["vcpus"] is not None,
               "vmid_comment": row["comments"].startswith("VMID:"),
@@ -155,7 +178,33 @@
           return reasons
 
 
-      def origin_verified(bare_creators, disc_creators):
+      def own_columns(vm):
+          # What somebody added to the record: a column that differs from a new record's. A custom field without a value
+          # is stored as None.
+          for field in vm._meta.concrete_fields:
+              value = field.value_from_object(vm)
+              if isinstance(value, dict):
+                  value = {key: held for key, held in value.items() if held is not None}
+              if field.name not in A_REFERENCE_HAS and value != field.get_default():
+                  yield field.name
+
+
+      def reference_blockers(ref, disc):
+          collector = Collector(using="default", origin=ref)
+          collector.collect([ref])
+          goes = {model._meta.label_lower for model, found in collector.data.items() if found}
+          goes |= {query.model._meta.label_lower for query in collector.fast_deletes if query.exists()}
+          reasons = ["has its own " + name for name in own_columns(ref)]
+          reasons += ["its delete would remove " + label for label in sorted(goes - GOES_WITH_A_REFERENCE)]
+          kept = {interface.name for interface in disc.interfaces.all()}
+          if any(interface.name not in kept for interface in ref.interfaces.all()):
+              reasons.append("has an interface the discovery record lacks")
+          return reasons
+
+
+      def origin_verified(kind, bare_creators, disc_creators):
+          if kind == "reference":
+              return bare_creators == [INGESTER]
           # The bare record's only create entry is the recorder's. The discovery record was created by another account.
           return bare_creators == [RECORDER] and len(disc_creators) > 0 and RECORDER not in disc_creators
 
@@ -179,10 +228,11 @@
                   group = groups[key]
                   if len(group) < 2:
                       continue
-                  bares = [r for r in group if is_bare(r)]
+                  bares = [(kind, r) for r in group for kind, fits in SHAPES.items() if fits(r)]
                   discs = [r for r in group if is_disc(r)]
                   if len(group) == 2 and len(bares) == 1 and len(discs) == 1:
-                      candidates.append((bares[0], discs[0]))
+                      kind, bare = bares[0]
+                      candidates.append((kind, bare, discs[0]))
                   else:
                       ambiguous.append({
                           "name": group[0]["name"],
@@ -191,7 +241,7 @@
                           "records": [signals(r) for r in sorted(group, key=lambda r: r["id"])],
                       })
 
-              ids = [row["id"] for pair in candidates for row in pair]
+              ids = [row["id"] for _, bare, disc in candidates for row in (bare, disc)]
               creators = {}
               if ids:
                   changes = ObjectChange.objects.filter(
@@ -204,17 +254,21 @@
                       creators.setdefault(change.changed_object_id, []).append(change.user_name)
 
               verified_names = set()
-              for bare, disc in candidates:
-                  verified = origin_verified(creators.get(bare["id"], []), creators.get(disc["id"], []))
+              for kind, bare, disc in candidates:
+                  verified = origin_verified(kind, creators.get(bare["id"], []), creators.get(disc["id"], []))
                   if verified:
                       verified_names.add(bare["name"].lower())
                   if wanted and bare["name"].lower() not in wanted:
                       continue
-                  entry = {"bare": bare, "disc": disc, "action": ""}
+                  entry = {"kind": kind, "bare": bare, "disc": disc, "action": ""}
                   if not verified:
                       entry["action"] = "unverified_origin"
                   else:
-                      reasons = blockers(bare)
+                      if kind == "reference":
+                          reasons = reference_blockers(VirtualMachine.objects.get(pk=bare["id"]),
+                                                       VirtualMachine.objects.get(pk=disc["id"]))
+                      else:
+                          reasons = blockers(bare)
                       if reasons:
                           entry["action"] = "refused:" + ", ".join(reasons)
                       else:
@@ -239,15 +293,18 @@
                   # Re-read both records under a row lock. A changed shape aborts the run before any write.
                   e["bare_obj"] = VirtualMachine.objects.select_for_update().get(pk=e["bare"]["id"])
                   e["disc_obj"] = VirtualMachine.objects.select_for_update().get(pk=e["disc"]["id"])
-                  if not (is_bare(row_of(e["bare_obj"])) and is_disc(row_of(e["disc_obj"]))):
+                  if not (SHAPES[e["kind"]](row_of(e["bare_obj"])) and is_disc(row_of(e["disc_obj"]))):
                       raise RuntimeError("a pair changed between the read and the write; nothing was committed")
                   # The refusal is read from the real relations, not the counter caches: a stale counter must not let a
                   # record with children through. A pair found holding children is refused; the other pairs proceed.
-                  held_by = blockers(row_of(e["bare_obj"]))
-                  if e["bare_obj"].interfaces.exists() and "has interfaces" not in held_by:
-                      held_by.append("has interfaces")
-                  if e["bare_obj"].virtualdisks.exists() and "has virtual disks" not in held_by:
-                      held_by.append("has virtual disks")
+                  if e["kind"] == "reference":
+                      held_by = reference_blockers(e["bare_obj"], e["disc_obj"])
+                  else:
+                      held_by = blockers(row_of(e["bare_obj"]))
+                      if e["bare_obj"].interfaces.exists() and "has interfaces" not in held_by:
+                          held_by.append("has interfaces")
+                      if e["bare_obj"].virtualdisks.exists() and "has virtual disks" not in held_by:
+                          held_by.append("has virtual disks")
                   if held_by:
                       e["action"] = "refused:" + ", ".join(held_by)
                       ok = False
@@ -306,6 +363,7 @@
               pairs.append({
                   "name": bare["name"],
                   "cluster": bare["cluster"],
+                  "kind": e["kind"],
                   "bare_id": bare["id"],
                   "bare_tenant": bare["tenant"],
                   "bare_created": bare["created"],
@@ -400,7 +458,7 @@
       ansible.builtin.debug:
         msg: >-
           {{ 'check mode: nothing changed; ' if ansible_check_mode else '' }}{{
-          _result.pairs | selectattr('action', 'in', ['deleted', 'would_delete']) | list | length }} bare record(s)
+          _result.pairs | selectattr('action', 'in', ['deleted', 'would_delete']) | list | length }} bare or reference record(s)
           {{ 'would be' if ansible_check_mode else 'were' }} deleted;
           {{ _result.pairs | selectattr('action', 'equalto', 'unverified_origin') | list | length }} unverified origin, not touched;
           {{ _result.ambiguous | length }} ambiguous group(s), not touched.

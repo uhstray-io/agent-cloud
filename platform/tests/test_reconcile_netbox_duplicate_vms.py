@@ -343,7 +343,20 @@ class _Named:
         self.name = name
 
 
+class _Field:
+    def __init__(self, name, default=lambda: None):
+        self.name = name
+        self.get_default = default
+
+    def value_from_object(self, vm):
+        return vm._data.get(self.name, self.get_default())
+
+
 class VirtualMachine:
+    class _meta:
+        concrete_fields = [_Field("id"), _Field("name"), _Field("interface_count", int), _Field("role"),
+                           _Field("status", lambda: "active"), _Field("custom_field_data", dict)]
+
     def __init__(self, data):
         object.__setattr__(self, "_data", data)
 
@@ -356,7 +369,7 @@ class VirtualMachine:
         if key == "created":
             return data["created"]
         if key == "interfaces":
-            return _Rows(data.get("real_interfaces", 0))
+            return _Rows(data.get("real_interfaces", 0), data.get("interface_names", []))
         if key == "virtualdisks":
             return _Rows(data.get("real_virtualdisks", 0))
         if key == "virtual_disk_count":
@@ -394,6 +407,7 @@ class _VMQuery:
                 if row["id"] == pk:
                     row["interface_count"] = 1
                     row["real_interfaces"] = 1
+                    row.setdefault("holds", {}).setdefault("data", []).append("ipam.ipaddress")
         if self._lock and os.environ.get("FAKE_RACE_SHAPE") == str(pk):
             # A concurrent change that makes the bare record stop matching the bare shape.
             for row in STATE["vms"]:
@@ -492,11 +506,39 @@ class _NoRows:
 
 
 class _Rows:
-    def __init__(self, count):
+    def __init__(self, count, names=()):
         self._count = count
+        self._names = names
 
     def exists(self):
         return self._count > 0
+
+    def all(self):
+        return [_Named(name) for name in self._names]
+
+
+def _model(label):
+    return type(label, (), {"_meta": type("Meta", (), {"label_lower": label})})
+
+
+class Collector:
+    # What a delete of one VM takes with it, from the record's "holds". Django returns it in two places: the objects it
+    # loaded (data) and the querysets it deletes without loading (fast_deletes), which it lists even when empty.
+    def __init__(self, using, origin=None):
+        self.data = {}
+        self.fast_deletes = []
+
+    def collect(self, objs):
+        for vm in objs:
+            holds = vm._data.get("holds", {})
+            self.data[_model("virtualization.virtualmachine")] = {vm}
+            self.data[_model("ipam.service")] = set()
+            for label in holds.get("data", []):
+                self.data[_model(label)] = {label}
+            for label, count in [("extras.journalentry", 0)] + [(label, 1) for label in holds.get("fast", [])]:
+                query = _Rows(count)
+                query.model = _model(label)
+                self.fast_deletes.append(query)
 
 
 class ObjectPermission:
@@ -594,6 +636,9 @@ def _stub(tmp_path):
         (root / "virtualization").mkdir()
         (root / "django/__init__.py").write_text("")
         (root / "django/db/__init__.py").write_text("from _fake_orm import transaction\n")
+        (root / "django/db/models").mkdir()
+        (root / "django/db/models/__init__.py").write_text("")
+        (root / "django/db/models/deletion.py").write_text("from _fake_orm import Collector\n")
         (root / "core/__init__.py").write_text("")
         (root / "core/models.py").write_text("from _fake_orm import ObjectChange\n")
         (root / "virtualization/__init__.py").write_text("")
@@ -742,6 +787,7 @@ def test_a_qualifying_pair_deletes_the_bare_record_and_leaves_the_discovery_reco
     assert set(result["pairs"][0]) == {
         "name",
         "cluster",
+        "kind",
         "bare_id",
         "bare_tenant",
         "bare_created",
@@ -833,6 +879,7 @@ def _bare_signals(vm_id):
         "created": "2026-11-01 10:00:00+00:00",
         "bare": True,
         "discovery": False,
+        "reference": False,
         "marker": True,
         "vcpus_set": False,
         "vmid_comment": False,
@@ -850,6 +897,7 @@ def _disc_signals(vm_id):
         "created": "2026-11-01 10:00:00+00:00",
         "bare": False,
         "discovery": True,
+        "reference": False,
         "marker": False,
         "vcpus_set": True,
         "vmid_comment": True,
@@ -1127,6 +1175,124 @@ def test_the_reconciler_rows_cannot_change_the_origin_of_a_pair(tmp_path):
     proc, result, after = _run_body(tmp_path, before, dry_run=False)
     assert proc.returncode == 0, proc.stderr
     assert [p["action"] for p in result["pairs"]] == ["deleted"]
+
+
+# --- the second kind of pair: a reference record discovery created beside its own record ----------------------
+
+
+def _reference_pair(name="dns", ref_id=30, disc_id=31, *, creators=("diode",), disc_creators=(), ref=None):
+    # As in production: the reference record has an interface with a MAC address and no tenant. The discovery record's
+    # create entry is older than the changelog, or the recorder's.
+    interface = {"interfaces": 1, "real_interfaces": 1}
+    state = _pair(name, ref_id, disc_id, bare_creators=creators, disc_creators=disc_creators,
+                  bare_cf={"ac_failed_steps": None}, bare_kw=interface, disc_kw={**interface, "ip4": 7})
+    holds = {"data": ["virtualization.vminterface"], "fast": ["dcim.macaddress"]}
+    state["vms"][0].update(tenant_name=None, description="", interface_names=["eth0"], holds=holds)
+    state["vms"][0].update(ref or {})
+    state["vms"][1].update(interface_names=["eth0"])
+    return state
+
+
+def test_the_account_of_a_reference_record_is_the_one_diodes_plugin_writes_with():
+    plugins = (REPO / "platform/services/netbox/deployment/configuration/plugins.py").read_text()
+    account = re.findall(r'"diode_username": "([^"]+)"', plugins)
+    assert len(account) == 1 and re.findall(r'^INGESTER = "([^"]+)"$', BODY, re.M) == account
+
+
+@pytest.mark.parametrize(
+    "disc_creators", [(), ("workflow-vm-recorder",), ("diode",)], ids=["pruned", "recorder", "diode"]
+)
+def test_a_reference_record_is_deleted_and_the_discovery_record_kept(tmp_path, disc_creators):
+    before = _reference_pair(disc_creators=disc_creators)
+    proc, result, after = _run_body(tmp_path, before, dry_run=False)
+    assert proc.returncode == 0, proc.stderr
+    assert result["ok"] is True
+    assert [(p["kind"], p["bare_id"], p["disc_id"], p["action"]) for p in result["pairs"]] == [
+        ("reference", 30, 31, "deleted")
+    ]
+    assert after["vms"] == [before["vms"][1]]
+
+
+def test_a_dry_run_lists_a_reference_record_and_writes_nothing(tmp_path):
+    before = _reference_pair()
+    proc, result, after = _run_body(tmp_path, before, dry_run=True)
+    assert proc.returncode == 0, proc.stderr
+    assert [(p["kind"], p["action"]) for p in result["pairs"]] == [("reference", "would_delete")]
+    assert after == before
+
+
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry", "real"])
+@pytest.mark.parametrize(
+    "ref, reason",
+    [
+        (
+            {"holds": {"data": ["virtualization.vminterface", "ipam.ipaddress"]}},
+            "its delete would remove ipam.ipaddress",
+        ),
+        ({"holds": {"fast": ["extras.taggeditem"]}}, "its delete would remove extras.taggeditem"),
+        ({"interface_names": ["eth0", "eth1"]}, "has an interface the discovery record lacks"),
+        ({"role": 3}, "has its own role"),
+        ({"status": "planned"}, "has its own status"),
+        ({"custom_field_data": {"owner": "someone"}}, "has its own custom_field_data"),
+    ],
+    ids=["address", "tag-in-a-fast-delete", "own-interface", "role", "status", "custom-field"],
+)
+def test_a_reference_record_whose_delete_would_lose_something_is_refused(tmp_path, ref, reason, dry_run):
+    before = _reference_pair(ref=ref)
+    proc, result, after = _run_body(tmp_path, before, dry_run=dry_run)
+    assert proc.returncode == 0, proc.stderr
+    assert result["ok"] is False
+    assert [p["action"] for p in result["pairs"]] == ["refused:" + reason]
+    assert after == before
+
+
+def test_a_reference_record_that_gains_an_address_after_the_read_is_refused_at_the_lock(tmp_path):
+    before = _merge(_reference_pair(), _reference_pair(name="vault", ref_id=40, disc_id=41))
+    proc, result, after = _run_body(tmp_path, before, dry_run=False, env={"FAKE_RACE_PK": "30"})
+    assert proc.returncode == 0, proc.stderr
+    assert result["ok"] is False
+    assert {p["name"]: p["action"] for p in result["pairs"]} == {
+        "dns": "refused:its delete would remove ipam.ipaddress",
+        "vault": "deleted",
+    }
+    assert sorted(row["id"] for row in after["vms"]) == [30, 31, 41]
+
+
+@pytest.mark.parametrize(
+    "creators",
+    [("console",), ("workflow-vm-recorder",), ("diode", "console"), ()],
+    ids=["a-person", "recorder", "two-creates", "pruned"],
+)
+def test_a_reference_shaped_record_diode_did_not_create_is_never_touched(tmp_path, creators):
+    before = _reference_pair(creators=creators)
+    proc, result, after = _run_body(tmp_path, before, dry_run=False)
+    assert proc.returncode == 0, proc.stderr
+    assert [p["action"] for p in result["pairs"]] == ["unverified_origin"]
+    assert after == before
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [{"tenant_name": "uhstray"}, {"vcpus": "2.00"}, {"comments": "kept by hand"}, {"description": "kept by hand"}],
+    ids=["tenant", "vcpus", "comments", "description"],
+)
+def test_a_record_that_carries_anything_of_its_own_is_no_reference_record(tmp_path, ref):
+    before = _reference_pair(ref=ref)
+    proc, result, after = _run_body(tmp_path, before, dry_run=False)
+    assert proc.returncode == 0, proc.stderr
+    assert result["pairs"] == []
+    assert [group["count"] for group in result["ambiguous"]] == [2]
+    assert after == before
+
+
+def test_a_bare_and_a_reference_record_beside_one_discovery_record_are_ambiguous(tmp_path):
+    before = _reference_pair()
+    before["vms"].append(_vm(32, "dns", bare=True))
+    proc, result, after = _run_body(tmp_path, before, dry_run=False)
+    assert proc.returncode == 0, proc.stderr
+    assert result["pairs"] == [] and [group["count"] for group in result["ambiguous"]] == [3]
+    assert [record["reference"] for record in result["ambiguous"][0]["records"]] == [True, False, False]
+    assert after == before
 
 
 # --- through the real playbook: ansible-playbook, a fake container engine, the same stub ---------------------
