@@ -447,13 +447,13 @@ class ProxmoxDiscoveryBackend(_Backend):
 
     # ── Device reference helper ───────────────────────────────────
 
-    def _device_ref(self, name, site_name):
+    def _device_ref(self, name, site_name, tenant):
         """Device reference for linking interfaces/IPs: the fields NetBox identifies the record by, and nothing else.
 
         Without the tenant it names another record (the one that has none), which NetBox then tries to create. Any
         further field would be written over the record that _build_node describes.
         """
-        return Device(name=name, site=Site(name=site_name), tenant=self._tenant_or_none())
+        return Device(name=name, site=Site(name=site_name), tenant=tenant)
 
     # ── Interface + IP entity builder (physical devices) ────────────
 
@@ -501,7 +501,7 @@ class ProxmoxDiscoveryBackend(_Backend):
 
     # ── VMInterface + IP entity builder (virtual machines) ────────
 
-    def _vm_ref(self, name, site_name):
+    def _vm_ref(self, name, site_name, tenant):
         """VirtualMachine reference for linking VMInterfaces/IPs.
 
         The tenant is part of its identity, as in _device_ref.
@@ -513,7 +513,7 @@ class ProxmoxDiscoveryBackend(_Backend):
                 type=ClusterType(name=CLUSTER_TYPE),
             ),
             site=Site(name=site_name),
-            tenant=self._tenant_or_none(),
+            tenant=tenant,
         )
 
     def _build_vm_iface_entities(self, iface_name, vm_ref, hw_addr=None, ips=None):
@@ -653,7 +653,7 @@ class ProxmoxDiscoveryBackend(_Backend):
         entities.append(Entity(device=device))
 
         # Build Interface + IP entities from collected data
-        device_ref = self._device_ref(node_name, site_name)
+        device_ref = self._device_ref(node_name, site_name, tenant)
         for iface_name, hw_addr, ips in collected_ifaces:
             iface_entities = self._build_iface_entities(iface_name, device_ref, hw_addr, ips)
             entities.extend(iface_entities)
@@ -776,7 +776,7 @@ class ProxmoxDiscoveryBackend(_Backend):
         entities.append(Entity(virtual_machine=VirtualMachine(**vm_kwargs)))
 
         # Build VMInterface + IP entities from collected data
-        vm_ref = self._vm_ref(vm_name, site_name)
+        vm_ref = self._vm_ref(vm_name, site_name, tenant)
         for iface_name, hw_addr, ips in collected_ifaces:
             iface_entities = self._build_vm_iface_entities(iface_name, vm_ref, hw_addr, ips)
             entities.extend(iface_entities)
@@ -890,7 +890,7 @@ class ProxmoxDiscoveryBackend(_Backend):
         entities.append(Entity(virtual_machine=VirtualMachine(**vm_kwargs)))
 
         # Build VMInterface + IP entities from collected data
-        vm_ref = self._vm_ref(ct_name, site_name)
+        vm_ref = self._vm_ref(ct_name, site_name, tenant)
         for iface_name, hw_addr, ips in collected_ifaces:
             iface_entities = self._build_vm_iface_entities(iface_name, vm_ref, hw_addr, ips)
             entities.extend(iface_entities)

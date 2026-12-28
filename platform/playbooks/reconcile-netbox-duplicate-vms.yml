@@ -8,10 +8,10 @@
 # with "VMID:" and its vcpus is set: platform/services/netbox/deployment/workers/proxmox_discovery/proxmox_discovery/__init__.py
 # writes both). Any other group of more than one record is ambiguous and is never touched.
 #
-# A second kind of pair is discovery's own leftover, a REFERENCE record: an empty VM (no tenant, no vcpus, no comments,
-# no description) that Diode created for a reference without a tenant (docs/LESSONS.md L-087). Deploy the corrected
-# discovery (Deploy Orb Agent) and wait one cycle before this playbook: until then the record comes back, and it may
-# still hold an address that belongs on the discovery record.
+# A second kind of pair is discovery's own leftover, a REFERENCE record: a VM with no tenant, vcpus, comments or
+# description, made for a reference that left the tenant out (docs/LESSONS.md L-087). Deploy the corrected discovery
+# (Deploy Orb Agent) and wait one cycle first: until then the record comes back, and it may still hold an address that
+# belongs on the discovery record.
 #
 # This playbook NEVER writes a workflow field. Only the conformance collector writes the workflow status fields (spec
 # "Only the collector writes status"; platform/tests/test_workflow_registry.py enforces it). A real run therefore deletes
@@ -153,9 +153,8 @@
               "id": row["id"],
               "tenant": row["tenant"],
               "created": row["created"],
-              "bare": is_bare(row),
               "discovery": is_disc(row),
-              "reference": is_reference(row),
+              **{kind: fits(row) for kind, fits in SHAPES.items()},
               "marker": row["description"] == MARKER,
               "vcpus_set": row["vcpus"] is not None,
               "vmid_comment": row["comments"].startswith("VMID:"),
