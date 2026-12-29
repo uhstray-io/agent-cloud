@@ -9,6 +9,7 @@
 use agent_cloud_tests::http::{Mock, ResponseTemplate, Server, matchers};
 use agent_cloud_tests::{playbook, process, text};
 use serde_json::{Value, json};
+use std::sync::LazyLock;
 use tempfile::TempDir;
 
 const PLAYBOOK: &str = "platform/playbooks/apply-cloudflare-tofu.yml";
@@ -34,18 +35,21 @@ fn declared() -> Value {
     })
 }
 
-fn tasks() -> Vec<Value> {
-    playbook::plays(PLAYBOOK)[0]["tasks"]
-        .as_array()
-        .unwrap()
-        .clone()
+static PLAY: LazyLock<Value> = LazyLock::new(|| playbook::plays(PLAYBOOK).remove(0));
+
+fn tasks() -> &'static [Value] {
+    PLAY["tasks"].as_array().unwrap()
 }
 
-fn position(tasks: &[Value], name: &str) -> usize {
-    tasks
+fn position(name: &str) -> usize {
+    tasks()
         .iter()
         .position(|t| t["name"] == name)
         .unwrap_or_else(|| panic!("no task named {name}"))
+}
+
+fn task(name: &str) -> Value {
+    tasks()[position(name)].clone()
 }
 
 struct Run {
@@ -56,13 +60,9 @@ struct Run {
 /// Runs the named tasks, then `after`, with the play's own vars under `vars`.
 fn run(names: &[&str], vars: Value, after: &[Value], args: &[&str]) -> Run {
     let tmp = TempDir::new().unwrap();
-    let all = tasks();
-    let mut lifted: Vec<Value> = names
-        .iter()
-        .map(|n| all[position(&all, n)].clone())
-        .collect();
+    let mut lifted: Vec<Value> = names.iter().map(|n| task(n)).collect();
     lifted.extend_from_slice(after);
-    let mut play_vars = playbook::plays(PLAYBOOK)[0]["vars"].clone();
+    let mut play_vars = PLAY["vars"].clone();
     for (key, value) in vars.as_object().unwrap() {
         play_vars[key] = value.clone();
     }
@@ -160,35 +160,30 @@ fn the_check_is_refused_as_an_extra_var() {
 
 #[test]
 fn the_check_needs_exactly_its_four_keys() {
-    // The assert once per value, all in one ansible-playbook run; one `fatal` line is one refusal.
-    let all = tasks();
+    // The assert once per value, one ansible-playbook run for the good values and one for the bad.
     let shapes = |checks: &[Value]| {
         let copies: Vec<Value> = checks
             .iter()
             .map(|check| {
-                let mut task = all[position(&all, REQUIRE_SHAPE)].clone();
-                task["vars"] = json!({"cloudflare_health_check": check});
-                task["ignore_errors"] = json!(true);
-                task
+                let mut copy = task(REQUIRE_SHAPE);
+                copy["vars"] = json!({"cloudflare_health_check": check});
+                copy["ignore_errors"] = json!(true);
+                copy
             })
             .collect();
         let shaped = run(&[], json!({}), &copies, &[]);
         assert!(shaped.success, "{}", shaped.out);
-        let refusals = shaped.out.matches("fatal: [localhost]: FAILED!").count();
-        (refusals, shaped.out)
+        shaped.out
     };
-    let (refusals, out) = shapes(&[declared(), json!({}), json!(null)]);
-    assert_eq!(refusals, 0, "{out}");
+    let out = shapes(&[declared(), json!({}), json!(null)]);
+    assert!(!out.contains("fatal:"), "{out}");
     let mut missing = declared();
     missing.as_object_mut().unwrap().remove("notify_email");
     let mut fifth = declared();
     fifth["interval"] = json!(60);
-    let (refusals, out) = shapes(&[missing, fifth, json!("api.example.test")]);
-    assert_eq!(refusals, 3, "{out}");
-    assert!(
-        out.contains("must be a mapping with exactly the keys"),
-        "{out}"
-    );
+    let out = shapes(&[missing, fifth, json!("api.example.test")]);
+    let refusal = "\"msg\": \"cloudflare_health_check must be a mapping with exactly the keys";
+    assert_eq!(out.matches(refusal).count(), 3, "{out}");
 }
 
 /// Runs the two reads and their assert, with the fake API answering these two statuses. The run is
@@ -282,10 +277,8 @@ fn without_a_check_no_right_is_read() {
 /// A refused token must leave no generated file behind, so the assert comes before both writes.
 #[test]
 fn the_rights_are_checked_before_anything_is_written() {
-    let all = tasks();
-    let at = |name| position(&all, name);
-    let checked = at(RIGHTS[2]);
-    assert!(at(RIGHTS[0]) < checked && at(RIGHTS[1]) < checked);
-    assert!(checked < at("Write the generated mail imports file"));
-    assert!(checked < at("Write the R2 backend config"));
+    let checked = position(RIGHTS[2]);
+    assert!(position(RIGHTS[0]) < checked && position(RIGHTS[1]) < checked);
+    assert!(checked < position("Write the generated mail imports file"));
+    assert!(checked < position("Write the R2 backend config"));
 }

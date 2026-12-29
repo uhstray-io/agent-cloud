@@ -9,7 +9,7 @@
 //! mail guard stops apply.
 
 use agent_cloud_tests::repo;
-use agent_cloud_tests::text::{any_line, read};
+use agent_cloud_tests::text::{any_line, read, refute_line};
 use agent_cloud_tests::yaml::Node;
 use regex::Regex;
 
@@ -77,16 +77,10 @@ fn mail_tf_keeps_its_protections() {
 /// mail.tf and health.tf (AC-1829) take their values from the inventory.
 #[test]
 fn the_inventory_fed_files_hold_no_instance_value() {
-    let ipv4 = Regex::new(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b").unwrap();
-    let hex32 = Regex::new(r"[0-9a-fA-F]{32}").unwrap();
     for file in [MAIL_TF, HEALTH_TF] {
-        let text = read(file);
-        assert!(!ipv4.is_match(&text), "{file}: an IPv4 literal");
-        assert!(!hex32.is_match(&text), "{file}: a 32-hex literal");
-        assert!(
-            !text.to_lowercase().contains("uhstray"),
-            "{file}: a site name"
-        );
+        refute_line(file, r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b");
+        refute_line(file, "[0-9a-fA-F]{32}");
+        refute_line(file, "(?i)uhstray");
     }
 }
 
