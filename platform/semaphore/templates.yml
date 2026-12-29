@@ -2864,6 +2864,32 @@ templates:
         type: string
         required: true
 
+  # Takes the retired nodes that site-config names (proxmox_nodes_to_remove) out of the Proxmox cluster one at a time,
+  # keeps a copy of their guests' configs, and removes their leftover folders. Dry run first: it prints every reason to
+  # refuse, or the plan and its sha256, and writes nothing. Before the real run the power cords of these nodes are out,
+  # because a removed node that powers on again with its old configuration can break the cluster. Joseph starts the real
+  # run himself (lane C).
+  - name: Remove Proxmox Nodes (Dev)
+    playbook: platform/playbooks/remove-proxmox-nodes.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the node removal"
+        type: string
+        required: true
+      - name: target_node
+        title: "Proxmox node"
+        description: "One staying host of the proxmox_nodes group"
+        type: string
+        required: true
+      - name: confirm_remove
+        title: "Confirm removal (sha256)"
+        description: "Leave empty with Semaphore's Dry run on for the first run. For the real run (Dry run off): the sha256 the dry run printed."
+        type: string
+        required: false
+
   - name: Survey o11y Backup Readiness (Dev)
     playbook: platform/playbooks/survey-o11y-backup-readiness.yml
     repository: agent-cloud dev
