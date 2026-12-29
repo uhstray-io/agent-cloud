@@ -1,0 +1,50 @@
+---
+# proxmox-node-root-login.yml — prove the root password login to one Proxmox node, compare its live SSH host key with
+# the recorded one, and record the live key in OpenBao when none is recorded.
+#
+# Include it as the first contact of a play on that node, after proxmox-node-root-credentials.yml ran on localhost
+# for the same node; the header of that file explains the login and the pin. Put it in a block: whose always: section
+# includes proxmox-node-root-cleanup.yml. It leaves _pnr_live_host_key and _pnr_recorded ('' when no key was
+# recorded before this run) on the node. In check mode it records nothing.
+#
+# node_trust_prefix is a host var for tests only: the path of the host key file is taken under it.
+
+- name: Prove the root password login
+  ansible.builtin.ping:
+  register: _pnr_login
+  changed_when: false
+  ignore_unreachable: true
+  check_mode: false
+
+- name: Require the password login
+  ansible.builtin.assert:
+    that: not (_pnr_login.unreachable | default(false))
+    fail_msg: "Refusing: the node refused root password login or is unreachable."
+
+- name: Read the live SSH host key
+  ansible.builtin.slurp:
+    src: "{{ node_trust_prefix | default('') }}/etc/ssh/ssh_host_ed25519_key.pub"
+  register: _pnr_host_key_file
+
+- name: Keep the live host key
+  ansible.builtin.set_fact:
+    _pnr_live_host_key: "{{ (_pnr_host_key_file.content | b64decode).split()[:2] | join(' ') }}"
+    _pnr_recorded: "{{ hostvars['localhost']._pnr_recorded_host_key | default('') }}"
+
+- name: Refuse a host key that differs from the recorded one
+  ansible.builtin.assert:
+    that: _pnr_recorded == '' or _pnr_recorded == _pnr_live_host_key
+    fail_msg: "Refusing: the node's SSH host key differs from the recorded one; a changed key is resolved by hand, never re-pinned by this play."
+
+- name: Record the host key in OpenBao
+  ansible.builtin.include_tasks: bao-merge-keys.yml
+  when:
+    - _pnr_recorded == ''
+    - not ansible_check_mode
+  no_log: true
+  vars:
+    _bm_url: "{{ hostvars['localhost']._pnr_bao_url }}"
+    _bm_token: "{{ hostvars['localhost']._pnr_auth.json.auth.client_token }}"
+    _bm_path: services/ssh/proxmox-nodes
+    _bm_data: "{{ {'host_key_' ~ inventory_hostname: _pnr_live_host_key} }}"
+    _bm_guard_absent_keys: ["host_key_{{ inventory_hostname }}"]

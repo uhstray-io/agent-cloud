@@ -14,8 +14,10 @@
 //! - `node_trust_prefix`, `proxmox_metric_server`, `firewall_controller_cidr` and `stepca_root_fingerprint` sent as extra
 //!   vars are refused in every
 //!   templated spelling; the same values from inventory pass.
-//! - Check mode changes no node file and writes nothing to OpenBao; the test stubs the AppRole login and the secret
-//!   read, so it shows only that the merge server receives no request.
+//! - Check mode changes no node file and writes nothing to OpenBao: the fake receives the AppRole login and the secret
+//!   read, and no other request.
+//! - A malformed controller key is refused after the secret read and before the node play, and a scratch directory made
+//!   for a recorded host key is removed.
 //! - A re-run with a recorded host key gives the node the host vars `ansible_host_key_checking: true` and
 //!   `ansible_ssh_common_args` with `StrictHostKeyChecking=yes`, `GlobalKnownHostsFile=/dev/null` and a
 //!   `UserKnownHostsFile=` holding exactly `<address> <recorded key>`, and removes that per-run scratch directory, also when the run is refused; a first
@@ -24,12 +26,12 @@
 //! - An `ansible_port` or `ansible_ssh_port` other than 22 set on the node in inventory is refused before any OpenBao
 //!   request.
 //! - The root password never appears in any run's output.
-//! - The playbook imports the extra-var guard first and the reviewed-checkout gate second, pinning itself and the
-//!   script.
+//! - The playbook imports the extra-var guard first and the reviewed-checkout gate second, pinning itself, the
+//!   script and the three `tasks/proxmox-node-root-*.yml` files it logs in with.
 //!
-//! Each run executes the playbook's two plays through ansible-playbook on this machine. The OpenBao AppRole login and
-//! the secret read are replaced by `set_fact` of synthetic values; the transport guard runs for real and passes for
-//! the fake OpenBao on 127.0.0.1 (`http::Server`), which answers the merge of `tasks/bao-merge-keys.yml`. The node is
+//! Each run executes the playbook's two plays through ansible-playbook on this machine. No task is
+//! replaced: the transport guard passes for the fake OpenBao on 127.0.0.1 (`http::Server`), which answers the AppRole
+//! login, the secret read and the merge of `tasks/bao-merge-keys.yml` with synthetic values. The node is
 //! a host with `ansible_connection: local` and `node_trust_prefix` set to a temporary directory laid out as a Proxmox
 //! node, `root/.ssh/authorized_keys` a symlink to `etc/pve/priv/authorized_keys`. A stub run proves the Jinja, the
 //! file writes and the requests, not the SSH connection: the password-login probe cannot fail on a local connection,
@@ -54,6 +56,9 @@ const CHECK_PLAY: &str = "Check the node trust bootstrap inputs and read its cre
 const NODE_PLAY: &str = "Bootstrap CA trust on the Proxmox node";
 const REFUSAL_TASK: &str = "Refuse the inventory-only inputs as extra vars";
 const READ_TASK: &str = "Read the Proxmox node SSH secret";
+const CREDENTIALS: &str = "platform/playbooks/tasks/proxmox-node-root-credentials.yml";
+const LOGIN: &str = "platform/playbooks/tasks/proxmox-node-root-login.yml";
+const CLEANUP: &str = "platform/playbooks/tasks/proxmox-node-root-cleanup.yml";
 const NODE: &str = "pve-test-a";
 const PASSWORD: &str = "SENTINEL-ROOT-PASSWORD";
 const TOKEN: &str = "SENTINEL-BAO-TOKEN";
@@ -62,6 +67,7 @@ const RECEIVER: &str = "o11y-otlp-http.example.internal";
 const PORT: i64 = 4319;
 const CIDR: &str = "192.0.2.10/32";
 const SECRET_PATH: &str = "/v1/secret/data/services/ssh/proxmox-nodes";
+const LOGIN_PATH: &str = "/v1/auth/approle/login";
 const PASSWORD_ONLY: &str =
     "-o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive";
 const OLD_LINES: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOldKeyOne old-one\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOldKeyTwo old-two\n";
@@ -159,9 +165,9 @@ impl Node {
     }
 }
 
-/// The playbook's two plays, lifted by name, with the credentials read swapped for synthetic values and every
-/// relative file the playbook names made absolute (the harness runs from a temporary directory).
-fn plays(node: &Node, recorded: Option<&str>) -> Value {
+/// The playbook's two plays, lifted by name, with every relative file the playbook names made absolute (the harness
+/// runs from a temporary directory).
+fn plays() -> Value {
     let all = playbook::plays(PLAYBOOK);
     let by_name = |name: &str| {
         all.iter()
@@ -169,49 +175,28 @@ fn plays(node: &Node, recorded: Option<&str>) -> Value {
             .unwrap_or_else(|| panic!("no play named {name:?}"))
             .clone()
     };
-    let mut data = json!({"root_password": PASSWORD, "public_key": node.public_key.trim_end()});
-    if let Some(key) = recorded {
-        data[format!("host_key_{NODE}")] = json!(key);
-    }
     let mut out = vec![by_name(CHECK_PLAY), by_name(NODE_PLAY)];
     for play in &mut out {
-        fixup(play["tasks"].as_array_mut().expect("tasks"), &data);
+        fixup(play["tasks"].as_array_mut().expect("tasks"));
     }
     Value::Array(out)
 }
 
-/// Swaps the credential reads and makes relative files absolute in `tasks` and every block, rescue and always in it.
-fn fixup(tasks: &mut [Value], data: &Value) {
-    {
-        for task in tasks.iter_mut() {
-            for key in ["block", "rescue", "always"] {
-                if let Some(inner) = task.get_mut(key).and_then(Value::as_array_mut) {
-                    fixup(inner, data);
-                }
+/// Makes relative files absolute in `tasks` and every block, rescue and always in it.
+fn fixup(tasks: &mut [Value]) {
+    for task in tasks.iter_mut() {
+        for key in ["block", "rescue", "always"] {
+            if let Some(inner) = task.get_mut(key).and_then(Value::as_array_mut) {
+                fixup(inner);
             }
-            let name = task["name"].as_str().unwrap_or_default().to_owned();
-            match name.as_str() {
-                "Authenticate to OpenBao (AppRole)" => {
-                    *task = json!({"name": name, "no_log": true, "ansible.builtin.set_fact": {
-                        "_bnt_auth": {"json": {"auth": {"client_token": TOKEN}}}}});
-                }
-                READ_TASK => {
-                    *task = json!({"name": name, "no_log": true, "ansible.builtin.set_fact": {
-                        "_bnt_secret": {"json": {"data": {"data": data.clone()}}}}});
-                }
-                _ => {}
-            }
-            if let Some(include) = task.get_mut("ansible.builtin.include_tasks") {
-                let rel = include.as_str().unwrap().to_owned();
-                *include = json!(
-                    repo::path(&format!("platform/playbooks/{rel}"))
-                        .display()
-                        .to_string()
-                );
-            }
-            if let Some(src) = task.pointer_mut("/ansible.builtin.copy/src") {
-                let rel = src.as_str().unwrap().to_owned();
-                *src = json!(
+        }
+        for file in [
+            "/ansible.builtin.include_tasks",
+            "/ansible.builtin.copy/src",
+        ] {
+            if let Some(value) = task.pointer_mut(file) {
+                let rel = value.as_str().unwrap().to_owned();
+                *value = json!(
                     repo::path(&format!("platform/playbooks/{rel}"))
                         .display()
                         .to_string()
@@ -281,9 +266,15 @@ fn confirmed() -> String {
     json!({"target_node": NODE, "confirm_bootstrap": NODE}).to_string()
 }
 
-/// A fake OpenBao holding `data` at version 3, answering the merge's GET, guarded POST and read-back GET in order.
+/// A fake OpenBao holding `data` at version 3. It answers the AppRole login, then the secret read and the merge's first
+/// GET with `data`, the guarded POST, and the merge's read-back GET with `merged`.
 fn bao(data: Value, merged: Value) -> Server {
     let server = Server::start();
+    server.mount(
+        Mock::given(matchers::method("POST"))
+            .and(matchers::path(LOGIN_PATH))
+            .respond_with(seed::reply(200, &json!({"auth": {"client_token": TOKEN}}))),
+    );
     let reply = |method: &str, body: Value| {
         Mock::given(matchers::method(method))
             .and(matchers::path(SECRET_PATH))
@@ -294,7 +285,7 @@ fn bao(data: Value, merged: Value) -> Server {
             "GET",
             json!({"data": {"data": data, "metadata": {"version": 3}}}),
         )
-        .up_to_n_times(1)
+        .up_to_n_times(2)
         .with_priority(1),
     );
     server.mount(reply(
@@ -320,7 +311,7 @@ fn bootstrap(node: &Node, recorded: Option<&str>, check: bool) -> (Server, Run) 
         stored(node, Some(&node.live_host_key())),
     );
     let out = ansible(
-        &plays(node, recorded),
+        &plays(),
         &inventory(node, &server.url()),
         &confirmed(),
         check,
@@ -334,6 +325,11 @@ fn sent(server: &Server) -> Vec<String> {
         .into_iter()
         .map(|(m, p)| format!("{m} {p}"))
         .collect()
+}
+
+/// The requests of a run that reads the credentials and writes nothing.
+fn login_and_read() -> Vec<String> {
+    vec![format!("POST {LOGIN_PATH}"), format!("GET {SECRET_PATH}")]
 }
 
 fn recap_changed(out: &str, host: &str) -> String {
@@ -391,10 +387,12 @@ fn a_first_run_places_the_script_config_and_key_line_and_records_the_host_key() 
         node.authorized(),
         format!("{OLD_LINES}{}\n", node.key_line())
     );
-    // The merge: GET, guarded POST at version 3 with the live host key, read-back GET.
+    // The login and the read, then the merge: GET, guarded POST at version 3 with the live host key, read-back GET.
     assert_eq!(
         sent(&server),
         vec![
+            format!("POST {LOGIN_PATH}"),
+            format!("GET {SECRET_PATH}"),
             format!("GET {SECRET_PATH}"),
             format!("POST {SECRET_PATH}"),
             format!("GET {SECRET_PATH}")
@@ -403,7 +401,7 @@ fn a_first_run_places_the_script_config_and_key_line_and_records_the_host_key() 
     let post = server
         .requests()
         .into_iter()
-        .find(|r| r.method.as_str() == "POST")
+        .find(|r| r.method.as_str() == "POST" && r.url.path() == SECRET_PATH)
         .unwrap();
     let body = seed::json_body(&post);
     assert_eq!(
@@ -426,7 +424,7 @@ fn a_second_run_with_the_host_key_recorded_changes_nothing() {
 
     // Assert
     assert!(run.ok, "{}", run.out);
-    assert!(sent(&server).is_empty(), "{:?}", sent(&server));
+    assert_eq!(sent(&server), login_and_read());
     assert_eq!(node.snapshot(), before);
     assert_eq!(recap_changed(&run.out, NODE), "changed=0", "{}", run.out);
 }
@@ -449,7 +447,7 @@ fn a_recorded_host_key_that_differs_is_refused_before_any_write() {
         run.out
     );
     assert_eq!(node.snapshot(), before);
-    assert!(sent(&server).is_empty(), "{:?}", sent(&server));
+    assert_eq!(sent(&server), login_and_read());
 }
 
 #[test]
@@ -511,13 +509,7 @@ fn assert_refused_without_sshpass(node: &Node, path: &std::ffi::OsStr) {
     let inv = inventory(node, &server.url());
     let (_shim, shim_path) = shim_without_sshpass(path);
 
-    let run = ansible(
-        &plays(node, None),
-        &inv,
-        &confirmed(),
-        false,
-        Some(shim_path),
-    );
+    let run = ansible(&plays(), &inv, &confirmed(), false, Some(shim_path));
 
     assert!(!run.ok, "{}", run.out);
     assert!(
@@ -776,7 +768,7 @@ fn each_input_refusal_stops_before_any_request_or_node_change() {
         let path = (!sshpass).then(|| shim_path.clone());
 
         // Act
-        let run = ansible(&plays(&node, None), &inv, &extra.to_string(), false, path);
+        let run = ansible(&plays(), &inv, &extra.to_string(), false, path);
 
         // Assert
         assert!(!run.ok, "{label}: {}", run.out);
@@ -804,7 +796,7 @@ fn the_receiver_ports_at_each_end_of_the_range_pass() {
         inv["all"]["vars"]["proxmox_metric_server"]["port"] = json!(port);
 
         // Act
-        let run = ansible(&plays(&node, None), &inv, &confirmed(), false, None);
+        let run = ansible(&plays(), &inv, &confirmed(), false, None);
 
         // Assert
         assert!(run.ok, "port {port}: {}", run.out);
@@ -817,18 +809,11 @@ fn the_receiver_ports_at_each_end_of_the_range_pass() {
     }
 }
 
-/// `plays` with the stored controller key replaced by `key`, byte for byte.
-fn plays_with_public_key(node: &Node, key: &str) -> Value {
-    let mut out = plays(node, None);
-    let read = out[0]["tasks"]
-        .as_array_mut()
-        .expect("tasks")
-        .iter_mut()
-        .find(|t| t["name"] == READ_TASK)
-        .expect("the secret read");
-    read["ansible.builtin.set_fact"]["_bnt_secret"]["json"]["data"]["data"]["public_key"] =
-        json!(key);
-    out
+/// `stored` with the controller key replaced by `key`, byte for byte.
+fn stored_with_public_key(node: &Node, recorded: Option<&str>, key: &str) -> Value {
+    let mut data = stored(node, recorded);
+    data["public_key"] = json!(key);
+    data
 }
 
 #[test]
@@ -836,12 +821,13 @@ fn a_controller_key_with_a_second_line_is_refused_before_the_key_line_is_written
     // Arrange
     let node = Node::new();
     let before = node.snapshot();
-    let server = bao(stored(&node, None), stored(&node, None));
     let key = format!("{}\nssh-rsa AAAA x", node.public_key.trim_end());
+    let data = stored_with_public_key(&node, None, &key);
+    let server = bao(data.clone(), data);
 
     // Act
     let run = ansible(
-        &plays_with_public_key(&node, &key),
+        &plays(),
         &inventory(&node, &server.url()),
         &confirmed(),
         false,
@@ -852,22 +838,53 @@ fn a_controller_key_with_a_second_line_is_refused_before_the_key_line_is_written
     assert!(!run.ok, "{}", run.out);
     assert!(run.out.contains("(an ssh-ed25519 key)"), "{}", run.out);
     assert_eq!(node.snapshot(), before);
-    assert!(sent(&server).is_empty(), "{:?}", sent(&server));
+    assert_eq!(sent(&server), login_and_read());
+}
+
+#[test]
+fn a_refused_controller_key_removes_the_scratch_of_the_recorded_host_key() {
+    // Arrange: the recorded host key makes the first play create the scratch directory before it checks the key.
+    let node = Node::new();
+    let before = node.snapshot();
+    let data = stored_with_public_key(&node, Some(&node.live_host_key()), "ssh-rsa AAAA x");
+    let server = bao(data.clone(), data);
+
+    // Act
+    let run = ansible(
+        &plays(),
+        &inventory(&node, &server.url()),
+        &confirmed(),
+        false,
+        None,
+    );
+
+    // Assert
+    assert!(!run.ok, "{}", run.out);
+    assert!(run.out.contains("(an ssh-ed25519 key)"), "{}", run.out);
+    assert!(
+        run.out
+            .contains("TASK [Create the per-run known_hosts scratch directory]"),
+        "{}",
+        run.out
+    );
+    assert!(run.leftover.is_empty(), "{:?}", run.leftover);
+    assert_eq!(node.snapshot(), before);
+    assert_eq!(sent(&server), login_and_read());
 }
 
 #[test]
 fn a_controller_key_with_one_trailing_newline_is_accepted() {
     // Arrange
     let node = Node::new();
-    let server = bao(
-        stored(&node, None),
-        stored(&node, Some(&node.live_host_key())),
-    );
     let key = format!("{}\n", node.public_key.trim_end());
+    let server = bao(
+        stored_with_public_key(&node, None, &key),
+        stored_with_public_key(&node, Some(&node.live_host_key()), &key),
+    );
 
     // Act
     let run = ansible(
-        &plays_with_public_key(&node, &key),
+        &plays(),
         &inventory(&node, &server.url()),
         &confirmed(),
         false,
@@ -933,7 +950,7 @@ fn the_inventory_only_inputs_as_extra_vars_are_refused_in_every_templated_spelli
 }
 
 #[test]
-fn check_mode_changes_no_node_file_and_sends_no_request() {
+fn check_mode_changes_no_node_file_and_sends_only_the_login_and_the_read() {
     // Arrange
     let node = Node::new();
     let before = node.snapshot();
@@ -950,7 +967,7 @@ fn check_mode_changes_no_node_file_and_sends_no_request() {
         run.out
     );
     assert_eq!(node.snapshot(), before);
-    assert!(sent(&server).is_empty(), "{:?}", sent(&server));
+    assert_eq!(sent(&server), login_and_read());
 }
 
 #[test]
@@ -974,7 +991,7 @@ fn the_play_imports_the_extra_var_guard_then_the_reviewed_checkout_pinning_its_f
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
-    for file in [PLAYBOOK, SCRIPT] {
+    for file in [PLAYBOOK, SCRIPT, CREDENTIALS, LOGIN, CLEANUP] {
         assert!(pinned.contains(&file), "{file} is not pinned: {pinned:?}");
     }
 }
@@ -982,8 +999,8 @@ fn the_play_imports_the_extra_var_guard_then_the_reviewed_checkout_pinning_its_f
 /// `plays` with a probe as the node play's first task: it writes the node's `ansible_ssh_common_args` and
 /// `ansible_host_key_checking` to `probe/vars.json`, and a copy of the known_hosts file the args name to
 /// `probe/known_hosts`.
-fn plays_with_probe(node: &Node, recorded: Option<&str>, probe: &Path) -> Value {
-    let mut out = plays(node, recorded);
+fn plays_with_probe(probe: &Path) -> Value {
+    let mut out = plays();
     let args = "hostvars[inventory_hostname].ansible_ssh_common_args | default('')";
     let tasks = out[1]["tasks"].as_array_mut().expect("tasks");
     tasks.insert(
@@ -1010,7 +1027,7 @@ fn probed_bootstrap(node: &Node, recorded: Option<&str>, probe: &Path) -> (Serve
         stored(node, Some(&node.live_host_key())),
     );
     let out = ansible(
-        &plays_with_probe(node, recorded, probe),
+        &plays_with_probe(probe),
         &inventory(node, &server.url()),
         &confirmed(),
         false,
@@ -1103,7 +1120,7 @@ fn a_port_other_than_22_set_in_inventory_is_refused_before_any_request() {
         inv["all"]["children"]["proxmox_nodes"]["hosts"][NODE][name] = json!(2222);
 
         // Act
-        let run = ansible(&plays(&node, None), &inv, &confirmed(), false, None);
+        let run = ansible(&plays(), &inv, &confirmed(), false, None);
 
         // Assert
         assert!(!run.ok, "{name}: {}", run.out);
