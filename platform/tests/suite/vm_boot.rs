@@ -66,8 +66,14 @@ fn live_nodes() -> Value {
     json!([{"node": "n1", "status": "online"}, {"node": "n2", "status": "online"}])
 }
 
+/// The digest every config read of `vm_read` carries unless its data names another.
+const DIGEST: &str = "aaa";
+
 /// One ansible uri loop result for a guest's config read.
-fn vm_read(vmid: u64, node: &str, kind: &str, data: Value) -> Value {
+fn vm_read(vmid: u64, node: &str, kind: &str, mut data: Value) -> Value {
+    if data.get("digest").is_none() {
+        data["digest"] = json!(DIGEST);
+    }
     json!({"item": {"vmid": vmid, "node": node, "type": kind}, "status": 200, "json": {"data": data}})
 }
 
@@ -80,8 +86,30 @@ fn converged() -> Value {
     json!({"declaration": base_declaration(), "vms": live_vms(), "nodes": live_nodes(), "ha": [],
            "vm_configs": [vm_read(101, "n1", "qemu", json!({"onboot": 1, "startup": "order=2,up=30"}))],
            "node_configs": [node_read("n1", json!({"startall-onboot-delay": 30}))],
-           "confirm_apply": "", "check_mode": true})
+           "storages": storages(), "confirm_apply": "", "check_mode": true})
 }
+
+/// The storage list: a local dir, a local LVM, a CephFS share with no shared mark, and a dir marked shared.
+fn storages() -> Value {
+    json!([
+        {"storage": "local", "type": "dir"},
+        {"storage": "vm-lvm", "type": "lvm"},
+        {"storage": "iso-share", "type": "cephfs"},
+        {"storage": "nas", "type": "dir", "shared": 1},
+    ])
+}
+
+/// The converged payload with guest 101's config read holding the extra keys as well as its converged startup.
+fn with_guest_101(extra: Value) -> Value {
+    let mut payload = converged();
+    let cfg = &mut payload["vm_configs"][0]["json"]["data"];
+    for (key, value) in extra.as_object().expect("extra keys") {
+        cfg[key] = value.clone();
+    }
+    payload
+}
+
+const SHARED_CD: &str = "iso-share:iso/x.iso,media=cdrom,size=3226020K";
 
 fn with(mut payload: Value, key: &str, value: Value) -> Value {
     payload[key] = value;
@@ -410,7 +438,7 @@ fn an_absent_order_with_a_live_startup_deletes_it() {
     assert_eq!(
         out["operations"],
         json!([{"method": "PUT", "path": "nodes/n1/qemu/101/config",
-                                          "body": {"delete": "startup"}}])
+                                          "body": {"delete": "startup", "digest": DIGEST}}])
     );
 }
 
@@ -457,7 +485,7 @@ fn a_down_key_is_reported_and_rewritten_to_the_declared_value() {
     );
     assert_eq!(
         out["operations"][0]["body"],
-        json!({"startup": "order=2,up=30"})
+        json!({"startup": "order=2,up=30", "digest": DIGEST})
     );
 }
 
@@ -544,7 +572,7 @@ fn two_guests() -> Value {
                vm_read(101, "n1", "qemu", json!({"onboot": 0, "startup": "order=9"})),
                vm_read(102, "n1", "lxc", json!({"onboot": 0})),
            ],
-           "node_configs": [], "confirm_apply": "", "check_mode": true})
+           "node_configs": [], "storages": storages(), "confirm_apply": "", "check_mode": true})
 }
 
 #[test]
@@ -778,4 +806,217 @@ fn verify_refuses_naming_a_target_that_does_not_hold_its_declaration() {
         )]),
     );
     assert!(refusal("verify", &payload).contains("vm 101"));
+}
+
+#[test]
+fn a_cd_on_shared_storage_is_emptied_in_one_put_that_needs_cdrom_only() {
+    let out = plan(&with_guest_101(json!({"ide2": SHARED_CD})));
+    assert_eq!(
+        out["operations"],
+        json!([{"method": "PUT", "path": "nodes/n1/qemu/101/config", "body": {"ide2": "none,media=cdrom", "digest": DIGEST}}])
+    );
+    assert_eq!(out["needed"], json!([["VM.Config.CDROM", "/vms/101"]]));
+    assert_eq!(
+        out["report"],
+        json!([{
+            "target": "vm 101 web",
+            "before": {"onboot": 1, "startup": "order=2,up=30", "cd": {"ide2": "iso-share:iso/x.iso"}},
+            "after": {"onboot": 1, "startup": "order=2,up=30", "cd": {"ide2": "none"}},
+        }])
+    );
+}
+
+#[test]
+fn a_config_changed_after_the_dry_run_needs_a_new_dry_run() {
+    let cfg = |digest: &str| with_guest_101(json!({"ide2": SHARED_CD, "digest": digest}));
+    let real = with(cfg("bbb"), "check_mode", json!(false));
+    let confirm = plan(&cfg(DIGEST))["sha256"].clone();
+    assert!(
+        refusal("plan", &with(real, "confirm_apply", confirm))
+            .contains("confirm_apply does not match")
+    );
+}
+
+#[test]
+fn a_config_read_without_a_digest_is_refused_when_it_needs_a_write() {
+    let mut missing = with_guest_101(json!({"ide2": SHARED_CD}));
+    let cfg = &mut missing["vm_configs"][0]["json"]["data"];
+    cfg.as_object_mut().expect("config").remove("digest");
+    // Proxmox may skip its check for an empty digest, so an empty one protects nothing.
+    let empty = with_guest_101(json!({"ide2": SHARED_CD, "digest": ""}));
+    for payload in [missing, empty] {
+        let refused = refusal("plan", &payload);
+        assert!(refused.contains("vm 101 has no digest"), "{refused}");
+    }
+}
+
+#[test]
+fn an_lxc_write_carries_the_digest_too() {
+    let entry = json!({"vmid": 102, "name": "cache", "onboot": true, "order": 3});
+    let mut payload = with(
+        converged(),
+        "declaration",
+        declaration(json!([entry]), json!({})),
+    );
+    payload["vm_configs"] = json!([vm_read(102, "n1", "lxc", json!({"onboot": 1}))]);
+    let out = plan(&payload);
+    assert_eq!(out["operations"][0]["path"], "nodes/n1/lxc/102/config");
+    assert_eq!(out["operations"][0]["body"]["digest"], DIGEST);
+}
+
+#[test]
+fn every_local_storage_type_counts_as_local_and_any_other_as_shared() {
+    for (kind, emptied) in [
+        ("btrfs", false),
+        ("dir", false),
+        ("lvm", false),
+        ("lvmthin", false),
+        ("zfspool", false),
+        ("nfs", true),
+        ("a-type-of-tomorrow", true),
+    ] {
+        let payload = with(
+            with_guest_101(json!({"ide2": "x:iso/x.iso,media=cdrom"})),
+            "storages",
+            json!([{"storage": "x", "type": kind}]),
+        );
+        assert_eq!(paths(&plan(&payload)).len(), usize::from(emptied), "{kind}");
+    }
+}
+
+#[test]
+fn a_cd_or_cloudinit_on_local_storage_and_an_empty_cd_are_left_alone() {
+    let out = plan(&with_guest_101(json!({
+        "ide2": "local:iso/x.iso,media=cdrom",
+        "ide0": "none,media=cdrom",
+        "ide1": "cdrom,media=cdrom",
+        "ide3": "vm-lvm:vm-101-cloudinit,media=cdrom,size=4M",
+    })));
+    assert_eq!(out["operations"], json!([]));
+    assert_eq!(out["cloudinit_on_shared"], json!([]));
+}
+
+#[test]
+fn a_dir_storage_marked_shared_counts_as_shared() {
+    let out = plan(&with_guest_101(
+        json!({"ide2": "nas:iso/n.iso,media=cdrom"}),
+    ));
+    assert_eq!(
+        out["operations"][0]["body"],
+        json!({"ide2": "none,media=cdrom", "digest": DIGEST})
+    );
+}
+
+#[test]
+fn a_cloudinit_drive_on_shared_storage_is_listed_and_never_emptied() {
+    let out = plan(&with_guest_101(
+        // The second form is how a directory storage names the drive.
+        json!({"ide0": "nas:101/vm-101-cloudinit.qcow2,media=cdrom",
+               "ide2": "iso-share:vm-101-cloudinit,media=cdrom,size=4M"}),
+    ));
+    assert_eq!(out["operations"], json!([]));
+    assert_eq!(
+        out["cloudinit_on_shared"],
+        json!([{"vmid": 101, "drive": "ide0", "volume": "nas:101/vm-101-cloudinit.qcow2"},
+               {"vmid": 101, "drive": "ide2", "volume": "iso-share:vm-101-cloudinit"}])
+    );
+}
+
+#[test]
+fn an_ordinary_image_named_cloudinit_iso_is_emptied_like_any_cd() {
+    let out = plan(&with_guest_101(
+        json!({"ide2": "iso-share:iso/cloudinit.iso,media=cdrom"}),
+    ));
+    assert_eq!(out["cloudinit_on_shared"], json!([]));
+    assert_eq!(out["operations"][0]["body"]["ide2"], "none,media=cdrom");
+}
+
+#[test]
+fn a_cd_whose_text_does_not_start_with_the_volume_is_refused_naming_the_guest_and_slot() {
+    let refused = refusal(
+        "plan",
+        &with_guest_101(json!({"ide2": "media=cdrom,file=iso-share:iso/x.iso"})),
+    );
+    assert!(refused.contains("vm 101 drive ide2"), "{refused}");
+}
+
+#[test]
+fn a_cd_on_an_unlisted_storage_or_a_bare_path_is_refused_naming_the_guest_and_slot() {
+    let unlisted = refusal(
+        "plan",
+        &with_guest_101(json!({"ide2": "ghost:iso/x.iso,media=cdrom"})),
+    );
+    assert!(unlisted.contains("vm 101 drive ide2"), "{unlisted}");
+    assert!(unlisted.contains("Datastore.Audit"), "{unlisted}");
+    let bare = refusal(
+        "plan",
+        &with_guest_101(json!({"sata0": "/var/lib/x.iso,media=cdrom"})),
+    );
+    assert!(bare.contains("vm 101 drive sata0"), "{bare}");
+}
+
+#[test]
+fn a_guest_that_does_not_start_at_boot_keeps_its_shared_cd() {
+    let payload = with(
+        with(
+            converged(),
+            "declaration",
+            declaration(
+                json!([{"vmid": 101, "name": "web", "onboot": false}]),
+                json!({"n1": 30}),
+            ),
+        ),
+        "vm_configs",
+        json!([vm_read(
+            101,
+            "n1",
+            "qemu",
+            json!({"onboot": 0, "ide2": SHARED_CD})
+        )]),
+    );
+    assert_eq!(plan(&payload)["operations"], json!([]));
+}
+
+#[test]
+fn verify_refuses_naming_a_guest_whose_shared_cd_is_still_attached() {
+    let payload = with_guest_101(json!({"ide2": SHARED_CD}));
+    assert!(refusal("verify", &payload).contains("vm 101"));
+}
+
+#[test]
+fn a_startup_change_and_a_cd_empty_make_one_put_that_needs_sys_modify_options_and_cdrom() {
+    let payload = with(
+        with_guest_101(json!({"ide2": SHARED_CD, "startup": "order=9"})),
+        "declaration",
+        declaration(
+            json!([{"vmid": 101, "name": "web", "onboot": true, "order": 3, "up": 30}]),
+            json!({"n1": 30}),
+        ),
+    );
+    let out = plan(&payload);
+    assert_eq!(
+        out["operations"],
+        json!([{"method": "PUT", "path": "nodes/n1/qemu/101/config",
+                "body": {"startup": "order=3,up=30", "ide2": "none,media=cdrom", "digest": DIGEST}}])
+    );
+    assert_eq!(
+        out["needed"],
+        json!([
+            ["Sys.Modify", "/"],
+            ["VM.Config.Options", "/vms/101"],
+            ["VM.Config.CDROM", "/vms/101"]
+        ])
+    );
+}
+
+#[test]
+fn a_disk_is_untouched_and_a_sata_cd_with_a_file_prefix_is_emptied() {
+    let out = plan(&with_guest_101(json!({
+        "scsi0": "iso-share:vm-101-disk-0,size=32G",
+        "sata1": "file=iso-share:iso/y.iso,media=cdrom",
+    })));
+    assert_eq!(
+        out["operations"],
+        json!([{"method": "PUT", "path": "nodes/n1/qemu/101/config", "body": {"sata1": "none,media=cdrom", "digest": DIGEST}}])
+    );
 }

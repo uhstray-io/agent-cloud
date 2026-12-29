@@ -19,28 +19,40 @@ the live state it is checked against collected and refused at once. Refusals nam
              a node name, a live type is neither qemu nor lxc, a declared vmid is not in `vms` (the token may lack
              VM.Audit on /vms/<vmid>), a declared vmid is a template, a live name differs from the declared name, a
              declared guest's node is not online, or a node_delay node is not in `nodes` or not online.
-  plan       {declaration, vms, nodes, ha, vm_configs, node_configs, confirm_apply, check_mode}
+  plan       {declaration, vms, nodes, ha, vm_configs, node_configs, storages, confirm_apply, check_mode}
              -> `operations`, the writes that converge the boot settings: every node op (sorted node) then every VM op
              (sorted vmid). A node op is PUT nodes/<node>/config with startall-onboot-delay when the live value differs.
              A VM op is PUT nodes/<node>/<type>/<vmid>/config with onboot ("1" or "0") when it differs, and startup
              when the parsed live startup differs from the declared one, or delete=startup when no order is declared
-             and the live startup is not empty. `sha256` is the digest of the operations, bound by confirm_apply
+             and the live startup is not empty. A declared QEMU guest with onboot true also gets one `ide<N>`, `sata<N>`
+             or `scsi<N>` key set to "none,media=cdrom" for each CD drive (a drive whose options hold exactly
+             media=cdrom) that holds a volume on shared storage. A volume is shared when its storage's type is not
+             btrfs, dir, lvm, lvmthin or zfspool, or when its `shared` mark is 1. A cloud-init volume on shared storage
+             is never emptied; it is listed in `cloudinit_on_shared` instead. A CD volume with no storage part, or on
+             a storage absent from `storages`, is refused, naming the vmid and the drive. The CD keys go into the
+             same PUT as the guest's other keys. Every VM op carries Proxmox's `digest` field of the config read
+             it was planned from, so Proxmox refuses the write when that config changed since. `sha256` is the digest
+             of the operations, that field included, bound by confirm_apply
              as in backup_retention.py. `apply` is true only for a real run (not check mode) whose operations are
              non-empty and whose confirm_apply equals their sha256; a real run with any other confirm_apply is
-             refused. `report` has one row per operation with the values before and after. `undeclared` lists the
+             refused. `report` has one row per operation with the values before and after; a row whose operation
+             empties a CD drive carries "cd": {slot: volume} before and {slot: "none"} after. `undeclared` lists the
              live non-template guests no declaration names, which are never an operation. `ha_managed` lists the
              declared guests that an HA resource manages, which get no operation. `startup_extra` lists a declared
              guest whose live startup carries a key other than order and up, or does not parse. `nodes_without_delay`
              and `templates` (the count of live templates, ignored) complete the picture. `needed` lists the privileges
-             the operations need: ["VM.Config.Options", "/vms/<vmid>"] per VM op, and ["Sys.Modify", "/"] once
+             the operations need: ["VM.Config.Options", "/vms/<vmid>"] per VM op that sets onboot, startup or delete,
+             ["VM.Config.CDROM", "/vms/<vmid>"] per VM op that empties a CD drive, and ["Sys.Modify", "/"] once
              when there is any node op or any QEMU op that sets or deletes startup (qemu-server checks Sys.Modify
              on / for that key; pve-container does not).
   authorize  {needed, permission_reads} -> refused unless the token holds every needed privilege, through
              cleanup_backup_archives.py's missing_privileges, which holds a privilege when its key is present.
              An empty `needed` is {"authorized": 0}.
-  verify     {declaration, vms, nodes, ha, vm_configs, node_configs} -> the plan's operations recomputed as in check
-             mode; refused naming each target ("vm <vmid>" or "node <node>") that does not hold its declaration yet.
-             Otherwise {"verified": {"vms": declared guests not managed by HA, "nodes": declared node count}}.
+  verify     {declaration, vms, nodes, ha, vm_configs, node_configs, storages} -> the plan's operations recomputed as
+             in check mode; refused naming each target ("vm <vmid>" or "node <node>") that does not hold its declaration
+             yet. Otherwise {"verified": {"vms": declared guests not managed by HA, "nodes": declared node count}}.
+  `storages` in plan and verify is the raw storage list (rows with storage, type and an optional shared mark). A
+  missing `storages` key gives the generic refusal.
 
 Proxmox behaviour relied on (owner-verified from the pve-docs apidoc, read 2026-12-07):
 - `GET cluster/resources?type=vm` rows carry vmid, name, node, type (qemu or lxc), template (0 or 1) and status.
@@ -50,6 +62,16 @@ Proxmox behaviour relied on (owner-verified from the pve-docs apidoc, read 2026-
 - `GET|PUT nodes/<node>/qemu/<vmid>/config` and `nodes/<node>/lxc/<vmid>/config` carry onboot (a boolean, default 0)
   and startup (text of the form [[order=]N] [,up=N] [,down=N]). A PUT with delete=<key> removes the key.
 - `GET|PUT nodes/<node>/config` carries startall-onboot-delay (an integer from 0 to 300, default 0).
+- `GET storage` rows carry storage (the id), type and, when set, shared (0 or 1). The list answers every token and
+  holds only the storages the token may audit or allocate on, so a volume on any other storage is refused.
+  A storage counts as shared when its type is not a local one, marked or not, and also when it is marked shared: a
+  node's own directory that carries the mark counts as shared too (`_shared_map`).
+- A PUT that sets a CD drive to "none,media=cdrom" on a running guest changes the config at once, and the guest keeps
+  running with nothing pending (checked by hand on five guests, read 2026-12-28).
+- A config read carries `digest`, and a config PUT with a `digest` other than the live one is refused (qemu-server
+  `src/PVE/API2/Qemu.pm` and pve-container `src/PVE/API2/LXC/Config.pm`, read 2026-12-28, master).
+- Changing a CD drive needs VM.Config.CDROM on the guest (qemu-server `src/PVE/API2/Qemu.pm`, `$check_drive_perms`,
+  read 2026-12-28, master).
 - Setting or deleting startup on a QEMU guest also needs Sys.Modify on / (qemu-server `src/PVE/API2/Qemu.pm`,
   `$check_vm_modify_config_perm`, read 2026-12-08; the apidoc shows only the endpoint's own check). pve-container's
   `check_ct_modify_config_perm` asks VM.Config.Options only for onboot and startup.
@@ -71,6 +93,7 @@ cleanup = types.ModuleType("cleanup_backup_archives")
 cleanup.__file__ = str(_cleanup_path)
 exec(compile(_cleanup_path.read_bytes(), str(_cleanup_path), "exec"), cleanup.__dict__)
 
+survey = cleanup.survey
 Refusal = cleanup.Refusal
 
 NODE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
@@ -81,6 +104,14 @@ VM_OPTIONAL = {"order", "up"}
 DELAY_MAX = 300
 VMID_MIN = 100
 VMID_MAX = 999999999
+CD_SLOT = re.compile(r"^(ide|sata|scsi)[0-9]+\Z")
+# Proxmox's own pattern (qemu-server `src/PVE/QemuServer/Drive.pm`, `drive_is_cloudinit`, read 2026-12-28, master). An
+# ordinary image named cloudinit.iso does not match.
+CLOUDINIT = re.compile(r"[:/](?:vm-[0-9]+-)?cloudinit(?:\.(?:raw|qcow2?|qed|vmdk|cloop))?\Z")
+# The storage types whose volumes lie on one node unless storage.cfg marks the storage shared. Any other type, an
+# unknown one included, counts as shared.
+LOCAL_STORAGE_TYPES = {"btrfs", "dir", "lvm", "lvmthin", "zfspool"}
+EMPTY_CD = "none,media=cdrom"
 
 
 def _is_int(value):
@@ -240,8 +271,46 @@ def _desired_startup(entry):
     return text
 
 
+def _shared_map(rows):
+    """Each storage id's shared flag: a storage of a type that is not local is shared, and so is one marked shared.
+
+    The archive cleanup asks for both, the mark and a type in SHARED_TYPES, because its safe side is "not shared".
+    Here the safe side is "shared": a CD wrongly emptied can be attached again, one wrongly kept stops a guest at boot.
+    """
+    return {row["storage"]: row.get("type") not in LOCAL_STORAGE_TYPES or survey._flag(row.get("shared"))
+            for row in rows}
+
+
+def _cd_changes(vmid, cfg, shared):
+    """For one guest config: the CD drives to empty as {slot: volume}, the cloud-init drives on shared storage, and the
+    problems. A drive counts as a CD only when one of its parts is exactly media=cdrom, so a disk is never touched. A CD
+    whose text does not start with the volume is a problem, because the volume it holds is then not known."""
+    empty, cloudinit, problems = {}, [], []
+    for slot in sorted(key for key in cfg if CD_SLOT.match(key)):
+        parts = str(cfg[slot]).split(",")
+        if "media=cdrom" not in parts:
+            continue
+        volume = parts[0].removeprefix("file=")
+        if volume in ("none", "cdrom"):
+            continue
+        storage, colon, _ = volume.partition(":")
+        if not colon or storage not in shared:
+            problems.append(
+                f"vm {vmid} drive {slot} holds {volume}, which is on no storage in the storage list (the token "
+                "may lack Datastore.Audit on that storage)"
+            )
+        elif not shared[storage]:
+            continue
+        elif CLOUDINIT.search(volume):
+            cloudinit.append({"vmid": vmid, "drive": slot, "volume": volume})
+        else:
+            empty[slot] = volume
+    return empty, cloudinit, problems
+
+
 def _compute(decl, data):
     """The plan's result without the confirm gate, and the names of its targets in operation order."""
+    shared = _shared_map(data["storages"])
     guests, node_status = _targets(decl, data["vms"], data["nodes"])
     ha = set()
     for row in data["ha"]:
@@ -261,6 +330,7 @@ def _compute(decl, data):
         raise Refusal(_joined("Proxmox's config reads do not cover the VM boot targets", vm_problems + node_problems))
 
     operations, names, needed, report, startup_extra, ha_managed = [], [], [], [], [], []
+    cloudinit_on_shared, cd_problems = [], []
     for node in sorted(decl["node_delay"]):
         live = int(node_reads[node].get("startall-onboot-delay", 0))
         want = decl["node_delay"][node]
@@ -293,26 +363,46 @@ def _compute(decl, data):
             body["delete"] = "startup"
         elif parsed != _parse_startup(want_text or ""):
             body["startup"] = want_text
+        # Only a declared start-at-boot QEMU guest has its CD drives emptied; other guests keep theirs.
+        cd_empty = {}
+        if entry["onboot"] and row["type"] == "qemu":
+            cd_empty, guest_cloudinit, guest_problems = _cd_changes(vmid, cfg, shared)
+            cloudinit_on_shared += guest_cloudinit
+            cd_problems += guest_problems
+            body.update(dict.fromkeys(cd_empty, EMPTY_CD))
         if body:
+            # Proxmox refuses the write when the config changed after this read. A read without a digest is refused
+            # here, so no write goes out unprotected.
+            digest = cfg.get("digest")
+            if not isinstance(digest, str) or not digest:
+                raise Refusal(f"Proxmox's config read of vm {vmid} has no digest, so its write cannot be protected")
+            body["digest"] = digest
             operations.append(
                 {"method": "PUT", "path": f"nodes/{row['node']}/{row['type']}/{vmid}/config", "body": body}
             )
-            needed.append(["VM.Config.Options", f"/vms/{vmid}"])
+            if {"onboot", "startup", "delete"} & body.keys():
+                needed.append(["VM.Config.Options", f"/vms/{vmid}"])
+            if cd_empty:
+                needed.append(["VM.Config.CDROM", f"/vms/{vmid}"])
             if row["type"] == "qemu" and ("startup" in body or "delete" in body):
                 sys_modify = True
             names.append(f"vm {vmid}")
-            report.append(
-                {
-                    "target": f"vm {vmid} {entry['name']}",
-                    "before": {"onboot": live_onboot, "startup": live_text or None},
-                    "after": {"onboot": want_onboot, "startup": want_text},
-                }
-            )
+            before = {"onboot": live_onboot, "startup": live_text or None}
+            after = {"onboot": want_onboot, "startup": want_text}
+            if cd_empty:
+                before["cd"] = cd_empty
+                after["cd"] = dict.fromkeys(cd_empty, "none")
+            report.append({"target": f"vm {vmid} {entry['name']}", "before": before, "after": after})
+    if cd_problems:
+        raise Refusal(
+            _joined("Proxmox's CD drives of these guests cannot be checked against the storage list", cd_problems)
+        )
     if sys_modify:
         needed.insert(0, ["Sys.Modify", "/"])
     result = {
         "operations": operations,
         "report": report,
+        "cloudinit_on_shared": cloudinit_on_shared,
         "undeclared": [
             {"vmid": v, "name": r.get("name"), "node": r.get("node"), "status": r.get("status")}
             for v, r in sorted(guests.items())

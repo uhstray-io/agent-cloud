@@ -44,11 +44,20 @@ Do these checks before the next power loss, and again after any change to a node
      Proxmox UI; HA ignores `onboot` and the start order anyway (section 11 of
      `plan/architecture/05-platform-infra.md`).
    - The plan also lists undeclared guests; that list is information.
+   - A declared start-at-boot guest whose CD drive holds an image on shared storage is an
+     operation too: after a power loss that storage can come up later than the guest, and Proxmox
+     tries each guest once. The real run empties the drive. `cloudinit_on_shared` lists guests
+     whose cloud-init drive is on shared storage; the converge never empties one, so move that
+     drive to storage on the guest's own node.
 4. If the plan has operations, read its `startup_extra` list first. Each guest listed there carries
    a shutdown delay (`down`) in its live startup setting, or a startup setting the converge cannot
    parse. A real run that rewrites or removes that guest's startup drops its `down` value
    (header of `platform/playbooks/converge-proxmox-vm-boot.yml`). Then launch the template again
    with Dry run off and `confirm_apply` set to the sha256 the dry run printed.
+5. Check that the boot watcher still works on the node that site-config's
+   `proxmox_boot_watcher_nodes` names. Launch `Deploy Proxmox Boot Watcher (Dev)` with Dry run on,
+   then with Dry run off. Every real run ends with a proof and one test message in Discord. Do this
+   again after a reinstall of that node.
 
 ## 2. When power returns
 
@@ -60,8 +69,17 @@ own start-at-boot guests, in their declared order, after its boot delay.
    UPS (an uninterruptible power supply). Remote power-on is not built yet (section 6).
 2. Once the nodes are up, check Ceph health once, in the Proxmox UI, and note whether the Ceph
    flag `noout` is set. Do not clear it yet: see section 3, step 4.
-3. A guest that stays stopped has to be started by hand in the Proxmox UI: no template here
-   starts one, and `Recover VM Guest (Dev)` refuses a VM that is not running
+3. Read the message of the boot watcher in Discord. The watcher
+   (`platform/playbooks/files/agent-cloud-boot-watcher.py`) looks every five minutes and starts each
+   start-at-boot guest whose first start failed, for one hour after Proxmox's own try on that node
+   ended. The message names what it started and what is still down. No message within 15 minutes
+   after the nodes are up means that the watcher's own node, the internet link or the watcher is
+   down: go on without it.
+   Then compare the guests that run with those declared `onboot: true` in site-config's
+   `proxmox_vm_boot`: Proxmox ends a node's start-at-boot task as "OK" even when a guest in it
+   failed to start, so the task status does not tell you. Leave a guest declared `onboot: false`
+   stopped. An expected guest that the watcher gave up on has to be started by hand in the Proxmox
+   UI: no template here starts one, and `Recover VM Guest (Dev)` refuses a VM that is not running
    (`platform/playbooks/recover-vm-guest.yml`, "Refuse to reset a VM that is not running"). Start
    it and wait until Proxmox reports it `running`. Start the Semaphore guest first if it is
    stopped, and confirm that Semaphore answers before you launch any template.
@@ -125,7 +143,7 @@ Set `target_service` to `<name>_svc` for each service group.
    settings, `docker.service` included, and restarts nothing. Without it, `Verify Service
    Persistence (Dev)` fails on a Docker host whose `docker.service` is not enabled.
 2. Run `Verify Service Persistence (Dev)` on each group. It checks that every container starts at
-   boot.
+   boot, and that the name entries this repository wrote to `/etc/hosts` survive the next boot.
 3. Run `Verify Service Health` on each group. It checks that the service answers on its declared
    health URL. A group that declares neither `health_url` nor `service_url` with `health_path`
    fails it with "no declared health_url or service_url + health_path"
@@ -169,3 +187,34 @@ These planned changes are tracked in Plane and are not built:
 - AC-1555: the cluster shuts down cleanly on UPS battery.
 - AC-1556: a node that stays off is powered on through its management port (for example IPMI or
   iDRAC).
+
+## 7. Take a retired node out of the cluster
+
+A node that stays off still counts as a vote. The cluster then needs more of the working nodes
+before it starts any guest after a power cut. The limits and every refusal are in the header of
+`platform/playbooks/remove-proxmox-nodes.yml`.
+
+1. Declare the nodes in site-config's `proxmox_nodes_to_remove`, which must also stand in
+   `proxmox_nodes_kept_off`, and the guests that go away with them in `proxmox_guests_to_remove`.
+   Sync the inventory.
+2. Take the power cord of each of these nodes out. A removed node that starts again in this network
+   with its old configuration can break the cluster.
+3. Launch `Remove Proxmox Nodes (Dev)` with Dry run on, `expected_repository_sha` set to the
+   reviewed `dev` commit and `target_node` set to one node that stays. Read the plan: the nodes,
+   each guest with its name and disks, and the votes needed before and after.
+4. The operator starts the real run: Dry run off, the same fields, and `confirm_remove` set to the
+   sha256 of that plan. No backup job may run at that time, and no node may be down.
+5. If the run stops, its output lists what is done and what is not. Launch the dry run again; it
+   plans the rest.
+6. Then remove the nodes from site-config: `proxmox_nodes_to_remove`, `proxmox_guests_to_remove`,
+   `proxmox_nodes_kept_off`, and `proxmox_node_boot_delay` if a node stands there.
+
+What the removal leaves behind:
+
+- The configs of the removed guests and `corosync.conf`, in `/root/agent-cloud-removed-nodes` on
+  the node the run used.
+- The guests' disks, on the removed nodes' own drives.
+- The guests' backup archives. `Clean Up Proxmox Backup Archives (Dev)` counts them as archives of
+  guests that no longer exist.
+- The removed nodes' SSH keys in `/etc/pve/priv/authorized_keys`, which stay valid for root on
+  every node. The dry run counts these lines; removing them is separate work.

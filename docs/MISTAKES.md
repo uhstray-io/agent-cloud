@@ -48,7 +48,7 @@ and why.
 | 1.16 | **x7** — Wrote "44 files log in to OpenBao" into a merged plan without running a count; the count is 43 (x3: told a PR body a guard flagged all eight sites; run against the originals it flagged seven; x4: a plan relayed a scout's "12 runners", the files number 41; x5: a review reply said every failure message carried the read-back result; one did not; x6: the correction of that reply said only the last one did; three did; x7: a batch decision said every MEDIUM finding of two review returns was in one plan; one named both plans) | Unverified claim | 7 | Convention; mechanical check proposed (count ≥ 3) |
 | 1.17 | Explained a 401 as the token's scope; the service's database had just gone down, and those were the outage's first 401s | Unverified claim | 1 | Convention |
 | 1.18 | **x3** — Listed an auth failure's causes from the code, missed the database-error 401, and chased credentials while the orchestrator's disk was full (x2: listed a Grafana datasource-health 500's causes from one handler and missed two branches, and stated lock-retry timing without reading the retryer; x3: blamed a survey refusal on raise sites its path never reaches and missed the exception handler; widened by 1.32) | Unverified claim | 3 | Test for one helper (`test_o11y_availability_namespace_survey.py`); class guard proposed (count ≥ 3); disk alert proposed |
-| 1.19 | A negative claim about a host's state from evidence that cannot establish it (widens 1.6; widened by 1.35, 1.37, 1.48) | Unverified claim | 1 | Convention |
+| 1.19 | A negative claim about a host's state from evidence that cannot establish it (widens 1.6; widened by 1.35, 1.37, 1.48) — **x2** (2026-12-28: reported a backup server as switched off because it did not answer; it was never built) | Unverified claim | 2 | Convention |
 | 1.20 | Assumed Semaphore injected a task-id environment variable; the first production drill printed a blank receipt ID | Unverified runtime assumption | 1 | Test (o11y receipt checks) |
 | 1.21 | **x7** — Said the live alert readback proved the inference alert groups; it filtered rule uids to `o11y_` and never read them, and no dashboard check covered the inference boards (x3: called the console live from an origin-pinned probe; x4: said production skynet launches through the launch gate from probes that only reached and authenticated to it; x7: called a guard-import gap verified from the import lines, unread what the tests load) | Unverified claim | 7 | Test (`test_service_o11y.bats` readback mirror); selector choice Convention; public-path probe (WAF-skipped `/healthz`) proposed; skynet-client launch probe proposed; OPA loaded-policy verify proposed (AC-845) |
 | 1.22 | Stated the runner's ansible-core version twice (2.16 from a relayed comment, then 2.20.8 from a compose default); the live server runs v2.17.31, whose image ships 2.18.15 | Unverified claim | 1 | CI pin (requirements-test.txt) + Convention |
@@ -76,7 +76,7 @@ and why.
 | 1.44 | A coverage sentence said a check proves more than its fixtures show (widens 1.15) | Unverified claim | 6 | Convention; proof-sentence table proposed (AC-1088) |
 | 1.45 | Counted a pull request's undismissed reviews from the first page of an API list, then "corrected" a right ledger line from that read (widens 1.35) | Unverified claim | 1 | Convention |
 | 1.46 | Named the `dev` commit a local merge took in without reading the merge (widens 1.43) | Unverified claim | 1 | Convention |
-| 1.47 | A coordinator put unverified facts into questions and records for the operator (widens 1.35) | Unverified claim | 8 | Convention; guard proposed as Plane AC-1403 |
+| 1.47 | A coordinator put unverified facts into questions and records for the operator (widens 1.35) | Unverified claim | 9 | Convention; guard proposed as Plane AC-1403 |
 | 1.48 | Said no test was cited anywhere, from a search whose paths did not exist (widens 1.19) | Unverified claim | 1 | Convention |
 | 2.1 | Test compiled a pattern as raw file text, not as the runtime decodes it | False-green test | 1 | Test |
 | 2.2 | Test pinned the vulnerable form of a security check in place | False-green test | 1 | Test |
@@ -289,6 +289,8 @@ and why.
 | 10.40 | A deploy change was checked on the local Semaphore path only; the bootstrap's genesis runs the same playbook workstation-direct, with another inventory, before the seed and before the mail catcher | Mechanism never exercised | 1 | Instance: Test (`the_seed_runs_before_the_genesis_deploys_and_the_api_token_task_after_them`, `on_the_workstation_direct_genesis_path_the_proof_is_skipped_and_says_so`); both-path check Convention |
 | 10.41 | A Python read-back that Deploy Authentik renders for `ak shell` reached a pushed head with the suite green; `to_json` wrote JSON `true` into it, Python exited 1 on `NameError`, and the deploy read the crash as a failed check (widens 10.26) | Mechanism never exercised | 1 | Instance: Test (`authentik_recovery_flows_playbook.rs` runs the rendered program under `python3`, mutation-checked); class Convention |
 | 10.42 | A post-apply guard in Apply Cloudflare Tofu ran after a failed `tofu apply` and failed first with "no receipt", so the run never reached the assert that names `apply_rc`, and a live diagnosis run was needed to find what the apply had left | Mechanism never exercised | 1 | Instance: Test (`cloudflare_mail_tofu_run_playbook.rs`, fake `tofu apply` and post-apply `tofu show` exiting 1, mutation-checked); the Grafana zero-diff proof half and the class Convention |
+| 10.43 | Five start-at-boot guests kept their install CD on the cluster's shared storage; after a power cut that storage came up one to two minutes after the guests, and Caddy, Semaphore and honcho stayed stopped | Mechanism never exercised | 1 | Playbook (`Converge Proxmox VM Boot (Dev)` empties such a drive) + test (`vm_boot.rs`); a daily check of it is not built |
+| 10.44 | Closed a boot fix after deploying one of the two hosts that need it; the other lost its name entry at the next power cut and its inference check failed every five minutes | Mechanism never exercised | 1 | Playbook (`Verify Service Persistence` refuses an entry the next boot removes) + test (`test_persistence_group_verdict.py`); listing the hosts is convention |
 | 11.1 | 76 assertions across the suite could never fail — `!` and `[[ ]]` are exempt from `set -e` | False-green test | 2 | **Ratchet test** (`test_assertions_are_real.bats` + `known_inert_assertions.txt`) |
 | 11.2 | Sourced a config file instead of reading it, turning every credential into shell code | Live-state damage | 1 | Test |
 | 11.3 | Committed without running the suite — third occurrence (repeat 2026-10-15: `SKIP_TESTS=1` justified by an unchecked "the suites do not cover this") | Process | 2 | Pre-push hook (status note 2026-10-02) |
@@ -1228,6 +1230,8 @@ so an unexpected error can never read as a policy answer.
 
 ### 1.19 A negative claim about a host's state, made from evidence that cannot establish it (widens 1.6)
 
+**Occurrences: 2** — 2026-09-26, 2026-12-28
+
 **What happened.** See 1.6 (an ARP sweep read as "no address") and its occurrence 2 (one
 unreachable SSH and a Proxmox listing limited to VM ids 200-299 read as "stale host"). Both
 turned the absence of an answer from one probe into a statement about the host.
@@ -1242,6 +1246,12 @@ or the operator's statement. Two independent vantages that both fail support "un
 host, is reported as exactly that: "no answer from X", "not in the listed range".
 
 **Enforced by.** Convention.
+
+**Occurrence 2 — 2026-12-28.** After a power cut I probed every address the inventory declares, and reported the Proxmox Backup
+Server as switched off, because it did not answer. The operator was then asked whether it should run. It had never been built: the
+cluster lists no such guest, and its build task in the OpenSpec change `pbs-vm-and-restore-gate` is still open. Why the rule did not
+fire: the inventory entry was read as proof that the machine exists, so "no answer" looked like a machine that is off. An inventory
+entry is a plan. Before a declared host is called off, the hypervisor's own list has to show it as stopped.
 
 ### 1.20 Assumed the orchestrator injected a task ID into Ansible
 
@@ -2256,7 +2266,7 @@ The proposal is AC-1336.
 
 ### 1.47 A coordinator put unverified facts into questions and records for the operator (widens 1.35)
 
-**Occurrences: 8** — 2026-11-29, 2026-11-30, date not recorded, 2026-12-02, 2026-12-02, 2026-12-07, 2026-12-08, 2026-12-09
+**Occurrences: 9** — 2026-11-29, 2026-11-30, date not recorded, 2026-12-02, 2026-12-02, 2026-12-04, 2026-12-07, 2026-12-08, 2026-12-09
 
 **What happened.** On 2026-11-29 the coordinator of the v0.18.0 batch wrote decision 89 of the batch's decision index. The batch is the set of pull requests that make up release v0.18.0. The coordinator is the Claude session that sequences the batch's owner sessions and puts questions to the operator, the person who answers them. Decision 89 records a merge and gives a reason for it. That reason was the coordinator's own inference, written before it was checked. According to the coordinator's own record, the reason was first attributed to owner 01, the owner session for the batch's backup-recovery units. Owner 01 later confirmed the reason, and decision 89 now marks it as the coordinator's inference.
 
@@ -2279,6 +2289,8 @@ The proposal is AC-1336.
 **Occurrence 7 — 2026-12-08.** At about 14:10Z the coordinator of the power-outage batch told the operator in chat that a backed-up OpenBao unseal key lives under `secrets/openbao/` in site-config. It cited `platform/services/openbao/deployment/README.md:38`. That line is an instruction to back the generated files up there, not a record that anyone did. In site-config, `git ls-tree -r --name-only origin/main secrets/` lists no path under `secrets/openbao/`, and `plan/development/01-secrets-credentials.md` says the key is only in the init file on the OpenBao VM: line 42 calls `site-config/secrets/openbao/` "referenced but **absent**", and lines 183 and 197 name the on-VM init file. The coordinator corrected the claim to the operator in chat the same day, and the batch index records the correction under decision 39. Why the rule did not fire: an instruction in a README was read as a statement of what exists, and the site-config tree was not read in the turn that made the claim.
 
 **Occurrence 8 — 2026-12-09.** The coordinator of the power-outage batch put two clock times into the question that asked the operator to approve L9, the placing of the OpenBao unseal key. The operator answered it at 2026-12-09T00:54:47Z, and decision 50 of the batch index records it. The question said OpenBao's seal status was read at "23:35Z" and Semaphore's API at "22:30Z". Neither time was read from a clock. Both reads happened between 23:38:33Z on 2026-12-08, the time of decision 49, and 00:54:47Z. Decision 50 holds the correction. The coordinator's record also says that times in decisions 49 and 52 were first written the same way and later corrected from `tx.py --answers`, `stat` and `git log`. Why the rule did not fire: the times went into the question without a read in the turn that wrote them, which is the form of occurrences 1 to 7. The guard proposed as AC-1403 is not built, so nothing stopped it.
+
+**Occurrence 9 — 2026-12-04, found 2026-12-28.** The coordinator of the v0.18.0 batch asked the operator whether four retired Proxmox nodes had left the cluster. The answer was yes, and decision 154 of that batch's index records it as a fact about the cluster. Nobody read the cluster. Proxmox still listed all four on 2026-12-09 (Semaphore validation 28430) and on 2026-12-28, where they counted for the votes the cluster needs before it starts any guest. Other work was planned on the record. Why the rule did not fire: the operator's word was taken as the read. An answer about live state says what the operator believes; a read-only check beside it, here one cluster status, says what is so.
 
 ### 1.48 Said no test was cited anywhere, from a search whose paths did not exist (widens 1.19)
 
@@ -9084,6 +9096,30 @@ detector; nothing lists the requests a client makes on its own before a refresh 
 **The rule.** When a step records its failure with `failed_when: false` for a later assert to judge, every task between the two that depends on the step's output is gated on the success of the last step that produces its input, so the run reaches the assert that names the real error. The fix gates both post-apply `Require` asserts on the post-apply show having run and exited 0, which a failed apply, verify plan or verify show all leave false; whenever the show succeeded the guard ran, so the gate stays fail-closed. A playbook test with a fake command drives that command's failure too, not only its success.
 
 **Enforced by.** Instance: Test `platform/tests/suite/cloudflare_mail_tofu_run_playbook.rs::a_failed_apply_with_mail_records_reaches_the_tofu_error_and_names_apply_rc` (fake `tofu apply` exits 1; the run must fail with `tofu failed:` and `apply_rc` 1 and never print "no receipt"; red with "no receipt" when the mail guard is gated on `_tf_apply is not skipped` alone, as before) and `::a_failed_post_apply_show_with_mail_records_reaches_the_tofu_error_and_names_its_rc` (the post-apply show exits 1; red with "no receipt" when the mail guard is gated on the apply's success only). The same condition on the Grafana zero-diff proof has no test, because the harness runs with the Grafana guard off. The class is Convention.
+
+### 10.43 Start-at-boot guests kept an install CD on storage that is not ready when they start
+
+**Occurrences: 1** — 2026-12-28
+
+**What happened.** A power cut took down every Proxmox node. When the nodes came back, 15 of the 18 guests that start at boot started. Caddy, Semaphore and honcho did not. Their start tasks ended with `mount error: Job failed`; the node journals say `mount error: no mds (Metadata Server) is up`. Five of the 18 guests, these three included, still had the Ubuntu install CD of their first setup attached, and its image lies on a CephFS storage of the cluster's own Ceph. All their disks are on local storage. The CephFS storage became ready 62 to 113 seconds after the three guests had been tried. The other two guests with a CD started 6 and 12 seconds after it was ready. Proxmox tries each guest once per node boot, and the node's start task still ends as "TASK OK", so nothing reported it. With Caddy down no public address answered, and with Semaphore down nothing unsealed OpenBao, until the three were started by hand about an hour after the nodes were back.
+
+**Root cause.** Nobody took the install CD out after the setup, and no check looked at it. The start-at-boot settings were held to a declaration (`Converge Proxmox VM Boot (Dev)`) and proven by reading them, and by reboots of single nodes. Neither shows this: while one node reboots, the others keep the shared storage up. The dependency appears only when all nodes start together, and that had been tried only by the power cut itself.
+
+**The rule.** A guest that starts at boot needs every volume it names, so none of them may lie on storage that itself starts with the cluster. A CD there is removed; a cloud-init drive there, which the guest needs, is moved to storage on its own node. A boot setting is proven by what the guest needs at that moment, not by the flag alone.
+
+**Enforced by.** `platform/playbooks/files/vm_boot.py` empties the CD drive of a declared start-at-boot guest when it holds a volume on shared storage, refuses a CD whose storage it cannot see, and lists a cloud-init drive there. Test: `platform/tests/suite/vm_boot.rs::a_cd_on_shared_storage_is_emptied_in_one_put_that_needs_cdrom_only` and `platform/tests/suite/vm_boot.rs::verify_refuses_naming_a_guest_whose_shared_cd_is_still_attached`. The playbook runs when it is launched; nothing yet looks for a new CD on a schedule. An undeclared guest is reported, not changed. The harm is also limited: `platform/playbooks/files/agent-cloud-boot-watcher.py` starts a guest again whose first start failed, and reports it.
+
+### 10.44 Closed a boot fix after deploying one of the two hosts that need it
+
+**Occurrences: 1** — 2026-12-28
+
+**What happened.** On 2026-12-24 a power cut showed that a name entry in `/etc/hosts` is lost at a reboot, because cloud-init rebuilds the file from its template. The fix (#1352, AC-1738) writes the entry into the template too. The gateway host was deployed with it, the reboot case was tested in a container, and the item was closed. The monitoring host needs the same entry for its inference check. Its last deploy had run five hours before the fix, and nothing deployed it again. At the power cut of 2026-12-28 the gateway host kept its entry. The monitoring host lost its own, and its inference check failed every five minutes until `Deploy o11y (Dev)` wrote the entry again (Semaphore task 44888).
+
+**Root cause.** The item's "done when" named the code change and one host's deploy. It did not list the hosts that carry the entry, so the second one was not missed by a check; it was never named.
+
+**The rule.** A fix for what a host does at boot is done when every host it applies to has it. List those hosts from the inventory in the item's done criteria, and read the result on each one.
+
+**Enforced by.** Playbook and test for the lost entry: `Verify Service Persistence` refuses a host whose name entry stands in `/etc/hosts` but not in the template that rebuilds it (`platform/tests/test_persistence_group_verdict.py`, `test_a_name_entry_the_next_boot_would_remove_fails_and_is_named_without_its_address`). Listing the hosts in the done criteria is convention.
 
 ## 11. The largest one
 
