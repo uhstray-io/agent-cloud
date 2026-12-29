@@ -273,9 +273,8 @@ fn the_health_check_ignores_the_region_cloudflare_picks() {
         .nth(1)
         .and_then(|rest| rest.split("\n}\n").next())
         .expect("the health check");
-    let mut lines = check.lines().map(str::trim);
     assert!(
-        lines.any(|line| line == "ignore_changes = [check_regions]"),
+        text::any_line(check, r"^[[:space:]]*ignore_changes = \[check_regions\]$"),
         "{check}"
     );
 }

@@ -242,7 +242,7 @@ def collect(now, resources):
             continue
         try:
             # No margin before the boot: after two power cuts in a row it would find the start run of the boot before,
-            # and nothing would be reported. A start run began 64 seconds or more after the boot (7 nodes, 2026-12-28).
+            # and nothing would be reported. The boot's own start run begins about a minute after the boot.
             tasks_by_node[node] = read_tasks(node, "startall", since=int(now - uptime))
         except ReadError as error:
             give_up(node, error)

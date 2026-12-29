@@ -360,8 +360,13 @@ def keep_copy(files, source, relative):
     return f"{COPIES}/{relative}"
 
 
-def copy_guests(files, node):
-    return [keep_copy(files, path, f"{node}/{kind}/{vmid}.conf") for vmid, kind, path in files.configs(node)]
+def copy_guests(files, node, planned):
+    """Copy the configs in a node's folder. A guest that the confirmed plan did not list stops the run."""
+    guests = files.configs(node)
+    late = [vmid for vmid, _, _ in guests if (node, vmid) not in planned]
+    if late:
+        raise RefusedError([f"The guest {vmid} on the node {node} is not in the confirmed plan." for vmid in late])
+    return [keep_copy(files, path, f"{node}/{kind}/{vmid}.conf") for vmid, kind, path in guests]
 
 
 def copy_shared(files, path):
@@ -416,7 +421,7 @@ def apply(files, plan, remove, keep, wait):
     result = {"copies": [], "pvecm": []}
     try:
         for node in folders:
-            result["copies"] += copy_guests(files, node)
+            result["copies"] += copy_guests(files, node, planned)
         shared = ["/etc/pve/corosync.conf", *([KEYS] if keys else [])]
         result["copies"] += [copy_shared(files, path) for path in shared]
         done.append(todo.pop(0))
@@ -431,13 +436,8 @@ def apply(files, plan, remove, keep, wait):
             remove_keys(files, remove)
             done.append(todo.pop(0))
         for node in folders:
-            # A config that is new or changed since the plan stops the run here, before its folder goes away.
-            late = [vmid for vmid, _, _ in files.configs(node) if (node, vmid) not in planned]
-            if late:
-                raise RefusedError(
-                    [f"The guest {vmid} on the node {node} is not in the confirmed plan." for vmid in late]
-                )
-            copy_guests(files, node)
+            # Again: a config that is new or changed since the first copy stops the run before its folder goes away.
+            copy_guests(files, node, planned)
             folder = files.folder(node)
             shutil.rmtree(folder)
             if os.path.lexists(folder):

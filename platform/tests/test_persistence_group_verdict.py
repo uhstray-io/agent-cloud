@@ -88,10 +88,11 @@ ENTRY = "192.0.2.7 api.example.test # agent-cloud-managed: agw-probe (interim, t
 HOSTS = "127.0.0.1 localhost\n192.0.2.9 other.example.test\n"
 
 
-def _names_run(tmp_path, template: str | None, *extra):
+def _names_run(tmp_path, template: str | None, *extra, hosts: str | None = HOSTS + ENTRY):
     etc = tmp_path / "root/etc"
     (etc / "cloud/templates").mkdir(parents=True)
-    (etc / "hosts").write_text(HOSTS + ENTRY)
+    if hosts is not None:
+        (etc / "hosts").write_text(hosts)
     if template is not None:
         (etc / "cloud/templates/hosts.debian.tmpl").write_text(template)
     return _run(tmp_path, {"alpha-local": "/srv/good"}, "-e", f"persistence_etc_prefix={tmp_path / 'root'}", *extra)
@@ -117,12 +118,9 @@ def test_a_name_entry_that_survives_a_boot_passes(tmp_path, template):
 
 
 def test_a_hosts_file_that_cannot_be_read_fails_the_run(tmp_path):
-    etc = tmp_path / "root/etc/cloud/templates"
-    etc.mkdir(parents=True)
-    (etc / "hosts.debian.tmpl").write_text("127.0.0.1 localhost\n")
-    proc = _run(tmp_path, {"alpha-local": "/srv/good"}, "-e", f"persistence_etc_prefix={tmp_path / 'root'}")
+    proc = _names_run(tmp_path, "127.0.0.1 localhost\n", hosts=None)
     assert proc.returncode != 0
-    assert "failed: [alpha-local] (item=/etc/hosts)" in proc.stdout, proc.stdout[-3000:]
+    assert task_statuses(proc.stdout)["Read the hosts file"] == "fatal", proc.stdout[-3000:]
 
 
 def test_an_absent_target_group_is_refused_not_a_silent_pass(tmp_path):

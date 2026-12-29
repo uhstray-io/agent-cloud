@@ -184,26 +184,28 @@
 
     # tasks/agw-probe-resolution.yml writes an entry into both files. An entry written before it did is
     # only in /etc/hosts, and the service that needs the name fails after the next boot (docs/MISTAKES.md 10.44).
-    - name: "Read the hosts file and the template cloud-init rebuilds it from"
+    - name: "Read the hosts file"
       ansible.builtin.slurp:
-        src: "{{ persistence_etc_prefix | default('') }}{{ item }}"
-      loop: [/etc/hosts, /etc/cloud/templates/hosts.debian.tmpl]
-      register: _hosts_files
+        src: "{{ persistence_etc_prefix | default('') }}/etc/hosts"
+      register: _hosts
+      check_mode: false
+
+    - name: "Read the template cloud-init rebuilds the hosts file from"
+      ansible.builtin.slurp:
+        src: "{{ persistence_etc_prefix | default('') }}/etc/cloud/templates/hosts.debian.tmpl"
+      register: _hosts_template
       # A host without cloud-init has no template; the next task tells that case apart.
-      failed_when: item == '/etc/hosts' and _hosts_files is failed
+      failed_when: false
       check_mode: false
 
     - name: "Which managed name entries does the next boot remove?"
-      vars:
-        _hosts: "{{ _hosts_files.results[0] }}"
-        _template: "{{ _hosts_files.results[1] }}"
       ansible.builtin.set_fact:
         # The name alone: an address does not belong in the step result.
         _names_lost: >-
-          {{ [] if 'not found' in (_template.msg | default(''))
-             else ((_hosts.content | default('') | b64decode).splitlines()
+          {{ [] if 'not found' in (_hosts_template.msg | default(''))
+             else ((_hosts.content | b64decode).splitlines()
                    | select('search', '# agent-cloud-managed')
-                   | difference((_template.content | default('') | b64decode).splitlines())
+                   | difference((_hosts_template.content | default('') | b64decode).splitlines())
                    | map('split') | map(attribute=1) | list) }}
 
     - name: "Decide the result"

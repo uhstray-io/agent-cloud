@@ -647,9 +647,9 @@ fn no_start_begins_once_the_time_for_starts_is_used_up() {
 fn the_time_for_starts_begins_after_the_cluster_was_read() {
     // Arrange: reading the cluster takes longer than the time for starts.
     let site = Site::after_power_cut();
-    let slow = "read = m.collect\n\
-                m.collect = lambda *args: (m.time.sleep(1.2), read(*args))[1]\n\
-                m.START_BUDGET = 1";
+    let slow = "read, clock = m.collect, [0]\n\
+                m.time.monotonic = lambda: clock[0]\n\
+                m.collect = lambda *args: (clock.append(clock.pop() + m.START_BUDGET + 1), read(*args))[1]";
     // Act
     let run = site.run_with(slow, &[]);
     // Assert
