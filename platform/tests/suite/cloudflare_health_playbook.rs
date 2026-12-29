@@ -264,13 +264,18 @@ fn the_https_check_names_port_443() {
     );
 }
 
-/// Cloudflare may fill in the region the check asks from. Without the line, provider 5.21.1 then
-/// wants to clear it in every later plan (reproduced against a stand-in API, `docs/LESSONS.md` L-090).
+/// The setting that keeps a region Cloudflare fills in out of every later plan (`docs/LESSONS.md` L-090).
 #[test]
-fn the_region_cloudflare_picks_is_no_pending_change() {
-    text::assert_line(
-        "platform/infra/cloudflare/health.tf",
-        r"^[[:space:]]*ignore_changes = \[check_regions\]$",
+fn the_health_check_ignores_the_region_cloudflare_picks() {
+    let health_tf = text::read("platform/infra/cloudflare/health.tf");
+    let check = health_tf
+        .split("resource \"cloudflare_healthcheck\" \"public\" {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the health check");
+    assert!(
+        check.contains("ignore_changes = [check_regions]"),
+        "{check}"
     );
 }
 
