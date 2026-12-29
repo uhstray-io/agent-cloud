@@ -84,6 +84,12 @@ resource "cloudflare_healthcheck" "public" {
     allow_insecure   = false
     header           = { Host = [var.public_health_check.hostname] }
   }
+
+  # Cloudflare picks the region it asks from and reports it back. Without this, provider 5.21.1 plans
+  # to clear that region on every run, and the edge-dns step never ends without a pending change.
+  lifecycle {
+    ignore_changes = [check_regions]
+  }
 }
 
 resource "cloudflare_notification_policy" "public_health" {

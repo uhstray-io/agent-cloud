@@ -264,6 +264,16 @@ fn the_https_check_names_port_443() {
     );
 }
 
+/// Cloudflare fills in the region the check asks from. Without the line, every plan after the first
+/// apply wants to clear it (seen on the first production apply, 2026-12-28).
+#[test]
+fn the_region_cloudflare_picks_is_no_pending_change() {
+    text::assert_line(
+        "platform/infra/cloudflare/health.tf",
+        r"^[[:space:]]*ignore_changes = \[check_regions\]$",
+    );
+}
+
 /// `_cf_zone` stays undefined: an undeclared check asks for no right and reads no account id.
 #[test]
 fn without_a_check_no_right_is_read() {
