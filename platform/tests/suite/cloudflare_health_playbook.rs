@@ -264,8 +264,8 @@ fn the_https_check_names_port_443() {
     );
 }
 
-/// Cloudflare fills in the region the check asks from. Without the line, every plan after the first
-/// apply wants to clear it (seen on the first production apply, 2026-12-28).
+/// Cloudflare may fill in the region the check asks from. Without the line, provider 5.21.1 then
+/// wants to clear it in every later plan (reproduced against a stand-in API, `docs/LESSONS.md` L-090).
 #[test]
 fn the_region_cloudflare_picks_is_no_pending_change() {
     text::assert_line(
