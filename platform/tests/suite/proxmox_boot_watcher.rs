@@ -302,6 +302,19 @@ fn the_first_start_run_decides_and_not_a_later_one() {
 }
 
 #[test]
+fn the_start_run_of_the_boot_before_does_not_count() {
+    // Arrange: the power came back twice. In the boot before, which began its start run 100 seconds before this boot,
+    // vm 101 started well.
+    let site = Site::after_power_cut();
+    site.anchor("n2", 940, "OK");
+    site.tried("n2", 101, 940, "OK");
+    // Act
+    let run = site.run(&[]);
+    // Assert
+    assert_eq!(site.starts(), ["n2/101"], "{}", run.out);
+}
+
+#[test]
 fn a_node_whose_start_run_has_not_ended_is_left_alone() {
     // Arrange
     let site = Site::new();

@@ -240,7 +240,9 @@ def collect(now, resources):
         if uptime >= READ_UPTIME:
             continue
         try:
-            tasks_by_node[node] = read_tasks(node, "startall", since=int(now - uptime - 120))
+            # No margin before the boot: after two power cuts in a row it would find the start run of the boot before,
+            # and nothing would be reported. A start run began 64 seconds or more after the boot (7 nodes, 2026-12-28).
+            tasks_by_node[node] = read_tasks(node, "startall", since=int(now - uptime))
         except ReadError as error:
             give_up(node, error)
     last = last_end(tasks_by_node)
