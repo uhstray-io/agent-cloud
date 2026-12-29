@@ -8,19 +8,25 @@
 # same declaration.
 #
 # What it changes: only the start-at-boot settings of the guests the inventory declares, and the boot delay of the nodes
-# the inventory names. Two inventory variables (site-config only; never extra vars):
+# the inventory names, and the CD drive of each such guest that holds an ISO on shared storage. Two inventory variables
+# (site-config only; never extra vars):
 #   proxmox_vm_boot: [{vmid: <vmid>, name: <guest name>, onboot: <true or false>, order: <order, optional>,
 #                      up: <seconds, optional>}, ...]
 #   proxmox_node_boot_delay: {<node name>: <seconds from 0 to 300>, ...}
 # A declared guest gets onboot set to its declared value. A guest with a declared order gets startup set to order=<order>,
 # with up=<up> added when one is declared. A guest with no declared order has its startup key removed. A named node gets
-# startall-onboot-delay set to its declared seconds. Every check of the declaration's shapes and values is the helper's
-# (platform/playbooks/files/vm_boot.py): a dry run names every gap in the declaration at once, and once the declaration
-# is valid, every gap against the live cluster at once.
+# startall-onboot-delay set to its declared seconds. A start-at-boot QEMU guest whose CD drive (ide, sata or scsi slot, with
+# media=cdrom) holds a volume on shared storage has that drive set to none,media=cdrom in the same write as its other
+# settings. After a power cut the shared storage can come up later than the node's start-at-boot run; a guest whose CD
+# lies there then fails to start, and Proxmox tries each guest once (docs/MISTAKES.md 10.43). Every check of the
+# declaration's shapes and values is the helper's (platform/playbooks/files/vm_boot.py): a dry run names every gap in the
+# declaration at once, and once the declaration is valid, every gap against the live cluster at once.
 #
 # What it never changes: undeclared guests (reported only), templates (ignored), guests that an HA resource manages
 # (reported only, because HA ignores onboot and the start order). Proxmox applies the start order only between guests on
-# one node.
+# one node. A CD drive whose volume is on local storage is left as it is, and so is a disk (any drive without media=cdrom).
+# A cloud-init drive is never emptied: on shared storage it is listed in cloudinit_on_shared, and nothing is written for
+# it.
 #
 # The down key of a startup text (the shutdown delay) is not declared here: clean shutdown is separate work (AC-1555). A
 # declared guest whose live startup carries down, or does not parse, is listed in startup_extra, and a real run that
@@ -29,13 +35,17 @@
 # The confirm flow: run it in dry run (check mode). It prints the plan and its sha256 and writes nothing. Review it, then
 # launch the real run with confirm_apply set to that sha256. The real run plans by the same code and writes only when the
 # plan hashes to the same value. A real run with any other confirm_apply is refused, and the refusal names the current
-# sha256. The sha256 is not secret.
+# sha256. The sha256 covers the digest of each written guest's config, so a config changed in between needs a new dry
+# run. The sha256 is not secret.
 #
 # Privileges: a guest's start-at-boot write needs VM.Config.Options on /vms/<vmid> for that guest. A node boot-delay
 # write needs Sys.Modify on /, and so does setting or deleting a QEMU guest's startup (qemu-server's own check for that
-# key; an LXC guest's startup needs VM.Config.Options only). The HA resource list and the node config reads need
-# Sys.Audit on /. The helper decides from the token's own privileges (GET access/permissions) and the play refuses before any write when one is missing. The
-# helper holds a privilege when its key is present (docs/LESSONS.md L-007).
+# key; an LXC guest's startup needs VM.Config.Options only). Emptying a CD drive needs VM.Config.CDROM on /vms/<vmid>
+# (qemu-server's $check_drive_perms, read 2026-12-28). The HA resource list and the node config reads need Sys.Audit
+# on /. The storage list answers every token, but holds only the storages on which the token has Datastore.Audit or
+# Datastore.AllocateSpace; a CD on any other storage is refused, not passed. The helper decides from the token's own
+# privileges (GET access/permissions) and the play refuses before any write when one is missing. The helper holds a
+# privilege when its key is present (docs/LESSONS.md L-007).
 #
 # Writes, in order: the node boot delay first, then each declared guest in vmid order. Each write is one PUT. The first
 # write that does not answer 200 stops the rest (loop_control.break_when). Whatever happened, every declared guest and node
@@ -144,24 +154,26 @@
           secret/services/proxmox has no token_id. Store the Proxmox API token id
           (<user>@<realm>!<token-name>) beside api_token; there is no built-in default.
 
-    # These three answer every token (pve-manager PVE/API2/Version.pm, Nodes.pm, Cluster.pm), so any other answer fails here.
-    - name: Read the Proxmox version, nodes and guests
+    # These four answer every token (pve-manager PVE/API2/Version.pm, Nodes.pm, Cluster.pm; pve-storage
+    # PVE/API2/Storage/Config.pm), so any other answer fails here.
+    - name: Read the Proxmox version, nodes, guests and storages
       ansible.builtin.uri:
         url: "{{ _pve_host }}/api2/json/{{ item }}"
         status_code: 200
         headers:
           Authorization: "PVEAPIToken={{ _pve_token_id }}={{ _pve_secret }}"
-      loop: [version, nodes, "cluster/resources?type=vm"]
+      loop: [version, nodes, "cluster/resources?type=vm", storage]
       register: _cluster_reads
       no_log: true
       check_mode: false
 
     # Named once here, so no later task depends on the order of the loop above.
-    - name: Keep the Proxmox version, nodes and guests
+    - name: Keep the Proxmox version, nodes, guests and storages
       ansible.builtin.set_fact:
         _pve_version: "{{ _cluster_reads.results[0].json.data.version | default('') }}"
         _live_nodes: "{{ _cluster_reads.results[1].json.data }}"
         _live_vms: "{{ _cluster_reads.results[2].json.data }}"
+        _live_storages: "{{ _cluster_reads.results[3].json.data }}"
       no_log: true
 
     # The HA resource list answers 403 without Sys.Audit on / (pve-manager PVE/API2/HA/Resources.pm index).
@@ -234,6 +246,7 @@
               'ha': _ha_read.json.data,
               'vm_configs': _vm_configs.results,
               'node_configs': _node_configs.results,
+              'storages': _live_storages,
               'confirm_apply': _confirm,
               'check_mode': ansible_check_mode} }}
       no_log: true
@@ -269,6 +282,7 @@
           startup_extra: "{{ _plan.startup_extra }}"
           nodes_without_delay: "{{ _plan.nodes_without_delay }}"
           templates: "{{ _plan.templates }}"
+          cloudinit_on_shared: "{{ _plan.cloudinit_on_shared }}"
           operations: "{{ _plan.operations | map(attribute='method') | zip(_plan.operations | map(attribute='path'))
             | map('join', ' ') | list }}"
           sha256: "{{ _plan.sha256 }}"
@@ -376,7 +390,8 @@
                   'nodes': _live_nodes,
                   'ha': _ha_read.json.data,
                   'vm_configs': _vm_reread.results | default([]),
-                  'node_configs': _node_reread.results | default([])} | to_json }}
+                  'node_configs': _node_reread.results | default([]),
+                  'storages': _live_storages} | to_json }}
           register: _verify_run
           failed_when: false
           changed_when: false
