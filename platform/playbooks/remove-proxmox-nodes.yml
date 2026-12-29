@@ -116,7 +116,6 @@
   hosts: proxmox_nodes
   gather_facts: false
   become: false
-  any_errors_fatal: true
   tasks:
     - name: Keep the play on the target node
       ansible.builtin.include_tasks: tasks/proxmox-node-root-target.yml

@@ -53,6 +53,7 @@ const NODE_PLAY: &str = "Bootstrap CA trust on the Proxmox node";
 const REFUSAL_TASK: &str = "Refuse the inventory-only inputs as extra vars";
 const READ_TASK: &str = "Read the Proxmox node SSH secret";
 const CREDENTIALS: &str = "platform/playbooks/tasks/proxmox-node-root-credentials.yml";
+const TARGET: &str = "platform/playbooks/tasks/proxmox-node-root-target.yml";
 const LOGIN: &str = "platform/playbooks/tasks/proxmox-node-root-login.yml";
 const CLEANUP: &str = "platform/playbooks/tasks/proxmox-node-root-cleanup.yml";
 const NODE: &str = "pve-test-a";
@@ -223,9 +224,9 @@ struct Run {
     leftover: Vec<String>,
 }
 
-/// Runs `plays` with `inv` and `extra` (a JSON object or `@file`), `--check` when `check`. `path` is the PATH the
+/// Runs `plays` with `inv`, `extra` (a JSON object or `@file`) and `args`. `path` is the PATH the
 /// run gets; `None` gives a stub `sshpass` first. The password must never be printed.
-fn ansible(plays: &Value, inv: &Value, extra: &str, check: bool, path: Option<String>) -> Run {
+fn ansible(plays: &Value, inv: &Value, extra: &str, args: &[&str], path: Option<String>) -> Run {
     let tmp = TempDir::new().unwrap();
     let inv = playbook::write(tmp.path(), "inv.json", inv);
     let play = playbook::write(tmp.path(), "play.json", plays);
@@ -241,10 +242,7 @@ fn ansible(plays: &Value, inv: &Value, extra: &str, check: bool, path: Option<St
     );
     // As Semaphore runs Ansible.
     cmd.env("ANSIBLE_HOST_KEY_CHECKING", "False");
-    cmd.env("PATH", path).arg("-e").arg(extra);
-    if check {
-        cmd.arg("--check");
-    }
+    cmd.env("PATH", path).arg("-e").arg(extra).args(args);
     let output = process::run(&mut cmd);
     let out = process::output_text(&output);
     seed::assert_never_printed(&out, &[("root_password", PASSWORD), ("token", TOKEN)]);
@@ -312,7 +310,7 @@ fn bootstrap(node: &Node, recorded: Option<&str>, check: bool) -> (Server, Run) 
         &plays(),
         &inventory(node, &server.url()),
         &confirmed(),
-        check,
+        if check { &["--check"] } else { &[] },
         None,
     );
     (server, out)
@@ -425,6 +423,14 @@ fn a_second_run_with_the_host_key_recorded_changes_nothing() {
     assert_eq!(sent(&server), login_and_read());
     assert_eq!(node.snapshot(), before);
     assert_eq!(recap_changed(&run.out, NODE), "changed=0", "{}", run.out);
+    assert_scratch_made_and_removed(&run);
+}
+
+/// The known_hosts scratch directory of a run with a recorded key was made, and is gone after the run.
+fn assert_scratch_made_and_removed(run: &Run) {
+    let made = "TASK [Create the per-run known_hosts scratch directory]";
+    assert!(run.out.contains(made), "{}", run.out);
+    assert!(run.leftover.is_empty(), "{:?}", run.leftover);
 }
 
 #[test]
@@ -446,6 +452,7 @@ fn a_recorded_host_key_that_differs_is_refused_before_any_write() {
     );
     assert_eq!(node.snapshot(), before);
     assert_eq!(sent(&server), login_and_read());
+    assert_scratch_made_and_removed(&run);
 }
 
 #[test]
@@ -507,7 +514,7 @@ fn assert_refused_without_sshpass(node: &Node, path: &std::ffi::OsStr) {
     let inv = inventory(node, &server.url());
     let (_shim, shim_path) = shim_without_sshpass(path);
 
-    let run = ansible(&plays(), &inv, &confirmed(), false, Some(shim_path));
+    let run = ansible(&plays(), &inv, &confirmed(), &[], Some(shim_path));
 
     assert!(!run.ok, "{}", run.out);
     assert!(
@@ -766,7 +773,7 @@ fn each_input_refusal_stops_before_any_request_or_node_change() {
         let path = (!sshpass).then(|| shim_path.clone());
 
         // Act
-        let run = ansible(&plays(), &inv, &extra.to_string(), false, path);
+        let run = ansible(&plays(), &inv, &extra.to_string(), &[], path);
 
         // Assert
         assert!(!run.ok, "{label}: {}", run.out);
@@ -794,7 +801,7 @@ fn the_receiver_ports_at_each_end_of_the_range_pass() {
         inv["all"]["vars"]["proxmox_metric_server"]["port"] = json!(port);
 
         // Act
-        let run = ansible(&plays(), &inv, &confirmed(), false, None);
+        let run = ansible(&plays(), &inv, &confirmed(), &[], None);
 
         // Assert
         assert!(run.ok, "port {port}: {}", run.out);
@@ -828,7 +835,7 @@ fn a_controller_key_with_a_second_line_is_refused_before_the_key_line_is_written
         &plays(),
         &inventory(&node, &server.url()),
         &confirmed(),
-        false,
+        &[],
         None,
     );
 
@@ -854,7 +861,7 @@ fn a_controller_key_with_one_trailing_newline_is_accepted() {
         &plays(),
         &inventory(&node, &server.url()),
         &confirmed(),
-        false,
+        &[],
         None,
     );
 
@@ -885,7 +892,7 @@ fn the_inventory_only_inputs_as_extra_vars_are_refused_in_every_templated_spelli
     let inv = inventory(&node, "http://127.0.0.1:1");
 
     // Act: the honest values from inventory pass.
-    let honest = ansible(&single, &inv, "{}", false, None);
+    let honest = ansible(&single, &inv, "{}", &[], None);
     assert!(honest.ok, "{}", honest.out);
 
     // Assert
@@ -905,7 +912,7 @@ fn the_inventory_only_inputs_as_extra_vars_are_refused_in_every_templated_spelli
         for forgery in forgeries::templated_forgeries(name, value.clone(), json!({})) {
             let dir = TempDir::new().unwrap();
             let spelling = forgery.spelling.id();
-            let run = ansible(&single, &inv, &forgery.extra_vars(dir.path()), false, None);
+            let run = ansible(&single, &inv, &forgery.extra_vars(dir.path()), &[], None);
             assert!(!run.ok, "{name} {spelling}: {}", run.out);
             assert!(
                 run.out.contains("declared in inventory only"),
@@ -958,7 +965,7 @@ fn the_play_imports_the_extra_var_guard_then_the_reviewed_checkout_pinning_its_f
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
-    for file in [PLAYBOOK, SCRIPT, CREDENTIALS, LOGIN, CLEANUP] {
+    for file in [PLAYBOOK, SCRIPT, CREDENTIALS, TARGET, LOGIN, CLEANUP] {
         assert!(pinned.contains(&file), "{file} is not pinned: {pinned:?}");
     }
 }
@@ -1000,7 +1007,7 @@ exit 255
         &plays(),
         &inv,
         &confirmed(),
-        false,
+        &[],
         Some(bin.into_string().unwrap()),
     );
     let calls = std::fs::read_to_string(tmp.path().join("calls")).unwrap_or_default();
@@ -1059,22 +1066,29 @@ fn the_first_ssh_call_of_a_first_contact_has_no_pin() {
 }
 
 #[test]
-fn a_run_with_a_recorded_key_removes_the_scratch_whether_it_succeeds_or_is_refused() {
-    // Arrange
-    let node = Node::new();
-    let other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOtherHostKeyOtherHostKeyOtherHostKey";
+fn a_run_with_a_limit_is_refused_before_any_request() {
+    for (limit, reason) in [
+        (NODE, "the input checks and the OpenBao read did not run"),
+        ("pve-test-b", "a --limit leaves it out"),
+        ("localhost", "run without --limit"),
+    ] {
+        // Arrange
+        let node = Node::new();
+        let before = node.snapshot();
+        let server = bao(stored(&node, None), stored(&node, None));
+        let mut inv = inventory(&node, &server.url());
+        let hosts = &mut inv["all"]["children"]["proxmox_nodes"]["hosts"];
+        hosts["pve-test-b"] = json!({"ansible_connection": "local"});
 
-    for (recorded, ok) in [(node.live_host_key(), true), (other.to_owned(), false)] {
         // Act
-        let (_server, run) = bootstrap(&node, Some(&recorded), false);
+        let args = ["--limit", limit];
+        let run = ansible(&plays(), &inv, &confirmed(), &args, None);
 
         // Assert
-        assert_eq!(run.ok, ok, "{}", run.out);
-        assert!(
-            run.out
-                .contains("TASK [Create the per-run known_hosts scratch directory]")
-        );
-        assert!(run.leftover.is_empty(), "{:?}", run.leftover);
+        assert!(!run.ok, "{limit}: {}", run.out);
+        assert!(run.out.contains(reason), "{limit}: {}", run.out);
+        assert!(sent(&server).is_empty(), "{limit}: {:?}", sent(&server));
+        assert_eq!(node.snapshot(), before);
     }
 }
 
@@ -1089,7 +1103,7 @@ fn a_port_other_than_22_set_in_inventory_is_refused_before_any_request() {
         inv["all"]["children"]["proxmox_nodes"]["hosts"][NODE][name] = json!(2222);
 
         // Act
-        let run = ansible(&plays(), &inv, &confirmed(), false, None);
+        let run = ansible(&plays(), &inv, &confirmed(), &[], None);
 
         // Assert
         assert!(!run.ok, "{name}: {}", run.out);

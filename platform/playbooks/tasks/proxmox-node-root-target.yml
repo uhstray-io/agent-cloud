@@ -6,7 +6,8 @@
 # nothing done. No task here contacts a node. Every node but target_node leaves the play.
 #
 # The play on localhost before it checked the inputs and included proxmox-node-root-credentials.yml after them, so the
-# facts of that file show that the checks ran. A --limit that leaves localhost out skips that play.
+# facts of that file show that the checks ran. A --limit that leaves localhost out skips that play; that file refuses
+# every other --limit.
 
 - name: Refuse a run that leaves out the target node
   ansible.builtin.assert:

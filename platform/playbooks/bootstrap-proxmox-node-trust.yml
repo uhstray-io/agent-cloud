@@ -33,8 +33,8 @@
 # confirm_bootstrap not equal to it; not exactly one step_ca_svc host or a malformed fingerprint; a missing or
 # malformed proxmox_metric_server; a missing or malformed firewall_controller_cidr; then those of
 # tasks/proxmox-node-root-credentials.yml, sshpass not on the runner among them.
-# A --limit that leaves localhost out skips the first play, so the node play repeats the target check and refuses
-# when any value the first play sets is missing.
+# A run with --limit is refused: in the first play, or in tasks/proxmox-node-root-target.yml when the limit leaves
+# localhost out.
 #
 # Check mode (a dry run) runs the checks and reads, writes nothing on the node and nothing to OpenBao, and prints
 # what it would change.
@@ -56,6 +56,7 @@
       - platform/playbooks/bootstrap-proxmox-node-trust.yml
       - platform/playbooks/files/agent-cloud-node-trust.sh
       - platform/playbooks/tasks/proxmox-node-root-credentials.yml
+      - platform/playbooks/tasks/proxmox-node-root-target.yml
       - platform/playbooks/tasks/proxmox-node-root-login.yml
       - platform/playbooks/tasks/proxmox-node-root-cleanup.yml
 
@@ -152,37 +153,12 @@
         quiet: true
 
 - name: Bootstrap CA trust on the Proxmox node
-  hosts: "{{ target_node | default('proxmox_nodes_unnamed') }}"
+  hosts: proxmox_nodes
   gather_facts: false
   become: false
-  any_errors_fatal: true
   tasks:
-    # First, before any node contact: the play above does not run under a --limit that leaves localhost out.
-    - name: Refuse, on the node play, a bootstrap that is not of exactly one named node
-      ansible.builtin.assert:
-        that:
-          - inventory_hostname in groups.get('proxmox_nodes', [])
-          - inventory_hostname == (confirm_bootstrap | default('') | string)
-          - ansible_play_hosts_all | length == 1
-        fail_msg: >-
-          Refusing on {{ inventory_hostname }}: the bootstrap needs exactly one host of proxmox_nodes, named with
-          -e confirm_bootstrap=<that host>.
-        quiet: true
-      delegate_to: localhost
-
-    - name: Refuse when the checks of the first play did not run
-      ansible.builtin.assert:
-        that:
-          - (hostvars['localhost']._pnr_bao_url | default('')) | length > 0
-          - (hostvars['localhost']._pnr_root_password | default('')) | length > 0
-          - (hostvars['localhost']._bnt_public_key | default('')) | length > 0
-          - (hostvars['localhost']._bnt_fingerprint | default('')) | length > 0
-          - (hostvars['localhost']._bnt_receiver_name | default('')) | length > 0
-          - (hostvars['localhost']._bnt_receiver_port | default('')) | string | length > 0
-          - (hostvars['localhost']._bnt_cidr | default('')) | length > 0
-        fail_msg: "Refusing: the input checks and the OpenBao read did not run (a --limit that leaves out localhost skips them)."
-        quiet: true
-      delegate_to: localhost
+    - name: Keep this play on the target node
+      ansible.builtin.include_tasks: tasks/proxmox-node-root-target.yml
 
     - name: Bootstrap the node, then remove the known_hosts scratch directory
       block:

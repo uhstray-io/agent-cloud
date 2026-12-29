@@ -10,7 +10,7 @@
 //! changes one thing in that state and expects exactly one reason, so only the check under test can give it.
 
 use agent_cloud_tests::process::{self, fake_bin, scrubbed};
-use agent_cloud_tests::{repo, seed, text};
+use agent_cloud_tests::{repo, seed};
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
@@ -444,17 +444,6 @@ fn check_g_accepts_a_vm_whose_cd_cannot_stop_its_start() {
         let (ok, plan) = pve.run_with("plan", json!([101]), "");
         assert!(ok, "{config}: {plan}");
     }
-}
-
-/// The two programs read the same drive lines, so they must agree on what a cloud-init drive is.
-#[test]
-fn the_pattern_for_a_cloud_init_drive_is_the_one_of_vm_boot() {
-    let line = |file: &str| {
-        let text = text::read(file);
-        let found = text.lines().find(|l| l.starts_with("CLOUDINIT = "));
-        found.unwrap_or_else(|| panic!("{file}")).to_owned()
-    };
-    assert_eq!(line(PROGRAM), line("platform/playbooks/files/vm_boot.py"));
 }
 
 #[test]

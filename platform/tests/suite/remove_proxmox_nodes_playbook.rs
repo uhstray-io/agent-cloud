@@ -252,6 +252,7 @@ fn a_limit_that_skips_the_checks_is_refused_before_any_command() {
     for (limit, reason) in [
         ("n1", "the input checks and the OpenBao read did not run"),
         ("n2", "a --limit leaves it out"),
+        ("localhost", "run without --limit"),
     ] {
         let pve = cluster();
         let server = bao();

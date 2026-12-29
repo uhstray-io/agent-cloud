@@ -257,16 +257,21 @@ def key_lines(files):
     return found
 
 
+def write_new(path, content):
+    """Write a new file for root only and wait until it is on the disk."""
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as handle:
+        handle.write(content)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
 def remove_keys(files, remove):
     """Rewrite KEYS without the root keys of the removed nodes, through a rename, as Proxmox writes this file."""
     path = files.at(KEYS)
     partial = f"{path}.tmp.{os.getpid()}"
     kept = "".join(line for node, line in key_lines(files) if node not in remove)
-    with os.fdopen(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as handle:
-        handle.write(kept.encode("utf-8", "surrogateescape"))
+    write_new(partial, kept.encode("utf-8", "surrogateescape"))
     os.replace(partial, path)
-    if any(node in remove for node, _ in key_lines(files)):
-        raise RefusedError([f"{KEYS} still holds a root key of a removed node."])
 
 
 def notices(files, plan, guests):
@@ -345,10 +350,7 @@ def keep_copy(files, source, relative):
         partial = f"{target}.partial"
         if os.path.lexists(partial):
             os.unlink(partial)
-        with os.fdopen(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
+        write_new(partial, content)
         os.link(partial, target)
         os.unlink(partial)
     with open(target, "rb") as handle:

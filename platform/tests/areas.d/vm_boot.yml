@@ -5,6 +5,8 @@
 paths:
   - "platform/playbooks/converge-proxmox-vm-boot.yml"
   - "platform/playbooks/files/vm_boot.py"
+  # It repeats the helper's pattern for a cloud-init drive; suite/vm_boot.rs compares the two.
+  - "platform/playbooks/files/remove_proxmox_nodes.py"
   # Files it loads (the cleanup helper, and through it the survey helper).
   - "platform/playbooks/files/cleanup_backup_archives.py"
   - "platform/playbooks/files/survey_backup_storage.py"

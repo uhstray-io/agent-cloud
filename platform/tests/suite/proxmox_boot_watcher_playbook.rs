@@ -442,6 +442,11 @@ fn a_limit_that_skips_the_checks_is_refused_on_the_node_play() {
             "Refuse a run that leaves out the target node",
             "a --limit leaves it out",
         ),
+        (
+            "localhost",
+            "Refuse a run with --limit",
+            "run without --limit",
+        ),
     ] {
         // Arrange
         let site = Site::new();

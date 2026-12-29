@@ -10,6 +10,7 @@
 
 use agent_cloud_tests::process::scrubbed;
 use agent_cloud_tests::repo;
+use agent_cloud_tests::text;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -1018,5 +1019,16 @@ fn a_disk_is_untouched_and_a_sata_cd_with_a_file_prefix_is_emptied() {
     assert_eq!(
         out["operations"],
         json!([{"method": "PUT", "path": "nodes/n1/qemu/101/config", "body": {"sata1": "none,media=cdrom", "digest": DIGEST}}])
+    );
+}
+
+/// Both programs read the same drive lines, so they must agree on what a cloud-init drive is.
+#[test]
+fn the_node_removal_uses_the_same_pattern_for_a_cloud_init_drive() {
+    let source = text::read(HELPER);
+    let line = source.lines().find(|l| l.starts_with("CLOUDINIT = "));
+    text::assert_text(
+        "platform/playbooks/files/remove_proxmox_nodes.py",
+        line.expect("vm_boot.py sets CLOUDINIT"),
     );
 }
