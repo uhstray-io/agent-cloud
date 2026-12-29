@@ -268,7 +268,10 @@ an Alloy port is outside the declared target, protocol or loopback and private a
 `namespace_candidate_project` (the running Alloy belongs to a different project than the candidate),
 and `namespace_network_mode` (a service other than `alloy` declares a network mode; Alloy's own network mode is part of `namespace_candidate_alloy_spec`). `deploy.sh` prints one line,
 `Availability gate category: <category>`, before its error message, so the failing decision is in the
-deploy output. It never prints the helper's raw output. The producer source gate folds all of these
+deploy output. The current-source check of `deploy.sh` prints the same line with the reason the source
+helper gave (for example `native_readback_timeout`), `source_helper_failed` when the helper exited
+with a code other than 2, and `source_unverified` when it gave no usable reason. It never prints the
+helper's raw output. The producer source gate folds all of these
 to `namespace_unverified`.
 
 **Post-apply source readback refusals.** After the lifecycle apply, the deploy reads the Alloy

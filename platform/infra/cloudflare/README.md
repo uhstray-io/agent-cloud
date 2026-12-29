@@ -8,7 +8,9 @@ code. Run changes through Semaphore **Apply Cloudflare Tofu**, which invokes
 
 `waf.tf`, `ratelimit.tf` (the `http_ratelimit` entrypoint — per-source ceilings for
 machine APIs) and `dns.tf` declare managed resources. `imports.tf` records completed
-WAF/DNS adoption; it is not a pending DNS phase. Unmanaged resources remain outside
+WAF/DNS adoption; it is not a pending DNS phase. `health.tf` declares one health check and its
+mail notification, only when the inventory declares them (see
+[Public address health check](#public-address-health-check)). Unmanaged resources remain outside
 this root. Removing a resource already owned in state from configuration can plan
 its deletion, so review the complete plan before applying.
 
@@ -150,5 +152,63 @@ The import blocks cannot live in `mail.tf`. Measured with OpenTofu 1.11.0 in
 
 The OpenTofu version of the production Semaphore image was not read (not verified). None of
 this has been run against Cloudflare (not verified).
+
+## Public address health check
+
+`health.tf` declares one Cloudflare health check on a public address and one mail notification for
+it. Every other alarm runs inside the site, so none of them can report that the whole site is
+offline. Cloudflare asks the address every 60 seconds from outside, sends a mail when it stops
+answering, and sends another when it answers again.
+
+### Declaring the health check
+
+The check comes from the inventory variable `cloudflare_health_check`, which is read from
+site-config inventory only; the playbook refuses it as an extra var. The playbook passes it to tofu
+as `TF_VAR_public_health_check`, and the account id, read from the zone, as `TF_VAR_account_id`.
+Declare `cloudflare_health_check` under the inventory's `all` vars (or as `localhost` host vars):
+the play runs on localhost and does not read group vars, so a declaration on any other group is
+silently ignored.
+
+```yaml
+cloudflare_health_check:
+  hostname: <hostname>
+  path: <path>
+  expected_codes: ["<code>"]
+  notify_email: <mail address>
+```
+
+| Placeholder | Meaning | Where the real value lives |
+| --- | --- | --- |
+| `<hostname>` | The public name to ask, in lower case, without scheme or port | site-config inventory |
+| `<path>` | The path to ask; it starts with `/` | site-config inventory |
+| `<code>` | An HTTP status that counts as healthy, such as `401` or `4xx`; list at least one | site-config inventory |
+| `<mail address>` | Who gets the mail | site-config inventory |
+
+All four keys are required and no other key is accepted. Choose a path that Caddy answers by itself
+with 401 when no key is sent. That answer proves the way from the internet through Cloudflare to
+Caddy, and it needs no service behind Caddy.
+
+Removing the declaration removes the health check and the notification at the next apply.
+
+### Token rights
+
+The token in OpenBao `secret/services/cloudflare:api_token` needs two more rights:
+
+- Zone > Health Checks > Edit
+- Account > Notifications > Edit
+
+With the check declared, the playbook reads both lists before it writes anything, and it stops with
+the name of the missing right. A token that holds only the read right passes this test, and the
+apply then fails.
+
+### Testing the mail
+
+1. Declare a wrong expected code, for example `["418"]`.
+2. Run **Apply Cloudflare Tofu** with `tofu_action=plan`, review the change count, then run it with
+   `tofu_action=apply`.
+3. Wait for the mail that says the address is unhealthy.
+4. Declare the right code and apply again. A second mail says the address is healthy.
+
+None of this has been run against Cloudflare (not verified).
 
 See the [Cloudflare plan](../../../plan/development/13-cloudflare-iac.md) for design history.
