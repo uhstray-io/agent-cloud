@@ -41,6 +41,7 @@ case "$2" in
   {"type":"node","node":"n2","status":"online","uptime":9000000},
   {"type":"qemu","vmid":101,"name":"m101","node":"n2","status":"running","template":0}]' ;;
 */config) echo '{"onboot":1}' ;;
+*/status/current) echo '{"status":"running"}' ;;
 */tasks) if [ -s "$STATE/starts" ]; then
   echo "[{\"upid\":\"UPID:$(wc -l < "$STATE/starts")\",\"type\":\"qmstart\",\"id\":\"101\",\"starttime\":9,\"endtime\":9,\"status\":\"x\"}]"
   else echo '[]'; fi ;;

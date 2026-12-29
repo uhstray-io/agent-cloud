@@ -14,7 +14,7 @@
 //! - `--look` changes nothing, and `--prove` fails on each step that can fail.
 
 use agent_cloud_tests::http::{Mock, Server, matchers};
-use agent_cloud_tests::{process, repo, seed};
+use agent_cloud_tests::{process, repo, seed, text};
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -71,6 +71,8 @@ elif part[2] == "tasks":
     if options.get("--source", "archive") == "archive":
         rows = [t for t in rows if "endtime" in t]
     answer = sorted(rows, key=lambda t: -t["starttime"])[: int(options.get("--limit", 50))]
+elif part[-1] == "current":
+    answer = {"status": world.get("current") or next(r["status"] for r in world["resources"] if r.get("vmid") == int(part[3]))}
 else:
     answer = world["configs"].get(part[3], {})
 print(json.dumps(answer))
@@ -601,6 +603,67 @@ fn a_node_that_does_not_answer_does_not_stop_the_others() {
 }
 
 #[test]
+fn a_node_that_is_read_too_late_gets_no_start_and_the_others_still_do() {
+    // Arrange: each read takes a quarter of the time for reads, so it ends while n3 is read.
+    let site = Site::after_power_cut();
+    site.node("n3", Some(900));
+    site.vm(103, "n3", "stopped");
+    site.anchor("n3", 600, "OK");
+    site.tried("n3", 103, 600, FAILED);
+    let slow = "ask, clock = m.pvesh, [0]\n\
+                m.time.monotonic = lambda: clock[0]\n\
+                def pvesh(*args, **limits):\n    \
+                    clock[0] += m.READ_BUDGET / 4 if '/nodes/' in args[1] else 0\n    \
+                    return ask(*args, **limits)\n\
+                m.pvesh = pvesh";
+    // Act
+    let run = site.run_with(slow, &[]);
+    // Assert
+    assert_eq!(site.starts(), ["n2/101"], "{}", run.out);
+    for line in [
+        "n3: the time for reads is used up",
+        "Nodes not reachable for the watcher: n3.",
+    ] {
+        assert!(run.out.contains(line), "{}", run.out);
+    }
+}
+
+#[test]
+fn a_node_with_a_full_page_of_tasks_gets_no_start() {
+    // Arrange: the page holds the failed start of vm 101 and no more, so a good one could be missing from it.
+    let site = Site::after_power_cut();
+    // Act
+    let run = site.run_with("assert m.TASK_LIMIT == 500\nm.TASK_LIMIT = 1", &[]);
+    // Assert
+    assert!(site.starts().is_empty(), "{}", run.out);
+    assert!(
+        run.out.contains("Nodes not reachable for the watcher: n2."),
+        "{}",
+        run.out
+    );
+}
+
+#[test]
+fn the_unit_gives_a_run_more_time_than_the_limits_of_the_program_add_up_to() {
+    // Arrange
+    let unit = text::read("platform/playbooks/files/agent-cloud-boot-watcher.service");
+    let minutes: u32 = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("TimeoutStartSec=")?.strip_suffix("min"))
+        .expect("TimeoutStartSec in minutes")
+        .parse()
+        .expect("a number");
+    // Two reads before the nodes, one that begins just before the time for reads ends, one after the starts, the post.
+    let sum = format!(
+        "assert 4 * m.READ_TIMEOUT + m.READ_BUDGET + m.START_BUDGET + m.START_TIMEOUT + 15 < {minutes} * 60"
+    );
+    // Act
+    let run = Site::new().run_with(&sum, &[]);
+    // Assert
+    assert_eq!(run.code, 0, "{}", run.out);
+}
+
+#[test]
 fn a_start_that_hangs_costs_its_node_the_other_starts_but_not_the_next_node() {
     // Arrange
     let site = Site::after_power_cut();
@@ -913,7 +976,7 @@ type Change = fn(&mut Value);
 
 #[test]
 fn the_proof_fails_on_each_step_with_a_plain_sentence() {
-    let cases: [(&str, Change, u16, usize); 7] = [
+    let cases: [(&str, Change, u16, usize); 8] = [
         (
             "the cluster has no quorum",
             |w| w["status"][0]["quorate"] = json!(0),
@@ -935,6 +998,12 @@ fn the_proof_fails_on_each_step_with_a_plain_sentence() {
         (
             "no start-at-boot machine runs on another node",
             |w| w["broken"] = json!(["n2"]),
+            204,
+            0,
+        ),
+        (
+            "vm 102 on n2 was stopped a moment ago",
+            |w| w["current"] = json!("stopped"),
             204,
             0,
         ),

@@ -268,6 +268,10 @@ fn the_https_check_names_port_443() {
 #[test]
 fn the_health_check_ignores_the_region_cloudflare_picks() {
     let health_tf = text::read("platform/infra/cloudflare/health.tf");
+    assert!(
+        !health_tf.contains("/*"),
+        "a block comment could hold the line"
+    );
     let check = health_tf
         .split("resource \"cloudflare_healthcheck\" \"public\" {")
         .nth(1)

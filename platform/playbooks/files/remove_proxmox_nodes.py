@@ -361,12 +361,12 @@ def keep_copy(files, source, relative):
 
 
 def copy_guests(files, node, planned):
-    """Copy the configs in a node's folder. A guest that the confirmed plan did not list stops the run."""
+    """Copy the configs in a node's folder and return the copy of each. A guest outside the plan stops the run."""
     guests = files.configs(node)
     late = [vmid for vmid, _, _ in guests if (node, vmid) not in planned]
     if late:
         raise RefusedError([f"The guest {vmid} on the node {node} is not in the confirmed plan." for vmid in late])
-    return [keep_copy(files, path, f"{node}/{kind}/{vmid}.conf") for vmid, kind, path in guests]
+    return {path: keep_copy(files, path, f"{node}/{kind}/{vmid}.conf") for vmid, kind, path in guests}
 
 
 def copy_shared(files, path):
@@ -421,7 +421,7 @@ def apply(files, plan, remove, keep, wait):
     result = {"copies": [], "pvecm": []}
     try:
         for node in folders:
-            result["copies"] += copy_guests(files, node, planned)
+            result["copies"] += copy_guests(files, node, planned).values()
         shared = ["/etc/pve/corosync.conf", *([KEYS] if keys else [])]
         result["copies"] += [copy_shared(files, path) for path in shared]
         done.append(todo.pop(0))
@@ -436,9 +436,14 @@ def apply(files, plan, remove, keep, wait):
             remove_keys(files, remove)
             done.append(todo.pop(0))
         for node in folders:
-            # Again: a config that is new or changed since the first copy stops the run before its folder goes away.
-            copy_guests(files, node, planned)
+            # Copied again: a config that is new or changed since the first copy stops the run here. Only the copied
+            # configs are deleted by name, so one that appears after this makes rmdir fail and is not lost.
             folder = files.folder(node)
+            for path in copy_guests(files, node, planned):
+                os.unlink(path)
+            for kind in GUEST_KINDS:
+                if os.path.isdir(f"{folder}/{kind}"):
+                    os.rmdir(f"{folder}/{kind}")
             shutil.rmtree(folder)
             if os.path.lexists(folder):
                 raise RefusedError([f"/etc/pve/nodes/{node} is still there after its removal."])

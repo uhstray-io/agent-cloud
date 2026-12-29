@@ -2,8 +2,8 @@
 # reports the power return to Discord. The program's own header explains the rules.
 # KillMode=process: a virtual machine that this run started on the local node must outlive the unit. With the
 # default, systemd would kill what is left in the unit's cgroup when the program ends (docs/LESSONS.md L-082).
-# The timeout ends a run that hangs: a oneshot has none, and the timer waits for the service to end. Ten nodes that do
-# not answer (READ_TIMEOUT each) and the full time for starts fit in it. A run that is cut off is repeated by the next.
+# The timeout ends a run that hangs: a oneshot has none, and the timer waits for the service to end. The program's own
+# limits end a slow run earlier, so that it still starts what it can and reports.
 # The log levels keep systemd's own lines every five minutes out of the journal, not the program's.
 [Unit]
 Description=Start virtual machines again whose first start failed after a node boot

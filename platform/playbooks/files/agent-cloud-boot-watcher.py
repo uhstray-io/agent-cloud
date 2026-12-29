@@ -28,8 +28,11 @@ REPORT_WINDOW = 2 * HOUR
 # A node that is up for longer is not read at all. It only saves calls and never decides about a start.
 READ_UPTIME = 7 * 24 * HOUR
 MAX_TRIES = 5
-START_BUDGET = 240
+TASK_LIMIT = 500
+# Seconds. TimeoutStartSec in the unit file must be longer than all of them together.
+READ_BUDGET = 480
 READ_TIMEOUT = 60
+START_BUDGET = 240
 START_TIMEOUT = 150
 
 
@@ -57,7 +60,7 @@ def read(path, **options):
 
 
 def read_tasks(node, kind, **options):
-    return read(f"/nodes/{node}/tasks", typefilter=kind, **options, source="all", limit=500)
+    return read(f"/nodes/{node}/tasks", typefilter=kind, **options, source="all", limit=TASK_LIMIT)
 
 
 def starts_at_boot(node, vmid):
@@ -232,10 +235,24 @@ def compose(now, status, resources, tasks_by_node, onboot_vmids, kept_off, unrea
 def collect(now, resources):
     """Read the tasks of the nodes that booted lately, and which of their stopped machines start at boot."""
     tasks_by_node, onboot_vmids, unreachable = {}, set(), set()
+    stop = time.monotonic() + READ_BUDGET
 
     def give_up(node, error):
         print(f"{node}: {error}", file=sys.stderr)
         unreachable.add(node)
+
+    def check_time():
+        """Nodes that hang must not use up the time of the starts on the others."""
+        if time.monotonic() > stop:
+            raise ReadError("the time for reads is used up")
+
+    def tasks_since(node, kind, since):
+        """A full page may miss a good start, and a machine that a person stopped after it would be started again."""
+        check_time()
+        rows = read_tasks(node, kind, since=int(since))
+        if len(rows) >= TASK_LIMIT:
+            raise ReadError(f"{TASK_LIMIT} or more {kind} tasks, so the list may not be complete")
+        return rows
 
     for node, uptime in sorted(online_nodes(resources).items()):
         if uptime >= READ_UPTIME:
@@ -243,7 +260,7 @@ def collect(now, resources):
         try:
             # No margin before the boot: after two power cuts in a row it would find the start run of the boot before,
             # and nothing would be reported. The boot's own start run begins about a minute after the boot.
-            tasks_by_node[node] = read_tasks(node, "startall", since=int(now - uptime))
+            tasks_by_node[node] = tasks_since(node, "startall", now - uptime)
         except ReadError as error:
             give_up(node, error)
     last = last_end(tasks_by_node)
@@ -254,11 +271,13 @@ def collect(now, resources):
         ended = anchor.get("endtime")
         try:
             if not ended or is_reported(now, ended, last):
-                tasks_by_node[node] = tasks + read_tasks(node, "qmstart", since=int(anchor["starttime"]))
+                tasks_by_node[node] = tasks + tasks_since(node, "qmstart", anchor["starttime"])
             if ended and now - ended < START_WINDOW:
                 for vm in machines(resources):
-                    if vm["node"] == node and vm["status"] == "stopped" and starts_at_boot(node, vm["vmid"]):
-                        onboot_vmids.add(int(vm["vmid"]))
+                    if vm["node"] == node and vm["status"] == "stopped":
+                        check_time()
+                        if starts_at_boot(node, vm["vmid"]):
+                            onboot_vmids.add(int(vm["vmid"]))
         except ReadError as error:
             # Half an answer is worse than none: without the start tasks a machine that a person stopped looks untried.
             del tasks_by_node[node]
@@ -378,6 +397,8 @@ def prove(config):
     node, vmid = running_onboot_vm(read("/cluster/resources"), local)
     # The clocks of two nodes can differ, so the task lists before and after are compared, not a time.
     before = start_tasks(node, vmid)
+    if read(f"/nodes/{node}/qemu/{vmid}/status/current").get("status") != "running":
+        sys.exit(f"proof failed: vm {vmid} on {node} was stopped a moment ago, so it is not started")
     start(node, vmid)
     if not start_tasks(node, vmid) - before:
         sys.exit(f"proof failed: {node} has no new start task for vm {vmid}")

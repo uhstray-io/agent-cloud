@@ -211,13 +211,17 @@ exit "$(cat "$STATE/ping_exit")"
         found
     }
 
-    /// Sends the program to `python3 -` over stdin, as the playbook does.
+    /// Sends the program to `python3 -` over stdin, as the playbook does. The state file `patch`, when there is one,
+    /// holds Python that runs before `main`.
     fn send(&self, mode: &str, config: &Value) -> std::process::Output {
+        let program = std::fs::read_to_string(repo::path(PROGRAM)).unwrap();
+        let (code, main) = program.rsplit_once("if __name__ ==").unwrap();
+        let patch = std::fs::read_to_string(self.tmp.path().join("patch")).unwrap_or_default();
         scrubbed("python3", self.tmp.path())
             .env("PATH", &self.path)
             .args(["-", mode, &config.to_string(), "--wait", "1", "--root"])
             .arg(self.root())
-            .write_stdin(std::fs::read_to_string(repo::path(PROGRAM)).unwrap())
+            .write_stdin(format!("{code}{patch}\nif __name__ =={main}"))
             .assert()
             .get_output()
             .clone()
@@ -688,6 +692,52 @@ fn a_guest_that_the_confirmed_plan_did_not_list_keeps_its_folder() {
         "The guest 102 on the node n4 is not in the confirmed plan."
     );
     assert_eq!(pve.folders(), ALL);
+}
+
+#[test]
+fn a_guest_that_appears_after_the_last_check_is_not_lost_and_the_next_run_goes_on() {
+    // Arrange: the config of guest 102 appears right after the second copy of the folder of n4.
+    let pve = Pve::new();
+    pve.state(
+        "patch",
+        r#"
+copy, seen = copy_guests, []
+def copy_guests(files, node, planned):
+    copies = copy(files, node, planned)
+    seen.append(node)
+    if node == "n4" and seen.count(node) == 2:
+        with open(files.folder(node) + "/lxc/102.conf", "w") as handle:
+            handle.write("hostname: late\n")
+    return copies
+"#,
+    );
+    // Act
+    let (ok, answer) = pve.confirmed();
+    // Assert
+    assert!(!ok, "{answer}");
+    let stopped = answer["stopped"].as_str().unwrap();
+    assert!(
+        stopped.contains("not empty") && stopped.contains("n4/lxc"),
+        "{stopped}"
+    );
+    let late = pve.at("etc/pve/nodes/n4/lxc/102.conf");
+    assert_eq!(std::fs::read_to_string(late).unwrap(), "hostname: late\n");
+    assert_eq!(pve.folders(), ALL);
+
+    // The next run refuses the guest, and goes on once it is declared.
+    std::fs::remove_file(pve.tmp.path().join("patch")).unwrap();
+    let (ok, refused) = pve.run_with("plan", json!([101]), "");
+    assert!(!ok, "{refused}");
+    assert_eq!(
+        refused["refused"],
+        json!(["The guest 102 on the node n4 is not declared to be removed."])
+    );
+    let (ok, plan) = pve.run_with("plan", json!([101, 102]), "");
+    assert!(ok, "{plan}");
+    let sha = plan["sha256"].as_str().unwrap();
+    let (ok, answer) = pve.run_with("apply", json!([101, 102]), sha);
+    assert!(ok, "{answer}");
+    assert_eq!(pve.folders(), ["n1", "n2", "n3"]);
 }
 
 #[test]
