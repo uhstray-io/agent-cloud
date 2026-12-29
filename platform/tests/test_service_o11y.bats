@@ -4126,8 +4126,8 @@ PY
 
 # ---- deploy.sh candidate-gate category line ------------------------------------------------
 # Runs the real deploy.sh from a copy of its tree. The copy has a stub common.sh and a fake
-# namespace helper that refuses at one call site: pre (before the first start), start (the
-# final pre-start check) or post (after apply). The refusal prints valid category JSON plus a
+# namespace helper that refuses at one call site: pre (before the first start), source (the
+# current-source check), start (the final pre-start check) or post (after apply). The refusal prints valid category JSON plus a
 # SENTINEL_DETAIL field, and exits with the given status. The category line must be the only
 # helper-derived text the deploy prints.
 o11y_gate_run() {
@@ -4152,9 +4152,8 @@ import os
 import sys
 
 if sys.argv[1:2] == ["--verify-availability-source"]:
-    print(json.dumps({"status": "observed", "source": "alloy", "container_identity_sha256": "a" * 64}))
-    sys.exit(0)
-if os.environ.get("O11Y_AVAILABILITY_FINAL_START") == "true":
+    site = "source"
+elif os.environ.get("O11Y_AVAILABILITY_FINAL_START") == "true":
     site = "start"
 elif "O11Y_EXPECTED_NAMESPACE_SNAPSHOT_SHA256" in os.environ:
     site = "post"
@@ -4164,6 +4163,9 @@ if site == os.environ.get("FAKE_FAIL"):
     print(json.dumps({"status": "unverified", "reason": os.environ["FAKE_REASON"],
                       "detail": "SENTINEL_DETAIL_456"}))
     sys.exit(int(os.environ["FAKE_RC"]))
+if site == "source":
+    print(json.dumps({"status": "observed", "source": "alloy", "container_identity_sha256": "a" * 64}))
+    sys.exit(0)
 print(json.dumps({"status": "isolated", "reason": "distinct_kernel_namespaces"}))
 sys.exit(0)
 PY
@@ -4199,6 +4201,26 @@ PY
   assert_contains "$output" "Availability gate category: namespace_unverified"
   refute_contains "$output" "SENTINEL_ID_123"
   refute_contains "$output" "SENTINEL_DETAIL_456"
+}
+
+# On 2026-12-28 a production deploy stopped at this check and its log did not say why (AC-1824).
+@test "o11y deploy gate: a current-source refusal prints its category and stops before the lifecycle apply" {
+  o11y_gate_run source native_readback_timeout 2
+  [ "$status" -eq 1 ]
+  assert_contains "$output" "Availability gate category: native_readback_timeout"
+  assert_contains "$output" "not uniquely verified"
+  refute_contains "$output" "lifecycle complete"
+  refute_contains "$output" "SENTINEL_DETAIL_456"
+}
+
+@test "o11y deploy gate: a crashed or unusable current-source check is named as the source gate, without raw text" {
+  o11y_gate_run source native_readback_timeout 1
+  [ "$status" -eq 1 ]
+  assert_contains "$output" "Availability gate category: source_helper_failed"
+  o11y_gate_run source "SENTINEL ID" 2
+  [ "$status" -eq 1 ]
+  assert_contains "$output" "Availability gate category: source_unverified"
+  refute_contains "$output" "SENTINEL"
 }
 
 @test "o11y deploy gate: the final pre-start check prints its category before the lifecycle apply" {

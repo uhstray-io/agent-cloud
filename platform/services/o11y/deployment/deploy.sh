@@ -46,14 +46,15 @@ step_pull_image() {
   compose pull
 }
 
-# availability_candidate_category RC OUTPUT
-#   Print one line, "Availability gate category: <word>", for a refused candidate namespace-gate
-#   run. RC is the helper's exit status and OUTPUT its captured stdout. The word is the helper's
-#   reason only for a status-2 result and only when it is a namespace_* word; any other status
-#   reports namespace_helper_failed, and an unusable reason reports namespace_unverified. OUTPUT is
-#   parsed and never printed, so no raw helper text reaches the deploy log.
+# availability_candidate_category RC OUTPUT [GATE]
+#   Print one line, "Availability gate category: <word>", for a refused run of a helper gate: the
+#   candidate namespace gate (GATE "namespace", the default) or the current-source gate (GATE
+#   "source"). RC is the helper's exit status and OUTPUT its captured stdout. The word is the helper's
+#   reason only for a status-2 result and only when it is a namespace_* word (source gate: any
+#   lower-case word); any other status reports <gate>_helper_failed, and an unusable reason reports
+#   <gate>_unverified. OUTPUT is parsed and never printed, so no raw helper text reaches the deploy log.
 availability_candidate_category() {
-  local rc="${1:-}" output="${2:-}" word
+  local rc="${1:-}" output="${2:-}" gate="${3:-namespace}" word
   case "$rc" in
     0|2)
       word=$(printf '%s' "$output" | python3 -c '
@@ -62,10 +63,12 @@ try:
     reason = json.load(sys.stdin).get("reason")
 except Exception:
     reason = None
-print(reason if isinstance(reason, str) and re.fullmatch(r"namespace_[a-z_]{1,48}", reason) else "namespace_unverified")
-') || word=namespace_unverified
+gate = sys.argv[1]
+known = r"[a-z][a-z_]{1,58}" if gate == "source" else r"namespace_[a-z_]{1,48}"
+print(reason if isinstance(reason, str) and re.fullmatch(known, reason) else gate + "_unverified")
+' "$gate") || word="${gate}_unverified"
       ;;
-    *) word=namespace_helper_failed ;;
+    *) word="${gate}_helper_failed" ;;
   esac
   printf 'Availability gate category: %s\n' "$word"
 }
@@ -99,10 +102,12 @@ step_start() {
   if [ -n "${O11Y_AVAILABILITY_SOURCE_FILE:-}" ]; then
     [[ -f "$availability_helper" && -f "$O11Y_AVAILABILITY_SOURCE_FILE" ]] \
       || error "The reviewed current-source input is unavailable."
-    local availability_preapply_source_receipt
-    if ! availability_preapply_source_receipt=$(O11Y_DEPLOYMENT_DIR="$SCRIPT_DIR" \
+    local availability_preapply_source_receipt availability_source_rc=0
+    availability_preapply_source_receipt=$(O11Y_DEPLOYMENT_DIR="$SCRIPT_DIR" \
       python3 "$availability_helper" --verify-availability-source \
-      < "$O11Y_AVAILABILITY_SOURCE_FILE"); then
+      < "$O11Y_AVAILABILITY_SOURCE_FILE") || availability_source_rc=$?
+    if [ "$availability_source_rc" -ne 0 ]; then
+      availability_candidate_category "$availability_source_rc" "$availability_preapply_source_receipt" source
       error "The current Alloy self-metrics producer is not uniquely verified."
     fi
     local availability_preapply_binding

@@ -5,8 +5,9 @@
 # with a fake tofu (init and show failures, guard receipts). The cli tier runs the mail plan guard
 # script on hand-written record and plan payloads. The mail tests (AC-1129) read mail.tf and the
 # playbook's mail tasks, run the mail tofu path with a fake tofu, and run the record-id lookup
-# against a fake Cloudflare API. The tests that import the plan guard or
-# the step-result module in-process stay in Python.
+# against a fake Cloudflare API. The health check tests (AC-1829) lift the playbook's health check
+# tasks and run its two token-right reads against a fake Cloudflare API. The tests that import the
+# plan guard or the step-result module in-process stay in Python.
 paths:
   - "platform/infra/cloudflare/**"
   - "platform/playbooks/apply-cloudflare-tofu.yml"
@@ -30,3 +31,4 @@ tiers:
     - edge_dns_tofu_run_playbook
     - cloudflare_mail_tofu_run_playbook
     - cloudflare_mail_record_ids_playbook
+    - cloudflare_health_playbook
