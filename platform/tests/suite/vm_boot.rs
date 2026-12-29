@@ -836,7 +836,7 @@ fn a_cd_or_cloudinit_on_local_storage_and_an_empty_cd_are_left_alone() {
 }
 
 #[test]
-fn a_storage_marked_shared_counts_as_shared_and_a_cephfs_share_counts_by_its_type() {
+fn a_dir_storage_marked_shared_counts_as_shared() {
     let out = plan(&with_guest_101(
         json!({"ide2": "nas:iso/n.iso,media=cdrom"}),
     ));

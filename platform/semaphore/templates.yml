@@ -2739,7 +2739,8 @@ templates:
   # vars). Dry run first: it prints the plan and its sha256 and writes nothing; the real run writes only when confirm_apply
   # equals that sha256, after checking the token holds the privileges each planned write needs (the playbook header lists
   # them). Only the guests the inventory declares are changed; undeclared guests and HA-managed guests are reported,
-  # never written.
+  # never written. A declared start-at-boot guest whose CD lies on shared storage has that CD drive emptied in the same
+  # write (docs/MISTAKES.md 10.43).
   - name: Converge Proxmox VM Boot (Dev)
     playbook: platform/playbooks/converge-proxmox-vm-boot.yml
     repository: agent-cloud dev
