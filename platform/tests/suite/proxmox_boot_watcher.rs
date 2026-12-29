@@ -54,9 +54,9 @@ if verb == "create":
         row["status"] = "running"
     if how == "stop":
         row["status"] = "stopped"
-    now = int(time.time())
-    world["tasks"][node].append(
-        {"type": "qmstart", "id": str(vmid), "starttime": now, "endtime": now, "status": result})
+    now = world.get("clock") or int(time.time())
+    world["tasks"][node].append({"upid": f"UPID:{len(world['tasks'][node])}", "type": "qmstart", "id": str(vmid),
+                                 "starttime": now, "endtime": now, "status": result})
     with open(os.path.join(here, "world.json"), "w") as file:
         json.dump(world, file)
     # The exit code of a start says nothing the program may rely on.
@@ -170,7 +170,11 @@ impl Site {
             row["endtime"] = json!(self.now - ended);
             row["status"] = json!(status);
         }
-        self.edit(|w| push(&mut w["tasks"][node], row));
+        self.edit(|w| {
+            let number = w["tasks"][node].as_array().expect("the tasks").len();
+            row["upid"] = json!(format!("UPID:{number}"));
+            push(&mut w["tasks"][node], row);
+        });
     }
 
     /// Adds the start run of a node, begun a minute before it ended.
@@ -640,6 +644,19 @@ fn no_start_begins_once_the_time_for_starts_is_used_up() {
 }
 
 #[test]
+fn the_time_for_starts_begins_after_the_cluster_was_read() {
+    // Arrange: reading the cluster takes longer than the time for starts.
+    let site = Site::after_power_cut();
+    let slow = "read = m.collect\n\
+                m.collect = lambda *args: (m.time.sleep(1.2), read(*args))[1]\n\
+                m.START_BUDGET = 1";
+    // Act
+    let run = site.run_with(slow, &[]);
+    // Assert
+    assert_eq!(site.starts(), ["n2/101"], "{}", run.out);
+}
+
+#[test]
 fn a_machine_counts_as_started_only_when_the_cluster_shows_it_running() {
     for (how, line) in [
         (
@@ -877,6 +894,19 @@ fn the_proof_starts_a_running_machine_of_another_node_and_posts_one_message() {
         "Test of the boot watcher: n1 asked n2 to start vm 102, which already runs, and n2 did.";
     assert_eq!(site.posted(), [text]);
     assert!(!site.file("state.json").exists());
+}
+
+#[test]
+fn the_proof_sees_its_start_task_also_in_the_second_of_an_older_one() {
+    // Arrange
+    let site = quiet();
+    site.answer(204, 9);
+    site.task("n2", "qmstart", "102", 0, Some((0, "OK")));
+    site.edit(|w| w["clock"] = json!(site.now));
+    // Act
+    let run = site.run(&["--prove"]);
+    // Assert
+    assert_eq!(run.code, 0, "{}", run.out);
 }
 
 type Change = fn(&mut Value);

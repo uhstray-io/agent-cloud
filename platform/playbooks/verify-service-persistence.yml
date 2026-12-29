@@ -189,7 +189,8 @@
         src: "{{ persistence_etc_prefix | default('') }}{{ item }}"
       loop: [/etc/hosts, /etc/cloud/templates/hosts.debian.tmpl]
       register: _hosts_files
-      failed_when: false  # a host without cloud-init has no template; the next task tells that case apart
+      # A host without cloud-init has no template; the next task tells that case apart.
+      failed_when: item == '/etc/hosts' and _hosts_files is failed
       check_mode: false
 
     - name: "Which managed name entries does the next boot remove?"

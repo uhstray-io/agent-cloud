@@ -204,7 +204,7 @@ before it starts any guest after a power cut. The limits and every refusal are i
    how many root SSH keys each has in the cluster, each guest with its name and disks, and the votes
    needed before and after. A notice names a node for which no key was found.
 4. The operator starts the real run: Dry run off, the same fields, and `confirm_remove` set to the
-   sha256 of that plan. No backup job may run at that time, and no node may be down.
+   sha256 of that plan. No backup job may run at that time, and no node that stays may be down.
 5. If the run stops, its output lists what is done and what is not. Launch the dry run again; it
    plans the rest.
 6. Then remove the nodes from site-config: `proxmox_nodes_to_remove`, `proxmox_guests_to_remove`,

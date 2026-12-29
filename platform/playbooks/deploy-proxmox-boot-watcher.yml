@@ -6,7 +6,9 @@
 #   ansible-playbook deploy-proxmox-boot-watcher.yml -e expected_repository_sha=<sha> -e target_node=<host>
 #
 # Inputs (inventory only, site-config; never extra vars):
-#   proxmox_boot_watcher_nodes  list of the nodes the watcher belongs on; target_node must be in it.
+#   proxmox_boot_watcher_nodes  list with the one node the watcher belongs on, which target_node must name. Two
+#                               watchers would each start machines and post. Before the watcher moves, stop it on the
+#                               old node: systemctl disable --now agent-cloud-boot-watcher.timer
 #   proxmox_nodes_kept_off      list of node names kept off on purpose; the watcher does not report them as offline.
 # From OpenBao: the nodes' root password (tasks/proxmox-node-root-credentials.yml) and the Discord webhook URL,
 # secret/services/o11y:alert_discord_webhook_url.
@@ -53,11 +55,10 @@
         that:
           - groups.get('proxmox_nodes', []) | length > 0
           - (target_node | default('') | string) in groups.get('proxmox_nodes', [])
-          - proxmox_boot_watcher_nodes | default([]) is not string
-          - (target_node | default('') | string) in (proxmox_boot_watcher_nodes | default([]))
+          - proxmox_boot_watcher_nodes | default([]) == [target_node | default('') | string]
         fail_msg: >-
-          Refusing: target_node '{{ target_node | default('') }}' must be one host of group proxmox_nodes and be named
-          in the inventory list proxmox_boot_watcher_nodes.
+          Refusing: target_node '{{ target_node | default('') }}' must be one host of group proxmox_nodes and the
+          only node in the inventory list proxmox_boot_watcher_nodes.
 
     - name: Require the nodes kept off to be a list
       ansible.builtin.assert:

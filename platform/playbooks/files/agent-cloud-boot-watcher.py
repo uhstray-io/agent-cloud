@@ -3,8 +3,9 @@
 
 Proxmox tries each start-at-boot machine once, in one `startall` task per boot of a node. A machine whose shared
 storage was not there yet stays down. agent-cloud-boot-watcher.timer runs this program every five minutes as root on
-one node. It reads the whole cluster with `pvesh`, starts what that first try left down, and posts one message to
-Discord once the picture is the same in two runs.
+one node. It reads the whole cluster with `pvesh`, starts what that first try left down, and posts a message to
+Discord once the picture is the same in two runs, and again only when that picture changes: an edited message would
+not alert anyone.
 
 Only machines of type `qemu` are looked at: this cluster has no containers (read on 2026-12-28).
 
@@ -318,7 +319,7 @@ def report(path, webhook, text):
 
 
 def run(config, state_path, look):
-    begun, now = time.monotonic(), time.time()
+    now = time.time()
     status = read("/cluster/status")
     resources = read("/cluster/resources")
     tasks_by_node, onboot_vmids, unreachable = collect(now, resources)
@@ -327,6 +328,8 @@ def run(config, state_path, look):
         for node, vmid in wanted:
             print(f"would start vm {vmid} on {node}")
     else:
+        # Counted from here: nodes that do not answer would otherwise use up the time of those that do.
+        begun = time.monotonic()
         for node, vmid in wanted:
             if time.monotonic() - begun > START_BUDGET:
                 print("the time for starts is used up; the rest waits for the next run")
@@ -345,7 +348,7 @@ def run(config, state_path, look):
 
 
 def start_tasks(node, vmid):
-    return {row["starttime"] for row in read_tasks(node, "qmstart") if str(row.get("id")) == str(vmid)}
+    return {row["upid"] for row in read_tasks(node, "qmstart") if str(row.get("id")) == str(vmid)}
 
 
 def running_onboot_vm(resources, local):

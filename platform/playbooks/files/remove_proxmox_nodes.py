@@ -405,6 +405,7 @@ def apply(files, plan, remove, keep, wait):
     listed = [row["name"] for row in plan["nodes"] if row["in_node_list"]]
     folders = [row["name"] for row in plan["nodes"] if row["folder_exists"]]
     keys = any(row["root_keys"] for row in plan["nodes"])
+    planned = {(row["node"], row["vmid"]) for row in plan["guests"]}
     todo = [
         "copy the files that change or go away",
         *(f"remove the node {node} from the cluster" for node in listed),
@@ -430,7 +431,12 @@ def apply(files, plan, remove, keep, wait):
             remove_keys(files, remove)
             done.append(todo.pop(0))
         for node in folders:
-            # A config that changed since the first copy stops the run here, before its folder goes away.
+            # A config that is new or changed since the plan stops the run here, before its folder goes away.
+            late = [vmid for vmid, _, _ in files.configs(node) if (node, vmid) not in planned]
+            if late:
+                raise RefusedError(
+                    [f"The guest {vmid} on the node {node} is not in the confirmed plan." for vmid in late]
+                )
             copy_guests(files, node)
             folder = files.folder(node)
             shutil.rmtree(folder)

@@ -116,6 +116,15 @@ def test_a_name_entry_that_survives_a_boot_passes(tmp_path, template):
     assert _result(proc.stdout)["status"] == "pass"
 
 
+def test_a_hosts_file_that_cannot_be_read_fails_the_run(tmp_path):
+    etc = tmp_path / "root/etc/cloud/templates"
+    etc.mkdir(parents=True)
+    (etc / "hosts.debian.tmpl").write_text("127.0.0.1 localhost\n")
+    proc = _run(tmp_path, {"alpha-local": "/srv/good"}, "-e", f"persistence_etc_prefix={tmp_path / 'root'}")
+    assert proc.returncode != 0
+    assert "failed: [alpha-local] (item=/etc/hosts)" in proc.stdout, proc.stdout[-3000:]
+
+
 def test_an_absent_target_group_is_refused_not_a_silent_pass(tmp_path):
     proc = _run(tmp_path, {"alpha-local": "/srv/good"}, "-e", "target_service=no_such_svc")
     assert proc.returncode != 0

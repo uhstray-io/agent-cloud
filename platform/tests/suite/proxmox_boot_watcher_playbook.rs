@@ -42,7 +42,7 @@ case "$2" in
   {"type":"qemu","vmid":101,"name":"m101","node":"n2","status":"running","template":0}]' ;;
 */config) echo '{"onboot":1}' ;;
 */tasks) if [ -s "$STATE/starts" ]; then
-  echo "[{\"type\":\"qmstart\",\"id\":\"101\",\"starttime\":$(wc -l < "$STATE/starts"),\"endtime\":9,\"status\":\"x\"}]"
+  echo "[{\"upid\":\"UPID:$(wc -l < "$STATE/starts")\",\"type\":\"qmstart\",\"id\":\"101\",\"starttime\":9,\"endtime\":9,\"status\":\"x\"}]"
   else echo '[]'; fi ;;
 */status/start) [ -e "$STATE/no-start" ] || echo start >> "$STATE/starts" ;;
 esac
@@ -391,22 +391,24 @@ fn an_inventory_only_name_as_an_extra_var_is_refused_before_any_request() {
 }
 
 #[test]
-fn a_node_that_is_not_named_for_the_watcher_is_refused_before_any_request() {
-    // Arrange: n2 is a Proxmox node without the watcher, n3 is on the list but no Proxmox node.
-    for extra in [
-        json!({"target_node": "n2"}),
-        json!({"target_node": "n3"}),
-        json!({}),
+fn a_node_that_is_not_the_only_one_named_for_the_watcher_is_refused_before_any_request() {
+    // Arrange: n1 and n2 are Proxmox nodes, n3 is none. Two watchers would each start machines and post.
+    for (named, extra) in [
+        (json!(["n1"]), json!({"target_node": "n2"})),
+        (json!(["n3"]), json!({"target_node": "n3"})),
+        (json!(["n1"]), json!({})),
+        (json!(["n1", "n2"]), json!({"target_node": "n1"})),
+        (json!("n1"), json!({"target_node": "n1"})),
     ] {
         let site = Site::new();
         let mut inventory = site.inventory();
-        inventory["all"]["vars"]["proxmox_boot_watcher_nodes"] = json!(["n1", "n3"]);
+        inventory["all"]["vars"]["proxmox_boot_watcher_nodes"] = named.clone();
         // Act
         let run = site.ansible(&inventory, &extra, &[]);
         // Assert
         let name = "Require one node of proxmox_nodes that the watcher belongs on";
         assert_refused(&run, name, "must be one host of group proxmox_nodes");
-        assert!(site.server.requests().is_empty(), "{extra}");
+        assert!(site.server.requests().is_empty(), "{named} {extra}");
     }
 }
 

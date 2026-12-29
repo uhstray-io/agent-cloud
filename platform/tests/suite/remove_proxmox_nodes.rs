@@ -38,7 +38,8 @@ sshkeys: SENTINEL-SSH-KEY\nunused0: local:101/vm-101-disk-1.qcow2\n\n[before]\nm
 scsi1: local:101/vm-101-disk-9.qcow2,size=1G\n";
 
 /// `pvecm delnode` as the program sees it: it changes corosync.conf and the node list, and its exit code is 1.
-/// The file `stuck` makes it change nothing; `loses_quorum` makes the cluster lose quorum with the removal.
+/// The file `stuck` makes it change nothing; `loses_quorum` makes the cluster lose quorum with the removal;
+/// `adds_guest` puts the config of a guest that no plan listed into the folder of n4.
 const PVECM: &str = r##"echo "pvecm $*" >> "$STATE/log"
 echo "could not kill node (error = cs_err_not_exist)" >&2
 [ -e "$STATE/stuck" ] && exit 1
@@ -55,6 +56,9 @@ change("status.json", lambda rows: [row for row in rows if row["name"] != gone])
 change("nodes.json", lambda rows: [row for row in rows if row["name"] != gone])
 if os.path.exists(os.path.join(state, "loses_quorum")):
     change("status.json", lambda rows: [dict(row, quorate=0) if row["type"] == "cluster" else row for row in rows])
+if os.path.exists(os.path.join(state, "adds_guest")):
+    with open(os.path.join(state, "node/etc/pve/nodes/n4/lxc/102.conf"), "w") as handle:
+        handle.write("hostname: late\n")
 with open(os.path.join(state, "node/etc/pve/corosync.conf"), "a") as handle:
     handle.write("# without " + gone + "\n")
 PY
@@ -671,6 +675,19 @@ fn a_removal_that_changes_nothing_stops_after_the_first_node() {
     let pve = Pve::new();
     pve.state("stuck", "");
     stopped_at_n4(&pve);
+}
+
+#[test]
+fn a_guest_that_the_confirmed_plan_did_not_list_keeps_its_folder() {
+    let pve = Pve::new();
+    pve.state("adds_guest", "");
+    let (ok, answer) = pve.confirmed();
+    assert!(!ok, "{answer}");
+    assert_eq!(
+        answer["stopped"],
+        "The guest 102 on the node n4 is not in the confirmed plan."
+    );
+    assert_eq!(pve.folders(), ALL);
 }
 
 #[test]
