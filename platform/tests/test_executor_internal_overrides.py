@@ -139,13 +139,16 @@ def test_every_step_result_emitter_is_a_registry_executor():
 GUARD_TASK = playbook_yaml.load(PLAYBOOKS / GUARD)[0]["tasks"][0]
 GUARD_PATTERN = re.search(r"select\('match', '([^']+)'\)", GUARD_TASK["ansible.builtin.assert"]["that"]).group(1)
 # The files allowed to set public names, with the names each sets: tasks/connect-with-host-key.yml
-# points a certificates-only host at its own key (AC-1042). Each is a connection name the guard
+# points a certificates-only host at its own key (AC-1042), and tasks/proxmox-node-root-login.yml
+# pins a Proxmox node's recorded host key (AC-1828). Each is a connection name the guard
 # refuses as an extra var (CONNECTION_NAMES, which test_connection_identity_vars.py holds equal to
 # the guard's list), so no extra var can replace it either. test_connect_with_host_key.py pins
 # what the shared task sets.
 CONNECTION_SETTERS = {
     PLAYBOOKS / "tasks/connect-with-host-key.yml":
         frozenset({"ansible_ssh_private_key_file", "ansible_ssh_extra_args"}),
+    PLAYBOOKS / "tasks/proxmox-node-root-login.yml":
+        frozenset({"ansible_host_key_checking", "ansible_ssh_common_args"}),
 }
 
 
