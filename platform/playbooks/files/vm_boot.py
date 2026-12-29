@@ -102,6 +102,8 @@ VMID_MIN = 100
 VMID_MAX = 999999999
 CD_SLOT = re.compile(r"^(ide|sata|scsi)[0-9]+\Z")
 CLOUDINIT = re.compile(r"[:/](?:vm-[0-9]+-)?cloudinit(?:\.[a-z0-9]+)?\Z")
+# The storage types whose volumes lie on one node unless storage.cfg marks the storage shared. Any other type, an
+# unknown one included, counts as shared.
 LOCAL_STORAGE_TYPES = {"btrfs", "dir", "lvm", "lvmthin", "zfspool"}
 EMPTY_CD = "none,media=cdrom"
 
@@ -264,11 +266,13 @@ def _desired_startup(entry):
 
 
 def _shared_map(rows):
-    """Each storage id's shared flag: a storage of a type that is not local is shared, and so is one marked shared."""
-    shared = {}
-    for row in rows:
-        shared[row["storage"]] = row.get("type") not in LOCAL_STORAGE_TYPES or survey._flag(row.get("shared"))
-    return shared
+    """Each storage id's shared flag: a storage of a type that is not local is shared, and so is one marked shared.
+
+    The archive cleanup asks for both, the mark and a type in SHARED_TYPES, because its safe side is "not shared".
+    Here the safe side is "shared": a CD wrongly emptied can be attached again, one wrongly kept stops a guest at boot.
+    """
+    return {row["storage"]: row.get("type") not in LOCAL_STORAGE_TYPES or survey._flag(row.get("shared"))
+            for row in rows}
 
 
 def _cd_changes(vmid, cfg, shared):

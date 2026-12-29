@@ -95,15 +95,12 @@ fn storages() -> Value {
 
 /// The converged payload with guest 101's config read holding the extra keys as well as its converged startup.
 fn with_guest_101(extra: Value) -> Value {
-    let mut cfg = json!({"onboot": 1, "startup": "order=2,up=30"});
+    let mut payload = converged();
+    let cfg = &mut payload["vm_configs"][0]["json"]["data"];
     for (key, value) in extra.as_object().expect("extra keys") {
         cfg[key] = value.clone();
     }
-    with(
-        converged(),
-        "vm_configs",
-        json!([vm_read(101, "n1", "qemu", cfg)]),
-    )
+    payload
 }
 
 const SHARED_CD: &str = "iso-share:iso/x.iso,media=cdrom,size=3226020K";

@@ -458,7 +458,16 @@ fn proxmox(
     node_fresh: bool,
     vm_fresh: bool,
 ) -> Server {
-    let (vm_data, node_data) = (reread(vm_fresh).0, reread(node_fresh).1);
+    proxmox_reading(node_put, vm_put, reread(node_fresh).1, reread(vm_fresh).0)
+}
+
+/// The same, with the two re-read bodies given.
+fn proxmox_reading(
+    node_put: ResponseTemplate,
+    vm_put: ResponseTemplate,
+    node_data: Value,
+    vm_data: Value,
+) -> Server {
     let server = Server::start();
     server.mount(
         Mock::given(matchers::method("PUT"))
@@ -647,26 +656,9 @@ fn the_storage_list_is_read_and_handed_to_the_plan_and_the_verifier() {
 #[test]
 fn a_planned_cd_write_is_sent_as_a_form_body_and_a_cd_still_attached_ends_the_run_red() {
     // Arrange: the fake Proxmox accepts the PUT, but its re-read still shows the CD attached.
-    let server = Server::start();
-    server.mount(
-        Mock::given(matchers::method("PUT"))
-            .and(matchers::path(VM_PATH))
-            .respond_with(done()),
-    );
-    server.mount(
-        Mock::given(matchers::method("GET"))
-            .and(matchers::path(VM_PATH))
-            .respond_with(reply(
-                200,
-                json!({"data": {"onboot": 1, "startup": "order=2,up=30",
-                                "ide2": "iso-share:iso/x.iso,media=cdrom"}}),
-            )),
-    );
-    server.mount(
-        Mock::given(matchers::method("GET"))
-            .and(matchers::path(NODE_PATH))
-            .respond_with(reply(200, json!({"data": {"startall-onboot-delay": 30}}))),
-    );
+    let mut vm_data = reread(true).0;
+    vm_data["ide2"] = json!("iso-share:iso/x.iso,media=cdrom");
+    let server = proxmox_reading(done(), done(), reread(true).1, vm_data);
     let play = converge_play();
     let mut vars = block_vars(&server.url());
     vars["_plan"] = cd_plan();
