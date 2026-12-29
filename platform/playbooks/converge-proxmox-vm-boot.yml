@@ -35,7 +35,8 @@
 # The confirm flow: run it in dry run (check mode). It prints the plan and its sha256 and writes nothing. Review it, then
 # launch the real run with confirm_apply set to that sha256. The real run plans by the same code and writes only when the
 # plan hashes to the same value. A real run with any other confirm_apply is refused, and the refusal names the current
-# sha256. The sha256 is not secret.
+# sha256. The sha256 covers the digest of each written guest's config, so a config changed in between needs a new dry
+# run. The sha256 is not secret.
 #
 # Privileges: a guest's start-at-boot write needs VM.Config.Options on /vms/<vmid> for that guest. A node boot-delay
 # write needs Sys.Modify on /, and so does setting or deleting a QEMU guest's startup (qemu-server's own check for that

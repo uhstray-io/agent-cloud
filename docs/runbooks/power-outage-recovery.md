@@ -65,10 +65,11 @@ own start-at-boot guests, in their declared order, after its boot delay.
    UPS (an uninterruptible power supply). Remote power-on is not built yet (section 6).
 2. Once the nodes are up, check Ceph health once, in the Proxmox UI, and note whether the Ceph
    flag `noout` is set. Do not clear it yet: see section 3, step 4.
-3. Compare the guests that run with the declared ones: Proxmox ends a node's start-at-boot task as
-   "OK" even when a guest in it failed to start, so the task status does not tell you.
-   A guest that stays stopped has to be started by hand in the Proxmox UI: no template here
-   starts one, and `Recover VM Guest (Dev)` refuses a VM that is not running
+3. Compare the guests that run with those declared `onboot: true` in site-config's
+   `proxmox_vm_boot`: Proxmox ends a node's start-at-boot task as "OK" even when a guest in it
+   failed to start, so the task status does not tell you. Leave a guest declared `onboot: false`
+   stopped. An expected guest that stays stopped has to be started by hand in the Proxmox UI: no
+   template here starts one, and `Recover VM Guest (Dev)` refuses a VM that is not running
    (`platform/playbooks/recover-vm-guest.yml`, "Refuse to reset a VM that is not running"). Start
    it and wait until Proxmox reports it `running`. Start the Semaphore guest first if it is
    stopped, and confirm that Semaphore answers before you launch any template.

@@ -821,6 +821,23 @@ fn a_cd_on_shared_storage_is_emptied_in_one_put_that_needs_cdrom_only() {
 }
 
 #[test]
+fn a_write_carries_the_digest_of_the_config_it_was_planned_from() {
+    let cfg = |digest: &str| with_guest_101(json!({"ide2": SHARED_CD, "digest": digest}));
+    let out = plan(&cfg("aaa"));
+    assert_eq!(
+        out["operations"][0]["body"],
+        json!({"ide2": "none,media=cdrom", "digest": "aaa"})
+    );
+    assert_eq!(out["needed"], json!([["VM.Config.CDROM", "/vms/101"]]));
+    // A config changed after the dry run has another digest, so the confirmed sha256 no longer fits.
+    let real = with(cfg("bbb"), "check_mode", json!(false));
+    assert!(
+        refusal("plan", &with(real, "confirm_apply", out["sha256"].clone()))
+            .contains("confirm_apply does not match")
+    );
+}
+
+#[test]
 fn a_cd_or_cloudinit_on_local_storage_and_an_empty_cd_are_left_alone() {
     let out = plan(&with_guest_101(json!({
         "ide2": "local:iso/x.iso,media=cdrom",
