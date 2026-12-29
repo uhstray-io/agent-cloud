@@ -66,8 +66,14 @@ fn live_nodes() -> Value {
     json!([{"node": "n1", "status": "online"}, {"node": "n2", "status": "online"}])
 }
 
+/// The digest every config read of `vm_read` carries unless its data names another.
+const DIGEST: &str = "aaa";
+
 /// One ansible uri loop result for a guest's config read.
-fn vm_read(vmid: u64, node: &str, kind: &str, data: Value) -> Value {
+fn vm_read(vmid: u64, node: &str, kind: &str, mut data: Value) -> Value {
+    if data.get("digest").is_none() {
+        data["digest"] = json!(DIGEST);
+    }
     json!({"item": {"vmid": vmid, "node": node, "type": kind}, "status": 200, "json": {"data": data}})
 }
 
@@ -432,7 +438,7 @@ fn an_absent_order_with_a_live_startup_deletes_it() {
     assert_eq!(
         out["operations"],
         json!([{"method": "PUT", "path": "nodes/n1/qemu/101/config",
-                                          "body": {"delete": "startup"}}])
+                                          "body": {"delete": "startup", "digest": DIGEST}}])
     );
 }
 
@@ -479,7 +485,7 @@ fn a_down_key_is_reported_and_rewritten_to_the_declared_value() {
     );
     assert_eq!(
         out["operations"][0]["body"],
-        json!({"startup": "order=2,up=30"})
+        json!({"startup": "order=2,up=30", "digest": DIGEST})
     );
 }
 
@@ -807,7 +813,7 @@ fn a_cd_on_shared_storage_is_emptied_in_one_put_that_needs_cdrom_only() {
     let out = plan(&with_guest_101(json!({"ide2": SHARED_CD})));
     assert_eq!(
         out["operations"],
-        json!([{"method": "PUT", "path": "nodes/n1/qemu/101/config", "body": {"ide2": "none,media=cdrom"}}])
+        json!([{"method": "PUT", "path": "nodes/n1/qemu/101/config", "body": {"ide2": "none,media=cdrom", "digest": DIGEST}}])
     );
     assert_eq!(out["needed"], json!([["VM.Config.CDROM", "/vms/101"]]));
     assert_eq!(
@@ -821,20 +827,22 @@ fn a_cd_on_shared_storage_is_emptied_in_one_put_that_needs_cdrom_only() {
 }
 
 #[test]
-fn a_write_carries_the_digest_of_the_config_it_was_planned_from() {
+fn a_config_changed_after_the_dry_run_needs_a_new_dry_run() {
     let cfg = |digest: &str| with_guest_101(json!({"ide2": SHARED_CD, "digest": digest}));
-    let out = plan(&cfg("aaa"));
-    assert_eq!(
-        out["operations"][0]["body"],
-        json!({"ide2": "none,media=cdrom", "digest": "aaa"})
-    );
-    assert_eq!(out["needed"], json!([["VM.Config.CDROM", "/vms/101"]]));
-    // A config changed after the dry run has another digest, so the confirmed sha256 no longer fits.
     let real = with(cfg("bbb"), "check_mode", json!(false));
+    let confirm = plan(&cfg(DIGEST))["sha256"].clone();
     assert!(
-        refusal("plan", &with(real, "confirm_apply", out["sha256"].clone()))
+        refusal("plan", &with(real, "confirm_apply", confirm))
             .contains("confirm_apply does not match")
     );
+}
+
+#[test]
+fn a_config_read_without_a_digest_is_refused_when_it_needs_a_write() {
+    let mut payload = with_guest_101(json!({"ide2": SHARED_CD}));
+    let cfg = &mut payload["vm_configs"][0]["json"]["data"];
+    cfg.as_object_mut().expect("config").remove("digest");
+    assert!(refusal("plan", &payload).contains("does not recognise"));
 }
 
 #[test]
@@ -856,7 +864,7 @@ fn a_dir_storage_marked_shared_counts_as_shared() {
     ));
     assert_eq!(
         out["operations"][0]["body"],
-        json!({"ide2": "none,media=cdrom"})
+        json!({"ide2": "none,media=cdrom", "digest": DIGEST})
     );
 }
 
@@ -932,7 +940,7 @@ fn a_startup_change_and_a_cd_empty_make_one_put_that_needs_sys_modify_options_an
     assert_eq!(
         out["operations"],
         json!([{"method": "PUT", "path": "nodes/n1/qemu/101/config",
-                "body": {"startup": "order=3,up=30", "ide2": "none,media=cdrom"}}])
+                "body": {"startup": "order=3,up=30", "ide2": "none,media=cdrom", "digest": DIGEST}}])
     );
     assert_eq!(
         out["needed"],
@@ -952,6 +960,6 @@ fn a_disk_is_untouched_and_a_sata_cd_with_a_file_prefix_is_emptied() {
     })));
     assert_eq!(
         out["operations"],
-        json!([{"method": "PUT", "path": "nodes/n1/qemu/101/config", "body": {"sata1": "none,media=cdrom"}}])
+        json!([{"method": "PUT", "path": "nodes/n1/qemu/101/config", "body": {"sata1": "none,media=cdrom", "digest": DIGEST}}])
     );
 }

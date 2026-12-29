@@ -30,9 +30,9 @@ the live state it is checked against collected and refused at once. Refusals nam
              btrfs, dir, lvm, lvmthin or zfspool, or when its `shared` mark is 1. A cloud-init volume on shared storage
              is never emptied; it is listed in `cloudinit_on_shared` instead. A CD volume with no storage part, or on
              a storage absent from `storages`, is refused, naming the vmid and the drive. The CD keys go into the
-             same PUT as the guest's other keys. Every VM op carries the `digest` of the config read it was planned
-             from, so Proxmox refuses the write when that config changed since. `sha256` is the digest of the
-             operations, bound by confirm_apply
+             same PUT as the guest's other keys. Every VM op carries Proxmox's `digest` field of the config read
+             it was planned from, so Proxmox refuses the write when that config changed since. `sha256` is the digest
+             of the operations, that field included, bound by confirm_apply
              as in backup_retention.py. `apply` is true only for a real run (not check mode) whose operations are
              non-empty and whose confirm_apply equals their sha256; a real run with any other confirm_apply is
              refused. `report` has one row per operation with the values before and after; a row whose operation
@@ -368,10 +368,9 @@ def _compute(decl, data):
             cd_problems += guest_problems
             body.update(dict.fromkeys(cd_empty, EMPTY_CD))
         if body:
-            # Proxmox refuses the write when the config changed after this read. The digest is part of the sha256 too,
-            # so a config changed between the dry run and the real run needs a new dry run.
-            if cfg.get("digest"):
-                body["digest"] = cfg["digest"]
+            # Proxmox refuses the write when the config changed after this read. A read without a digest is refused
+            # here, so no write goes out unprotected.
+            body["digest"] = cfg["digest"]
             operations.append(
                 {"method": "PUT", "path": f"nodes/{row['node']}/{row['type']}/{vmid}/config", "body": body}
             )

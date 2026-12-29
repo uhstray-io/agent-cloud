@@ -443,11 +443,14 @@ fn reply(status: u16, body: Value) -> ResponseTemplate {
 fn reread(fresh: bool) -> (Value, Value) {
     if fresh {
         (
-            json!({"onboot": 1, "startup": "order=2,up=30"}),
+            json!({"onboot": 1, "startup": "order=2,up=30", "digest": "aaa"}),
             json!({"startall-onboot-delay": 30}),
         )
     } else {
-        (json!({"onboot": 0}), json!({"startall-onboot-delay": 0}))
+        (
+            json!({"onboot": 0, "digest": "aaa"}),
+            json!({"startall-onboot-delay": 0}),
+        )
     }
 }
 
