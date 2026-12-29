@@ -402,6 +402,18 @@ fn live_vms() -> Value {
     ])
 }
 
+/// The storage list as the read of the play returns it: an iso share on CephFS, with no shared mark.
+fn live_storages() -> Value {
+    json!([{"storage": "iso-share", "type": "cephfs"}])
+}
+
+/// A plan that empties guest 101's CD drive, the only operation.
+fn cd_plan() -> Value {
+    json!({"apply": true, "operations": [
+        {"method": "PUT", "path": "nodes/n1/qemu/101/config", "body": {"ide2": "none,media=cdrom"}}
+    ]})
+}
+
 fn block_vars(host: &str) -> Value {
     json!({
         "_plan": plan(),
@@ -410,6 +422,7 @@ fn block_vars(host: &str) -> Value {
         "_targets": {"vms": [{"vmid": 101, "node": "n1", "type": "qemu"}], "nodes": ["n1"]},
         "_live_nodes": live_nodes(),
         "_live_vms": live_vms(),
+        "_live_storages": live_storages(),
         "_ha_read": {"status": 200, "json": {"data": []}},
         "_pve_host": host,
         "_pve_token_id": "t",
@@ -585,4 +598,89 @@ fn check_mode_makes_no_write() {
     // Assert: the block is skipped whole; Proxmox saw nothing.
     assert!(out.ok, "{}", out.out);
     assert!(server.requests().is_empty(), "{:?}", methods(&server));
+}
+
+#[test]
+fn the_storage_list_is_read_and_handed_to_the_plan_and_the_verifier() {
+    // Arrange: the read loop, the task that names its result, and the two helper inputs.
+    let play = converge_play();
+    let read = task(&play, "Read the Proxmox version, nodes and guests");
+    let items: Vec<&str> = read["loop"]
+        .as_array()
+        .expect("the read loop is a list")
+        .iter()
+        .map(|v| v.as_str().unwrap_or_default())
+        .collect();
+    let named = task(&play, "Keep the Proxmox version, nodes and guests");
+    let find = |name: &str| {
+        all_tasks(&play)
+            .into_iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("no task named {name:?}"))
+    };
+    let plan_input = find("Collect the plan's input");
+    let verify_input = find("Verify the boot settings match the declaration");
+
+    // Assert: the storage list is the fourth read, named, and given to both helpers.
+    assert!(items.contains(&"storage"), "{items:?}");
+    assert!(
+        named["ansible.builtin.set_fact"]["_live_storages"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("_cluster_reads.results[3]"),
+        "{named}"
+    );
+    assert!(
+        plan_input
+            .to_string()
+            .contains("'storages': _live_storages"),
+        "{plan_input}"
+    );
+    assert!(
+        verify_input
+            .to_string()
+            .contains("'storages': _live_storages"),
+        "{verify_input}"
+    );
+}
+
+#[test]
+fn a_planned_cd_write_is_sent_as_a_form_body_and_a_cd_still_attached_ends_the_run_red() {
+    // Arrange: the fake Proxmox accepts the PUT, but its re-read still shows the CD attached.
+    let server = Server::start();
+    server.mount(
+        Mock::given(matchers::method("PUT"))
+            .and(matchers::path(VM_PATH))
+            .respond_with(done()),
+    );
+    server.mount(
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path(VM_PATH))
+            .respond_with(reply(
+                200,
+                json!({"data": {"onboot": 1, "startup": "order=2,up=30",
+                                "ide2": "iso-share:iso/x.iso,media=cdrom"}}),
+            )),
+    );
+    server.mount(
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path(NODE_PATH))
+            .respond_with(reply(200, json!({"data": {"startall-onboot-delay": 30}}))),
+    );
+    let play = converge_play();
+    let mut vars = block_vars(&server.url());
+    vars["_plan"] = cd_plan();
+
+    // Act
+    let out = run(vec![task(&play, BLOCK)], vars, None, false);
+
+    // Assert: the write is a form body that empties the drive, and the verifier names guest 101.
+    let bodies: Vec<String> = server
+        .requests()
+        .iter()
+        .filter(|r| r.method == "PUT")
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert_eq!(bodies, ["ide2=none%2Cmedia%3Dcdrom"]);
+    red_with(&out, &["Verify:", "vm 101"]);
 }
