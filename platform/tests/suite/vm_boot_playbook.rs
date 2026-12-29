@@ -410,7 +410,7 @@ fn live_storages() -> Value {
 /// A plan that empties guest 101's CD drive, the only operation.
 fn cd_plan() -> Value {
     json!({"apply": true, "operations": [
-        {"method": "PUT", "path": "nodes/n1/qemu/101/config", "body": {"ide2": "none,media=cdrom"}}
+        {"method": "PUT", "path": "nodes/n1/qemu/101/config", "body": {"ide2": "none,media=cdrom", "digest": "aaa"}}
     ]})
 }
 
@@ -669,13 +669,13 @@ fn a_planned_cd_write_is_sent_as_a_form_body_and_a_cd_still_attached_ends_the_ru
     // Act
     let out = run(vec![task(&play, BLOCK)], vars, None, false);
 
-    // Assert: the write is a form body that empties the drive, and the verifier names guest 101.
+    // Assert: the write is a form body that empties the drive and carries the digest, and the verifier names guest 101.
     let bodies: Vec<String> = server
         .requests()
         .iter()
         .filter(|r| r.method == "PUT")
         .map(|r| String::from_utf8_lossy(&r.body).into_owned())
         .collect();
-    assert_eq!(bodies, ["ide2=none%2Cmedia%3Dcdrom"]);
+    assert_eq!(bodies, ["ide2=none%2Cmedia%3Dcdrom&digest=aaa"]);
     red_with(&out, &["Verify:", "vm 101"]);
 }

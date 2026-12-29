@@ -1290,9 +1290,9 @@ them, and ignores templates. Its header gives the limits, privileges and confirm
 A guest that starts at boot needs every volume it names, a CD included. Proxmox tries each guest
 once per node boot; a guest whose CD lies on shared storage that is not ready yet stays stopped
 (`docs/MISTAKES.md` 10.43). The converge therefore empties the CD drive of a declared start-at-boot
-guest when the CD is on shared storage. A CD on the node's own storage stays, and so does a
-cloud-init drive, which the guest needs: one on shared storage is only listed, under
-`cloudinit_on_shared`. A longer `startall-onboot-delay` does not replace this, because the delay
+guest when the CD is on shared storage. A CD on the node's own storage stays, unless that storage is
+marked shared, which counts as shared. A cloud-init drive stays too, because the guest needs it: one
+on shared storage is only listed, under `cloudinit_on_shared`. A longer `startall-onboot-delay` does not replace this, because the delay
 also runs while the node still waits for the cluster's votes.
 
 The converge is not the only writer of `onboot`. Provision VM writes `onboot` from its own

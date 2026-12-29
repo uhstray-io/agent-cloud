@@ -839,10 +839,49 @@ fn a_config_changed_after_the_dry_run_needs_a_new_dry_run() {
 
 #[test]
 fn a_config_read_without_a_digest_is_refused_when_it_needs_a_write() {
-    let mut payload = with_guest_101(json!({"ide2": SHARED_CD}));
-    let cfg = &mut payload["vm_configs"][0]["json"]["data"];
+    let mut missing = with_guest_101(json!({"ide2": SHARED_CD}));
+    let cfg = &mut missing["vm_configs"][0]["json"]["data"];
     cfg.as_object_mut().expect("config").remove("digest");
-    assert!(refusal("plan", &payload).contains("does not recognise"));
+    // Proxmox may skip its check for an empty digest, so an empty one protects nothing.
+    let empty = with_guest_101(json!({"ide2": SHARED_CD, "digest": ""}));
+    for payload in [missing, empty] {
+        let refused = refusal("plan", &payload);
+        assert!(refused.contains("vm 101 has no digest"), "{refused}");
+    }
+}
+
+#[test]
+fn an_lxc_write_carries_the_digest_too() {
+    let entry = json!({"vmid": 102, "name": "cache", "onboot": true, "order": 3});
+    let mut payload = with(
+        converged(),
+        "declaration",
+        declaration(json!([entry]), json!({})),
+    );
+    payload["vm_configs"] = json!([vm_read(102, "n1", "lxc", json!({"onboot": 1}))]);
+    let out = plan(&payload);
+    assert_eq!(out["operations"][0]["path"], "nodes/n1/lxc/102/config");
+    assert_eq!(out["operations"][0]["body"]["digest"], DIGEST);
+}
+
+#[test]
+fn every_local_storage_type_counts_as_local_and_any_other_as_shared() {
+    for (kind, emptied) in [
+        ("btrfs", false),
+        ("dir", false),
+        ("lvm", false),
+        ("lvmthin", false),
+        ("zfspool", false),
+        ("nfs", true),
+        ("a-type-of-tomorrow", true),
+    ] {
+        let payload = with(
+            with_guest_101(json!({"ide2": "x:iso/x.iso,media=cdrom"})),
+            "storages",
+            json!([{"storage": "x", "type": kind}]),
+        );
+        assert_eq!(paths(&plan(&payload)).len(), usize::from(emptied), "{kind}");
+    }
 }
 
 #[test]
@@ -881,6 +920,24 @@ fn a_cloudinit_drive_on_shared_storage_is_listed_and_never_emptied() {
         json!([{"vmid": 101, "drive": "ide0", "volume": "nas:101/vm-101-cloudinit.qcow2"},
                {"vmid": 101, "drive": "ide2", "volume": "iso-share:vm-101-cloudinit"}])
     );
+}
+
+#[test]
+fn an_ordinary_image_named_cloudinit_iso_is_emptied_like_any_cd() {
+    let out = plan(&with_guest_101(
+        json!({"ide2": "iso-share:iso/cloudinit.iso,media=cdrom"}),
+    ));
+    assert_eq!(out["cloudinit_on_shared"], json!([]));
+    assert_eq!(out["operations"][0]["body"]["ide2"], "none,media=cdrom");
+}
+
+#[test]
+fn a_cd_whose_text_does_not_start_with_the_volume_is_refused_naming_the_guest_and_slot() {
+    let refused = refusal(
+        "plan",
+        &with_guest_101(json!({"ide2": "media=cdrom,file=iso-share:iso/x.iso"})),
+    );
+    assert!(refused.contains("vm 101 drive ide2"), "{refused}");
 }
 
 #[test]
