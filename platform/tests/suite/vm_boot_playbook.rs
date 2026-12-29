@@ -604,14 +604,14 @@ fn check_mode_makes_no_write() {
 fn the_storage_list_is_read_and_handed_to_the_plan_and_the_verifier() {
     // Arrange: the read loop, the task that names its result, and the two helper inputs.
     let play = converge_play();
-    let read = task(&play, "Read the Proxmox version, nodes and guests");
-    let items: Vec<&str> = read["loop"]
-        .as_array()
-        .expect("the read loop is a list")
-        .iter()
-        .map(|v| v.as_str().unwrap_or_default())
-        .collect();
-    let named = task(&play, "Keep the Proxmox version, nodes and guests");
+    let read = task(
+        &play,
+        "Read the Proxmox version, nodes, guests and storages",
+    );
+    let named = task(
+        &play,
+        "Keep the Proxmox version, nodes, guests and storages",
+    );
     let find = |name: &str| {
         all_tasks(&play)
             .into_iter()
@@ -622,7 +622,7 @@ fn the_storage_list_is_read_and_handed_to_the_plan_and_the_verifier() {
     let verify_input = find("Verify the boot settings match the declaration");
 
     // Assert: the storage list is the fourth read, named, and given to both helpers.
-    assert!(items.contains(&"storage"), "{items:?}");
+    assert_eq!(read["loop"][3], "storage", "{read}");
     assert!(
         named["ansible.builtin.set_fact"]["_live_storages"]
             .as_str()

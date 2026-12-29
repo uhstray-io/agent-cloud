@@ -155,7 +155,7 @@
 
     # These four answer every token (pve-manager PVE/API2/Version.pm, Nodes.pm, Cluster.pm; pve-storage
     # PVE/API2/Storage/Config.pm), so any other answer fails here.
-    - name: Read the Proxmox version, nodes and guests
+    - name: Read the Proxmox version, nodes, guests and storages
       ansible.builtin.uri:
         url: "{{ _pve_host }}/api2/json/{{ item }}"
         status_code: 200
@@ -167,7 +167,7 @@
       check_mode: false
 
     # Named once here, so no later task depends on the order of the loop above.
-    - name: Keep the Proxmox version, nodes and guests
+    - name: Keep the Proxmox version, nodes, guests and storages
       ansible.builtin.set_fact:
         _pve_version: "{{ _cluster_reads.results[0].json.data.version | default('') }}"
         _live_nodes: "{{ _cluster_reads.results[1].json.data }}"

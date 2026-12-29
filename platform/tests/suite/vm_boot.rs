@@ -849,12 +849,15 @@ fn a_dir_storage_marked_shared_counts_as_shared() {
 #[test]
 fn a_cloudinit_drive_on_shared_storage_is_listed_and_never_emptied() {
     let out = plan(&with_guest_101(
-        json!({"ide2": "iso-share:vm-101-cloudinit,media=cdrom,size=4M"}),
+        // The second form is how a directory storage names the drive.
+        json!({"ide0": "nas:101/vm-101-cloudinit.qcow2,media=cdrom",
+               "ide2": "iso-share:vm-101-cloudinit,media=cdrom,size=4M"}),
     ));
     assert_eq!(out["operations"], json!([]));
     assert_eq!(
         out["cloudinit_on_shared"],
-        json!([{"vmid": 101, "drive": "ide2", "volume": "iso-share:vm-101-cloudinit"}])
+        json!([{"vmid": 101, "drive": "ide0", "volume": "nas:101/vm-101-cloudinit.qcow2"},
+               {"vmid": 101, "drive": "ide2", "volume": "iso-share:vm-101-cloudinit"}])
     );
 }
 

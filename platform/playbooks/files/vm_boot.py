@@ -89,6 +89,7 @@ cleanup = types.ModuleType("cleanup_backup_archives")
 cleanup.__file__ = str(_cleanup_path)
 exec(compile(_cleanup_path.read_bytes(), str(_cleanup_path), "exec"), cleanup.__dict__)
 
+survey = cleanup.survey
 Refusal = cleanup.Refusal
 
 NODE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
@@ -266,8 +267,7 @@ def _shared_map(rows):
     """Each storage id's shared flag: a storage of a type that is not local is shared, and so is one marked shared."""
     shared = {}
     for row in rows:
-        mark = row.get("shared")
-        shared[row["storage"]] = row.get("type") not in LOCAL_STORAGE_TYPES or mark in (1, "1")
+        shared[row["storage"]] = row.get("type") not in LOCAL_STORAGE_TYPES or survey._flag(row.get("shared"))
     return shared
 
 
@@ -279,7 +279,7 @@ def _cd_changes(vmid, cfg, shared):
         parts = str(cfg[slot]).split(",")
         if "media=cdrom" not in parts[1:]:
             continue
-        volume = parts[0][len("file=") :] if parts[0].startswith("file=") else parts[0]
+        volume = parts[0].removeprefix("file=")
         if volume in ("none", "cdrom"):
             continue
         storage, colon, _ = volume.partition(":")
@@ -358,7 +358,7 @@ def _compute(decl, data):
             cd_empty, guest_cloudinit, guest_problems = _cd_changes(vmid, cfg, shared)
             cloudinit_on_shared += guest_cloudinit
             cd_problems += guest_problems
-            body.update({slot: EMPTY_CD for slot in cd_empty})
+            body.update(dict.fromkeys(cd_empty, EMPTY_CD))
         if body:
             operations.append(
                 {"method": "PUT", "path": f"nodes/{row['node']}/{row['type']}/{vmid}/config", "body": body}
@@ -374,7 +374,7 @@ def _compute(decl, data):
             after = {"onboot": want_onboot, "startup": want_text}
             if cd_empty:
                 before["cd"] = cd_empty
-                after["cd"] = {slot: "none" for slot in cd_empty}
+                after["cd"] = dict.fromkeys(cd_empty, "none")
             report.append({"target": f"vm {vmid} {entry['name']}", "before": before, "after": after})
     if cd_problems:
         raise Refusal(

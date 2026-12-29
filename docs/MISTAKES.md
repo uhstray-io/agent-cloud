@@ -9105,7 +9105,7 @@ detector; nothing lists the requests a client makes on its own before a refresh 
 
 **Root cause.** Nobody took the install CD out after the setup, and no check looked at it. The start-at-boot settings were held to a declaration (`Converge Proxmox VM Boot (Dev)`) and proven by reading them, and by reboots of single nodes. Neither shows this: while one node reboots, the others keep the shared storage up. The dependency appears only when all nodes start together, and that had been tried only by the power cut itself.
 
-**The rule.** A guest that starts at boot may name no volume on storage that itself starts with the cluster, a CD drive included. A boot setting is proven by what the guest needs at that moment, not by the flag alone.
+**The rule.** A guest that starts at boot needs every volume it names, so none of them may lie on storage that itself starts with the cluster. A CD there is removed; a cloud-init drive there, which the guest needs, is moved to storage on its own node. A boot setting is proven by what the guest needs at that moment, not by the flag alone.
 
 **Enforced by.** `platform/playbooks/files/vm_boot.py` empties the CD drive of a declared start-at-boot guest when it holds a volume on shared storage, refuses a CD whose storage it cannot see, and lists a cloud-init drive there. Test: `platform/tests/suite/vm_boot.rs::a_cd_on_shared_storage_is_emptied_in_one_put_that_needs_cdrom_only` and `platform/tests/suite/vm_boot.rs::verify_refuses_naming_a_guest_whose_shared_cd_is_still_attached`. The playbook runs when it is launched; nothing yet looks for a new CD on a schedule. An undeclared guest is reported, not changed.
 
