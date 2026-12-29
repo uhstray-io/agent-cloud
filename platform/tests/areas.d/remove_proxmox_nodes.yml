@@ -1,0 +1,19 @@
+# The removal of retired nodes from the Proxmox cluster (AC-1828): the program with its checks, its plan and its
+# apply (suite/remove_proxmox_nodes.rs, cli tier), and the playbook that sends it to one staying node, with every file
+# its chain loads (suite/remove_proxmox_nodes_playbook.rs, playbook tier).
+paths:
+  - "platform/playbooks/files/remove_proxmox_nodes.py"
+  - "platform/playbooks/remove-proxmox-nodes.yml"
+  - "platform/playbooks/tasks/proxmox-node-root-credentials.yml"
+  - "platform/playbooks/tasks/proxmox-node-root-target.yml"
+  - "platform/playbooks/tasks/proxmox-node-root-login.yml"
+  - "platform/playbooks/tasks/proxmox-node-root-cleanup.yml"
+  - "platform/playbooks/refuse-internal-extra-vars.yml"
+  - "platform/playbooks/require-reviewed-checkout.yml"
+  - "platform/playbooks/files/reviewed-checkout.py"
+  - "platform/playbooks/tasks/assert-bao-transport.yml"
+  - "platform/playbooks/tasks/bao-merge-keys.yml"
+  - "platform/playbooks/filter_plugins/**"
+tiers:
+  cli: [remove_proxmox_nodes]
+  playbook: [remove_proxmox_nodes_playbook]

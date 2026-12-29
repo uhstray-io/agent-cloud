@@ -93,12 +93,14 @@ CLEANUP_DIR = "{{ _bc_tmp.path }}"
 CLEANUP_HELPER = "{{ _bc_tmp.path }}/cleanup_backup_archives.py"
 CLEANUP_SURVEY = "{{ _bc_tmp.path }}/survey_backup_storage.py"
 CLEANUP_PREFIX = ".backup-cleanup-"
-# The node trust bootstrap's per-run directory (AC-1151): created by tempfile under the temp root with its own prefix
-# when a host key is recorded, holding the pinned known_hosts file, and removed in the node play's always:.
-NODE_TRUST = "platform/playbooks/bootstrap-proxmox-node-trust.yml"
-NODE_TRUST_DIR = "{{ hostvars['localhost']._bnt_kh_dir.path }}"
-NODE_TRUST_KNOWN_HOSTS = "{{ _bnt_kh_dir.path }}/known_hosts"
-NODE_TRUST_PREFIX = ".node-trust-kh-"
+# The per-run directory of the root login to a Proxmox node (AC-1151, AC-1827): created by tempfile under the temp root
+# with its own prefix when a host key is recorded, holding the pinned known_hosts file, and removed by the cleanup file,
+# which the node play includes in its always:.
+NODE_ROOT = "platform/playbooks/tasks/proxmox-node-root-login.yml"
+NODE_ROOT_CLEANUP = "platform/playbooks/tasks/proxmox-node-root-cleanup.yml"
+NODE_ROOT_DIR = "{{ _pnr_kh_dir.path }}"
+NODE_ROOT_KNOWN_HOSTS = "{{ _pnr_kh_dir.path }}/known_hosts"
+NODE_ROOT_PREFIX = ".node-trust-kh-"
 SCRATCH_TARGETS = {
     MATERIALISE: {"{{ _msk_dir.path }}/id"},
     REMOVE: {"{{ _rsk_dir }}"},
@@ -106,7 +108,8 @@ SCRATCH_TARGETS = {
     PROVISION: {CONSOLE_CA_FILE, CONSOLE_CA_DIR},
     RELEASE: {RELEASE_DIR, RELEASE_CRED},
     CLEANUP: {CLEANUP_DIR, CLEANUP_HELPER, CLEANUP_SURVEY},
-    NODE_TRUST: {NODE_TRUST_KNOWN_HOSTS, NODE_TRUST_DIR},
+    NODE_ROOT: {NODE_ROOT_KNOWN_HOSTS},
+    NODE_ROOT_CLEANUP: {NODE_ROOT_DIR},
 }
 # The per-run directory the TLS trust file lives in: created by tempfile(state=directory) under the temp root,
 # with this one prefix. Its name is pinned like _msk_dir's: one definition, in its own file.
@@ -122,7 +125,7 @@ PINNED_DEFINITIONS = {
     "_ca_dir": (PROVISION, "register", "Create the per-run CA scratch directory"),
     "_rv_tmp": (RELEASE, "register", "Create the per-run release scratch directory"),
     "_bc_tmp": (CLEANUP, "register", "Create the per-run backup cleanup scratch directory"),
-    "_bnt_kh_dir": (NODE_TRUST, "register", "Create the per-run known_hosts scratch directory"),
+    "_pnr_kh_dir": (NODE_ROOT, "register", "Create the per-run known_hosts scratch directory"),
 }
 
 
@@ -200,8 +203,8 @@ def _in_runner_scratch(module: str, args, rel: str | None) -> bool:
         if rel == CLEANUP:
             return (args.get("state") == "directory" and args.get("prefix") == CLEANUP_PREFIX
                     and str(args.get("path", "")).strip() == SCRATCH_ROOT)
-        if rel == NODE_TRUST:
-            return (args.get("state") == "directory" and args.get("prefix") == NODE_TRUST_PREFIX
+        if rel == NODE_ROOT:
+            return (args.get("state") == "directory" and args.get("prefix") == NODE_ROOT_PREFIX
                     and str(args.get("path", "")).strip() == SCRATCH_ROOT)
         return (rel == MATERIALISE and args.get("state") == "directory" and args.get("prefix") == ".sshkey_"
                 and str(args.get("path", "")).strip() == SCRATCH_ROOT)

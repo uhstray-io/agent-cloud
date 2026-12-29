@@ -1,0 +1,21 @@
+# The program that starts machines again whose first start failed after a power cut, against a fake pvesh and a fake
+# Discord (suite/proxmox_boot_watcher.rs, cli tier), and the playbook that installs it with its timer on one Proxmox
+# node, with every file its chain loads (suite/proxmox_boot_watcher_playbook.rs, playbook tier).
+paths:
+  - "platform/playbooks/files/agent-cloud-boot-watcher.py"
+  - "platform/playbooks/files/agent-cloud-boot-watcher.service"
+  - "platform/playbooks/files/agent-cloud-boot-watcher.timer"
+  - "platform/playbooks/deploy-proxmox-boot-watcher.yml"
+  - "platform/playbooks/tasks/proxmox-node-root-credentials.yml"
+  - "platform/playbooks/tasks/proxmox-node-root-target.yml"
+  - "platform/playbooks/tasks/proxmox-node-root-login.yml"
+  - "platform/playbooks/tasks/proxmox-node-root-cleanup.yml"
+  - "platform/playbooks/refuse-internal-extra-vars.yml"
+  - "platform/playbooks/require-reviewed-checkout.yml"
+  - "platform/playbooks/files/reviewed-checkout.py"
+  - "platform/playbooks/tasks/assert-bao-transport.yml"
+  - "platform/playbooks/tasks/bao-merge-keys.yml"
+  - "platform/playbooks/filter_plugins/**"
+tiers:
+  cli: [proxmox_boot_watcher]
+  playbook: [proxmox_boot_watcher_playbook]

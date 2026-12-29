@@ -16,6 +16,9 @@
 # and, on a Docker host (not local-dev):
 #   - docker.service is enabled, read from `systemctl is-enabled docker.service` (the boot
 #     start of Docker itself, which restarts the `always` containers; a disabled unit fails)
+# and, on a host whose /etc/hosts cloud-init rebuilds at every boot:
+#   - each name entry this repository wrote there (marked `# agent-cloud-managed`) also stands in
+#     the template cloud-init rebuilds it from
 #
 # The service's containers come from tasks/list-service-containers.yml (the compose
 # working_dir label, which says why).
@@ -25,6 +28,8 @@
 # result, so a multi-host run cannot record only the first host's verdict (D10 review).
 #
 # Usage (Semaphore): -e target_service=honcho_svc
+#
+# persistence_etc_prefix is for tests only: the two hosts files are read under it.
 
 # An extra var outranks every value this playbook computes, so refuse any that sets an
 # internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
@@ -177,6 +182,32 @@
       check_mode: false
       when: (_service_unit_enabled.stdout | default('') | trim) == 'enabled'
 
+    # tasks/agw-probe-resolution.yml writes an entry into both files. An entry written before it did is
+    # only in /etc/hosts, and the service that needs the name fails after the next boot (docs/MISTAKES.md 10.44).
+    - name: "Read the hosts file"
+      ansible.builtin.slurp:
+        src: "{{ persistence_etc_prefix | default('') }}/etc/hosts"
+      register: _hosts
+      check_mode: false
+
+    - name: "Read the template cloud-init rebuilds the hosts file from"
+      ansible.builtin.slurp:
+        src: "{{ persistence_etc_prefix | default('') }}/etc/cloud/templates/hosts.debian.tmpl"
+      register: _hosts_template
+      # A host without cloud-init has no template; the next task tells that case apart.
+      failed_when: false
+      check_mode: false
+
+    - name: "Which managed name entries does the next boot remove?"
+      ansible.builtin.set_fact:
+        # The name alone: an address does not belong in the step result.
+        _names_lost: >-
+          {{ [] if 'not found' in (_hosts_template.msg | default(''))
+             else ((_hosts.content | b64decode).splitlines()
+                   | select('search', '# agent-cloud-managed')
+                   | difference((_hosts_template.content | default('') | b64decode).splitlines())
+                   | map('split') | map(attribute=1) | list) }}
+
     - name: "Decide the result"
       ansible.builtin.set_fact:
         _restart_policies: >-
@@ -226,7 +257,10 @@
                     and 'SuccessExitStatus=125' not in (_boot_drop_in.content | default('') | b64decode).splitlines()) else [])
              + (['agent-cloud-boot-' ~ (service_name | default(inventory_hostname)) ~ '.service has no SuccessExitStatus=125: one failed container takes the others down at boot (run Ensure Service Persistence)']
                 if (_unit_started | length > 0
-                    and 'SuccessExitStatus=125' not in (_service_unit_file.content | b64decode).splitlines()) else []) }}
+                    and 'SuccessExitStatus=125' not in (_service_unit_file.content | b64decode).splitlines()) else [])
+             + (_names_lost | default([])
+                | map('regex_replace', '^', 'name entry in /etc/hosts but not in the template cloud-init rebuilds that file from, so the next boot removes it (run the deploy that writes it): ')
+                | list) }}
 
     - name: "Report"
       ansible.builtin.debug:

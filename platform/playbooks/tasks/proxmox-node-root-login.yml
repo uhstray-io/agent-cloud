@@ -1,0 +1,101 @@
+---
+# proxmox-node-root-login.yml — pin the recorded SSH host key of one Proxmox node, prove the root password login to
+# it, compare its live host key with the recorded one, and record the live key in OpenBao when none is recorded.
+#
+# Include it as the first contact of a play on that node, after proxmox-node-root-credentials.yml ran on localhost
+# for the same node. Put it in a block: whose always: section includes proxmox-node-root-cleanup.yml. It leaves
+# _pnr_live_host_key and _pnr_recorded ('' when no key was recorded before this run) on the node. In check mode it
+# records nothing.
+#
+# Trust on first use: Semaphore runs Ansible with host-key checking off (tasks/pin-ssh-host-key.yml), so the first
+# password contact trusts whatever host key the node presents, and this file records it in OpenBao as
+# host_key_<node>. When one is recorded and differs, it refuses before any write on the node: a changed host key is
+# resolved by hand, never re-pinned by a playbook.
+#
+# A re-run pins the recorded key before the password is sent: it writes the key to a known_hosts file in a per-run
+# scratch directory on the runner (prefix .node-trust-kh- under the runner's temp root) and sets, for the node,
+# ansible_host_key_checking: true and ansible_ssh_common_args "-o StrictHostKeyChecking=yes
+# -o UserKnownHostsFile=<that file> -o GlobalKnownHostsFile=/dev/null". So ssh refuses a host that presents another
+# key before the password login, and no key in the runner's global known_hosts file is accepted in its place.
+# ansible_host_key_checking is needed because with checking off the ssh connection plugin of ansible-core puts
+# -o StrictHostKeyChecking=no before ssh_common_args; ssh keeps the first value of an option, so the pin would be
+# ignored.
+#
+# The play must not set any_errors_fatal: with it, ansible-core fails an unreachable host at the login probe although
+# the probe ignores it, and the refusal that names the reason never runs (docs/LESSONS.md L-089).
+#
+# A node that becomes unreachable after the login probe is dropped from the play and skips the always: section. The
+# directory left behind holds only the recorded public host key.
+#
+# node_trust_prefix is a host var for tests only: the path of the host key file is taken under it.
+
+- name: Take the recorded host key
+  ansible.builtin.set_fact:
+    _pnr_recorded: "{{ hostvars['localhost']._pnr_recorded_host_key | default('') }}"
+
+- name: Pin the recorded host key
+  when: _pnr_recorded | length > 0
+  block:
+    - name: Create the per-run known_hosts scratch directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: .node-trust-kh-
+        path: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) | realpath }}"
+      register: _pnr_kh_dir
+      check_mode: false
+      changed_when: false
+      delegate_to: localhost
+
+    # Through hostvars: in a delegated task a plain ansible_host is the address of the host it is delegated to.
+    - name: Write the recorded host key as the pinned known_hosts file
+      ansible.builtin.copy:
+        dest: "{{ _pnr_kh_dir.path }}/known_hosts"
+        content: "{{ hostvars[inventory_hostname].ansible_host | default(inventory_hostname) }} {{ _pnr_recorded }}\n"
+        mode: "0600"
+      check_mode: false
+      changed_when: false
+      delegate_to: localhost
+
+    - name: Make ssh accept the recorded host key only
+      ansible.builtin.set_fact:
+        ansible_host_key_checking: true
+        ansible_ssh_common_args: "-o StrictHostKeyChecking=yes -o UserKnownHostsFile={{ _pnr_kh_dir.path }}/known_hosts -o GlobalKnownHostsFile=/dev/null"
+
+- name: Prove the root password login
+  ansible.builtin.ping:
+  register: _pnr_login
+  changed_when: false
+  ignore_unreachable: true
+  check_mode: false
+
+- name: Require the password login
+  ansible.builtin.assert:
+    that: not (_pnr_login.unreachable | default(false))
+    fail_msg: "Refusing: the node refused root password login or is unreachable."
+
+- name: Read the live SSH host key
+  ansible.builtin.slurp:
+    src: "{{ node_trust_prefix | default('') }}/etc/ssh/ssh_host_ed25519_key.pub"
+  register: _pnr_host_key_file
+
+- name: Keep the live host key
+  ansible.builtin.set_fact:
+    _pnr_live_host_key: "{{ (_pnr_host_key_file.content | b64decode).split()[:2] | join(' ') }}"
+
+- name: Refuse a host key that differs from the recorded one
+  ansible.builtin.assert:
+    that: _pnr_recorded == '' or _pnr_recorded == _pnr_live_host_key
+    fail_msg: "Refusing: the node's SSH host key differs from the recorded one; a changed key is resolved by hand, never re-pinned by this play."
+
+- name: Record the host key in OpenBao
+  ansible.builtin.include_tasks: bao-merge-keys.yml
+  when:
+    - _pnr_recorded == ''
+    - not ansible_check_mode
+  no_log: true
+  vars:
+    _bm_url: "{{ hostvars['localhost']._pnr_bao_url }}"
+    _bm_token: "{{ hostvars['localhost']._pnr_auth.json.auth.client_token }}"
+    _bm_path: services/ssh/proxmox-nodes
+    _bm_data: "{{ {'host_key_' ~ inventory_hostname: _pnr_live_host_key} }}"
+    _bm_guard_absent_keys: ["host_key_{{ inventory_hostname }}"]

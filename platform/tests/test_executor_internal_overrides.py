@@ -8,6 +8,7 @@ executor and snapshot the workflow registry names, and launch each of them with 
 internal name.
 """
 
+import functools
 import json
 import os
 import re
@@ -139,13 +140,16 @@ def test_every_step_result_emitter_is_a_registry_executor():
 GUARD_TASK = playbook_yaml.load(PLAYBOOKS / GUARD)[0]["tasks"][0]
 GUARD_PATTERN = re.search(r"select\('match', '([^']+)'\)", GUARD_TASK["ansible.builtin.assert"]["that"]).group(1)
 # The files allowed to set public names, with the names each sets: tasks/connect-with-host-key.yml
-# points a certificates-only host at its own key (AC-1042). Each is a connection name the guard
+# points a certificates-only host at its own key (AC-1042), and tasks/proxmox-node-root-login.yml
+# pins a Proxmox node's recorded host key (AC-1828). Each is a connection name the guard
 # refuses as an extra var (CONNECTION_NAMES, which test_connection_identity_vars.py holds equal to
 # the guard's list), so no extra var can replace it either. test_connect_with_host_key.py pins
-# what the shared task sets.
+# what the first of them sets.
 CONNECTION_SETTERS = {
     PLAYBOOKS / "tasks/connect-with-host-key.yml":
         frozenset({"ansible_ssh_private_key_file", "ansible_ssh_extra_args"}),
+    PLAYBOOKS / "tasks/proxmox-node-root-login.yml":
+        frozenset({"ansible_host_key_checking", "ansible_ssh_common_args"}),
 }
 
 
@@ -153,6 +157,7 @@ INCLUDE_KEYS = ("ansible.builtin.import_playbook", "import_playbook", "ansible.b
                 "ansible.builtin.import_tasks", "include_tasks", "import_tasks")
 
 
+@functools.cache
 def _reached() -> list[Path]:
     """Every launched playbook and every playbook or task file it imports or includes by a
     literal path, transitively."""
@@ -203,6 +208,7 @@ def test_only_names_the_guard_refuses_are_exempt():
     for path, names in CONNECTION_SETTERS.items():
         assert path in _reached(), path
         assert names <= set(CONNECTION_NAMES), sorted(names - set(CONNECTION_NAMES))
+        assert names <= _computed(path), f"{path.name} no longer sets {sorted(names - _computed(path))}"
 
 
 def test_the_reach_covers_imports_and_task_files():

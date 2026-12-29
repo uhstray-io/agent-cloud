@@ -2865,6 +2865,50 @@ templates:
         type: string
         required: true
 
+  # Installs the program and timer that start virtual machines again whose first start failed after a power cut, on one
+  # node of site-config's proxmox_boot_watcher_nodes. Check mode prints what the program would do now and writes nothing
+  # on the node. Every real run ends with a proof: a harmless start on another node and one test message to Discord.
+  - name: Deploy Proxmox Boot Watcher (Dev)
+    playbook: platform/playbooks/deploy-proxmox-boot-watcher.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the boot watcher"
+        type: string
+        required: true
+      - name: target_node
+        title: "Proxmox node"
+        description: "One host of the proxmox_nodes group that proxmox_boot_watcher_nodes names"
+        type: string
+        required: true
+
+  # Takes the retired nodes that site-config names (proxmox_nodes_to_remove) out of the Proxmox cluster. The playbook's
+  # header says what it checks and removes. Dry run first. Before the real run the power cords of these nodes are out,
+  # because a removed node that powers on again with its old configuration can break the cluster. The operator starts
+  # the real run (lane C).
+  - name: Remove Proxmox Nodes (Dev)
+    playbook: platform/playbooks/remove-proxmox-nodes.yml
+    repository: agent-cloud dev
+    dev_variant: false
+    survey_vars:
+      - name: expected_repository_sha
+        title: "Reviewed commit SHA"
+        description: "Exact reviewed Dev revision for the node removal"
+        type: string
+        required: true
+      - name: target_node
+        title: "Proxmox node"
+        description: "One staying host of the proxmox_nodes group"
+        type: string
+        required: true
+      - name: confirm_remove
+        title: "Confirm removal (sha256)"
+        description: "Leave empty with Semaphore's Dry run on for the first run. For the real run (Dry run off): the sha256 the dry run printed."
+        type: string
+        required: false
+
   - name: Survey o11y Backup Readiness (Dev)
     playbook: platform/playbooks/survey-o11y-backup-readiness.yml
     repository: agent-cloud dev

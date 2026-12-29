@@ -25,6 +25,7 @@
 # What it never changes: undeclared guests (reported only), templates (ignored), guests that an HA resource manages
 # (reported only, because HA ignores onboot and the start order). Proxmox applies the start order only between guests on
 # one node. A CD drive whose volume is on local storage is left as it is, and so is a disk (any drive without media=cdrom).
+# A storage marked shared counts as shared, even when it is a node's own directory.
 # A cloud-init drive is never emptied: on shared storage it is listed in cloudinit_on_shared, and nothing is written for
 # it.
 #

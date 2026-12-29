@@ -8,6 +8,10 @@
 paths:
   - "platform/playbooks/files/agent-cloud-node-trust.sh"
   - "platform/playbooks/bootstrap-proxmox-node-trust.yml"
+  - "platform/playbooks/tasks/proxmox-node-root-credentials.yml"
+  - "platform/playbooks/tasks/proxmox-node-root-target.yml"
+  - "platform/playbooks/tasks/proxmox-node-root-login.yml"
+  - "platform/playbooks/tasks/proxmox-node-root-cleanup.yml"
   - "platform/playbooks/refuse-internal-extra-vars.yml"
   - "platform/playbooks/require-reviewed-checkout.yml"
   - "platform/playbooks/files/reviewed-checkout.py"

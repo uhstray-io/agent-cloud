@@ -1,0 +1,9 @@
+# Runs agent-cloud-boot-watcher.service two minutes after this node booted and then every five minutes. Without it a
+# machine whose one start at boot failed stays down until a person starts it.
+[Unit]
+Description=Look for virtual machines that did not come back after a node boot, every five minutes
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+[Install]
+WantedBy=timers.target

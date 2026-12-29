@@ -84,6 +84,12 @@ resource "cloudflare_healthcheck" "public" {
     allow_insecure   = false
     header           = { Host = [var.public_health_check.hostname] }
   }
+
+  # Cloudflare picks a region when none is named, and provider 5.21.1 then plans to clear it on every
+  # run (docs/LESSONS.md L-090). This also ignores a region set here later: remove it to choose one.
+  lifecycle {
+    ignore_changes = [check_regions]
+  }
 }
 
 resource "cloudflare_notification_policy" "public_health" {

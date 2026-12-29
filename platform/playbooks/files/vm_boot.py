@@ -64,8 +64,8 @@ Proxmox behaviour relied on (owner-verified from the pve-docs apidoc, read 2026-
 - `GET|PUT nodes/<node>/config` carries startall-onboot-delay (an integer from 0 to 300, default 0).
 - `GET storage` rows carry storage (the id), type and, when set, shared (0 or 1). The list answers every token and
   holds only the storages the token may audit or allocate on, so a volume on any other storage is refused.
-  The `shared` mark alone is not trusted, since the built-in directory storage can carry it wrongly (docs/LESSONS.md
-  L-086); the storage type decides as well.
+  A storage counts as shared when its type is not a local one, marked or not, and also when it is marked shared: a
+  node's own directory that carries the mark counts as shared too (`_shared_map`).
 - A PUT that sets a CD drive to "none,media=cdrom" on a running guest changes the config at once, and the guest keeps
   running with nothing pending (checked by hand on five guests, read 2026-12-28).
 - A config read carries `digest`, and a config PUT with a `digest` other than the live one is refused (qemu-server
@@ -105,7 +105,9 @@ DELAY_MAX = 300
 VMID_MIN = 100
 VMID_MAX = 999999999
 CD_SLOT = re.compile(r"^(ide|sata|scsi)[0-9]+\Z")
-CLOUDINIT = re.compile(r"[:/](?:vm-[0-9]+-)?cloudinit(?:\.[a-z0-9]+)?\Z")
+# Proxmox's own pattern (qemu-server `src/PVE/QemuServer/Drive.pm`, `drive_is_cloudinit`, read 2026-12-28, master). An
+# ordinary image named cloudinit.iso does not match.
+CLOUDINIT = re.compile(r"[:/](?:vm-[0-9]+-)?cloudinit(?:\.(?:raw|qcow2?|qed|vmdk|cloop))?\Z")
 # The storage types whose volumes lie on one node unless storage.cfg marks the storage shared. Any other type, an
 # unknown one included, counts as shared.
 LOCAL_STORAGE_TYPES = {"btrfs", "dir", "lvm", "lvmthin", "zfspool"}
@@ -281,11 +283,12 @@ def _shared_map(rows):
 
 def _cd_changes(vmid, cfg, shared):
     """For one guest config: the CD drives to empty as {slot: volume}, the cloud-init drives on shared storage, and the
-    problems. A drive counts as a CD only when its options hold exactly media=cdrom, so a disk is never touched."""
+    problems. A drive counts as a CD only when one of its parts is exactly media=cdrom, so a disk is never touched. A CD
+    whose text does not start with the volume is a problem, because the volume it holds is then not known."""
     empty, cloudinit, problems = {}, [], []
     for slot in sorted(key for key in cfg if CD_SLOT.match(key)):
         parts = str(cfg[slot]).split(",")
-        if "media=cdrom" not in parts[1:]:
+        if "media=cdrom" not in parts:
             continue
         volume = parts[0].removeprefix("file=")
         if volume in ("none", "cdrom"):
@@ -370,7 +373,10 @@ def _compute(decl, data):
         if body:
             # Proxmox refuses the write when the config changed after this read. A read without a digest is refused
             # here, so no write goes out unprotected.
-            body["digest"] = cfg["digest"]
+            digest = cfg.get("digest")
+            if not isinstance(digest, str) or not digest:
+                raise Refusal(f"Proxmox's config read of vm {vmid} has no digest, so its write cannot be protected")
+            body["digest"] = digest
             operations.append(
                 {"method": "PUT", "path": f"nodes/{row['node']}/{row['type']}/{vmid}/config", "body": body}
             )

@@ -264,6 +264,23 @@ fn the_https_check_names_port_443() {
     );
 }
 
+/// The setting that keeps a region Cloudflare fills in out of every later plan (`docs/LESSONS.md` L-090).
+#[test]
+fn the_health_check_ignores_the_region_cloudflare_picks() {
+    let health_tf = text::read("platform/infra/cloudflare/health.tf");
+    let comment = regex::Regex::new(r"(?s)/\*.*?(\*/|\z)|#[^\n]*").unwrap();
+    let health_tf = comment.replace_all(&health_tf, "");
+    let check = health_tf
+        .split("resource \"cloudflare_healthcheck\" \"public\" {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the health check");
+    assert!(
+        text::any_line(check, r"^[[:space:]]*ignore_changes = \[check_regions\]$"),
+        "{check}"
+    );
+}
+
 /// `_cf_zone` stays undefined: an undeclared check asks for no right and reads no account id.
 #[test]
 fn without_a_check_no_right_is_read() {
