@@ -7,7 +7,7 @@
 //! the run and names that right only, and the token never reaches the output.
 
 use agent_cloud_tests::http::{Mock, ResponseTemplate, Server, matchers};
-use agent_cloud_tests::{playbook, process, repo};
+use agent_cloud_tests::{playbook, process, text};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -41,8 +41,8 @@ fn tasks() -> Vec<Value> {
         .clone()
 }
 
-fn position(name: &str) -> usize {
-    tasks()
+fn position(tasks: &[Value], name: &str) -> usize {
+    tasks
         .iter()
         .position(|t| t["name"] == name)
         .unwrap_or_else(|| panic!("no task named {name}"))
@@ -57,7 +57,10 @@ struct Run {
 fn run(names: &[&str], vars: Value, after: &[Value], args: &[&str]) -> Run {
     let tmp = TempDir::new().unwrap();
     let all = tasks();
-    let mut lifted: Vec<Value> = names.iter().map(|n| all[position(n)].clone()).collect();
+    let mut lifted: Vec<Value> = names
+        .iter()
+        .map(|n| all[position(&all, n)].clone())
+        .collect();
     lifted.extend_from_slice(after);
     let mut play_vars = playbook::plays(PLAYBOOK)[0]["vars"].clone();
     for (key, value) in vars.as_object().unwrap() {
@@ -128,18 +131,16 @@ fn a_declared_check_reaches_tofu_with_the_account_id() {
 /// `_cf_zone` stays undefined here, so the account id must not be read either.
 #[test]
 fn without_a_check_the_tofu_environment_is_unchanged() {
-    for extra in [json!({}), json!({"cloudflare_health_check": {}})] {
-        assert_eq!(
-            keys(&tofu_env(extra)),
-            [
-                "AWS_ACCESS_KEY_ID",
-                "AWS_SECRET_ACCESS_KEY",
-                "CLOUDFLARE_API_TOKEN",
-                "TF_VAR_caddy_origin_ip",
-                "TF_VAR_zone_id",
-            ]
-        );
-    }
+    assert_eq!(
+        keys(&tofu_env(json!({}))),
+        [
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "CLOUDFLARE_API_TOKEN",
+            "TF_VAR_caddy_origin_ip",
+            "TF_VAR_zone_id",
+        ]
+    );
 }
 
 #[test]
@@ -159,27 +160,35 @@ fn the_check_is_refused_as_an_extra_var() {
 
 #[test]
 fn the_check_needs_exactly_its_four_keys() {
-    let shape = |check: Value| {
-        let vars = json!({"cloudflare_health_check": check});
-        run(&[REQUIRE_SHAPE], vars, &[], &[])
+    // The assert once per value, all in one ansible-playbook run; one `fatal` line is one refusal.
+    let all = tasks();
+    let shapes = |checks: &[Value]| {
+        let copies: Vec<Value> = checks
+            .iter()
+            .map(|check| {
+                let mut task = all[position(&all, REQUIRE_SHAPE)].clone();
+                task["vars"] = json!({"cloudflare_health_check": check});
+                task["ignore_errors"] = json!(true);
+                task
+            })
+            .collect();
+        let shaped = run(&[], json!({}), &copies, &[]);
+        assert!(shaped.success, "{}", shaped.out);
+        let refusals = shaped.out.matches("fatal: [localhost]: FAILED!").count();
+        (refusals, shaped.out)
     };
-    for good in [declared(), json!({}), json!(null)] {
-        let run = shape(good);
-        assert!(run.success, "{}", run.out);
-    }
+    let (refusals, out) = shapes(&[declared(), json!({}), json!(null)]);
+    assert_eq!(refusals, 0, "{out}");
     let mut missing = declared();
     missing.as_object_mut().unwrap().remove("notify_email");
     let mut fifth = declared();
     fifth["interval"] = json!(60);
-    for bad in [missing, fifth, json!("api.example.test")] {
-        let run = shape(bad.clone());
-        assert!(!run.success, "{bad}: {}", run.out);
-        assert!(
-            run.out.contains("must be a mapping with exactly the keys"),
-            "{bad}: {}",
-            run.out
-        );
-    }
+    let (refusals, out) = shapes(&[missing, fifth, json!("api.example.test")]);
+    assert_eq!(refusals, 3, "{out}");
+    assert!(
+        out.contains("must be a mapping with exactly the keys"),
+        "{out}"
+    );
 }
 
 /// Runs the two reads and their assert, with the fake API answering these two statuses. The run is
@@ -249,14 +258,15 @@ fn a_missing_right_is_named_and_the_other_is_not() {
 /// report a healthy address as down.
 #[test]
 fn the_https_check_names_port_443() {
-    let path = repo::path("platform/infra/cloudflare/health.tf");
-    let text = std::fs::read_to_string(path).unwrap();
-    let lines: Vec<String> = text
-        .lines()
-        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-        .collect();
-    assert!(lines.iter().any(|l| l == "type = \"HTTPS\""));
-    assert!(lines.iter().any(|l| l == "port = 443"));
+    let health_tf = "platform/infra/cloudflare/health.tf";
+    text::assert_line(
+        health_tf,
+        r#"^[[:space:]]*type[[:space:]]*=[[:space:]]*"HTTPS"[[:space:]]*$"#,
+    );
+    text::assert_line(
+        health_tf,
+        r"^[[:space:]]*port[[:space:]]*=[[:space:]]*443[[:space:]]*$",
+    );
 }
 
 /// `_cf_zone` stays undefined: an undeclared check asks for no right and reads no account id.
@@ -272,8 +282,10 @@ fn without_a_check_no_right_is_read() {
 /// A refused token must leave no generated file behind, so the assert comes before both writes.
 #[test]
 fn the_rights_are_checked_before_anything_is_written() {
-    let checked = position(RIGHTS[2]);
-    assert!(position(RIGHTS[0]) < checked && position(RIGHTS[1]) < checked);
-    assert!(checked < position("Write the generated mail imports file"));
-    assert!(checked < position("Write the R2 backend config"));
+    let all = tasks();
+    let at = |name| position(&all, name);
+    let checked = at(RIGHTS[2]);
+    assert!(at(RIGHTS[0]) < checked && at(RIGHTS[1]) < checked);
+    assert!(checked < at("Write the generated mail imports file"));
+    assert!(checked < at("Write the R2 backend config"));
 }

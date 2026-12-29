@@ -30,8 +30,8 @@
 #     {hostname: <fqdn>, path: <path that starts with />, expected_codes: [<code>],
 #      notify_email: <mail address>}
 # Declared, platform/infra/cloudflare/health.tf creates one Cloudflare health check on that address
-# and one mail notification for it. The api_token then needs two more rights: Zone > Health Checks >
-# Edit and Account > Notifications > Edit. This play reads both lists first and names a missing right.
+# and one mail notification for it. The api_token then needs two more rights, which this play tests
+# first: platform/infra/cloudflare/README.md, "Public address health check".
 #
 # tofu state lives in Cloudflare R2. See platform/infra/cloudflare/ +
 # plan/development/13-cloudflare-iac.md.
@@ -64,6 +64,8 @@
     _health_check: "{{ cloudflare_health_check | default({}, true) }}"
     # A string after templating, like _mail_declared: always read it with `| bool`.
     _health_declared: "{{ (cloudflare_health_check | default({}, true) | length) > 0 }}"
+    # Only read with a health check declared.
+    _account_id: "{{ _cf_zone.json.result[0].account.id }}"
     _mail_guard_script: "{{ playbook_dir }}/files/cloudflare_mail_plan_guard.py"
     # A type+name read that fills a page may not be the whole answer; the lookup refuses it.
     _mail_page_size: 100
@@ -216,7 +218,7 @@
 
     - name: "Read the account's notification policies"
       ansible.builtin.uri:
-        url: "{{ _cf_api }}/accounts/{{ _cf_zone.json.result[0].account.id }}/alerting/v3/policies"
+        url: "{{ _cf_api }}/accounts/{{ _account_id }}/alerting/v3/policies"
         method: GET
         headers:
           Authorization: "Bearer {{ _cf.api_token }}"
@@ -332,7 +334,7 @@
              | combine({'TF_VAR_mail_dns_records': _mail_records | to_json,
                         'AC_MAIL_IMPORTS': _mail_ids.imports_hcl} if (_mail_declared | bool) else {})
              | combine({'TF_VAR_public_health_check': _health_check | to_json,
-                        'TF_VAR_account_id': _cf_zone.json.result[0].account.id}
+                        'TF_VAR_account_id': _account_id}
                        if (_health_declared | bool) else {}) }}
       no_log: true
 

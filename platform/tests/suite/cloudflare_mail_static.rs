@@ -14,6 +14,7 @@ use agent_cloud_tests::yaml::Node;
 use regex::Regex;
 
 const MAIL_TF: &str = "platform/infra/cloudflare/mail.tf";
+const HEALTH_TF: &str = "platform/infra/cloudflare/health.tf";
 const GITIGNORE: &str = "platform/infra/cloudflare/.gitignore";
 const IMPORTS: &str = "platform/infra/cloudflare/mail-imports.tf";
 const PLAYBOOK: &str = "platform/playbooks/apply-cloudflare-tofu.yml";
@@ -52,7 +53,7 @@ fn ignores_exactly(text: &str, line: &str) -> bool {
 }
 
 #[test]
-fn mail_tf_keeps_its_protections_and_holds_no_instance_value() {
+fn mail_tf_keeps_its_protections() {
     let text = read(MAIL_TF);
     for pattern in [
         r"^[[:space:]]*proxied[[:space:]]*=[[:space:]]*false[[:space:]]*$",
@@ -71,14 +72,22 @@ fn mail_tf_keeps_its_protections_and_holds_no_instance_value() {
             .is_match(variable),
         "mail_dns_records has no empty default"
     );
+}
+
+/// mail.tf and health.tf (AC-1829) take their values from the inventory.
+#[test]
+fn the_inventory_fed_files_hold_no_instance_value() {
     let ipv4 = Regex::new(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b").unwrap();
     let hex32 = Regex::new(r"[0-9a-fA-F]{32}").unwrap();
-    assert!(!ipv4.is_match(&text), "{MAIL_TF}: an IPv4 literal");
-    assert!(!hex32.is_match(&text), "{MAIL_TF}: a 32-hex literal");
-    assert!(
-        !text.to_lowercase().contains("uhstray"),
-        "{MAIL_TF}: a site name"
-    );
+    for file in [MAIL_TF, HEALTH_TF] {
+        let text = read(file);
+        assert!(!ipv4.is_match(&text), "{file}: an IPv4 literal");
+        assert!(!hex32.is_match(&text), "{file}: a 32-hex literal");
+        assert!(
+            !text.to_lowercase().contains("uhstray"),
+            "{file}: a site name"
+        );
+    }
 }
 
 #[test]
