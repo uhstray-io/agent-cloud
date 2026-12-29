@@ -13,7 +13,8 @@
 # env (the R2 S3 keys in site-config), injected by the Semaphore environment.
 #
 # PROVIDER AUTH: CLOUDFLARE_API_TOKEN env (a Zone:Read + Zone WAF/Rulesets:Edit +
-# Zone DNS:Edit token), sourced from OpenBao secret/services/cloudflare:api_token
+# Zone DNS:Edit token; with a health check declared, health.tf, also Zone Health
+# Checks:Edit + Account Notifications:Edit), sourced from OpenBao secret/services/cloudflare:api_token
 # and injected by Semaphore — never in a .tf/.tfvars file.
 
 terraform {
