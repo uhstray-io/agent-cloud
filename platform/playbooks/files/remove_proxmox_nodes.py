@@ -157,16 +157,12 @@ class Files:
         base = self.at("/etc/pve/nodes")
         return sorted(os.listdir(base)) if os.path.isdir(base) else []
 
-    def guest_folders(self, node):
-        """The folders of one node that hold guest configs, as (kind, path)."""
-        folders = [(kind, f"{self.folder(node)}/{kind}") for kind in GUEST_KINDS]
-        return [(kind, path) for kind, path in folders if os.path.isdir(path)]
-
     def configs(self, node):
         """Each guest config of one node as (vmid, kind, path)."""
         found = []
-        for kind, folder in self.guest_folders(node):
-            for entry in os.listdir(folder):
+        for kind in GUEST_KINDS:
+            folder = f"{self.folder(node)}/{kind}"
+            for entry in os.listdir(folder) if os.path.isdir(folder) else []:
                 match = CONFIG_FILE.match(entry)
                 if match:
                     found.append((int(match[1]), kind, f"{folder}/{entry}"))
@@ -446,18 +442,14 @@ def apply(files, plan, remove, keep, wait):
             folder = files.folder(node)
             for path in copy_guests(files, node, planned):
                 os.unlink(path)
-            for _, guests in files.guest_folders(node):
-                os.rmdir(guests)
             for entry in list(os.scandir(folder)):
                 if entry.name in GUEST_KINDS:
-                    continue
-                if entry.is_dir(follow_symlinks=False):
+                    os.rmdir(entry.path)
+                elif entry.is_dir(follow_symlinks=False):
                     shutil.rmtree(entry.path)
                 else:
                     os.unlink(entry.path)
             os.rmdir(folder)
-            if os.path.lexists(folder):
-                raise RefusedError([f"/etc/pve/nodes/{node} is still there after its removal."])
             done.append(todo.pop(0))
     except Exception as error:
         # Whatever went wrong, the reader must learn what is done and what is not.

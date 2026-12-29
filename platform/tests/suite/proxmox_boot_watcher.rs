@@ -279,6 +279,20 @@ impl Site {
     }
 }
 
+/// Python for `run_with`: the clock of the program's time limits moves only when a patch adds to `clock[0]`.
+const CLOCK: &str = "clock = [0]\nm.time.monotonic = lambda: clock[0]\n";
+
+/// A patch that runs `step` before each call of `pvesh`, with the call in `args` and its time limit in `limits`.
+fn on_each_read(step: &str) -> String {
+    format!(
+        "{CLOCK}ask = m.pvesh\n\
+         def pvesh(*args, **limits):\n    \
+             {step}\n    \
+             return ask(*args, **limits)\n\
+         m.pvesh = pvesh"
+    )
+}
+
 fn push(list: &mut Value, row: Value) {
     list.as_array_mut().expect("a list").push(row);
 }
@@ -609,16 +623,13 @@ fn nine_nodes_that_hang_do_not_cost_the_tenth_its_start() {
     for number in 1..=9 {
         site.node(&format!("m{number}"), Some(900));
     }
-    let hang = "ask, clock = m.pvesh, [0]\n\
-                m.time.monotonic = lambda: clock[0]\n\
-                def pvesh(*args, **limits):\n    \
-                    if args[1].startswith('/nodes/m'):\n        \
-                        clock[0] += limits['timeout']\n        \
-                        raise m.subprocess.TimeoutExpired(args, limits['timeout'])\n    \
-                    return ask(*args, **limits)\n\
-                m.pvesh = pvesh";
+    let hang = on_each_read(
+        "if args[1].startswith('/nodes/m'):\n        \
+             clock[0] += limits['timeout']\n        \
+             raise m.subprocess.TimeoutExpired(args, limits['timeout'])",
+    );
     // Act
-    let run = site.run_with(hang, &[]);
+    let run = site.run_with(&hang, &[]);
     // Assert
     assert_eq!(site.starts(), ["n2/101"], "{}", run.out);
     assert!(run.out.contains("watcher: m1, m2, m3"), "{}", run.out);
@@ -632,14 +643,9 @@ fn a_node_that_is_read_too_late_gets_no_start_and_the_others_still_do() {
     site.vm(103, "n3", "stopped");
     site.anchor("n3", 600, "OK");
     site.tried("n3", 103, 600, FAILED);
-    let slow = "ask, clock = m.pvesh, [0]\n\
-                m.time.monotonic = lambda: clock[0]\n\
-                def pvesh(*args, **limits):\n    \
-                    clock[0] += m.READ_BUDGET / 4 if '/nodes/' in args[1] else 0\n    \
-                    return ask(*args, **limits)\n\
-                m.pvesh = pvesh";
+    let slow = on_each_read("clock[0] += m.READ_BUDGET / 4 if '/nodes/' in args[1] else 0");
     // Act
-    let run = site.run_with(slow, &[]);
+    let run = site.run_with(&slow, &[]);
     // Assert
     assert_eq!(site.starts(), ["n2/101"], "{}", run.out);
     for line in [
@@ -734,11 +740,12 @@ fn no_start_begins_once_the_time_for_starts_is_used_up() {
 fn the_time_for_starts_begins_after_the_cluster_was_read() {
     // Arrange: reading the cluster takes longer than the time for starts.
     let site = Site::after_power_cut();
-    let slow = "read, clock = m.collect, [0]\n\
-                m.time.monotonic = lambda: clock[0]\n\
-                m.collect = lambda *args: (clock.append(clock.pop() + m.START_BUDGET + 1), read(*args))[1]";
+    let slow = format!(
+        "{CLOCK}read = m.collect\n\
+         m.collect = lambda *args: (clock.append(clock.pop() + m.START_BUDGET + 1), read(*args))[1]"
+    );
     // Act
-    let run = site.run_with(slow, &[]);
+    let run = site.run_with(&slow, &[]);
     // Assert
     assert_eq!(site.starts(), ["n2/101"], "{}", run.out);
 }
