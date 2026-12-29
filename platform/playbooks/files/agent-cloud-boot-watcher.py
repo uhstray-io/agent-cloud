@@ -55,6 +55,14 @@ def read(path, **options):
         raise ReadError(f"reading {path} gave no JSON: {reason}") from None
 
 
+def read_tasks(node, kind, **options):
+    return read(f"/nodes/{node}/tasks", typefilter=kind, **options, source="all", limit=500)
+
+
+def starts_at_boot(node, vmid):
+    return bool(int(read(f"/nodes/{node}/qemu/{vmid}/config").get("onboot") or 0))
+
+
 def start(node, vmid):
     """Ask Proxmox for the start and wait for its task. Return whether the call came back, not whether it worked."""
     print(f"starting vm {vmid} on {node}")
@@ -224,9 +232,6 @@ def collect(now, resources):
     """Read the tasks of the nodes that booted lately, and which of their stopped machines start at boot."""
     tasks_by_node, onboot_vmids, unreachable = {}, set(), set()
 
-    def read_tasks(node, kind, since):
-        return read(f"/nodes/{node}/tasks", typefilter=kind, since=int(since), source="all", limit=500)
-
     def give_up(node, error):
         print(f"{node}: {error}", file=sys.stderr)
         unreachable.add(node)
@@ -235,7 +240,7 @@ def collect(now, resources):
         if uptime >= READ_UPTIME:
             continue
         try:
-            tasks_by_node[node] = read_tasks(node, "startall", now - uptime - 120)
+            tasks_by_node[node] = read_tasks(node, "startall", since=int(now - uptime - 120))
         except ReadError as error:
             give_up(node, error)
     last = last_end(tasks_by_node)
@@ -246,13 +251,11 @@ def collect(now, resources):
         ended = anchor.get("endtime")
         try:
             if not ended or is_reported(now, ended, last):
-                tasks_by_node[node] = tasks + read_tasks(node, "qmstart", anchor["starttime"])
+                tasks_by_node[node] = tasks + read_tasks(node, "qmstart", since=int(anchor["starttime"]))
             if ended and now - ended < START_WINDOW:
                 for vm in machines(resources):
-                    if vm["node"] == node and vm["status"] == "stopped":
-                        config = read(f"/nodes/{node}/qemu/{vm['vmid']}/config")
-                        if int(config.get("onboot") or 0):
-                            onboot_vmids.add(int(vm["vmid"]))
+                    if vm["node"] == node and vm["status"] == "stopped" and starts_at_boot(node, vm["vmid"]):
+                        onboot_vmids.add(int(vm["vmid"]))
         except ReadError as error:
             # Half an answer is worse than none: without the start tasks a machine that a person stopped looks untried.
             del tasks_by_node[node]
@@ -340,8 +343,7 @@ def run(config, state_path, look):
 
 
 def start_tasks(node, vmid):
-    rows = read(f"/nodes/{node}/tasks", typefilter="qmstart", source="all", limit=500)
-    return {row["starttime"] for row in rows if str(row.get("id")) == str(vmid)}
+    return {row["starttime"] for row in read_tasks(node, "qmstart") if str(row.get("id")) == str(vmid)}
 
 
 def running_onboot_vm(resources, local):
@@ -352,7 +354,7 @@ def running_onboot_vm(resources, local):
         if node == local or node not in online or vm["status"] != "running":
             continue
         try:
-            if int(read(f"/nodes/{node}/qemu/{vmid}/config").get("onboot") or 0):
+            if starts_at_boot(node, vmid):
                 return node, vmid
         except ReadError as error:
             print(f"{node}: {error}", file=sys.stderr)

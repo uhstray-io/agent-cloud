@@ -1,0 +1,29 @@
+---
+# proxmox-node-root-target.yml — keep a play on the whole group proxmox_nodes on its one node, target_node.
+#
+# Include it first in that play. The play names the group and not the node, because a play whose host pattern matches
+# nothing passes without a task (docs/MISTAKES.md 2.21): a --limit that leaves target_node out would end green with
+# nothing done. No task here contacts a node. Every node but target_node leaves the play.
+#
+# The play on localhost before it checked the inputs and included proxmox-node-root-credentials.yml after them, so the
+# facts of that file show that the checks ran. A --limit that leaves localhost out skips that play.
+
+- name: Refuse a run that leaves out the target node
+  ansible.builtin.assert:
+    that: (target_node | default('') | string) in ansible_play_hosts_all
+    fail_msg: "Refusing: target_node '{{ target_node | default('') }}' is not in this run; a --limit leaves it out."
+    quiet: true
+  delegate_to: localhost
+
+- name: Leave every other node alone
+  ansible.builtin.meta: end_host
+  when: inventory_hostname != (target_node | default('') | string)
+
+- name: Refuse when the checks of the first play did not run
+  ansible.builtin.assert:
+    that:
+      - (hostvars['localhost']._pnr_bao_url | default('')) | length > 0
+      - (hostvars['localhost']._pnr_root_password | default('')) | length > 0
+    fail_msg: "Refusing: the input checks and the OpenBao read did not run (a --limit that leaves out localhost skips them)."
+    quiet: true
+  delegate_to: localhost

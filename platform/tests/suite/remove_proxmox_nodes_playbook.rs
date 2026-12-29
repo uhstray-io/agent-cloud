@@ -104,7 +104,7 @@ fn bao() -> Server {
 }
 
 /// Runs `plays`; returns whether the run succeeded and its output, in which no secret may appear.
-fn ansible(pve: &Pve, plays: &Value, inv: &Value, extra: &str, check: bool) -> (bool, String) {
+fn ansible(pve: &Pve, plays: &Value, inv: &Value, extra: &str, args: &[&str]) -> (bool, String) {
     let tmp = TempDir::new().unwrap();
     let inv = playbook::write(tmp.path(), "inv.json", inv);
     let play = playbook::write(tmp.path(), "play.json", plays);
@@ -113,16 +113,14 @@ fn ansible(pve: &Pve, plays: &Value, inv: &Value, extra: &str, check: bool) -> (
         &inv.display().to_string(),
         &play.display().to_string(),
     );
-    cmd.env("PATH", pve.path_env()).arg("-e").arg(extra);
-    if check {
-        cmd.arg("--check");
-    }
+    cmd.env("PATH", pve.path_env())
+        .arg("-e")
+        .arg(extra)
+        .args(args);
     let output = process::run(&mut cmd);
     let out = process::output_text(&output);
     seed::assert_never_printed(&out, &[("root_password", PASSWORD), ("token", TOKEN)]);
-    for secret in SECRETS {
-        assert!(!out.contains(secret), "{secret} was printed: {out}");
-    }
+    seed::assert_never_printed(&out, &SECRETS);
     let leftover = std::fs::read_dir(tmp.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -135,7 +133,8 @@ fn ansible(pve: &Pve, plays: &Value, inv: &Value, extra: &str, check: bool) -> (
 fn launch(pve: &Pve, confirm: &str, check: bool) -> (bool, String) {
     let server = bao();
     let extra = json!({"target_node": "n1", "confirm_remove": confirm}).to_string();
-    let run = ansible(pve, &plays(), &inventory(pve, &server.url()), &extra, check);
+    let args: &[&str] = if check { &["--check"] } else { &[] };
+    let run = ansible(pve, &plays(), &inventory(pve, &server.url()), &extra, args);
     let sent: Vec<String> = seed::recorded(&server)
         .into_iter()
         .map(|(m, p)| format!("{m} {p}"))
@@ -166,17 +165,11 @@ fn shown_sha(pve: &Pve) -> String {
 #[test]
 fn each_bad_input_is_refused_before_any_request() {
     let good = json!({"target_node": "n1"});
-    let cases: [(&str, Value, Value, &str); 11] = [
+    let cases: [(&str, Value, Value, &str); 10] = [
         (
             "no target",
             json!({}),
             json!({}),
-            "must be one host of group proxmox_nodes",
-        ),
-        (
-            "a retired target",
-            json!({}),
-            json!({"target_node": "n4"}),
             "must be one host of group proxmox_nodes",
         ),
         (
@@ -246,11 +239,29 @@ fn each_bad_input_is_refused_before_any_request() {
                 all.insert(key.clone(), value.clone());
             }
         }
-        let (ok, out) = ansible(&pve, &plays(), &inv, &extra.to_string(), false);
+        let (ok, out) = ansible(&pve, &plays(), &inv, &extra.to_string(), &[]);
         assert!(!ok, "{what}: {out}");
         assert!(out.contains(reason), "{what}: {out}");
         assert!(!out.contains(PLAN_TASK), "{what}: {out}");
         assert!(seed::recorded(&server).is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn a_limit_that_skips_the_checks_is_refused_before_any_command() {
+    for (limit, reason) in [
+        ("n1", "the input checks and the OpenBao read did not run"),
+        ("n2", "a --limit leaves it out"),
+    ] {
+        let pve = cluster();
+        let server = bao();
+        let inv = inventory(&pve, &server.url());
+        let extra = json!({"target_node": "n1"}).to_string();
+        let (ok, out) = ansible(&pve, &plays(), &inv, &extra, &["--limit", limit]);
+        assert!(!ok, "{limit}: {out}");
+        assert!(out.contains(reason), "{limit}: {out}");
+        assert!(!out.contains(PLAN_TASK), "{limit}: {out}");
+        assert!(seed::recorded(&server).is_empty(), "{limit}");
     }
 }
 
@@ -347,7 +358,7 @@ fn the_inventory_only_inputs_as_extra_vars_are_refused_in_every_templated_spelli
         .clone();
     let single = json!([{"hosts": "localhost", "gather_facts": false, "connection": "local", "tasks": [refusal]}]);
     let inv = inventory(&pve, "http://127.0.0.1:1");
-    let (ok, out) = ansible(&pve, &single, &inv, "{}", false);
+    let (ok, out) = ansible(&pve, &single, &inv, "{}", &[]);
     assert!(ok, "{out}");
 
     // Assert
@@ -360,7 +371,7 @@ fn the_inventory_only_inputs_as_extra_vars_are_refused_in_every_templated_spelli
         for forgery in forgeries::templated_forgeries(name, value.clone(), json!([])) {
             let dir = TempDir::new().unwrap();
             let spelling = forgery.spelling.id();
-            let (ok, out) = ansible(&pve, &single, &inv, &forgery.extra_vars(dir.path()), false);
+            let (ok, out) = ansible(&pve, &single, &inv, &forgery.extra_vars(dir.path()), &[]);
             assert!(!ok, "{name} {spelling}: {out}");
             assert!(
                 out.contains("declared in inventory only"),
@@ -387,6 +398,7 @@ fn the_playbook_imports_the_two_guards_first_and_pins_every_file_it_runs() {
             PLAYBOOK,
             PROGRAM,
             "platform/playbooks/tasks/proxmox-node-root-credentials.yml",
+            "platform/playbooks/tasks/proxmox-node-root-target.yml",
             "platform/playbooks/tasks/proxmox-node-root-login.yml",
             "platform/playbooks/tasks/proxmox-node-root-cleanup.yml",
         ])

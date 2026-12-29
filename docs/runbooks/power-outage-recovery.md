@@ -201,7 +201,8 @@ before it starts any guest after a power cut. The limits and every refusal are i
    with its old configuration can break the cluster.
 3. Launch `Remove Proxmox Nodes (Dev)` with Dry run on, `expected_repository_sha` set to the
    reviewed `dev` commit and `target_node` set to one node that stays. Read the plan: the nodes,
-   each guest with its name and disks, and the votes needed before and after.
+   how many root SSH keys each has in the cluster, each guest with its name and disks, and the votes
+   needed before and after. A notice names a node for which no key was found.
 4. The operator starts the real run: Dry run off, the same fields, and `confirm_remove` set to the
    sha256 of that plan. No backup job may run at that time, and no node may be down.
 5. If the run stops, its output lists what is done and what is not. Launch the dry run again; it
@@ -211,10 +212,10 @@ before it starts any guest after a power cut. The limits and every refusal are i
 
 What the removal leaves behind:
 
-- The configs of the removed guests and `corosync.conf`, in `/root/agent-cloud-removed-nodes` on
-  the node the run used.
-- The guests' disks, on the removed nodes' own drives.
+- The configs of the removed guests, and `corosync.conf` and `authorized_keys` as they were before,
+  in `/root/agent-cloud-removed-nodes` on the node the run used.
+- On the removed nodes' own drives: the guests' disks, and a copy of the cluster's configuration
+  with its secrets, from the day the node last ran (Proxmox keeps `/etc/pve` in a local database).
+  Wipe these drives before a machine is given away.
 - The guests' backup archives. `Clean Up Proxmox Backup Archives (Dev)` counts them as archives of
   guests that no longer exist.
-- The removed nodes' SSH keys in `/etc/pve/priv/authorized_keys`, which stay valid for root on
-  every node. The dry run counts these lines; removing them is separate work.

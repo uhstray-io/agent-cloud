@@ -96,9 +96,9 @@ CLEANUP_PREFIX = ".backup-cleanup-"
 # The per-run directory of the root login to a Proxmox node (AC-1151, AC-1827): created by tempfile under the temp root
 # with its own prefix when a host key is recorded, holding the pinned known_hosts file, and removed by the cleanup file,
 # which the node play includes in its always:.
-NODE_ROOT = "platform/playbooks/tasks/proxmox-node-root-credentials.yml"
+NODE_ROOT = "platform/playbooks/tasks/proxmox-node-root-login.yml"
 NODE_ROOT_CLEANUP = "platform/playbooks/tasks/proxmox-node-root-cleanup.yml"
-NODE_ROOT_DIR = "{{ hostvars['localhost']._pnr_kh_dir.path }}"
+NODE_ROOT_DIR = "{{ _pnr_kh_dir.path }}"
 NODE_ROOT_KNOWN_HOSTS = "{{ _pnr_kh_dir.path }}/known_hosts"
 NODE_ROOT_PREFIX = ".node-trust-kh-"
 SCRATCH_TARGETS = {

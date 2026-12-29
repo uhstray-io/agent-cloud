@@ -1,14 +1,13 @@
 ---
-# proxmox-node-root-cleanup.yml — remove the known_hosts scratch directory that proxmox-node-root-credentials.yml
-# created on the runner. Include it in the always: section of the node play. It does nothing when no host key was
-# recorded.
+# proxmox-node-root-cleanup.yml — remove the known_hosts scratch directory that proxmox-node-root-login.yml created on
+# the runner. Include it in the always: section of the node play. It does nothing when no host key was recorded.
 
 - name: Remove the per-run known_hosts scratch directory
   ansible.builtin.file:
-    path: "{{ hostvars['localhost']._pnr_kh_dir.path }}"
+    path: "{{ _pnr_kh_dir.path }}"
     state: absent
   delegate_to: localhost
   check_mode: false
   # Removing the controller's scratch is not a change on the node, so a second run still reports changed=0.
   changed_when: false
-  when: hostvars['localhost']._pnr_kh_dir is defined and hostvars['localhost']._pnr_kh_dir.path is defined
+  when: _pnr_kh_dir is defined and _pnr_kh_dir.path is defined

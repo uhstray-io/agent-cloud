@@ -4,11 +4,12 @@
 # Why: a node that stays off still counts as a vote. After a power cut the cluster then needs more of the working nodes
 # before it is quorate and starts guests. Without the retired nodes it needs fewer.
 #
-# What it does, on one staying node (target_node), as root: it keeps a copy of the retired nodes' guest configs and of
-# corosync.conf in /root/agent-cloud-removed-nodes, runs pvecm delnode for one node at a time, waits after each one until
-# the cluster is quorate and complete without it, and at the end removes the folders /etc/pve/nodes/<name> of the removed
-# nodes. The program platform/playbooks/files/remove_proxmox_nodes.py does this. It is sent over stdin, so nothing is
-# installed on the node. Its checks are listed there.
+# What it does, on one staying node (target_node), as root: it keeps a copy of the retired nodes' guest configs, of
+# corosync.conf and of the cluster's authorized_keys in /root/agent-cloud-removed-nodes, runs pvecm delnode for one node
+# at a time, and waits after each one until the cluster is quorate and complete without it. Then it removes the root SSH
+# keys of the removed nodes, which every node accepts and Proxmox leaves in place, and the folders
+# /etc/pve/nodes/<name>. The program platform/playbooks/files/remove_proxmox_nodes.py does this. It is sent over stdin,
+# so nothing is installed on the node. Its checks are listed there.
 #
 # Three inventory variables (site-config only; never extra vars):
 #   proxmox_nodes_to_remove: [<node name>, ...]   the nodes to remove; each one is also in proxmox_nodes_kept_off
@@ -40,6 +41,7 @@
       - platform/playbooks/remove-proxmox-nodes.yml
       - platform/playbooks/files/remove_proxmox_nodes.py
       - platform/playbooks/tasks/proxmox-node-root-credentials.yml
+      - platform/playbooks/tasks/proxmox-node-root-target.yml
       - platform/playbooks/tasks/proxmox-node-root-login.yml
       - platform/playbooks/tasks/proxmox-node-root-cleanup.yml
 
@@ -111,36 +113,20 @@
         _pnr_target: "{{ target_node }}"
 
 - name: Remove the retired nodes from the cluster
-  hosts: "{{ target_node | default('proxmox_nodes_unnamed') }}"
+  hosts: proxmox_nodes
   gather_facts: false
   become: false
   any_errors_fatal: true
   tasks:
-    # First, before any node contact: the play above does not run under a --limit that leaves localhost out.
-    - name: Refuse, on the node play, a removal that does not run on exactly one staying node
-      ansible.builtin.assert:
-        that:
-          - inventory_hostname in groups.get('proxmox_nodes', [])
-          - ansible_play_hosts_all | length == 1
-        fail_msg: "Refusing on {{ inventory_hostname }}: the removal runs on exactly one host of proxmox_nodes."
-        quiet: true
-      delegate_to: localhost
-
-    - name: Refuse when the checks of the first play did not run
-      ansible.builtin.assert:
-        that:
-          - (hostvars['localhost']._pnr_bao_url | default('')) | length > 0
-          - (hostvars['localhost']._pnr_root_password | default('')) | length > 0
-          - (hostvars['localhost']._rpn_declaration | default({})) | length > 0
-        fail_msg: "Refusing: the input checks and the OpenBao read did not run (a --limit that leaves out localhost skips them)."
-        quiet: true
-      delegate_to: localhost
+    - name: Keep the play on the target node
+      ansible.builtin.include_tasks: tasks/proxmox-node-root-target.yml
 
     - name: Plan the removal and apply it when confirmed, then remove the known_hosts scratch directory
       vars:
         _rpn_program: "{{ lookup('ansible.builtin.file', 'files/remove_proxmox_nodes.py') }}"
         _rpn_confirm: "{{ confirm_remove | default('') | string }}"
         _rpn_config: "{{ hostvars['localhost']._rpn_declaration | combine({'confirm': _rpn_confirm}) }}"
+        _rpn_answer: "{{ _rpn_plan.stdout | from_json }}"
       block:
         - name: Log in as root and check or record the host key
           ansible.builtin.include_tasks: tasks/proxmox-node-root-login.yml
@@ -171,13 +157,13 @@
 
         - name: Require the sha256 of the shown plan for a real run
           ansible.builtin.assert:
-            that: _rpn_confirm == (_rpn_plan.stdout | from_json).sha256
+            that: _rpn_confirm == _rpn_answer.sha256
             fail_msg: >-
               Refusing: confirm_remove must equal the sha256 of the current plan,
-              {{ (_rpn_plan.stdout | from_json).sha256 }}. Nothing was changed.
+              {{ _rpn_answer.sha256 }}. Nothing was changed.
           when:
             - not ansible_check_mode
-            - not (_rpn_plan.stdout | from_json).nothing_to_do
+            - not _rpn_answer.nothing_to_do
 
         - name: Remove the nodes
           ansible.builtin.command:
@@ -193,7 +179,7 @@
           failed_when: false
           when:
             - not ansible_check_mode
-            - not (_rpn_plan.stdout | from_json).nothing_to_do
+            - not _rpn_answer.nothing_to_do
 
         - name: Show what was removed
           ansible.builtin.debug:

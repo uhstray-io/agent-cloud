@@ -10,7 +10,7 @@
 //! changes one thing in that state and expects exactly one reason, so only the check under test can give it.
 
 use agent_cloud_tests::process::{self, fake_bin, scrubbed};
-use agent_cloud_tests::repo;
+use agent_cloud_tests::{repo, seed, text};
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
@@ -19,7 +19,19 @@ use tempfile::TempDir;
 
 pub(crate) const PROGRAM: &str = "platform/playbooks/files/remove_proxmox_nodes.py";
 const COPIES: &str = "root/agent-cloud-removed-nodes";
-pub(crate) const SECRETS: [&str; 3] = ["FAKE-CI-PASSWORD", "SENTINEL-SSH-KEY", "SENTINEL-LINE"];
+const KEYS: &str = "etc/pve/priv/authorized_keys";
+pub(crate) const SECRETS: [(&str, &str); 3] = [
+    ("cipassword", "FAKE-CI-PASSWORD"),
+    ("sshkeys", "SENTINEL-SSH-KEY"),
+    ("the text of a line", "SENTINEL-LINE"),
+];
+/// The root keys of n4 and n5, one with a domain, between lines that stay.
+const KEY_LINES: &str = "# SENTINEL-LINE\nssh-rsa SENTINEL-SSH-KEY root@n1\nssh-rsa SENTINEL-SSH-KEY root@n4\n\
+ssh-rsa SENTINEL-SSH-KEY root@n40\nssh-rsa SENTINEL-SSH-KEY root@n5.example\n\
+from=\"192.0.2.0/24\",command=\"x root@n4\" ssh-ed25519 SENTINEL-SSH-KEY admin@n4\n";
+const KEY_LINES_AFTER: &str = "# SENTINEL-LINE\nssh-rsa SENTINEL-SSH-KEY root@n1\n\
+ssh-rsa SENTINEL-SSH-KEY root@n40\n\
+from=\"192.0.2.0/24\",command=\"x root@n4\" ssh-ed25519 SENTINEL-SSH-KEY admin@n4\n";
 const GUEST: &str = "#SENTINEL-LINE note\nagent: 1\ncipassword: FAKE-CI-PASSWORD\ncores: 2\nide2: none,media=cdrom\n\
 memory: 4096\nname: web\nonboot: 1\nscsi0: local:101/vm-101-disk-0.qcow2,size=32G\nscsihw: virtio-scsi-pci\n\
 sshkeys: SENTINEL-SSH-KEY\nunused0: local:101/vm-101-disk-1.qcow2\n\n[before]\nmemory: 1024\n\
@@ -112,7 +124,7 @@ exit "$(cat "$STATE/ping_exit")"
             "etc/pve/nodes/n1/qemu-server/201.conf",
             "name: app\nonboot: 1\n",
         );
-        pve.file("etc/pve/priv/authorized_keys", "ssh-rsa AAAA root@n1\n");
+        pve.file(KEYS, KEY_LINES);
         // Near misses that name nothing that goes away: they pass in every test.
         pve.file(
             "etc/pve/storage.cfg",
@@ -212,9 +224,7 @@ exit "$(cat "$STATE/ping_exit")"
         let config = json!({"remove": ["n4", "n5"], "keep": ["n1", "n2", "n3"], "guests": guests, "confirm": confirm});
         let out = self.send(mode, &config);
         let text = process::output_text(&out);
-        for secret in SECRETS {
-            assert!(!text.contains(secret), "{secret} was printed: {text}");
-        }
+        seed::assert_never_printed(&text, &SECRETS);
         let answer = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {text}"));
         (out.status.success(), answer)
     }
@@ -248,6 +258,9 @@ exit "$(cat "$STATE/ping_exit")"
 }
 
 const ALL: [&str; 5] = ["n1", "n2", "n3", "n4", "n5"];
+const COPY_STEP: &str = "copy the files that change or go away";
+const KEYS_STEP: &str =
+    "remove the root keys of the removed nodes from /etc/pve/priv/authorized_keys";
 
 #[test]
 fn check_a_refuses_a_cluster_that_is_not_quorate() {
@@ -433,20 +446,56 @@ fn check_g_accepts_a_vm_whose_cd_cannot_stop_its_start() {
     }
 }
 
+/// The two programs read the same drive lines, so they must agree on what a cloud-init drive is.
 #[test]
-fn check_h_counts_the_root_keys_of_retired_nodes_and_does_not_refuse() {
+fn the_pattern_for_a_cloud_init_drive_is_the_one_of_vm_boot() {
+    let line = |file: &str| {
+        let text = text::read(file);
+        let found = text.lines().find(|l| l.starts_with("CLOUDINIT = "));
+        found.unwrap_or_else(|| panic!("{file}")).to_owned()
+    };
+    assert_eq!(line(PROGRAM), line("platform/playbooks/files/vm_boot.py"));
+}
+
+#[test]
+fn a_retired_node_without_a_root_key_gives_a_notice() {
+    for keys in [Some("ssh-rsa SENTINEL-SSH-KEY root@n4\n"), None] {
+        let pve = Pve::new();
+        match keys {
+            Some(text) => pve.file(KEYS, text),
+            None => std::fs::remove_file(pve.at(KEYS)).unwrap(),
+        }
+        let notice = |node: &str| {
+            format!(
+                "No line of /etc/pve/priv/authorized_keys ends with root@{node}. \
+                 A key of this node under another name stays valid."
+            )
+        };
+        let expected = match keys {
+            Some(_) => vec![notice("n5")],
+            None => vec![notice("n4"), notice("n5")],
+        };
+        assert_eq!(pve.plan()["notices"], json!(expected));
+    }
+}
+
+#[test]
+fn a_root_key_that_is_left_alone_is_still_removed() {
+    // Arrange: the nodes and their folders are gone, as after a run that stopped before the keys.
     let pve = Pve::new();
-    pve.file(
-        "etc/pve/priv/authorized_keys",
-        "ssh-rsa SENTINEL-SSH-KEY root@n1\nssh-rsa SENTINEL-SSH-KEY root@n4\nssh-rsa SENTINEL-SSH-KEY root@n5\nssh-rsa A root@n40\n",
-    );
+    let (ok, answer) = pve.confirmed();
+    assert!(ok, "{answer}");
+    pve.file(KEYS, KEY_LINES);
+    // Act
+    let (ok, answer) = pve.confirmed();
+    // Assert
+    assert!(ok, "{answer}");
+    assert_eq!(answer["done"], json!([COPY_STEP, KEYS_STEP]));
     assert_eq!(
-        pve.plan()["notices"],
-        json!([
-            "2 lines of /etc/pve/priv/authorized_keys belong to removed nodes. \
-             These keys stay valid for root on the whole cluster after the removal."
-        ])
+        std::fs::read_to_string(pve.at(KEYS)).unwrap(),
+        KEY_LINES_AFTER
     );
+    assert_eq!(pve.removals().len(), 2);
 }
 
 #[test]
@@ -473,8 +522,8 @@ fn the_plan_holds_the_nodes_the_guest_and_its_disks_and_nothing_else_of_its_conf
         plan,
         json!({
             "nodes": [
-                {"name": "n4", "nodeid": "4", "in_node_list": true, "folder_exists": true},
-                {"name": "n5", "nodeid": "5", "in_node_list": true, "folder_exists": true},
+                {"name": "n4", "nodeid": "4", "in_node_list": true, "folder_exists": true, "root_keys": 1},
+                {"name": "n5", "nodeid": "5", "in_node_list": true, "folder_exists": true, "root_keys": 1},
             ],
             "guests": [{"vmid": 101, "node": "n4", "name": "web", "memory": "4096", "disks": [
                 "ide2: none,media=cdrom",
@@ -506,7 +555,7 @@ fn apply_refuses_a_missing_or_wrong_sha256() {
 }
 
 #[test]
-fn apply_copies_removes_one_node_at_a_time_and_then_removes_the_folders() {
+fn apply_copies_removes_one_node_at_a_time_and_then_the_keys_and_the_folders() {
     let pve = Pve::new();
     let (ok, answer) = pve.confirmed();
     assert!(ok, "{answer}");
@@ -514,9 +563,10 @@ fn apply_copies_removes_one_node_at_a_time_and_then_removes_the_folders() {
     assert_eq!(
         answer["done"],
         json!([
-            "copy the guest configs and corosync.conf",
+            COPY_STEP,
             "remove the node n4 from the cluster",
             "remove the node n5 from the cluster",
+            KEYS_STEP,
             "remove the folder /etc/pve/nodes/n4",
             "remove the folder /etc/pve/nodes/n5",
         ])
@@ -540,6 +590,12 @@ fn apply_copies_removes_one_node_at_a_time_and_then_removes_the_folders() {
     );
     assert_eq!(pve.folders(), ["n1", "n2", "n3"]);
     assert!(pve.at("etc/pve/nodes/n1/qemu-server/201.conf").exists());
+    assert_eq!(
+        std::fs::read_to_string(pve.at(KEYS)).unwrap(),
+        KEY_LINES_AFTER
+    );
+    let priv_files = std::fs::read_dir(pve.at("etc/pve/priv")).unwrap();
+    assert_eq!(priv_files.count(), 1, "no temporary file stays");
 
     let mode = |file: &str| {
         std::fs::metadata(pve.at(file))
@@ -549,14 +605,19 @@ fn apply_copies_removes_one_node_at_a_time_and_then_removes_the_folders() {
             & 0o7777
     };
     let copies = answer["copies"].as_array().unwrap();
-    assert_eq!(copies.len(), 2, "{copies:?}");
+    assert_eq!(copies.len(), 3, "{copies:?}");
     let copied: Vec<String> = copies
         .iter()
         .map(|c| c.as_str().unwrap()[1..].to_owned())
         .collect();
     assert_eq!(copied[0], format!("{COPIES}/n4/qemu-server/101.conf"));
     assert!(copied[1].starts_with(&format!("{COPIES}/corosync.conf.")));
-    for (copy, text) in [(&copied[0], GUEST), (&copied[1], "nodelist\n")] {
+    assert!(copied[2].starts_with(&format!("{COPIES}/authorized_keys.")));
+    for (copy, text) in [
+        (&copied[0], GUEST),
+        (&copied[1], "nodelist\n"),
+        (&copied[2], KEY_LINES),
+    ] {
         assert_eq!(std::fs::read_to_string(pve.at(copy)).unwrap(), text);
         assert_eq!(mode(copy), 0o600, "{copy}");
     }
@@ -599,19 +660,19 @@ fn stopped_at_n4(pve: &Pve) {
         answer["stopped"],
         "1 seconds after the removal of n4, the cluster is not quorate without it and complete."
     );
-    assert_eq!(
-        answer["done"],
-        json!(["copy the guest configs and corosync.conf"])
-    );
+    assert_eq!(answer["done"], json!([COPY_STEP]));
     assert_eq!(
         answer["not_done"],
         json!([
             "remove the node n4 from the cluster",
             "remove the node n5 from the cluster",
+            KEYS_STEP,
             "remove the folder /etc/pve/nodes/n4",
             "remove the folder /etc/pve/nodes/n5",
         ])
     );
+    // A node that is still in the cluster keeps its key.
+    assert_eq!(std::fs::read_to_string(pve.at(KEYS)).unwrap(), KEY_LINES);
     assert_eq!(pve.removals(), ["pvecm delnode n4"]);
     assert_eq!(pve.folders(), ALL);
 }

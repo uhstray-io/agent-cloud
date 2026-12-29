@@ -4,7 +4,7 @@
 //! their own suites, and one test here checks that this playbook imports them first and pins every file it uses.
 //!
 //! - Refusals come before any request, and each names its reason.
-//! - A webhook that cannot be used is refused after the credentials were read, and no scratch directory stays.
+//! - A webhook that cannot be used is refused after the credentials were read and before the node play.
 //! - Check mode shows what the watcher would do and writes nothing.
 //! - A first run places the four files, starts the timer and proves it; a second run changes nothing and proves again.
 //! - A failed proof and a timer that is not active fail the run.
@@ -353,6 +353,7 @@ fn the_extra_vars_and_the_checkout_are_checked_first_and_every_file_is_pinned() 
         "files/agent-cloud-boot-watcher.service",
         "files/agent-cloud-boot-watcher.timer",
         "tasks/proxmox-node-root-credentials.yml",
+        "tasks/proxmox-node-root-target.yml",
         "tasks/proxmox-node-root-login.yml",
         "tasks/proxmox-node-root-cleanup.yml",
     ] {
@@ -430,22 +431,14 @@ fn nodes_kept_off_that_are_no_list_are_refused_before_any_request() {
 
 #[test]
 fn a_limit_that_skips_the_checks_is_refused_on_the_node_play() {
-    for (limit, watcher_node, name, reason) in [
+    for (limit, name, reason) in [
         (
-            "n1",
             "n1",
             "Refuse when the checks of the first play did not run",
             "did not run",
         ),
         (
-            "n1",
             "n2",
-            "Refuse, on the node play, anything but one named watcher node",
-            "exactly one host",
-        ),
-        (
-            "n2",
-            "n1",
             "Refuse a run that leaves out the target node",
             "a --limit leaves it out",
         ),
@@ -453,14 +446,8 @@ fn a_limit_that_skips_the_checks_is_refused_on_the_node_play() {
         // Arrange
         let site = Site::new();
         let before = site.files();
-        let mut inventory = site.inventory();
-        inventory["all"]["vars"]["proxmox_boot_watcher_nodes"] = json!([watcher_node]);
         // Act
-        let run = site.ansible(
-            &inventory,
-            &json!({"target_node": "n1"}),
-            &["--limit", limit],
-        );
+        let run = site.deploy(&["--limit", limit]);
         // Assert
         assert_refused(&run, name, reason);
         assert_eq!(site.files(), before);
@@ -469,26 +456,30 @@ fn a_limit_that_skips_the_checks_is_refused_on_the_node_play() {
 }
 
 #[test]
-fn a_webhook_that_cannot_be_used_is_refused_and_no_scratch_directory_stays() {
+fn a_webhook_that_cannot_be_used_is_refused_before_the_node_play() {
     let hook = |url: &str| (200, secret(&json!({"alert_discord_webhook_url": url})));
-    for answer in [
-        (403, json!({"errors": ["permission denied"]})),
-        (200, secret(&json!({}))),
-        hook("https://chat.example/api/webhooks/1/x"),
-        hook("http://127.0.0.1/other/1/x"),
+    let (rule, reason) = (
+        "Require a Discord webhook to report through",
+        "run Seed o11y Alert Webhook",
+    );
+    for (answer, name, reason) in [
+        // The read is a no_log task, so its refusal shows no reason.
+        (
+            (403, json!({"errors": ["permission denied"]})),
+            "Read the alert webhook",
+            "",
+        ),
+        ((200, secret(&json!({}))), rule, reason),
+        (hook("https://chat.example/api/webhooks/1/x"), rule, reason),
+        (hook("http://127.0.0.1/other/1/x"), rule, reason),
     ] {
-        // Arrange: the node's host key is recorded, so the credentials step makes the scratch directory.
+        // Arrange
         let site = Site::with_webhook(Some(answer));
         let before = site.files();
         // Act
         let run = site.deploy(&[]);
         // Assert
-        assert_refused(
-            &run,
-            "Refuse a missing or malformed webhook",
-            "run Seed o11y Alert Webhook",
-        );
-        assert_eq!(run.leftover, Vec::<String>::new(), "{}", run.out);
+        assert_refused(&run, name, reason);
         assert!(
             !run.out.contains(&format!("PLAY [{NODE_PLAY}]")),
             "{}",
@@ -579,7 +570,7 @@ fn a_first_run_installs_and_proves_and_a_second_run_changes_nothing_and_proves_a
     assert_eq!(changed(&second), "changed=0", "{}", second.out);
     assert_eq!(site.files(), files);
     // The play names the whole group, and no task after the selection runs for the other node.
-    let head = "TASK [Refuse, on the node play, anything but one named watcher node]";
+    let head = "TASK [Refuse when the checks of the first play did not run]";
     let (_, work) = first.out.split_once(head).expect("the node play");
     assert!(!work.contains("[n2"), "{}", first.out);
     // One proof in each run.

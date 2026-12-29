@@ -29,6 +29,7 @@
       - platform/playbooks/files/agent-cloud-boot-watcher.service
       - platform/playbooks/files/agent-cloud-boot-watcher.timer
       - platform/playbooks/tasks/proxmox-node-root-credentials.yml
+      - platform/playbooks/tasks/proxmox-node-root-target.yml
       - platform/playbooks/tasks/proxmox-node-root-login.yml
       - platform/playbooks/tasks/proxmox-node-root-cleanup.yml
 
@@ -66,50 +67,40 @@
           - proxmox_nodes_kept_off | default([]) is not mapping
         fail_msg: "Refusing: proxmox_nodes_kept_off must be a list of node names."
 
-    - name: Read the root password of the node and pin its recorded host key
+    - name: Read the root password of the node and its recorded host key
       ansible.builtin.include_tasks: tasks/proxmox-node-root-credentials.yml
       vars:
         _pnr_target: "{{ target_node }}"
 
-    # The include above can already have made the scratch directory, and the node play that removes it does not run
-    # after a refusal here.
-    - name: Take the alert webhook, or remove the scratch directory and refuse
-      block:
-        - name: Read the alert webhook
-          ansible.builtin.uri:
-            url: "{{ _pnr_bao_url }}/v1/secret/data/services/o11y"
-            method: GET
-            follow_redirects: none
-            headers:
-              X-Vault-Token: "{{ _pnr_auth.json.auth.client_token }}"
-            status_code: [200]
-          register: _bwd_secret
-          no_log: true
-          check_mode: false
-          changed_when: false
+    - name: Read the alert webhook
+      ansible.builtin.uri:
+        url: "{{ _pnr_bao_url }}/v1/secret/data/services/o11y"
+        method: GET
+        follow_redirects: none
+        headers:
+          X-Vault-Token: "{{ _pnr_auth.json.auth.client_token }}"
+        status_code: [200]
+      register: _bwd_secret
+      no_log: true
+      check_mode: false
+      changed_when: false
 
-        - name: Keep the alert webhook
-          ansible.builtin.set_fact:
-            _bwd_webhook: "{{ _bwd_secret.json.data.data.alert_discord_webhook_url | default('') }}"
-          no_log: true
+    - name: Keep the alert webhook
+      ansible.builtin.set_fact:
+        _bwd_webhook: "{{ _bwd_secret.json.data.data.alert_discord_webhook_url | default('') }}"
+      no_log: true
 
-        # The same rules as check-o11y-liveness.yml, which reports through the same webhook.
-        - name: Require a Discord webhook to report through
-          ansible.builtin.assert:
-            that:
-              - _bwd_webhook | length > 0
-              - _bwd_webhook | urlsplit('hostname') in (o11y_watch_webhook_hosts | default(['discord.com', 'discordapp.com']))
-              - _bwd_webhook | urlsplit('scheme') == 'https' or _bwd_webhook | urlsplit('hostname') in ['127.0.0.1', 'localhost']
-              - _bwd_webhook | urlsplit('path') is match('^/api(/v[0-9]+)?/webhooks/')
-            quiet: true
-          no_log: true
-      rescue:
-        - name: Remove the scratch directory of the refused run
-          ansible.builtin.include_tasks: tasks/proxmox-node-root-cleanup.yml
-
-        - name: Refuse a missing or malformed webhook
-          ansible.builtin.fail:
-            msg: "Refusing: secret/services/o11y:alert_discord_webhook_url cannot be read, is missing or is not a Discord webhook; run Seed o11y Alert Webhook."
+    # The same rules as check-o11y-liveness.yml, which reports through the same webhook. Visible, so that the reason
+    # is: a failed assert prints the text of its condition, never the value.
+    - name: Require a Discord webhook to report through
+      ansible.builtin.assert:
+        that:
+          - _bwd_webhook | length > 0
+          - _bwd_webhook | urlsplit('hostname') in (o11y_watch_webhook_hosts | default(['discord.com', 'discordapp.com']))
+          - _bwd_webhook | urlsplit('scheme') == 'https' or _bwd_webhook | urlsplit('hostname') in ['127.0.0.1', 'localhost']
+          - _bwd_webhook | urlsplit('path') is match('^/api(/v[0-9]+)?/webhooks/')
+        fail_msg: "Refusing: secret/services/o11y:alert_discord_webhook_url is missing or is not a Discord webhook; run Seed o11y Alert Webhook."
+        quiet: true
 
 - name: Install the boot watcher on the Proxmox node
   hosts: proxmox_nodes
@@ -117,41 +108,8 @@
   become: false
   any_errors_fatal: true
   tasks:
-    # The play names the whole group, so that the check for an empty group (docs/MISTAKES.md 2.21) covers it. These
-    # first tasks contact no node, and every node but target_node leaves the play here.
-    - name: Refuse a run that leaves out the target node
-      ansible.builtin.assert:
-        that: (target_node | default('') | string) in ansible_play_hosts_all
-        fail_msg: "Refusing: target_node '{{ target_node | default('') }}' is not in this run; a --limit leaves it out."
-        quiet: true
-      delegate_to: localhost
-
-    - name: Leave every other node alone
-      ansible.builtin.meta: end_host
-      when: inventory_hostname != (target_node | default('') | string)
-
-    # Again on this play: the play above does not run under a --limit that leaves localhost out.
-    - name: Refuse, on the node play, anything but one named watcher node
-      ansible.builtin.assert:
-        that:
-          - inventory_hostname in groups.get('proxmox_nodes', [])
-          - inventory_hostname == (target_node | default('') | string)
-          - inventory_hostname in (proxmox_boot_watcher_nodes | default([]))
-        fail_msg: >-
-          Refusing on {{ inventory_hostname }}: the boot watcher goes on exactly one host of proxmox_nodes, named by
-          target_node and by proxmox_boot_watcher_nodes.
-        quiet: true
-      delegate_to: localhost
-
-    - name: Refuse when the checks of the first play did not run
-      ansible.builtin.assert:
-        that:
-          - (hostvars['localhost']._pnr_bao_url | default('')) | length > 0
-          - (hostvars['localhost']._pnr_root_password | default('')) | length > 0
-          - (hostvars['localhost']._bwd_webhook | default('')) | length > 0
-        fail_msg: "Refusing: the input checks and the OpenBao read did not run (a --limit that leaves out localhost skips them)."
-        quiet: true
-      delegate_to: localhost
+    - name: Keep the play on the target node
+      ansible.builtin.include_tasks: tasks/proxmox-node-root-target.yml
 
     - name: Install the watcher, then remove the known_hosts scratch directory
       block:

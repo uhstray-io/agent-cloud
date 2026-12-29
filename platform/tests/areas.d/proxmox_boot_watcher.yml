@@ -7,6 +7,7 @@ paths:
   - "platform/playbooks/files/agent-cloud-boot-watcher.timer"
   - "platform/playbooks/deploy-proxmox-boot-watcher.yml"
   - "platform/playbooks/tasks/proxmox-node-root-credentials.yml"
+  - "platform/playbooks/tasks/proxmox-node-root-target.yml"
   - "platform/playbooks/tasks/proxmox-node-root-login.yml"
   - "platform/playbooks/tasks/proxmox-node-root-cleanup.yml"
   - "platform/playbooks/refuse-internal-extra-vars.yml"

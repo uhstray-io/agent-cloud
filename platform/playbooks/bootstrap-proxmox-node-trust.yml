@@ -8,7 +8,7 @@
 #   -e expected_repository_sha=<the reviewed commit>
 #
 # The root login, the pin of the recorded SSH host key and the trust on first use are explained in the header of
-# tasks/proxmox-node-root-credentials.yml.
+# tasks/proxmox-node-root-login.yml.
 #
 # The key line is cluster-wide. On Proxmox VE /root/.ssh/authorized_keys is a symlink to
 # /etc/pve/priv/authorized_keys on pmxcfs, the cluster filesystem every node shares, so the line lands on every node
@@ -135,31 +135,21 @@
         _bnt_receiver_port: "{{ proxmox_metric_server.port | int }}"
         _bnt_cidr: "{{ hostvars[target_node].firewall_controller_cidr }}"
 
-    - name: Read the root password of the node and pin its recorded host key
+    - name: Read the root password of the node and its recorded host key
       ansible.builtin.include_tasks: tasks/proxmox-node-root-credentials.yml
       vars:
         _pnr_target: "{{ target_node }}"
 
-    # The include above can already have made the scratch directory, and the node play that removes it does not run
-    # after a refusal here.
-    - name: Take the controller key, or remove the scratch directory and refuse
-      block:
-        - name: Keep the controller key
-          ansible.builtin.set_fact:
-            _bnt_public_key: "{{ _pnr_secret.json.data.data.public_key | default('') }}"
-          no_log: true
+    - name: Keep the controller key
+      ansible.builtin.set_fact:
+        _bnt_public_key: "{{ _pnr_secret.json.data.data.public_key | default('') }}"
+      no_log: true
 
-        - name: Require an ed25519 controller key
-          ansible.builtin.assert:
-            that: _bnt_public_key is match('^ssh-ed25519 [A-Za-z0-9+/=]+( [^\n]*)?\n?\Z')
-            quiet: true
-      rescue:
-        - name: Remove the scratch directory of the refused run
-          ansible.builtin.include_tasks: tasks/proxmox-node-root-cleanup.yml
-
-        - name: Refuse a missing or malformed controller key
-          ansible.builtin.fail:
-            msg: "Refusing: secret/services/ssh/proxmox-nodes must hold public_key (an ssh-ed25519 key)."
+    - name: Require an ed25519 controller key
+      ansible.builtin.assert:
+        that: _bnt_public_key is match('^ssh-ed25519 [A-Za-z0-9+/=]+( [^\n]*)?\n?\Z')
+        fail_msg: "Refusing: secret/services/ssh/proxmox-nodes must hold public_key (an ssh-ed25519 key)."
+        quiet: true
 
 - name: Bootstrap CA trust on the Proxmox node
   hosts: "{{ target_node | default('proxmox_nodes_unnamed') }}"

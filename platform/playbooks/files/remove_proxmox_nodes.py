@@ -15,6 +15,7 @@ cloud-init password or a key. For the cluster files it prints the file and the l
 """
 
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -30,9 +31,12 @@ ADDRESS = re.compile(r"[A-Za-z0-9][A-Za-z0-9.:-]*\Z")
 CONFIG_FILE = re.compile(r"([1-9][0-9]*)\.conf\Z")
 DISK_LINE = re.compile(r"(?:ide|sata|scsi|virtio|efidisk|tpmstate|unused)[0-9]+:")
 CD_SLOT = re.compile(r"((?:ide|sata|scsi)[0-9]+):\s*(.*)\Z")
-CLOUD_INIT = re.compile(r"(?:.*[:/])?vm-[0-9]+-cloudinit(?:\.(?:raw|qcow2|vmdk))?\Z")
+# The same line as in vm_boot.py, where its source is named. A test compares the two.
+CLOUDINIT = re.compile(r"[:/](?:vm-[0-9]+-)?cloudinit(?:\.(?:raw|qcow2?|qed|vmdk|cloop))?\Z")
 GUEST_KINDS = ("qemu-server", "lxc")
 COPIES = "/root/agent-cloud-removed-nodes"
+# The one list of keys that may log in as root on every node of the cluster.
+KEYS = "/etc/pve/priv/authorized_keys"
 POLL_SECONDS = 3
 
 
@@ -165,15 +169,11 @@ class Files:
         return sorted(found)
 
     def matching(self, patterns):
-        """The files that match, as (path on the node, path to open). Only the file name can hold a star."""
+        """The files that match, as (path on the node, path to open)."""
         for pattern in patterns:
-            folder, _, last = pattern.rpartition("/")
-            head, star, tail = last.partition("*")
-            where = self.at(folder)
-            for entry in sorted(os.listdir(where)) if os.path.isdir(where) else []:
-                hit = entry.startswith(head) and entry.endswith(tail) if star else entry == last
-                if hit and os.path.isfile(f"{where}/{entry}"):
-                    yield f"{folder}/{entry}", f"{where}/{entry}"
+            for path in sorted(glob.glob(glob.escape(self.root) + pattern)):
+                if os.path.isfile(path):
+                    yield path.removeprefix(self.root), path
 
     def mentions(self, patterns, regex):
         """Each place where a line matches, as (file and line number, the text that matched)."""
@@ -230,7 +230,7 @@ def file_reasons(files, remove, keep, guests):
             for slot, text in (match.groups() for match in map(CD_SLOT.match, lines) if match):
                 volume, *options = [part.strip() for part in text.split(",")]
                 volume = volume.removeprefix("file=")
-                if "media=cdrom" in options and volume not in ("none", "cdrom") and not CLOUD_INIT.match(volume):
+                if "media=cdrom" in options and volume not in ("none", "cdrom") and not CLOUDINIT.search(volume):
                     reasons.append(f"The VM {vmid} starts at boot and holds a CD in {slot}.")
     return reasons
 
@@ -239,17 +239,43 @@ def guest_words(guests):
     return re.compile(r"(?<![0-9])(?:" + "|".join(map(str, guests)) + r")(?![0-9])")
 
 
-def notices(files, remove, guests):
-    """What the reader should know but what does not stop the removal."""
+def key_lines(files):
+    """Each line of KEYS as (node, line). The node is None when the line is not the root key of a node.
+
+    A node makes its key with ssh-keygen and no comment of its own (pve-cluster, `src/PVE/Cluster/Setup.pm`), so the
+    line ends with root@<host name>.
+    """
+    path = files.at(KEYS)
+    if not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="\n") as handle:
+        lines = list(handle)
     found = []
-    keys = files.at("/etc/pve/priv/authorized_keys")
-    ends = tuple(f"@{node}" for node in remove)
-    count = sum(line.rstrip().endswith(ends) for line in read_lines(keys)) if os.path.isfile(keys) else 0
-    if count:
-        found.append(
-            f"{count} lines of /etc/pve/priv/authorized_keys belong to removed nodes. "
-            "These keys stay valid for root on the whole cluster after the removal."
-        )
+    for line in lines:
+        user, _, host = (line.split() or [""])[-1].partition("@")
+        found.append((host.split(".")[0] if user == "root" else None, line))
+    return found
+
+
+def remove_keys(files, remove):
+    """Rewrite KEYS without the root keys of the removed nodes, through a rename, as Proxmox writes this file."""
+    path = files.at(KEYS)
+    partial = f"{path}.tmp.{os.getpid()}"
+    kept = "".join(line for node, line in key_lines(files) if node not in remove)
+    with os.fdopen(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as handle:
+        handle.write(kept.encode("utf-8", "surrogateescape"))
+    os.replace(partial, path)
+    if any(node in remove for node, _ in key_lines(files)):
+        raise RefusedError([f"{KEYS} still holds a root key of a removed node."])
+
+
+def notices(files, plan, guests):
+    """What the reader should know but what does not stop the removal."""
+    found = [
+        f"No line of {KEYS} ends with root@{row['name']}. A key of this node under another name stays valid."
+        for row in plan["nodes"]
+        if row["in_node_list"] and not row["root_keys"]
+    ]
     if guests:
         found += [
             f"{where} still names the guest {word}."
@@ -264,6 +290,7 @@ def make_plan(files, remove, keep, guests):
     reasons = cluster_reasons(cluster, remove, keep) + file_reasons(files, remove, keep, guests)
     if reasons:
         raise RefusedError(reasons)
+    owners = [node for node, _ in key_lines(files)]
     plan_guests = []
     for node in remove:
         for vmid, kind, path in files.configs(node):
@@ -284,19 +311,22 @@ def make_plan(files, remove, keep, guests):
                 "nodeid": str(cluster.listed[node].get("nodeid")) if node in cluster.listed else None,
                 "in_node_list": node in cluster.listed,
                 "folder_exists": os.path.isdir(files.folder(node)),
+                "root_keys": owners.count(node),
             }
             for node in remove
         ],
         "guests": plan_guests,
     }
-    plan["nothing_to_do"] = not any(row["in_node_list"] or row["folder_exists"] for row in plan["nodes"])
+    plan["nothing_to_do"] = not any(
+        row["in_node_list"] or row["folder_exists"] or row["root_keys"] for row in plan["nodes"]
+    )
     plan["sha256"] = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
     now, after = len(cluster.listed), len(keep)
     plan["votes"] = (
         f"With one vote per node, the cluster needs {now // 2 + 1} of {now} votes now "
         f"and {after // 2 + 1} of {after} after the removal."
     )
-    plan["notices"] = notices(files, remove, guests)
+    plan["notices"] = notices(files, plan, guests)
     return plan
 
 
@@ -332,12 +362,12 @@ def copy_guests(files, node):
     return [keep_copy(files, path, f"{node}/{kind}/{vmid}.conf") for vmid, kind, path in files.configs(node)]
 
 
-def copy_corosync(files):
-    """Every removal changes corosync.conf, so the name of each copy holds the start of its sha256."""
-    source = files.at("/etc/pve/corosync.conf")
+def copy_shared(files, path):
+    """Copy a file that the removal changes. The name of the copy holds the start of its sha256, so each state stays."""
+    source = files.at(path)
     with open(source, "rb") as handle:
         digest = hashlib.sha256(handle.read()).hexdigest()
-    return keep_copy(files, source, f"corosync.conf.{digest[:12]}")
+    return keep_copy(files, source, f"{os.path.basename(path)}.{digest[:12]}")
 
 
 def wait_until_gone(node, keep, wait):
@@ -369,12 +399,14 @@ def delete_node(node):
 
 
 def apply(files, plan, remove, keep, wait):
-    """Copy, remove the nodes one at a time, then remove the folders. Stop at the first surprise."""
+    """Copy, remove the nodes one at a time, then their root keys, then their folders. Stop at the first surprise."""
     listed = [row["name"] for row in plan["nodes"] if row["in_node_list"]]
     folders = [row["name"] for row in plan["nodes"] if row["folder_exists"]]
+    keys = any(row["root_keys"] for row in plan["nodes"])
     todo = [
-        "copy the guest configs and corosync.conf",
+        "copy the files that change or go away",
         *(f"remove the node {node} from the cluster" for node in listed),
+        *([f"remove the root keys of the removed nodes from {KEYS}"] if keys else []),
         *(f"remove the folder /etc/pve/nodes/{node}" for node in folders),
     ]
     done = []
@@ -382,7 +414,8 @@ def apply(files, plan, remove, keep, wait):
     try:
         for node in folders:
             result["copies"] += copy_guests(files, node)
-        result["copies"].append(copy_corosync(files))
+        shared = ["/etc/pve/corosync.conf", *([KEYS] if keys else [])]
+        result["copies"] += [copy_shared(files, path) for path in shared]
         done.append(todo.pop(0))
         for node in listed:
             reasons = cluster_reasons(Cluster(), remove, keep)
@@ -391,12 +424,13 @@ def apply(files, plan, remove, keep, wait):
             result["pvecm"].append(delete_node(node))
             wait_until_gone(node, keep, wait)
             done.append(todo.pop(0))
+        if keys:
+            remove_keys(files, remove)
+            done.append(todo.pop(0))
         for node in folders:
             # A config that changed since the first copy stops the run here, before its folder goes away.
             copy_guests(files, node)
             folder = files.folder(node)
-            if os.path.islink(folder):
-                raise RefusedError([f"/etc/pve/nodes/{node} is not a real folder."])
             shutil.rmtree(folder)
             if os.path.lexists(folder):
                 raise RefusedError([f"/etc/pve/nodes/{node} is still there after its removal."])
