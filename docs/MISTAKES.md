@@ -290,7 +290,7 @@ and why.
 | 10.41 | A Python read-back that Deploy Authentik renders for `ak shell` reached a pushed head with the suite green; `to_json` wrote JSON `true` into it, Python exited 1 on `NameError`, and the deploy read the crash as a failed check (widens 10.26) | Mechanism never exercised | 1 | Instance: Test (`authentik_recovery_flows_playbook.rs` runs the rendered program under `python3`, mutation-checked); class Convention |
 | 10.42 | A post-apply guard in Apply Cloudflare Tofu ran after a failed `tofu apply` and failed first with "no receipt", so the run never reached the assert that names `apply_rc`, and a live diagnosis run was needed to find what the apply had left | Mechanism never exercised | 1 | Instance: Test (`cloudflare_mail_tofu_run_playbook.rs`, fake `tofu apply` and post-apply `tofu show` exiting 1, mutation-checked); the Grafana zero-diff proof half and the class Convention |
 | 10.43 | Five start-at-boot guests kept their install CD on the cluster's shared storage; after a power cut that storage came up one to two minutes after the guests, and Caddy, Semaphore and honcho stayed stopped | Mechanism never exercised | 1 | Playbook (`Converge Proxmox VM Boot (Dev)` empties such a drive) + test (`vm_boot.rs`); a daily check of it is not built |
-| 10.44 | Closed a boot fix after deploying one of the two hosts that need it; the other lost its name entry at the next power cut and its inference check failed every five minutes | Mechanism never exercised | 1 | Convention (a check in `Verify Service Persistence` is planned) |
+| 10.44 | Closed a boot fix after deploying one of the two hosts that need it; the other lost its name entry at the next power cut and its inference check failed every five minutes | Mechanism never exercised | 1 | Playbook (`Verify Service Persistence` refuses an entry the next boot removes) + test (`test_persistence_group_verdict.py`); listing the hosts is convention |
 | 11.1 | 76 assertions across the suite could never fail — `!` and `[[ ]]` are exempt from `set -e` | False-green test | 2 | **Ratchet test** (`test_assertions_are_real.bats` + `known_inert_assertions.txt`) |
 | 11.2 | Sourced a config file instead of reading it, turning every credential into shell code | Live-state damage | 1 | Test |
 | 11.3 | Committed without running the suite — third occurrence (repeat 2026-10-15: `SKIP_TESTS=1` justified by an unchecked "the suites do not cover this") | Process | 2 | Pre-push hook (status note 2026-10-02) |
@@ -9119,7 +9119,7 @@ detector; nothing lists the requests a client makes on its own before a refresh 
 
 **The rule.** A fix for what a host does at boot is done when every host it applies to has it. List those hosts from the inventory in the item's done criteria, and read the result on each one.
 
-**Enforced by.** Convention. Planned: `Verify Service Persistence` refuses a host whose name entry stands in `/etc/hosts` but not in the template that rebuilds it.
+**Enforced by.** Playbook and test for the lost entry: `Verify Service Persistence` refuses a host whose name entry stands in `/etc/hosts` but not in the template that rebuilds it (`platform/tests/test_persistence_group_verdict.py`, `test_a_name_entry_the_next_boot_would_remove_fails_and_is_named_without_its_address`). Listing the hosts in the done criteria is convention.
 
 ## 11. The largest one
 

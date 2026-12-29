@@ -177,3 +177,34 @@ These planned changes are tracked in Plane and are not built:
 - AC-1555: the cluster shuts down cleanly on UPS battery.
 - AC-1556: a node that stays off is powered on through its management port (for example IPMI or
   iDRAC).
+
+## 7. Take a retired node out of the cluster
+
+A node that stays off still counts as a vote. The cluster then needs more of the working nodes
+before it starts any guest after a power cut. The limits and every refusal are in the header of
+`platform/playbooks/remove-proxmox-nodes.yml`.
+
+1. Declare the nodes in site-config's `proxmox_nodes_to_remove`, which must also stand in
+   `proxmox_nodes_kept_off`, and the guests that go away with them in `proxmox_guests_to_remove`.
+   Sync the inventory.
+2. Take the power cord of each of these nodes out. A removed node that starts again in this network
+   with its old configuration can break the cluster.
+3. Launch `Remove Proxmox Nodes (Dev)` with Dry run on, `expected_repository_sha` set to the
+   reviewed `dev` commit and `target_node` set to one node that stays. Read the plan: the nodes,
+   each guest with its name and disks, and the votes needed before and after.
+4. The operator starts the real run: Dry run off, the same fields, and `confirm_remove` set to the
+   sha256 of that plan. No backup job may run at that time, and no node may be down.
+5. If the run stops, its output lists what is done and what is not. Launch the dry run again; it
+   plans the rest.
+6. Then remove the nodes from site-config: `proxmox_nodes_to_remove`, `proxmox_guests_to_remove`,
+   `proxmox_nodes_kept_off`, and `proxmox_node_boot_delay` if a node stands there.
+
+What the removal leaves behind:
+
+- The configs of the removed guests and `corosync.conf`, in `/root/agent-cloud-removed-nodes` on
+  the node the run used.
+- The guests' disks, on the removed nodes' own drives.
+- The guests' backup archives. `Clean Up Proxmox Backup Archives (Dev)` counts them as archives of
+  guests that no longer exist.
+- The removed nodes' SSH keys in `/etc/pve/priv/authorized_keys`, which stay valid for root on
+  every node. The dry run counts these lines; removing them is separate work.
