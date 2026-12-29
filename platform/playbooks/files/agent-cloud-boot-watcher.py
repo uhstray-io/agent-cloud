@@ -31,7 +31,8 @@ MAX_TRIES = 5
 TASK_LIMIT = 500
 # Seconds. TimeoutStartSec in the unit file must be longer than all of them together.
 READ_BUDGET = 480
-READ_TIMEOUT = 60
+# A node that hangs is given up after one of these. So ten of them together must stay well below READ_BUDGET.
+READ_TIMEOUT = 30
 START_BUDGET = 240
 START_TIMEOUT = 150
 

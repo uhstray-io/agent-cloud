@@ -694,12 +694,10 @@ fn a_guest_that_the_confirmed_plan_did_not_list_keeps_its_folder() {
     assert_eq!(pve.folders(), ALL);
 }
 
-#[test]
-fn a_guest_that_appears_after_the_last_check_is_not_lost_and_the_next_run_goes_on() {
-    // Arrange: the config of guest 102 appears right after the second copy of the folder of n4.
-    let pve = Pve::new();
-    pve.state(
-        "patch",
+/// The config of guest 102 appears after the second copy of the folder of n4, and after its guest folder is gone.
+const LATE_GUEST: [(&str, &str); 2] = [
+    (
+        "n4/lxc",
         r#"
 copy, seen = copy_guests, []
 def copy_guests(files, node, planned):
@@ -710,14 +708,40 @@ def copy_guests(files, node, planned):
             handle.write("hostname: late\n")
     return copies
 "#,
-    );
+    ),
+    (
+        "nodes/n4'",
+        r#"
+rmdir, seen = os.rmdir, []
+def rmdir_then_late(path, **options):
+    rmdir(path, **options)
+    if str(path).endswith("n4/lxc") and not seen:
+        seen.append(path)
+        os.mkdir(path)
+        with open(path + "/102.conf", "w") as handle:
+            handle.write("hostname: late\n")
+os.rmdir = rmdir_then_late
+"#,
+    ),
+];
+
+#[test]
+fn a_guest_that_appears_after_the_last_check_is_not_lost_and_the_next_run_goes_on() {
+    for (folder, patch) in LATE_GUEST {
+        a_late_guest_is_not_lost(folder, patch);
+    }
+}
+
+fn a_late_guest_is_not_lost(folder: &str, patch: &str) {
+    let pve = Pve::new();
+    pve.state("patch", patch);
     // Act
     let (ok, answer) = pve.confirmed();
     // Assert
     assert!(!ok, "{answer}");
     let stopped = answer["stopped"].as_str().unwrap();
     assert!(
-        stopped.contains("not empty") && stopped.contains("n4/lxc"),
+        stopped.contains("not empty") && stopped.contains(folder),
         "{stopped}"
     );
     let late = pve.at("etc/pve/nodes/n4/lxc/102.conf");

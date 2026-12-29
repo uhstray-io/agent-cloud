@@ -441,13 +441,21 @@ def apply(files, plan, remove, keep, wait):
             done.append(todo.pop(0))
         for node in folders:
             # Copied again: a config that is new or changed since the first copy stops the run here. Only the copied
-            # configs are deleted by name, so one that appears after this makes rmdir fail and is not lost.
+            # configs are deleted, each by name, and a guest folder is never deleted with what is in it. So a config
+            # that appears after this makes an rmdir fail and is not lost.
             folder = files.folder(node)
             for path in copy_guests(files, node, planned):
                 os.unlink(path)
             for _, guests in files.guest_folders(node):
                 os.rmdir(guests)
-            shutil.rmtree(folder)
+            for entry in list(os.scandir(folder)):
+                if entry.name in GUEST_KINDS:
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path)
+                else:
+                    os.unlink(entry.path)
+            os.rmdir(folder)
             if os.path.lexists(folder):
                 raise RefusedError([f"/etc/pve/nodes/{node} is still there after its removal."])
             done.append(todo.pop(0))

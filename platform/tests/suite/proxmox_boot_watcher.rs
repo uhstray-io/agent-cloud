@@ -603,6 +603,28 @@ fn a_node_that_does_not_answer_does_not_stop_the_others() {
 }
 
 #[test]
+fn nine_nodes_that_hang_do_not_cost_the_tenth_its_start() {
+    // Arrange: all nine are read before n2.
+    let site = Site::after_power_cut();
+    for number in 1..=9 {
+        site.node(&format!("m{number}"), Some(900));
+    }
+    let hang = "ask, clock = m.pvesh, [0]\n\
+                m.time.monotonic = lambda: clock[0]\n\
+                def pvesh(*args, **limits):\n    \
+                    if args[1].startswith('/nodes/m'):\n        \
+                        clock[0] += limits['timeout']\n        \
+                        raise m.subprocess.TimeoutExpired(args, limits['timeout'])\n    \
+                    return ask(*args, **limits)\n\
+                m.pvesh = pvesh";
+    // Act
+    let run = site.run_with(hang, &[]);
+    // Assert
+    assert_eq!(site.starts(), ["n2/101"], "{}", run.out);
+    assert!(run.out.contains("watcher: m1, m2, m3"), "{}", run.out);
+}
+
+#[test]
 fn a_node_that_is_read_too_late_gets_no_start_and_the_others_still_do() {
     // Arrange: each read takes a quarter of the time for reads, so it ends while n3 is read.
     let site = Site::after_power_cut();
@@ -630,10 +652,12 @@ fn a_node_that_is_read_too_late_gets_no_start_and_the_others_still_do() {
 
 #[test]
 fn a_node_with_a_full_page_of_tasks_gets_no_start() {
-    // Arrange: the page holds the failed start of vm 101 and no more, so a good one could be missing from it.
+    // Arrange: a person stopped vm 101 after a good start, and two failed ones fill the page before that one.
     let site = Site::after_power_cut();
+    site.task("n2", "qmstart", "101", 650, Some((645, "OK")));
+    site.tried("n2", 101, 300, FAILED);
     // Act
-    let run = site.run_with("m.TASK_LIMIT = 1", &[]);
+    let run = site.run_with("m.TASK_LIMIT = 2", &[]);
     // Assert
     assert!(site.starts().is_empty(), "{}", run.out);
     assert!(

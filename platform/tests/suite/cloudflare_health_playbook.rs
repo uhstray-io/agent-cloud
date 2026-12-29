@@ -268,8 +268,8 @@ fn the_https_check_names_port_443() {
 #[test]
 fn the_health_check_ignores_the_region_cloudflare_picks() {
     let health_tf = text::read("platform/infra/cloudflare/health.tf");
-    // A block comment could hold the line below.
-    text::refute_text("platform/infra/cloudflare/health.tf", "/*");
+    let block_comment = regex::Regex::new(r"(?s)/\*.*?(\*/|\z)").unwrap();
+    let health_tf = block_comment.replace_all(&health_tf, "");
     let check = health_tf
         .split("resource \"cloudflare_healthcheck\" \"public\" {")
         .nth(1)
