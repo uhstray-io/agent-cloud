@@ -82,6 +82,40 @@ def test_every_host_passing_records_a_pass(tmp_path):
     assert result["evidence"]["linger"] == {"alpha-local": "not-applicable", "beta-local": "not-applicable"}
 
 
+# --- a name entry must also stand in the template cloud-init rebuilds /etc/hosts from (docs/MISTAKES.md 10.44) ---
+ENTRY = "192.0.2.7 api.example.test # agent-cloud-managed: agw-probe (interim, task 7.2)\n"
+# The unmarked line is a person's own; this repository answers only for the lines it wrote.
+HOSTS = "127.0.0.1 localhost\n192.0.2.9 other.example.test\n"
+
+
+def _names_run(tmp_path, template: str | None, *extra):
+    etc = tmp_path / "root/etc"
+    (etc / "cloud/templates").mkdir(parents=True)
+    (etc / "hosts").write_text(HOSTS + ENTRY)
+    if template is not None:
+        (etc / "cloud/templates/hosts.debian.tmpl").write_text(template)
+    return _run(tmp_path, {"alpha-local": "/srv/good"}, "-e", f"persistence_etc_prefix={tmp_path / 'root'}", *extra)
+
+
+@pytest.mark.parametrize("check", [False, True])
+@pytest.mark.parametrize("template", ["127.0.0.1 localhost\n", ENTRY.replace("192.0.2.7", "192.0.2.8")])
+def test_a_name_entry_the_next_boot_would_remove_fails_and_is_named_without_its_address(tmp_path, template, check):
+    proc = _names_run(tmp_path, template, *(["--check"] if check else []))
+    assert proc.returncode != 0, proc.stdout[-3000:]
+    error = _result(proc.stdout)["error"]
+    assert error.startswith("alpha-local: name entry in /etc/hosts but not in the template"), error
+    assert error.endswith(": api.example.test"), error
+    assert "192.0.2" not in error and "other.example.test" not in error, error
+
+
+@pytest.mark.parametrize("template", ["127.0.0.1 localhost\n" + ENTRY, None])
+def test_a_name_entry_that_survives_a_boot_passes(tmp_path, template):
+    # None: a host without cloud-init has no template, and nothing rebuilds its /etc/hosts.
+    proc = _names_run(tmp_path, template)
+    assert proc.returncode == 0, proc.stdout[-3000:]
+    assert _result(proc.stdout)["status"] == "pass"
+
+
 def test_an_absent_target_group_is_refused_not_a_silent_pass(tmp_path):
     proc = _run(tmp_path, {"alpha-local": "/srv/good"}, "-e", "target_service=no_such_svc")
     assert proc.returncode != 0

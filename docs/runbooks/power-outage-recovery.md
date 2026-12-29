@@ -125,7 +125,7 @@ Set `target_service` to `<name>_svc` for each service group.
    settings, `docker.service` included, and restarts nothing. Without it, `Verify Service
    Persistence (Dev)` fails on a Docker host whose `docker.service` is not enabled.
 2. Run `Verify Service Persistence (Dev)` on each group. It checks that every container starts at
-   boot.
+   boot, and that the name entries this repository wrote to `/etc/hosts` survive the next boot.
 3. Run `Verify Service Health` on each group. It checks that the service answers on its declared
    health URL. A group that declares neither `health_url` nor `service_url` with `health_path`
    fails it with "no declared health_url or service_url + health_path"
