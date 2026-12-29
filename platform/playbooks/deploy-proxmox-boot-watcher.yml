@@ -1,0 +1,246 @@
+---
+# Install agent-cloud-boot-watcher on one Proxmox node. Its timer runs it every five minutes as root: it starts the
+# start-at-boot virtual machines whose start failed after their node booted, on every node of the cluster, and reports
+# one power return to Discord. The program's own header (files/agent-cloud-boot-watcher.py) explains the rules.
+#
+#   ansible-playbook deploy-proxmox-boot-watcher.yml -e expected_repository_sha=<sha> -e target_node=<host>
+#
+# Inputs (inventory only, site-config; never extra vars):
+#   proxmox_boot_watcher_nodes  list of the nodes the watcher belongs on; target_node must be in it.
+#   proxmox_nodes_kept_off      list of node names kept off on purpose; the watcher does not report them as offline.
+# From OpenBao: the nodes' root password (tasks/proxmox-node-root-credentials.yml) and the Discord webhook URL,
+# secret/services/o11y:alert_discord_webhook_url.
+#
+# Every real run ends with the program's --prove: Proxmox is asked to start a machine that already runs on another
+# node, which changes nothing, and one test message goes to Discord. A failed proof fails the run.
+#
+# Check mode: logs in, runs the reviewed program with --look (it only reads), prints what it would do now, and writes
+# nothing on the node and nothing in OpenBao.
+
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+
+- name: Require the exact reviewed checkout
+  ansible.builtin.import_playbook: require-reviewed-checkout.yml
+  vars:
+    _reviewed_checkout_payload_paths:
+      - platform/playbooks/deploy-proxmox-boot-watcher.yml
+      - platform/playbooks/files/agent-cloud-boot-watcher.py
+      - platform/playbooks/files/agent-cloud-boot-watcher.service
+      - platform/playbooks/files/agent-cloud-boot-watcher.timer
+      - platform/playbooks/tasks/proxmox-node-root-credentials.yml
+      - platform/playbooks/tasks/proxmox-node-root-login.yml
+      - platform/playbooks/tasks/proxmox-node-root-cleanup.yml
+
+- name: Check the boot watcher inputs and read its credentials
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Refuse the inventory-only inputs as extra vars
+      ansible.builtin.assert:
+        that:
+          - "'proxmox_boot_watcher_nodes' not in ('' | extra_var_names)"
+          - "'proxmox_nodes_kept_off' not in ('' | extra_var_names)"
+          - "'o11y_watch_webhook_hosts' not in ('' | extra_var_names)"
+          - "'node_trust_prefix' not in ('' | extra_var_names)"
+        fail_msg: "proxmox_boot_watcher_nodes, proxmox_nodes_kept_off, o11y_watch_webhook_hosts and node_trust_prefix are declared in inventory only (site-config), never as extra vars."
+
+    - name: Require one node of proxmox_nodes that the watcher belongs on
+      ansible.builtin.assert:
+        that:
+          - groups.get('proxmox_nodes', []) | length > 0
+          - (target_node | default('') | string) in groups.get('proxmox_nodes', [])
+          - proxmox_boot_watcher_nodes | default([]) is not string
+          - (target_node | default('') | string) in (proxmox_boot_watcher_nodes | default([]))
+        fail_msg: >-
+          Refusing: target_node '{{ target_node | default('') }}' must be one host of group proxmox_nodes and be named
+          in the inventory list proxmox_boot_watcher_nodes.
+
+    - name: Require the nodes kept off to be a list
+      ansible.builtin.assert:
+        that:
+          - proxmox_nodes_kept_off | default([]) is sequence
+          - proxmox_nodes_kept_off | default([]) is not string
+          - proxmox_nodes_kept_off | default([]) is not mapping
+        fail_msg: "Refusing: proxmox_nodes_kept_off must be a list of node names."
+
+    - name: Read the root password of the node and pin its recorded host key
+      ansible.builtin.include_tasks: tasks/proxmox-node-root-credentials.yml
+      vars:
+        _pnr_target: "{{ target_node }}"
+
+    # The include above can already have made the scratch directory, and the node play that removes it does not run
+    # after a refusal here.
+    - name: Take the alert webhook, or remove the scratch directory and refuse
+      block:
+        - name: Read the alert webhook
+          ansible.builtin.uri:
+            url: "{{ _pnr_bao_url }}/v1/secret/data/services/o11y"
+            method: GET
+            follow_redirects: none
+            headers:
+              X-Vault-Token: "{{ _pnr_auth.json.auth.client_token }}"
+            status_code: [200]
+          register: _bwd_secret
+          no_log: true
+          check_mode: false
+          changed_when: false
+
+        - name: Keep the alert webhook
+          ansible.builtin.set_fact:
+            _bwd_webhook: "{{ _bwd_secret.json.data.data.alert_discord_webhook_url | default('') }}"
+          no_log: true
+
+        # The same rules as check-o11y-liveness.yml, which reports through the same webhook.
+        - name: Require a Discord webhook to report through
+          ansible.builtin.assert:
+            that:
+              - _bwd_webhook | length > 0
+              - _bwd_webhook | urlsplit('hostname') in (o11y_watch_webhook_hosts | default(['discord.com', 'discordapp.com']))
+              - _bwd_webhook | urlsplit('scheme') == 'https' or _bwd_webhook | urlsplit('hostname') in ['127.0.0.1', 'localhost']
+              - _bwd_webhook | urlsplit('path') is match('^/api(/v[0-9]+)?/webhooks/')
+            quiet: true
+          no_log: true
+      rescue:
+        - name: Remove the scratch directory of the refused run
+          ansible.builtin.include_tasks: tasks/proxmox-node-root-cleanup.yml
+
+        - name: Refuse a missing or malformed webhook
+          ansible.builtin.fail:
+            msg: "Refusing: secret/services/o11y:alert_discord_webhook_url cannot be read, is missing or is not a Discord webhook; run Seed o11y Alert Webhook."
+
+- name: Install the boot watcher on the Proxmox node
+  hosts: proxmox_nodes
+  gather_facts: false
+  become: false
+  any_errors_fatal: true
+  tasks:
+    # The play names the whole group, so that the check for an empty group (docs/MISTAKES.md 2.21) covers it. These
+    # first tasks contact no node, and every node but target_node leaves the play here.
+    - name: Refuse a run that leaves out the target node
+      ansible.builtin.assert:
+        that: (target_node | default('') | string) in ansible_play_hosts_all
+        fail_msg: "Refusing: target_node '{{ target_node | default('') }}' is not in this run; a --limit leaves it out."
+        quiet: true
+      delegate_to: localhost
+
+    - name: Leave every other node alone
+      ansible.builtin.meta: end_host
+      when: inventory_hostname != (target_node | default('') | string)
+
+    # Again on this play: the play above does not run under a --limit that leaves localhost out.
+    - name: Refuse, on the node play, anything but one named watcher node
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname in groups.get('proxmox_nodes', [])
+          - inventory_hostname == (target_node | default('') | string)
+          - inventory_hostname in (proxmox_boot_watcher_nodes | default([]))
+        fail_msg: >-
+          Refusing on {{ inventory_hostname }}: the boot watcher goes on exactly one host of proxmox_nodes, named by
+          target_node and by proxmox_boot_watcher_nodes.
+        quiet: true
+      delegate_to: localhost
+
+    - name: Refuse when the checks of the first play did not run
+      ansible.builtin.assert:
+        that:
+          - (hostvars['localhost']._pnr_bao_url | default('')) | length > 0
+          - (hostvars['localhost']._pnr_root_password | default('')) | length > 0
+          - (hostvars['localhost']._bwd_webhook | default('')) | length > 0
+        fail_msg: "Refusing: the input checks and the OpenBao read did not run (a --limit that leaves out localhost skips them)."
+        quiet: true
+      delegate_to: localhost
+
+    - name: Install the watcher, then remove the known_hosts scratch directory
+      block:
+        - name: Log in as root and check or record the host key
+          ansible.builtin.include_tasks: tasks/proxmox-node-root-login.yml
+
+        # The program comes over stdin, so check mode shows what it would do without a file on the node.
+        - name: Look at the cluster with the reviewed program
+          ansible.builtin.command:
+            argv:
+              - python3
+              - "-"
+              - --look
+              - --config
+              - "{{ node_trust_prefix | default('') }}/etc/agent-cloud-boot-watcher.json"
+            stdin: "{{ lookup('ansible.builtin.file', 'files/agent-cloud-boot-watcher.py') }}"
+          register: _bwd_look
+          check_mode: false
+          changed_when: false
+
+        - name: Show what the watcher would do now
+          ansible.builtin.debug:
+            msg: "{{ _bwd_look.stdout_lines + _bwd_look.stderr_lines }}"
+
+        - name: Place the program
+          ansible.builtin.copy:
+            src: files/agent-cloud-boot-watcher.py
+            dest: "{{ node_trust_prefix | default('') }}/usr/local/sbin/agent-cloud-boot-watcher"
+            mode: "0755"
+
+        - name: Write the config with the webhook
+          ansible.builtin.copy:
+            dest: "{{ node_trust_prefix | default('') }}/etc/agent-cloud-boot-watcher.json"
+            mode: "0600"
+            content: "{{ {'webhook': hostvars['localhost']._bwd_webhook, 'nodes_kept_off': proxmox_nodes_kept_off | default([])} | to_json }}\n"
+          no_log: true
+
+        - name: Place the service unit
+          ansible.builtin.copy:
+            src: files/agent-cloud-boot-watcher.service
+            dest: "{{ node_trust_prefix | default('') }}/etc/systemd/system/agent-cloud-boot-watcher.service"
+            mode: "0644"
+
+        - name: Place the timer unit
+          ansible.builtin.copy:
+            src: files/agent-cloud-boot-watcher.timer
+            dest: "{{ node_trust_prefix | default('') }}/etc/systemd/system/agent-cloud-boot-watcher.timer"
+            mode: "0644"
+
+        # Not in check mode: on a first run the unit is not there yet, and the module fails on a unit it cannot find.
+        - name: Enable and start the timer
+          ansible.builtin.systemd:
+            name: agent-cloud-boot-watcher.timer
+            daemon_reload: true
+            enabled: true
+            state: started
+          when: not ansible_check_mode
+
+        # On every real run: a proof that failed once must not be skipped by a second run that changes no file.
+        - name: Prove a start on another node and a message to Discord
+          ansible.builtin.command:
+            argv:
+              - "{{ node_trust_prefix | default('') }}/usr/local/sbin/agent-cloud-boot-watcher"
+              - --prove
+              - --config
+              - "{{ node_trust_prefix | default('') }}/etc/agent-cloud-boot-watcher.json"
+          register: _bwd_proof
+          changed_when: false
+          when: not ansible_check_mode
+
+        - name: Show the proof
+          ansible.builtin.debug:
+            msg: "{{ _bwd_proof.stdout_lines }}"
+          when: not ansible_check_mode
+
+        - name: Read the state of the timer
+          ansible.builtin.command:
+            argv: [systemctl, "{{ item }}", agent-cloud-boot-watcher.timer]
+          loop: [is-enabled, is-active]
+          register: _bwd_timer
+          changed_when: false
+          failed_when: false
+          when: not ansible_check_mode
+
+        - name: Require the timer to be enabled and active
+          ansible.builtin.assert:
+            that: _bwd_timer.results | map(attribute='stdout') | list == ['enabled', 'active']
+            fail_msg: "agent-cloud-boot-watcher.timer is {{ _bwd_timer.results | map(attribute='stdout') | join(' and ') }}, not enabled and active."
+          when: not ansible_check_mode
+      always:
+        - name: Remove the scratch directory of the pinned host key
+          ansible.builtin.include_tasks: tasks/proxmox-node-root-cleanup.yml
