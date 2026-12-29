@@ -44,6 +44,11 @@ Do these checks before the next power loss, and again after any change to a node
      Proxmox UI; HA ignores `onboot` and the start order anyway (section 11 of
      `plan/architecture/05-platform-infra.md`).
    - The plan also lists undeclared guests; that list is information.
+   - A declared start-at-boot guest whose CD drive holds an image on shared storage is an
+     operation too: after a power loss that storage can come up later than the guest, and Proxmox
+     tries each guest once. The real run empties the drive. `cloudinit_on_shared` lists guests
+     whose cloud-init drive is on shared storage; the converge never empties one, so move that
+     drive to storage on the guest's own node.
 4. If the plan has operations, read its `startup_extra` list first. Each guest listed there carries
    a shutdown delay (`down`) in its live startup setting, or a startup setting the converge cannot
    parse. A real run that rewrites or removes that guest's startup drops its `down` value
@@ -60,8 +65,11 @@ own start-at-boot guests, in their declared order, after its boot delay.
    UPS (an uninterruptible power supply). Remote power-on is not built yet (section 6).
 2. Once the nodes are up, check Ceph health once, in the Proxmox UI, and note whether the Ceph
    flag `noout` is set. Do not clear it yet: see section 3, step 4.
-3. A guest that stays stopped has to be started by hand in the Proxmox UI: no template here
-   starts one, and `Recover VM Guest (Dev)` refuses a VM that is not running
+3. Compare the guests that run with those declared `onboot: true` in site-config's
+   `proxmox_vm_boot`: Proxmox ends a node's start-at-boot task as "OK" even when a guest in it
+   failed to start, so the task status does not tell you. Leave a guest declared `onboot: false`
+   stopped. An expected guest that stays stopped has to be started by hand in the Proxmox UI: no
+   template here starts one, and `Recover VM Guest (Dev)` refuses a VM that is not running
    (`platform/playbooks/recover-vm-guest.yml`, "Refuse to reset a VM that is not running"). Start
    it and wait until Proxmox reports it `running`. Start the Semaphore guest first if it is
    stopped, and confirm that Semaphore answers before you launch any template.
