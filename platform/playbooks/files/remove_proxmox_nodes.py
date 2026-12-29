@@ -157,12 +157,16 @@ class Files:
         base = self.at("/etc/pve/nodes")
         return sorted(os.listdir(base)) if os.path.isdir(base) else []
 
+    def guest_folders(self, node):
+        """The folders of one node that hold guest configs, as (kind, path)."""
+        folders = [(kind, f"{self.folder(node)}/{kind}") for kind in GUEST_KINDS]
+        return [(kind, path) for kind, path in folders if os.path.isdir(path)]
+
     def configs(self, node):
         """Each guest config of one node as (vmid, kind, path)."""
         found = []
-        for kind in GUEST_KINDS:
-            folder = f"{self.folder(node)}/{kind}"
-            for entry in os.listdir(folder) if os.path.isdir(folder) else []:
+        for kind, folder in self.guest_folders(node):
+            for entry in os.listdir(folder):
                 match = CONFIG_FILE.match(entry)
                 if match:
                     found.append((int(match[1]), kind, f"{folder}/{entry}"))
@@ -441,9 +445,8 @@ def apply(files, plan, remove, keep, wait):
             folder = files.folder(node)
             for path in copy_guests(files, node, planned):
                 os.unlink(path)
-            for kind in GUEST_KINDS:
-                if os.path.isdir(f"{folder}/{kind}"):
-                    os.rmdir(f"{folder}/{kind}")
+            for _, guests in files.guest_folders(node):
+                os.rmdir(guests)
             shutil.rmtree(folder)
             if os.path.lexists(folder):
                 raise RefusedError([f"/etc/pve/nodes/{node} is still there after its removal."])

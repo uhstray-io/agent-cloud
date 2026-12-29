@@ -273,11 +273,10 @@ def collect(now, resources):
             if not ended or is_reported(now, ended, last):
                 tasks_by_node[node] = tasks + tasks_since(node, "qmstart", anchor["starttime"])
             if ended and now - ended < START_WINDOW:
-                for vm in machines(resources):
-                    if vm["node"] == node and vm["status"] == "stopped":
-                        check_time()
-                        if starts_at_boot(node, vm["vmid"]):
-                            onboot_vmids.add(int(vm["vmid"]))
+                for vm in [vm for vm in machines(resources) if vm["node"] == node and vm["status"] == "stopped"]:
+                    check_time()
+                    if starts_at_boot(node, vm["vmid"]):
+                        onboot_vmids.add(int(vm["vmid"]))
         except ReadError as error:
             # Half an answer is worse than none: without the start tasks a machine that a person stopped looks untried.
             del tasks_by_node[node]

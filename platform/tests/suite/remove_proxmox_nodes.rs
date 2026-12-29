@@ -214,14 +214,14 @@ exit "$(cat "$STATE/ping_exit")"
     /// Sends the program to `python3 -` over stdin, as the playbook does. The state file `patch`, when there is one,
     /// holds Python that runs before `main`.
     fn send(&self, mode: &str, config: &Value) -> std::process::Output {
+        let main = "if __name__ ==";
         let program = std::fs::read_to_string(repo::path(PROGRAM)).unwrap();
-        let (code, main) = program.rsplit_once("if __name__ ==").unwrap();
         let patch = std::fs::read_to_string(self.tmp.path().join("patch")).unwrap_or_default();
         scrubbed("python3", self.tmp.path())
             .env("PATH", &self.path)
             .args(["-", mode, &config.to_string(), "--wait", "1", "--root"])
             .arg(self.root())
-            .write_stdin(format!("{code}{patch}\nif __name__ =={main}"))
+            .write_stdin(program.replacen(main, &format!("{patch}\n{main}"), 1))
             .assert()
             .get_output()
             .clone()
