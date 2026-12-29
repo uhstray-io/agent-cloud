@@ -392,6 +392,44 @@ fn starts_end_after_one_hour_and_the_node_leaves_the_message_after_two() {
     }
 }
 
+/// If each node left the message by itself, one power return would send a new message per node two hours later.
+#[test]
+fn the_nodes_of_one_power_return_leave_the_message_together() {
+    for (last, n2_named) in [(2 * HOUR - 60, true), (2 * HOUR + 60, false)] {
+        // Arrange: n2 failed a start and runs now, n3 ended its start run half an hour later, n4 booted a day before.
+        let site = Site::new();
+        site.node("n2", Some(3 * HOUR));
+        site.vm(101, "n2", "running");
+        site.anchor("n2", last + 1800, "OK");
+        site.tried("n2", 101, last + 1800, FAILED);
+        site.task(
+            "n2",
+            "qmstart",
+            "101",
+            last + 1500,
+            Some((last + 1490, "OK")),
+        );
+        site.node("n3", Some(3 * HOUR));
+        site.anchor("n3", last, "OK");
+        site.node("n4", Some(27 * HOUR));
+        site.anchor("n4", 26 * HOUR, "OK");
+        // Act
+        let run = site.run(&[]);
+        // Assert
+        let second_start = run
+            .out
+            .contains("Needed a second start and run now: vm 101 m101 on n2.");
+        assert_eq!(second_start, n2_named, "{last}: {}", run.out);
+        assert_eq!(
+            run.out.contains("booted: n2 ("),
+            n2_named,
+            "{last}: {}",
+            run.out
+        );
+        assert!(!run.out.contains("n4 ("), "{last}: {}", run.out);
+    }
+}
+
 // Which machine is started (decisions 4c and 4d) ----------------------------------------------------------------------
 
 #[test]

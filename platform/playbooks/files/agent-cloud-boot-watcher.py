@@ -93,6 +93,17 @@ def find_anchor(tasks):
     return min((t for t in tasks if t["type"] == "startall"), key=lambda t: t["starttime"], default=None)
 
 
+def last_end(tasks_by_node):
+    """Return when the last of the nodes' first start runs ended."""
+    anchors = [find_anchor(tasks) for tasks in tasks_by_node.values()]
+    return max((a["endtime"] for a in anchors if a and a.get("endtime")), default=0)
+
+
+def is_reported(now, ended, last):
+    """The nodes of one power return leave the message together, or each one that leaves would send a new message."""
+    return now - last < REPORT_WINDOW and last - ended < REPORT_WINDOW
+
+
 def is_good(task):
     return bool(task.get("endtime")) and str(task.get("status")).startswith(("OK", "WARNINGS"))
 
@@ -105,7 +116,7 @@ def decide(now, status, resources, tasks_by_node, onboot_vmids):
     `given_up` (with the number of failed tries).
     """
     result = {"start": [], "starting": [], "booted": [], "recovered": [], "down": [], "given_up": []}
-    uptimes = online_nodes(resources)
+    uptimes, last = online_nodes(resources), last_end(tasks_by_node)
     for node, tasks in sorted(tasks_by_node.items()):
         anchor = find_anchor(tasks)
         if anchor is None:
@@ -117,7 +128,7 @@ def decide(now, status, resources, tasks_by_node, onboot_vmids):
             result["starting"].append(node)
             result["booted"].append((node, anchor["starttime"]))
             continue
-        if now - ended >= REPORT_WINDOW:
+        if not is_reported(now, ended, last):
             continue
         result["booted"].append((node, anchor["starttime"]))
         for vm in sorted((m for m in machines(resources) if m["node"] == node), key=lambda m: int(m["vmid"])):
@@ -212,18 +223,31 @@ def compose(now, status, resources, tasks_by_node, onboot_vmids, kept_off, unrea
 def collect(now, resources):
     """Read the tasks of the nodes that booted lately, and which of their stopped machines start at boot."""
     tasks_by_node, onboot_vmids, unreachable = {}, set(), set()
-    common = {"source": "all", "limit": 500}
+
+    def read_tasks(node, kind, since):
+        return read(f"/nodes/{node}/tasks", typefilter=kind, since=int(since), source="all", limit=500)
+
+    def give_up(node, error):
+        print(f"{node}: {error}", file=sys.stderr)
+        unreachable.add(node)
+
     for node, uptime in sorted(online_nodes(resources).items()):
         if uptime >= READ_UPTIME:
             continue
         try:
-            since = int(now) - uptime - 120
-            tasks = read(f"/nodes/{node}/tasks", typefilter="startall", since=since, **common)
-            anchor = find_anchor(tasks)
-            if anchor and now - (anchor.get("endtime") or now) < REPORT_WINDOW:
-                since = int(anchor["starttime"])
-                tasks = tasks + read(f"/nodes/{node}/tasks", typefilter="qmstart", since=since, **common)
-            if anchor and anchor.get("endtime") and now - anchor["endtime"] < START_WINDOW:
+            tasks_by_node[node] = read_tasks(node, "startall", now - uptime - 120)
+        except ReadError as error:
+            give_up(node, error)
+    last = last_end(tasks_by_node)
+    for node, tasks in list(tasks_by_node.items()):
+        anchor = find_anchor(tasks)
+        if not anchor:
+            continue
+        ended = anchor.get("endtime")
+        try:
+            if not ended or is_reported(now, ended, last):
+                tasks_by_node[node] = tasks + read_tasks(node, "qmstart", anchor["starttime"])
+            if ended and now - ended < START_WINDOW:
                 for vm in machines(resources):
                     if vm["node"] == node and vm["status"] == "stopped":
                         config = read(f"/nodes/{node}/qemu/{vm['vmid']}/config")
@@ -231,10 +255,8 @@ def collect(now, resources):
                             onboot_vmids.add(int(vm["vmid"]))
         except ReadError as error:
             # Half an answer is worse than none: without the start tasks a machine that a person stopped looks untried.
-            print(f"{node}: {error}", file=sys.stderr)
-            unreachable.add(node)
-            continue
-        tasks_by_node[node] = tasks
+            del tasks_by_node[node]
+            give_up(node, error)
     return tasks_by_node, onboot_vmids, unreachable
 
 
