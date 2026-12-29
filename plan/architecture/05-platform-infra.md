@@ -1295,6 +1295,15 @@ marked shared, which counts as shared. A cloud-init drive stays too, because the
 on shared storage is only listed, under `cloudinit_on_shared`. A longer `startall-onboot-delay` does not replace this, because the delay
 also runs while the node still waits for the cluster's votes.
 
+A start can fail for other reasons, and Proxmox does not try again. The boot watcher does
+(`platform/playbooks/files/agent-cloud-boot-watcher.py`, installed by `Deploy Proxmox Boot Watcher
+(Dev)`). A systemd timer runs it every five minutes as root on the node that site-config's
+`proxmox_boot_watcher_nodes` names, and it acts on every node of the cluster. It reads what Proxmox
+itself recorded: a node's first `startall` task after its boot, and the start tasks since then. A guest
+that was started and stopped again is left alone, because a person may have stopped it. It runs on
+Proxmox and not in Semaphore, because Semaphore is itself a guest that may not have come back. It has
+no second copy: while its node is off, nothing is started a second time.
+
 The converge is not the only writer of `onboot`. Provision VM writes `onboot` from its own
 per-host `vm_onboot` when it configures a VM, and checks the live value against it afterwards
 (`platform/playbooks/provision-vm.yml`), so the two declarations can disagree and a Provision VM

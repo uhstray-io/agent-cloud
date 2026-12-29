@@ -54,6 +54,10 @@ Do these checks before the next power loss, and again after any change to a node
    parse. A real run that rewrites or removes that guest's startup drops its `down` value
    (header of `platform/playbooks/converge-proxmox-vm-boot.yml`). Then launch the template again
    with Dry run off and `confirm_apply` set to the sha256 the dry run printed.
+5. Check that the boot watcher still works on the node that site-config's
+   `proxmox_boot_watcher_nodes` names. Launch `Deploy Proxmox Boot Watcher (Dev)` with Dry run on,
+   then with Dry run off. Every real run ends with a proof and one test message in Discord. Do this
+   again after a reinstall of that node.
 
 ## 2. When power returns
 
@@ -65,11 +69,17 @@ own start-at-boot guests, in their declared order, after its boot delay.
    UPS (an uninterruptible power supply). Remote power-on is not built yet (section 6).
 2. Once the nodes are up, check Ceph health once, in the Proxmox UI, and note whether the Ceph
    flag `noout` is set. Do not clear it yet: see section 3, step 4.
-3. Compare the guests that run with those declared `onboot: true` in site-config's
+3. Read the message of the boot watcher in Discord. The watcher
+   (`platform/playbooks/files/agent-cloud-boot-watcher.py`) looks every five minutes and starts each
+   start-at-boot guest whose first start failed, for one hour after Proxmox's own try on that node
+   ended. The message names what it started and what is still down. No message within 15 minutes
+   after the nodes are up means that the watcher's own node, the internet link or the watcher is
+   down: go on without it.
+   Then compare the guests that run with those declared `onboot: true` in site-config's
    `proxmox_vm_boot`: Proxmox ends a node's start-at-boot task as "OK" even when a guest in it
    failed to start, so the task status does not tell you. Leave a guest declared `onboot: false`
-   stopped. An expected guest that stays stopped has to be started by hand in the Proxmox UI: no
-   template here starts one, and `Recover VM Guest (Dev)` refuses a VM that is not running
+   stopped. An expected guest that the watcher gave up on has to be started by hand in the Proxmox
+   UI: no template here starts one, and `Recover VM Guest (Dev)` refuses a VM that is not running
    (`platform/playbooks/recover-vm-guest.yml`, "Refuse to reset a VM that is not running"). Start
    it and wait until Proxmox reports it `running`. Start the Semaphore guest first if it is
    stopped, and confirm that Semaphore answers before you launch any template.
