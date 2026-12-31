@@ -1,0 +1,14 @@
+agents|claude
+asset|plane-work-tracking|skills/plane-work-tracking/README.md|Reference for plane-work-tracking (README.md)|43c8866019d95d61881f21e8416e3b95f8606ddc58cf6fe4386dbd8fa58372a6
+base|.claude/settings.json|263:1005|045265061e132a4e07a3736c7cf55553d7f9c4c6e4471df590368feece4a16a5
+hook|plane-work-tracking|hooks/plane-binding.sh|Report the bound Plane module and open work|3b3ef0b38a806b30395b7dbaed044e568664aa675ff6a8c401b16de129f4b080|SessionStart
+package|plane-work-tracking|0.1.10|-|Coordinate Plane work items with repository sessions using Bash and Git
+pin|plane-work-tracking|direct|966210bc6766e54ae155f16104ce27225dfd93bd
+script|plane-work-tracking|skills/plane-work-tracking/scripts/claim.sh|Run with Bash during tracking to reserve claims and record work log progress in local Git configuration|9f3283744adea2a10adbcfb12d976ca29f0ef2762e6cb527b0fc110f0c5d12d8
+skill|plane-work-tracking|skills/plane-work-tracking/SKILL.md|Coordinate Plane work items with repository sessions using Bash and Git|939d43151bdb62a15c08f2ea92a2d4bf7c36571f5ccbcaa28c2042eab5bfba59
+source|plane-work-tracking|first-party|https://github.com/uhstray-io/huhhb|packages/plane-work-tracking|self|Uhstray.io|MIT|Use the files declared by this manifest at the selected hub commit
+write|.claude/settings.json|cf01e295c7873167a934ad522288f14d3f27b41ce2e94276e23934c4e78233b6
+write|.claude/skills/plane-work-tracking/README.md|43c8866019d95d61881f21e8416e3b95f8606ddc58cf6fe4386dbd8fa58372a6
+write|.claude/skills/plane-work-tracking/SKILL.md|939d43151bdb62a15c08f2ea92a2d4bf7c36571f5ccbcaa28c2042eab5bfba59
+write|.claude/skills/plane-work-tracking/scripts/claim.sh|9f3283744adea2a10adbcfb12d976ca29f0ef2762e6cb527b0fc110f0c5d12d8
+write|.huhhb/packages/plane-work-tracking/hooks/plane-binding.sh|3b3ef0b38a806b30395b7dbaed044e568664aa675ff6a8c401b16de129f4b080
