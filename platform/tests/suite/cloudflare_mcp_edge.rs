@@ -383,7 +383,9 @@ fn assert_skips_one_rule_for_the_exact_post(managed: &str, local: &str, path: &s
         r"^    action_parameters += local\.inference_exception_parameters$"
     ));
     assert!(exception.contains("logging = {"));
-    assert!(exception.contains("enabled = true"));
+    // The rule's own field, then the one inside `logging`, told apart by indentation.
+    assert!(any_line(&exception, r"^    enabled += true$"));
+    assert!(any_line(&exception, r"^      enabled += true$"));
     assert!(
         !exception.contains("phases"),
         "the rule must not skip a phase"

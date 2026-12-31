@@ -77,8 +77,8 @@ commands, which matched that rule. It has its own flag,
 A plan refuses any leading skip that is not exactly a declared exception, so changing an applied
 exception's fields takes two applies: flag off, then the new text with the flag on. After an apply,
 send the check below. The credential is a dummy, so no model is called: 401 means the request passed
-the edge and the gateway refused the key; 403 with `Attention Required!` means the rule still
-matches.
+the edge and the gateway refused the key; 403 with `Attention Required!` means the check failed. It
+does not say which rule refused the request: read Security Events for that.
 
 ```bash
 curl -sS -w '\n%{http_code}\n' "https://inference.<zone>/v1/chat/completions" \
