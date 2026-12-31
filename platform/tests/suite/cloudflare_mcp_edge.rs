@@ -371,30 +371,17 @@ fn assert_skips_one_rule_for_the_exact_post(managed: &str, local: &str, path: &s
         |line| line == "  }",
     );
     assert!(!exception.is_empty(), "{MANAGED_WAF}: no {local}");
-    assert!(exception.contains("action      = \"skip\""));
+    assert!(any_line(&exception, r#"^    action += "skip"$"#));
     let expressions = matching_lines(&exception, r"^\s*expression\s*=");
     assert_eq!(expressions.len(), 1);
     let actual_expression = expressions[0].split_once('=').unwrap().1.trim();
-    let expected_expression = r#""(http.host eq \"${local.inference_host}\" and http.request.method eq \"POST\" and http.request.uri.path eq \"PATH\" and http.request.uri.query eq \"\" and len(http.request.headers[\"authorization\"]) eq 1 and starts_with(lower(http.request.headers[\"authorization\"][0]), \"bearer \") and len(http.request.headers[\"authorization\"][0]) > 7 and len(http.request.headers[\"content-type\"]) eq 1 and lower(http.request.headers[\"content-type\"][0]) eq \"application/json\")""#
+    let expected_expression = r#""(http.host eq \"${local.inference_host}\" and http.request.method eq \"POST\" and http.request.uri.path eq \"PATH\" and ${local.inference_exception_conditions})""#
         .replace("PATH", path);
     assert_eq!(actual_expression, expected_expression);
-
-    let parameters = sed_range(
+    assert!(any_line(
         &exception,
-        |line| line.trim_start().starts_with("action_parameters = {"),
-        |line| line == "    }",
-    );
-    let parameters = parameters.lines().map(str::trim).collect::<Vec<_>>();
-    assert_eq!(
-        parameters,
-        [
-            "action_parameters = {",
-            "rules = {",
-            "\"efb7b8c949ac4650a09736fc376e9aee\" = [\"64fa151963064ea09fc8a7df851d2f71\"]",
-            "}",
-            "}",
-        ]
-    );
+        r"^    action_parameters += local\.inference_exception_parameters$"
+    ));
     assert!(exception.contains("logging = {"));
     assert!(exception.contains("enabled = true"));
     assert!(
@@ -413,6 +400,31 @@ fn each_inference_exception_skips_one_rule_for_the_exact_bearer_shaped_json_post
     ] {
         assert_skips_one_rule_for_the_exact_post(&managed, local, path);
     }
+
+    // The conditions and the one skipped rule both exceptions share.
+    let conditions = matching_lines(&managed, r"^  inference_exception_conditions = ");
+    assert_eq!(
+        conditions,
+        [
+            r#"  inference_exception_conditions = "http.request.uri.query eq \"\" and len(http.request.headers[\"authorization\"]) eq 1 and starts_with(lower(http.request.headers[\"authorization\"][0]), \"bearer \") and len(http.request.headers[\"authorization\"][0]) > 7 and len(http.request.headers[\"content-type\"]) eq 1 and lower(http.request.headers[\"content-type\"][0]) eq \"application/json\"""#
+        ]
+    );
+    let parameters = sed_range(
+        &managed,
+        |line| line == "  inference_exception_parameters = {",
+        |line| line == "  }",
+    );
+    let parameters = parameters.lines().map(str::trim).collect::<Vec<_>>();
+    assert_eq!(
+        parameters,
+        [
+            "inference_exception_parameters = {",
+            "rules = {",
+            "\"efb7b8c949ac4650a09736fc376e9aee\" = [\"64fa151963064ea09fc8a7df851d2f71\"]",
+            "}",
+            "}",
+        ]
+    );
 
     let concat = sed_range(
         &managed,

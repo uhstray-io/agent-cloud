@@ -34,17 +34,22 @@ locals {
     }
   ]
 
-  inference_chat_exception = {
-    ref         = "freehand-inference-chat-managed-rule-skip"
-    action      = "skip"
-    enabled     = true
-    description = "Freehand SSO chat - skip the matched managed rule for JSON requests with a Bearer header"
-    expression  = "(http.host eq \"${local.inference_host}\" and http.request.method eq \"POST\" and http.request.uri.path eq \"/v1/sso/chat/completions\" and http.request.uri.query eq \"\" and len(http.request.headers[\"authorization\"]) eq 1 and starts_with(lower(http.request.headers[\"authorization\"][0]), \"bearer \") and len(http.request.headers[\"authorization\"][0]) > 7 and len(http.request.headers[\"content-type\"]) eq 1 and lower(http.request.headers[\"content-type\"][0]) eq \"application/json\")"
-    action_parameters = {
-      rules = {
-        "efb7b8c949ac4650a09736fc376e9aee" = ["64fa151963064ea09fc8a7df851d2f71"]
-      }
+  # Shared by both exceptions: no query, one nonempty Bearer-shaped header, JSON content type; and the
+  # one managed rule to skip (ruleset id = rule id).
+  inference_exception_conditions = "http.request.uri.query eq \"\" and len(http.request.headers[\"authorization\"]) eq 1 and starts_with(lower(http.request.headers[\"authorization\"][0]), \"bearer \") and len(http.request.headers[\"authorization\"][0]) > 7 and len(http.request.headers[\"content-type\"]) eq 1 and lower(http.request.headers[\"content-type\"][0]) eq \"application/json\""
+  inference_exception_parameters = {
+    rules = {
+      "efb7b8c949ac4650a09736fc376e9aee" = ["64fa151963064ea09fc8a7df851d2f71"]
     }
+  }
+
+  inference_chat_exception = {
+    ref               = "freehand-inference-chat-managed-rule-skip"
+    action            = "skip"
+    enabled           = true
+    description       = "Freehand SSO chat - skip the matched managed rule for JSON requests with a Bearer header"
+    expression        = "(http.host eq \"${local.inference_host}\" and http.request.method eq \"POST\" and http.request.uri.path eq \"/v1/sso/chat/completions\" and ${local.inference_exception_conditions})"
+    action_parameters = local.inference_exception_parameters
     logging = {
       enabled = true
     }
@@ -56,19 +61,15 @@ locals {
   # The rule was identified without firewall events (2026-12-31): the text is refused here, passes on
   # the SSO path where the exception above skips only this rule, and is refused there again when that
   # exception's content-type condition does not match.
-  # Same conditions as above, on this exact path. Anyone can send a Bearer-shaped header: the key is
-  # checked by agentgateway (strict apiKey policy), not here.
+  # Anyone can send a Bearer-shaped header: the key is checked by agentgateway (strict apiKey
+  # policy), not here.
   inference_api_chat_exception = {
-    ref         = "inference-api-chat-managed-rule-skip"
-    action      = "skip"
-    enabled     = true
-    description = "Inference API chat - skip the matched managed rule for JSON requests with a Bearer header"
-    expression  = "(http.host eq \"${local.inference_host}\" and http.request.method eq \"POST\" and http.request.uri.path eq \"/v1/chat/completions\" and http.request.uri.query eq \"\" and len(http.request.headers[\"authorization\"]) eq 1 and starts_with(lower(http.request.headers[\"authorization\"][0]), \"bearer \") and len(http.request.headers[\"authorization\"][0]) > 7 and len(http.request.headers[\"content-type\"]) eq 1 and lower(http.request.headers[\"content-type\"][0]) eq \"application/json\")"
-    action_parameters = {
-      rules = {
-        "efb7b8c949ac4650a09736fc376e9aee" = ["64fa151963064ea09fc8a7df851d2f71"]
-      }
-    }
+    ref               = "inference-api-chat-managed-rule-skip"
+    action            = "skip"
+    enabled           = true
+    description       = "Inference API chat - skip the matched managed rule for JSON requests with a Bearer header"
+    expression        = "(http.host eq \"${local.inference_host}\" and http.request.method eq \"POST\" and http.request.uri.path eq \"/v1/chat/completions\" and ${local.inference_exception_conditions})"
+    action_parameters = local.inference_exception_parameters
     logging = {
       enabled = true
     }
