@@ -69,6 +69,23 @@ through Semaphore, setting the flag to `false` while keeping the managed
 entrypoint in state. Verify the rollback plan contains one in-place update and
 its post-apply plan has zero changes. Stop if adoption, activation or rollback
 plans any unrelated change.
+
+`inference_api_chat_exception` is a second exception with the same conditions and the same
+single rule, for `POST /v1/chat/completions`: pi's summary of a long conversation quotes shell
+commands, which matched that rule. It has its own flag,
+`inference_api_chat_exception_enabled`; activation and rollback each plan one in-place update.
+A plan refuses any leading skip that is not exactly a declared exception, so changing an applied
+exception's fields takes two applies: flag off, then the new text with the flag on. After an apply,
+send the check below. The credential is a dummy, so no model is called: 401 means the request passed
+the edge and the gateway refused the key; 403 with `Attention Required!` means the rule still
+matches.
+
+```bash
+curl -sS -w '\n%{http_code}\n' "https://inference.<zone>/v1/chat/completions" \
+  -H 'Authorization: Bearer not-a-real-key' -H 'Content-Type: application/json' \
+  --data '{"model":"any","messages":[{"role":"user","content":"echo hi; python -c \"print(1)\""}]}'
+```
+
 After this resource is adopted into the shared R2 state, do not run an older
 checkout of this root against that state; it does not declare this entrypoint and
 could plan to remove it.

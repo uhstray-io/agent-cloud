@@ -1,22 +1,26 @@
 # Manage the adopted managed-firewall entrypoint, preserving both execute rules.
-# The scoped Freehand exception skips only the confirmed matching Cloudflare rule.
+# Two scoped inference exceptions, Freehand's SSO chat and the key-authenticated chat API, each skip
+# only the one confirmed matching Cloudflare rule.
 
 locals {
   managed_firewall_rulesets = [
     for ruleset in data.cloudflare_rulesets.zone.rulesets : ruleset
     if ruleset.kind == "zone" && ruleset.phase == "http_request_firewall_managed"
   ]
-  managed_firewall_entrypoint      = one(local.managed_firewall_rulesets)
-  managed_firewall_rules           = data.cloudflare_ruleset.current.rules
-  inference_chat_exception_enabled = true
+  managed_firewall_entrypoint          = one(local.managed_firewall_rulesets)
+  managed_firewall_rules               = data.cloudflare_ruleset.current.rules
+  inference_chat_exception_enabled     = true
+  inference_api_chat_exception_enabled = true
 
-  managed_firewall_exception_present = length(local.managed_firewall_rules) == 3 && try(
-    local.managed_firewall_rules[0].ref == local.inference_chat_exception.ref,
-    false,
-  )
+  # Every exception this file declares, enabled or not, so a live one is recognised while its flag
+  # is being turned off.
+  managed_firewall_exceptions = {
+    for exception in [local.inference_chat_exception, local.inference_api_chat_exception] :
+    exception.ref => exception
+  }
   managed_firewall_execute_rules = [
     for rule in local.managed_firewall_rules : rule
-    if rule.ref != local.inference_chat_exception.ref
+    if !contains(keys(local.managed_firewall_exceptions), rule.ref)
   ]
   managed_firewall_existing_rules = [
     for rule in local.managed_firewall_execute_rules : {
@@ -45,6 +49,30 @@ locals {
       enabled = true
     }
   }
+
+  # The key-authenticated chat API (pi and other OpenAI-SDK clients). A conversation that quotes a
+  # shell command such as `echo hi; python -c "print(1)"` matched the same managed rule, so pi's
+  # summary of a long conversation got the 403 block page and the conversation could not be shortened.
+  # The rule was identified without firewall events (2026-12-31): the text is refused here, passes on
+  # the SSO path where the exception above skips only this rule, and is refused there again when that
+  # exception's content-type condition does not match.
+  # Same conditions as above, on this exact path. Anyone can send a Bearer-shaped header: the key is
+  # checked by agentgateway (strict apiKey policy), not here.
+  inference_api_chat_exception = {
+    ref         = "inference-api-chat-managed-rule-skip"
+    action      = "skip"
+    enabled     = true
+    description = "Inference API chat - skip the matched managed rule for JSON requests with a Bearer header"
+    expression  = "(http.host eq \"${local.inference_host}\" and http.request.method eq \"POST\" and http.request.uri.path eq \"/v1/chat/completions\" and http.request.uri.query eq \"\" and len(http.request.headers[\"authorization\"]) eq 1 and starts_with(lower(http.request.headers[\"authorization\"][0]), \"bearer \") and len(http.request.headers[\"authorization\"][0]) > 7 and len(http.request.headers[\"content-type\"]) eq 1 and lower(http.request.headers[\"content-type\"][0]) eq \"application/json\")"
+    action_parameters = {
+      rules = {
+        "efb7b8c949ac4650a09736fc376e9aee" = ["64fa151963064ea09fc8a7df851d2f71"]
+      }
+    }
+    logging = {
+      enabled = true
+    }
+  }
 }
 
 data "cloudflare_rulesets" "zone" {
@@ -64,6 +92,7 @@ resource "cloudflare_ruleset" "managed_firewall" {
   description = data.cloudflare_ruleset.current.description
   rules = concat(
     local.inference_chat_exception_enabled ? [local.inference_chat_exception] : [],
+    local.inference_api_chat_exception_enabled ? [local.inference_api_chat_exception] : [],
     local.managed_firewall_existing_rules,
   )
 
@@ -89,20 +118,23 @@ resource "cloudflare_ruleset" "managed_firewall" {
     }
 
     precondition {
-      condition = length(local.managed_firewall_rules) == 2 || try(
-        local.managed_firewall_exception_present &&
-        local.managed_firewall_rules[0].action == "skip" &&
-        local.managed_firewall_rules[0].enabled &&
-        local.managed_firewall_rules[0].expression == local.inference_chat_exception.expression &&
-        jsonencode({
-          for key, value in local.managed_firewall_rules[0].action_parameters : key => value
-          if value != null
-        }) == jsonencode(local.inference_chat_exception.action_parameters) &&
-        local.managed_firewall_rules[0].logging == local.inference_chat_exception.logging &&
-        local.managed_firewall_rules[0].description == local.inference_chat_exception.description,
+      # The rules before the two execute rules: none, or declared exceptions exactly as written here.
+      condition = try(
+        alltrue([
+          for rule in slice(local.managed_firewall_rules, 0, length(local.managed_firewall_rules) - 2) :
+          rule.action == "skip" &&
+          rule.enabled &&
+          rule.expression == local.managed_firewall_exceptions[rule.ref].expression &&
+          jsonencode({
+            for key, value in rule.action_parameters : key => value
+            if value != null
+          }) == jsonencode(local.managed_firewall_exceptions[rule.ref].action_parameters) &&
+          rule.logging == local.managed_firewall_exceptions[rule.ref].logging &&
+          rule.description == local.managed_firewall_exceptions[rule.ref].description
+        ]),
         false,
       )
-      error_message = "The optional leading skip must be the exact Freehand exception managed by this configuration."
+      error_message = "Every leading skip must be exactly an exception managed by this configuration."
     }
   }
 }

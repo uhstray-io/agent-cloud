@@ -122,6 +122,10 @@ positive through a console edit. Stop
 before apply if the plan contains anything beyond the expected import or the
 single in-place activation or rollback update.
 
+A second exception, `inference_api_chat_exception` (2026-12-31), skips the same one rule under
+the same conditions for `POST /v1/chat/completions`, which refused pi's conversation summaries.
+Its rollout, rollback and acceptance are the ones above, with its own flag.
+
 ## 4. Guardrails
 
 - **Adopt with zero-diff.** Every existing resource is imported; `plan` must show
