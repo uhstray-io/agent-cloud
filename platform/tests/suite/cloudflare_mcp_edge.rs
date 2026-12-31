@@ -446,6 +446,8 @@ fn each_inference_exception_skips_one_rule_for_the_exact_bearer_shaped_json_post
     assert!(managed.contains(
         "for exception in [local.inference_chat_exception, local.inference_api_chat_exception] :"
     ));
+    assert!(any_line(&managed, r#"^ +rule\.action == "skip" &&$"#));
+    assert!(any_line(&managed, r"^ +rule\.enabled &&$"));
     for field in ["expression", "action_parameters", "logging", "description"] {
         assert!(
             managed.contains(&format!(
