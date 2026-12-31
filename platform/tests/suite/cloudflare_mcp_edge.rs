@@ -344,7 +344,7 @@ fn managed_firewall_adoption_preserves_and_guards_existing_rules() {
             "missing rule projection: {projection}"
         );
     }
-    assert!(managed.contains("if rule.ref != local.inference_chat_exception.ref"));
+    assert!(managed.contains("if !contains(keys(local.managed_firewall_exceptions), rule.ref)"));
 }
 
 fn normalized_execute_precondition(managed: &str) -> String {
@@ -361,46 +361,71 @@ fn normalized_execute_precondition(managed: &str) -> String {
     condition.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-#[test]
-fn freehand_exception_skips_one_rule_for_the_exact_bearer_shaped_json_post() {
-    let managed = read(MANAGED_WAF);
+/// One exception skips exactly the one identified rule, for JSON POSTs to exactly `path` that carry
+/// one Bearer-shaped header, and logs each match.
+fn assert_skips_one_rule_for_the_exact_post(managed: &str, local: &str, path: &str) {
+    let start = format!("  {local} = {{");
     let exception = sed_range(
-        &managed,
-        |line| line.starts_with("  inference_chat_exception = {"),
+        managed,
+        |line| line.starts_with(&start),
         |line| line == "  }",
     );
-    assert!(
-        !exception.is_empty(),
-        "{MANAGED_WAF}: no Freehand exception"
-    );
-    assert!(exception.contains("action      = \"skip\""));
+    assert!(!exception.is_empty(), "{MANAGED_WAF}: no {local}");
+    assert!(any_line(&exception, r#"^    action += "skip"$"#));
     let expressions = matching_lines(&exception, r"^\s*expression\s*=");
     assert_eq!(expressions.len(), 1);
     let actual_expression = expressions[0].split_once('=').unwrap().1.trim();
-    let expected_expression = r#""(http.host eq \"${local.inference_host}\" and http.request.method eq \"POST\" and http.request.uri.path eq \"/v1/sso/chat/completions\" and http.request.uri.query eq \"\" and len(http.request.headers[\"authorization\"]) eq 1 and starts_with(lower(http.request.headers[\"authorization\"][0]), \"bearer \") and len(http.request.headers[\"authorization\"][0]) > 7 and len(http.request.headers[\"content-type\"]) eq 1 and lower(http.request.headers[\"content-type\"][0]) eq \"application/json\")""#;
+    let expected_expression = r#""(http.host eq \"${local.inference_host}\" and http.request.method eq \"POST\" and http.request.uri.path eq \"PATH\" and ${local.inference_exception_conditions})""#
+        .replace("PATH", path);
     assert_eq!(actual_expression, expected_expression);
-
-    let parameters = sed_range(
+    assert!(any_line(
         &exception,
-        |line| line.trim_start().starts_with("action_parameters = {"),
-        |line| line == "    }",
+        r"^    action_parameters += local\.inference_exception_parameters$"
+    ));
+    assert!(exception.contains("logging = {"));
+    // The rule's own field, then the one inside `logging`, told apart by indentation.
+    assert!(any_line(&exception, r"^    enabled += true$"));
+    assert!(any_line(&exception, r"^      enabled += true$"));
+    assert!(
+        !exception.contains("phases"),
+        "the rule must not skip a phase"
+    );
+    assert!(any_line(managed, &format!("^  {local}_enabled += true$")));
+}
+
+#[test]
+fn each_inference_exception_skips_one_rule_for_the_exact_bearer_shaped_json_post() {
+    let managed = read(MANAGED_WAF);
+    for (local, path) in [
+        ("inference_chat_exception", "/v1/sso/chat/completions"),
+        ("inference_api_chat_exception", "/v1/chat/completions"),
+    ] {
+        assert_skips_one_rule_for_the_exact_post(&managed, local, path);
+    }
+
+    // The conditions and the one skipped rule both exceptions share.
+    let conditions = matching_lines(&managed, r"^  inference_exception_conditions = ");
+    assert_eq!(
+        conditions,
+        [
+            r#"  inference_exception_conditions = "http.request.uri.query eq \"\" and len(http.request.headers[\"authorization\"]) eq 1 and starts_with(lower(http.request.headers[\"authorization\"][0]), \"bearer \") and len(http.request.headers[\"authorization\"][0]) > 7 and len(http.request.headers[\"content-type\"]) eq 1 and lower(http.request.headers[\"content-type\"][0]) eq \"application/json\"""#
+        ]
+    );
+    let parameters = sed_range(
+        &managed,
+        |line| line == "  inference_exception_parameters = {",
+        |line| line == "  }",
     );
     let parameters = parameters.lines().map(str::trim).collect::<Vec<_>>();
     assert_eq!(
         parameters,
         [
-            "action_parameters = {",
+            "inference_exception_parameters = {",
             "rules = {",
             "\"efb7b8c949ac4650a09736fc376e9aee\" = [\"64fa151963064ea09fc8a7df851d2f71\"]",
             "}",
             "}",
         ]
-    );
-    assert!(exception.contains("logging = {"));
-    assert!(exception.contains("enabled = true"));
-    assert!(
-        !exception.contains("phases"),
-        "the rule must not skip a phase"
     );
 
     let concat = sed_range(
@@ -414,21 +439,23 @@ fn freehand_exception_skips_one_rule_for_the_exact_bearer_shaped_json_post() {
         [
             "rules = concat(",
             "local.inference_chat_exception_enabled ? [local.inference_chat_exception] : [],",
+            "local.inference_api_chat_exception_enabled ? [local.inference_api_chat_exception] : [],",
             "local.managed_firewall_existing_rules,",
             ")",
         ]
     );
-    assert!(any_line(
-        &managed,
-        r"^  inference_chat_exception_enabled = true$"
+    // A live leading skip is accepted only as one of these two, exactly as declared.
+    assert!(managed.contains(
+        "for exception in [local.inference_chat_exception, local.inference_api_chat_exception] :"
     ));
-    assert!(!any_line(
-        &managed,
-        r"^\s*condition\s*=\s*!local\.inference_chat_exception_enabled && length\(local\.managed_firewall_rules\) == 2$"
-    ));
-    assert!(managed.contains("local.managed_firewall_rules[0].action == \"skip\""));
-    assert!(
-        managed
-            .contains("local.managed_firewall_rules[0].ref == local.inference_chat_exception.ref")
-    );
+    assert!(any_line(&managed, r#"^ +rule\.action == "skip" &&$"#));
+    assert!(any_line(&managed, r"^ +rule\.enabled &&$"));
+    for field in ["expression", "action_parameters", "logging", "description"] {
+        assert!(
+            managed.contains(&format!(
+                "local.managed_firewall_exceptions[rule.ref].{field}"
+            )),
+            "the leading-skip precondition must compare {field}"
+        );
+    }
 }
