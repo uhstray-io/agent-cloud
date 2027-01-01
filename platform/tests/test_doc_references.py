@@ -116,13 +116,11 @@ def test_active_markdown_links_resolve_inside_repository():
 def test_each_rules_file_is_one_agents_md_that_claude_md_imports():
     names = ("AGENTS.md", "CLAUDE.md")
     folders = {path.parent for path in map(REPO_ROOT.joinpath, tracked_markdown()) if path.name in names}
-    # Without this list a service that loses both files would drop out of the check.
-    services = (
-        "console/deployment", "github-runner", "honcho/deployment", "launch-gate/deployment",
-        "netbox/deployment", "o11y/deployment", "plane-mcp/deployment", "plane/deployment",
-        "postiz/deployment", "skynet/deployment", "weft-door/deployment", "weft-workspace/deployment",
-    )
-    folders |= {REPO_ROOT, *(REPO_ROOT / "platform/services" / service for service in services)}
+    # A folder that loses both files leaves the set above, so the root file's index names it too.
+    index = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    indexed = re.findall(r"`(platform/services/[^`]+)/AGENTS\.md`", index)
+    assert indexed, "the root AGENTS.md names no service AGENTS.md"
+    folders |= {REPO_ROOT, *map(REPO_ROOT.joinpath, indexed)}
 
     wrong = []
     for folder in sorted(folders):

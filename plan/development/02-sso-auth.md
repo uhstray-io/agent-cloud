@@ -226,7 +226,7 @@ Membership is assigned in the Authentik UI (or a future user-seed blueprint).
 
 ## 9. References
 1. *(owner research)* Four-product auth comparison (Authentik / Keycloak / Hanko / BetterAuth), 2026-06-13 — category framing (IdP vs embedded), licensing (Authentik MIT core + EE folder; Hanko AGPLv3 backend; Keycloak Apache-2.0; BetterAuth MIT), footprint, upgrade caveats.
-2. *(repo)* `platform/services/caddy/deployment/` + `AGENTS.md` — central Caddy fronts the service fleet; `forward_auth` available; the local Caddy already routes the control plane.
+2. *(repo)* `platform/services/caddy/deployment/` + the root `AGENTS.md` — central Caddy fronts the service fleet; `forward_auth` available; the local Caddy already routes the control plane.
 3. *(repo)* `AGENTS.md` — "Policy and Configuration Changes — Code Only"; the composable secret flow Authentik reuses.
 4. *(repo)* `platform/services/netbox/deployment/AGENTS.md` — Ory Hydra is Diode-internal service-to-service OAuth2, not a human IdP.
 5. *(repo)* `plan/development/00-foundation-local-dev.md` — the composable local pattern Authentik deploys with; Caddy/DNS already proven.
