@@ -26,8 +26,8 @@ Every task is safe to rerun after an interruption. Deploy work goes through the 
 ## 2. Deviations declared [step 18]
 
 - [x] 2.1 A company's credentials sealed in its own catalog are declared as a deviation from `PRINCIPLES.md` §3 in `design.md`. §3 is not amended (Jacob, 2026-11-12; `design.md`, "Decided").
-- [x] 2.2 A company's content is never logged, stated in each weft service's `CLAUDE.md` the way agentgateway states it for prompt and completion content. 06 is not changed: process logs in Loki meet its minimum tier as written, so there is no exemption to record.
-- [x] 2.3 `platform/services/weft-workspace/deployment/CLAUDE.md` records the orchestrator's podman socket as the GitHub runner's pattern (one unprivileged account's rootless socket), and the deploy user's socket until task 5.5 as the gap from it.
+- [x] 2.2 A company's content is never logged, stated in each weft service's `AGENTS.md` the way agentgateway states it for prompt and completion content. 06 is not changed: process logs in Loki meet its minimum tier as written, so there is no exemption to record.
+- [x] 2.3 `platform/services/weft-workspace/deployment/AGENTS.md` records the orchestrator's podman socket as the GitHub runner's pattern (one unprivileged account's rootless socket), and the deploy user's socket until task 5.5 as the gap from it.
 - [ ] 2.4 An access policy per weft hostname with its `auth_mode`. Open and declared (Jacob, 2026-11-12): it waits on Joe accepting a mode for a service that signs in its own users (`design.md`, Open decisions). `/mcp` is `api_key` meanwhile.
 - [ ] 2.5 Validation gate: scenario "The workspace stack names no credential" holds, and each deviation in `design.md` cites the line that now declares it.
 

@@ -122,4 +122,4 @@ flowchart TD
 - `plan/development/17-dispatch-console.md`: D22 and D33, the console's Proxmox CA pin
 - `platform/playbooks/read-proxmox-root-ca.yml` and `platform/lib/pve_pinned_get.py`: how the root CA is read and pinned
 - `plan/architecture/03-testing-ci-quality.md`: the discovery worker's `verify_ssl` default (Phase 4)
-- Root `CLAUDE.md`
+- Root `AGENTS.md`

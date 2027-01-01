@@ -73,7 +73,7 @@
       do not force an undeclared job into a container on any engine, so that half of the
       gate cannot be met by a runtime choice; it belongs to the ephemeral-runner work (12).
       D4 no longer says "unverified". Open: a job that DECLARES `container:` runs end to
-      end on both live runners after the runbook deploy (the service CLAUDE.md,
+      end on both live runners after the runbook deploy (the service AGENTS.md,
       "Container jobs under rootless podman", Verify on the live hosts).
       **Open half closed 2026-10-28** (issue #609). Semaphore tasks 9849 (Install Podman (Dev):
       `docker-ce-cli 29.9.1` on both hosts) and 9856 (Deploy GitHub Runner (Dev): runner

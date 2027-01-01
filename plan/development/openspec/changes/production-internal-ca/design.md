@@ -91,7 +91,7 @@ marked as such.
 host for the DGX Spark nodes (the vLLM upstream appears only as a value on the gateway and
 Caddy hosts). The VM template is two cores, 2 GB, 20G (`vm-specs.yml` lines 9-11).
 
-`plan/ARCHITECTURE-REFERENCE.md`, which the root `CLAUDE.md` cites for the credential
+`plan/ARCHITECTURE-REFERENCE.md`, which the root `AGENTS.md` cites for the credential
 backup policy, does not exist on that branch; the policy used here is the one encoded in
 the backup playbook and in `plan/architecture/04-credentials-access.md` line 375.
 

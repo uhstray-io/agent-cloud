@@ -33,7 +33,7 @@ semver.org rule 1 requires a declared public API. For agent-cloud it is the set 
 - Semaphore template names and their survey variables (`platform/semaphore/templates.yml`)
 - Playbook inputs: extra variables a template or operator passes in
 - Inventory variables that site-config must or may declare
-- OpenBao secret paths and field names (the layout table in `CLAUDE.md`)
+- OpenBao secret paths and field names (the layout table in `AGENTS.md`)
 - Published service hostnames, ports and API routes
 
 A **breaking change** removes or renames one of these, or changes what an existing one means or requires. It is marked with `!` in the pull request title (`feat(semaphore)!: rename Deploy NetBox`). The `!` is the only breaking marker: a `BREAKING CHANGE:` footer in a pull request body never reaches the merge commit, so it cannot be read from git.

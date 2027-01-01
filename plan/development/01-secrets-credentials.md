@@ -476,7 +476,7 @@ Today the mount name `secret` is hardcoded in ~33 files across five categories (
 | KV engine enable | `bootstrap-local-dev.yml` (`sys/mounts/secret`), `services/openbao/deployment/deploy.sh` (`secrets enable -path=secret`) | **migration-sensitive** — creates the mount |
 | OpenBao policies | `.hcl` files in `services/openbao/deployment/config/policies/` | `path "secret/data/services/*"` — must template |
 | `hashi_vault` lookups | `distribute-ssh-keys.yml`, `harden-ssh.yml`, `proxmox-validate.yml`, `provision-vm.yml` | `secret=secret/data/…` lookup args |
-| Documentation | `CLAUDE.md` (layout table) + several `plan/` docs | reference only |
+| Documentation | `AGENTS.md` (layout table) + several `plan/` docs | reference only |
 
 **Why now:** prod will run multiple agent-cloud instances; per-instance vaults keep their secrets, policies, and AppRoles isolated under distinct mounts.
 

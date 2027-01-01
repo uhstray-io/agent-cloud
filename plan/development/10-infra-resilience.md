@@ -79,7 +79,7 @@ The agent-cloud platform has a single-site deployment with no documented disaste
 
 1. **Semaphore is a single point of failure** for all automated deployments. If the Semaphore VM is lost, no playbooks can be executed through the standard path.
 2. **OpenBao sealed or lost** renders all secret-dependent deployments impossible. Services cannot start without their `.env` files, which are templated from OpenBao data.
-3. **VM failure** for any service requires reprovisioning and redeployment, but the exact steps are scattered across playbooks and CLAUDE.md files.
+3. **VM failure** for any service requires reprovisioning and redeployment, but the exact steps are scattered across playbooks and AGENTS.md files.
 4. **Data loss** (database volumes, configuration) has no backup or restore procedure.
 5. **Credential compromise** has no documented incident response procedure.
 

@@ -1596,7 +1596,7 @@ Adjacent plans supply the rest: Plane A consumes the inference design in plan 06
 
 Tags: *(repo)* agent-cloud file · *(private)* site-config · *(web)* external · *(skill)* bundled reference material.
 
-1. *(repo)* `CLAUDE.md` — Critical Deployment Rules #1–#5; credential flow; OpenBao layout table; branch workflow.
+1. *(repo)* `AGENTS.md` — Critical Deployment Rules #1–#5; credential flow; OpenBao layout table; branch workflow.
 2. *(repo)* `plan/architecture/01-automation-model.md:229-344` — composable task library; `_secret_definitions`/`_env_templates` schema (§7.7).
 3. *(repo)* `plan/architecture/02-service-onboarding.md:55-173` — new-service onboarding checklist (Phases 0–1, §11.1).
 4. *(repo)* `plan/architecture/05-platform-infra.md` — engine selection; podman-compose 1.0.6 gaps driving §7.2–§7.3; cross-runtime best practices.

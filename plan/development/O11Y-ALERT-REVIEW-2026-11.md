@@ -37,7 +37,7 @@ The 64 "Alerting (Error)" notifications are Grafana DatasourceError alerts: they
 ## Design Principles
 
 - **An alert that fires must mean its condition is true.** A failure to evaluate is reported once, as its own signal, not as every rule firing.
-- **Fix the mechanism, not the symptom** (`PRINCIPLES.md`, and the engineering principles in root `CLAUDE.md`). Silencing the channel is not a fix; the error handling in the rule definitions and the storage stall underneath it are.
+- **Fix the mechanism, not the symptom** (`PRINCIPLES.md`, and the engineering principles in root `AGENTS.md`). Silencing the channel is not a fix; the error handling in the rule definitions and the storage stall underneath it are.
 - **Correlation is evidence, not cause.** A change that overlaps an alert is recorded as an overlap until a second source confirms it.
 - **Config as code.** Alert rules change through `platform/services/o11y/deployment/templates/alerts.yml.j2` and `Deploy o11y (Dev)`, never in the Grafana UI.
 
@@ -158,4 +158,4 @@ What this review could not verify, and the check that would settle each item:
 - `plan/development/O11Y-GRAFANA-AUTH-INCIDENT.md`: earlier o11y incident record
 - `platform/services/o11y/deployment/README.md`: alert rules, the alert-delivery drill and the liveness watcher
 - `docs/MISTAKES.md` §3.18 and §3.19: the Semaphore disk outage
-- Root `CLAUDE.md`: the o11y service and the `Check o11y Liveness (Dev)` and `Deploy o11y (Dev)` workflows
+- Root `AGENTS.md`: the o11y service and the `Check o11y Liveness (Dev)` and `Deploy o11y (Dev)` workflows
