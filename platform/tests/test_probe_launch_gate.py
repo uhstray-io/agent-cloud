@@ -476,7 +476,7 @@ def test_the_semaphore_template_is_dev_bound_with_a_target_and_a_variant_survey(
 
 def test_the_docs_list_the_probe():
     assert "| Probe launch-gate (Dev) | `probe-launch-gate.yml` |" in (REPO / "AGENTS.md").read_text()
-    assert "probe-launch-gate.yml" in (REPO / "platform/services/launch-gate/deployment/CLAUDE.md").read_text()
+    assert "probe-launch-gate.yml" in (REPO / "platform/services/launch-gate/deployment/AGENTS.md").read_text()
     tasks = (REPO / "plan/development/openspec/changes/skynet-launch-containment/tasks.md").read_text()
     assert "(allow path: `Probe launch-gate (Dev)`)" in tasks
 

@@ -1,4 +1,7 @@
-"""Fail when an active Markdown file links to a path that does not exist or leaves the repository."""
+"""Fail when an active Markdown file links to a path that does not exist or leaves the repository.
+
+Also fail when a directory's agent rules stop being one `AGENTS.md` that its `CLAUDE.md` imports.
+"""
 
 import re
 import socket
@@ -108,6 +111,24 @@ def test_active_markdown_links_resolve_inside_repository():
         if link.target not in KNOWN_BROKEN_LINKS.get(link.source, ())
     ]
     assert not unexpected, "broken Markdown links:\n" + "\n".join(str(link) for link in unexpected)
+
+
+def test_each_rules_file_is_one_agents_md_that_claude_md_imports():
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--", "AGENTS.md", "CLAUDE.md", "**/AGENTS.md", "**/CLAUDE.md"],
+        cwd=REPO_ROOT, capture_output=True, check=True, text=True,
+    ).stdout
+    folders = {(REPO_ROOT / name).parent for name in listed.split("\0") if name}
+    assert REPO_ROOT in folders
+
+    wrong = []
+    for folder in sorted(folders):
+        rules, pointer = folder / "AGENTS.md", folder / "CLAUDE.md"
+        if rules.is_symlink() or not rules.is_file():
+            wrong.append(f"{rules}: must be a regular file that holds the rules")
+        if pointer.is_symlink() or not pointer.is_file() or pointer.read_text() != "@AGENTS.md\n":
+            wrong.append(f"{pointer}: must be a regular file that holds only the line @AGENTS.md")
+    assert not wrong, "\n".join(wrong)
 
 
 def test_known_broken_links_still_exist():

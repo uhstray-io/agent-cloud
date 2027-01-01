@@ -188,7 +188,7 @@ access gates](../../../../plan/development/openspec/changes/recover-netbox-disco
 
 ## References
 
-- [Agent guidance](CLAUDE.md) and [platform rules](../../../../AGENTS.md)
+- [Agent guidance](AGENTS.md) and [platform rules](../../../../AGENTS.md)
 - [Deploy NetBox](../../../playbooks/deploy-netbox.yml)
 - [Deploy Orb Agent](../../../playbooks/deploy-orb-agent.yml)
 - [Discovery checker](../../../playbooks/check-discovery.yml)

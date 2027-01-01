@@ -456,7 +456,7 @@ def test_a_check_mode_mint_proves_nothing_even_when_a_dead_stored_secret_is_pres
 
 
 def test_the_claude_md_describes_the_replace_flag():
-    text = (REPO / "platform/services/console/deployment/CLAUDE.md").read_text()
+    text = (REPO / "platform/services/console/deployment/AGENTS.md").read_text()
     assert "console_proxmox_token_replace=true" in text
     assert "console_proxmox_token_recreate=true" in text
 

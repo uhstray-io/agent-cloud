@@ -1,7 +1,7 @@
 # Repository Rulesets (config-as-code)
 
 GitHub branch/tag protection for `agent-cloud`, stored as JSON and applied with
-[`apply.sh`](./apply.sh). The documented branch workflow in the root `CLAUDE.md`
+[`apply.sh`](./apply.sh). The documented branch workflow in the root `AGENTS.md`
 ("never push directly to `main`, never merge before checks pass") is enforced
 here mechanically rather than by convention.
 

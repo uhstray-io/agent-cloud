@@ -68,11 +68,11 @@ git add platform/services/openbao/deployment/config/policies/<name>.hcl
 git commit -m "security(openbao): <what changed in the policy>"
 ```
 
-Per root [`CLAUDE.md`](../../../../../../CLAUDE.md), this is the **only** way to change a policy. Ad-hoc API calls and UI edits are not allowed.
+Per root [`AGENTS.md`](../../../../../../AGENTS.md), this is the **only** way to change a policy. Ad-hoc API calls and UI edits are not allowed.
 
 ## Related
 
-- Root [`CLAUDE.md`](../../../../../../CLAUDE.md) — "Policy and Configuration Changes — Code Only" rule.
+- Root [`AGENTS.md`](../../../../../../AGENTS.md) — "Policy and Configuration Changes — Code Only" rule.
 - [`plan/architecture/04-credentials-access.md`](../../../../../../plan/architecture/04-credentials-access.md) — secret generation, rotation, retirement.
 - [`platform/playbooks/tasks/apply-openbao-policy.yml`](../../../../../playbooks/tasks/apply-openbao-policy.yml) — the API-side mechanics.
 - [`platform/playbooks/tasks/manage-approle.yml`](../../../../../playbooks/tasks/manage-approle.yml) — provision an AppRole bound to a policy (what activating a Reserved policy looks like).

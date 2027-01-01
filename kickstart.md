@@ -2,7 +2,7 @@
 
 A walkthrough for new contributors to **agent-cloud**. By the end of this doc you should understand what this repo is, how it's laid out, where things live, and how to get hands-on — whether you're deploying a service, editing a playbook, or wiring up a new agent.
 
-If you only read one other document, read the top-level [`README.md`](README.md). If you only read two, also read [`CLAUDE.md`](CLAUDE.md) — it captures the conventions and deployment rules that apply to all work in this repo.
+If you only read one other document, read the top-level [`README.md`](README.md). If you only read two, also read [`AGENTS.md`](AGENTS.md) — it captures the conventions and deployment rules that apply to all work in this repo.
 
 ---
 
@@ -79,7 +79,7 @@ Top-level:
 ```
 agent-cloud/
 ├── README.md              Project overview (start here)
-├── CLAUDE.md              AI agent + human conventions, deployment rules
+├── AGENTS.md              AI agent + human conventions, deployment rules
 ├── CONTRIBUTING.md        Branch / PR / commit conventions
 ├── SECURITY.md            Security disclosure policy
 ├── kickstart.md           <- you are here
@@ -191,7 +191,7 @@ plan/
 
 ## 4. The five rules you must internalise
 
-These come straight from `CLAUDE.md` and they govern every change in this repo:
+These come straight from `AGENTS.md` and they govern every change in this repo:
 
 1. **All deployments go through Semaphore.** Never SSH to a VM and run `deploy.sh` by hand — Semaphore is what injects OpenBao credentials into the environment.
 2. **`deploy.sh` handles containers only.** No secret generation, no OpenBao calls. Ansible owns the full credential lifecycle.
@@ -246,7 +246,7 @@ OpenBao secret layout (high level):
 | `secret/services/proxmox` | Proxmox API token |
 | `secret/services/{semaphore,github,discord}` | API tokens / URLs |
 
-The full layout lives in `CLAUDE.md` and `plan/architecture/04-credentials-access.md`.
+The full layout lives in `AGENTS.md` and `plan/architecture/04-credentials-access.md`.
 
 ---
 
@@ -264,13 +264,13 @@ make git-setup
 
 # 3. Skim the high-leverage docs
 $EDITOR README.md
-$EDITOR CLAUDE.md
+$EDITOR AGENTS.md
 $EDITOR plan/architecture/00-foundation-standards.md
 $EDITOR plan/architecture/01-automation-model.md
 
 # 4. Look at one reference service end-to-end
 ls   platform/services/netbox/deployment/
-cat  platform/services/netbox/deployment/CLAUDE.md
+cat  platform/services/netbox/deployment/AGENTS.md
 cat  platform/services/netbox/deployment/deploy.sh
 cat  platform/playbooks/deploy-netbox.yml
 cat  platform/playbooks/tasks/manage-secrets.yml
@@ -329,7 +329,7 @@ credentials or replace the orchestration playbook.
 
 ## 8. Making a change — the PR workflow
 
-Cribbed from `CLAUDE.md` and `CONTRIBUTING.md`:
+Cribbed from `AGENTS.md` and `CONTRIBUTING.md`:
 
 ```bash
 # 1. Branch
@@ -340,8 +340,8 @@ git checkout -b feat/<short-description>
 
 # 3. Update docs in the same PR
 #    - top-level README.md if you added a service or feature
-#    - the most relevant sub-directory README.md / CLAUDE.md
-#    - the root CLAUDE.md if you introduced a cross-cutting convention
+#    - the most relevant sub-directory README.md / AGENTS.md
+#    - the root AGENTS.md if you introduced a cross-cutting convention
 
 # 4. Lint locally
 ruff check .
@@ -350,7 +350,7 @@ ansible-lint platform/playbooks/
 yamllint -c .yamllint.yml .
 bats platform/tests/
 
-# 5. Secret scan (mandatory; CLAUDE.md calls this out)
+# 5. Secret scan (mandatory; AGENTS.md calls this out)
 git diff --staged | grep -iE '^\+.*192\.168\.' | grep -v 'target\|host:\|subnet\|scope\|example'
 git diff --staged | grep -iE '^\+.*password\s*[:=]\s*[A-Za-z0-9]{8}|^\+.*secret_id[:=]\s*[a-f0-9-]{30}'
 
@@ -406,10 +406,10 @@ Agents *propose*; the guardrail layer *validates*; the automation layer *execute
 | If you want to… | Read |
 |------------------|------|
 | Understand the repo's purpose and surface area | [`README.md`](README.md) |
-| Learn the conventions that gate every PR | [`CLAUDE.md`](CLAUDE.md), [`CONTRIBUTING.md`](CONTRIBUTING.md) |
+| Learn the conventions that gate every PR | [`AGENTS.md`](AGENTS.md), [`CONTRIBUTING.md`](CONTRIBUTING.md) |
 | Add a new service | `plan/architecture/02-service-onboarding.md`, `plan/architecture/01-automation-model.md` |
 | Understand the playbook library | `platform/playbooks/README.md` |
-| See the reference deployment | `platform/services/netbox/deployment/CLAUDE.md` + `platform/playbooks/deploy-netbox.yml` |
+| See the reference deployment | `platform/services/netbox/deployment/AGENTS.md` + `platform/playbooks/deploy-netbox.yml` |
 | Understand secret flow + rotation | `plan/architecture/04-credentials-access.md` |
 | Understand Semaphore vs direct SSH | `plan/architecture/04-credentials-access.md` |
 | Pick Docker vs Podman | `plan/architecture/05-platform-infra.md` |

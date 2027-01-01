@@ -169,11 +169,6 @@ PY
   grep -qF 'export COMPOSE_OVERLAYS="compose.publish.yml' "$block"
 }
 
-@test "plane-mcp: AGENTS.md is a symlink to CLAUDE.md, the one source" {
-  [ -L "$DEPLOY_DIR/AGENTS.md" ]
-  [ "$(readlink "$DEPLOY_DIR/AGENTS.md")" = "CLAUDE.md" ]
-}
-
 @test "plane-mcp: the rendered .env is gitignored" {
   grep -qxF '.env' "$DEPLOY_DIR/.gitignore"
 }

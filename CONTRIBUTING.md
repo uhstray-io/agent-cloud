@@ -17,7 +17,7 @@ All changes go through feature branches and pull requests — never push directl
 ```text
 1. Fork or create a branch     git checkout -b feat/<description>
 2. Make your changes            edit files, add tests
-3. Update documentation         README.md, relevant CLAUDE.md, sub-READMEs
+3. Update documentation         README.md, relevant AGENTS.md, sub-READMEs
 4. Run linters locally          see "Pre-PR Checklist" below
 5. Run /simplify + /security-review  (commit the fixes they make; the number of rounds is fixed by
                                 AGENTS.md, Branch Workflow step 4)
@@ -29,7 +29,7 @@ All changes go through feature branches and pull requests — never push directl
 10. Merge after all checks pass
 ```
 
-Step 3 ensures documentation stays current with every PR — update the top-level `README.md` if the change adds features or services, the most relevant sub-directory README/CLAUDE.md for the area changed, and the root `CLAUDE.md` if adding new conventions or plans.
+Step 3 ensures documentation stays current with every PR — update the top-level `README.md` if the change adds features or services, the most relevant sub-directory README/AGENTS.md for the area changed, and the root `AGENTS.md` if adding new conventions or plans.
 
 ### Branch Naming
 
@@ -379,7 +379,7 @@ run in CI (plan 21). Four rules keep that cost and its failure modes down:
 
 | Document | Purpose |
 | -------- | ------- |
-| `CLAUDE.md` | AI agent guidance (conventions, deployment rules, secrets management) |
+| `AGENTS.md` | AI agent guidance (conventions, deployment rules, secrets management) |
 | `plan/architecture/01-automation-model.md` | Composable Ansible task architecture |
 | `plan/architecture/04-credentials-access.md` | Secret generation, storage, rotation |
 | `plan/architecture/02-service-onboarding.md` | New service onboarding checklist |

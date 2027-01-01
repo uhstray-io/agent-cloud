@@ -1,7 +1,7 @@
 # DNS service — architecture (context for agents)
 
 hickory-dns (Rust; formerly trust-dns) serving the platform's **internal** name
-resolution. Read with the root [`CLAUDE.md`](../../../../CLAUDE.md) and the
+resolution. Read with the root [`AGENTS.md`](../../../../AGENTS.md) and the
 plans it implements:
 
 - Production: [`plan/development/00-foundation-local-dev.md`](../../../../plan/development/00-foundation-local-dev.md)

@@ -59,4 +59,4 @@ deployment/
 - Authentik blueprint: [`../../authentik/deployment/blueprints/honcho-docs-forward-auth.yaml`](../../authentik/deployment/blueprints/honcho-docs-forward-auth.yaml)
 - Image build workflow: [`../../../../.github/workflows/build-honcho.yml`](../../../../.github/workflows/build-honcho.yml)
 - Plan: [`../../../../plan/development/11-honcho-deployment.md`](../../../../plan/development/11-honcho-deployment.md) (Service B — honcho)
-- Root conventions: [`../../../../CLAUDE.md`](../../../../CLAUDE.md)
+- Root conventions: [`../../../../AGENTS.md`](../../../../AGENTS.md)

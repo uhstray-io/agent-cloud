@@ -1698,7 +1698,7 @@ PY
   assert_grep -qF '| Deploy skynet | `deploy-skynet.yml` |' "$agents"
   assert_grep -qF '| Clean Deploy skynet | `clean-deploy-skynet.yml` |' "$agents"
   assert_grep -qF '| `secret/services/skynet` |' "$agents"
-  assert_grep -qF '`platform/services/skynet/deployment/CLAUDE.md`' "$agents"
+  assert_grep -qF '`platform/services/skynet/deployment/AGENTS.md`' "$agents"
 }
 
 # ── Part 1 contract (skip until the service directory is in this worktree) ───
