@@ -3,7 +3,7 @@
 This is the constitution for **agent-cloud**, the uhstray.io "business-as-code" homelab platform.
 It states the small set of durable rules every service, playbook, and AI agent must obey, and the
 deliberate trade-offs the platform has chosen. It sits above the detailed design docs in
-`plan/architecture/` (the *how* and the *why-in-depth*) and `CLAUDE.md` (the operational rules an
+`plan/architecture/` (the *how* and the *why-in-depth*) and `AGENTS.md` (the operational rules an
 agent follows turn-by-turn). When those disagree with each other, this document is the tiebreaker;
 when this document is silent, defer to `plan/architecture/`.
 
@@ -208,7 +208,7 @@ provisioning already holds.*
 **`no_log` is a scalpel for the credential boundary - never a blanket, never a ban.** Scope `no_log`
 to OpenBao auth/fetch/generate/store, shared-reads, and secret-templating. Deploys, health checks,
 waits, and verification must **not** be silenced.
-*Why: this resolves a live doc contradiction. `CLAUDE.md` (the rule we live by) mandates scoped
+*Why: this resolves a live doc contradiction. `AGENTS.md` (the rule we live by) mandates scoped
 no_log and records a real incident where a deploy.sh failure was censored by misapplied no_log; doc
 03's blanket *ban* is wrong because the `redact_secrets` callback it presupposes does not exist - a
 ban today would leak ~94 credential tasks into Loki. The CI check is a **scope** check (fail when a

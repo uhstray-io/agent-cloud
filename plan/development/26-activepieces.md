@@ -184,7 +184,7 @@ sequenceDiagram
 | `compose.local.yml` | The local-dev overlay. It attaches the services to the `local-dev` network, so the publish bind does not gate container peers there (D10). Its contents are set in task 1.2. |
 | `deploy.sh` | Container lifecycle only. It calls `compose_up_if_changed` and `wait_for_healthy` from `platform/lib/common.sh` (R9). The worker's start order comes from the app healthcheck. The first-account hold is the publish bind, which is rendered into `.env`; `compose_up_if_changed` hashes `.env` (R20), so the second compose up in a first run recreates the project with the app on the declared bind. Plane's staged start (R10) is not needed. After compose up, the deploy verify runs `tasks/assert-containers-stable.yml` (R21), so a worker that is down, or restarts inside the settle window, fails the run instead of passing behind a healthy app. It holds no secret handling. |
 | `templates/env.j2` | The env files, rendered from OpenBao values and inventory: one for the app and one for the worker. They set the variables in the table below. The worker's file carries only the secrets task 1.2 proves it needs (O2); it never gets `owner_password`. |
-| `CLAUDE.md`, `README.md`, `AGENTS.md` | Operator and agent notes. `AGENTS.md` is a symlink to `CLAUDE.md`, as in the other service directories. |
+| `AGENTS.md`, `CLAUDE.md`, `README.md` | Operator and agent notes. `CLAUDE.md` holds the one line `@AGENTS.md`, as in the other service directories. |
 | `.gitignore` | Keeps rendered env files out of git. |
 
 Pipeline. Each playbook has one `templates.yml` entry with `dev_variant: true` (R12), and no hand-written `(Dev)` copy. Clean Deploy includes `tasks/clean-service.yml` and then imports the deploy playbook, as `clean-deploy-postiz.yml` does (AGENTS.md, Adding a New Service, step 6; R16). Local runs use `(Local)` entries in `platform/semaphore/templates-local.yml` for deploy, clean deploy, backup and restore. Without them, `scripts/local-dev.sh` (line 154) dispatches a repo-bound template, and the run executes that branch rather than the working tree (R18).
@@ -305,8 +305,8 @@ One list, with the status of each file. The counts are estimates, so they can be
 | `platform/services/activepieces/deployment/compose.local.yml` | new |
 | `platform/services/activepieces/deployment/deploy.sh` | new |
 | `platform/services/activepieces/deployment/templates/env.j2` | new |
-| `platform/services/activepieces/deployment/CLAUDE.md` | new |
-| `platform/services/activepieces/deployment/AGENTS.md` (symlink) | new |
+| `platform/services/activepieces/deployment/AGENTS.md` | new |
+| `platform/services/activepieces/deployment/CLAUDE.md` (one-line import) | new |
 | `platform/services/activepieces/deployment/README.md` | new |
 | `platform/services/activepieces/deployment/.gitignore` | new |
 | `platform/playbooks/deploy-activepieces.yml` | new |

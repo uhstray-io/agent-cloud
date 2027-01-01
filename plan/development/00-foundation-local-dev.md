@@ -188,7 +188,7 @@ Loopback ports alone give services addresses, not names. A local DNS server give
 - [x] `platform/playbooks/bootstrap-local-dev.yml` — persistent file-backed OpenBao up (init/unseal key escrowed to `~/.agent-cloud-local/openbao-init.json`; secrets survive a podman-machine restart); local AppRole + policy; fake secrets seeded (**`LOCAL_FAKE_` prefix**); local Semaphore deployed (pinned v2.18.12, sqlite — `latest`/bolt both panic); `setup-templates.yml` run against it with `templates-local.yml` merged only under `local_mode`; API token auto-created; environment carries the local AppRole + engine socket (idempotent, re-runnable after VM reset). *(Execution additions beyond the original design: the VM's rootful podman socket is mounted into Semaphore (`label=disable` — SELinux blocks cross-container sockets otherwise) so in-container deploys drive the real engine; the **working tree is bind-mounted and registered as a Semaphore local-path repository** — tasks execute uncommitted changes, the entire point of the inner loop; local-mode plays copy the workspace via tar, never `git clone` from GitHub)*
 - [ ] Multi-arch CI: owned-image workflows publish arm64+amd64 manifests
 - [x] Multi-dev floor: `Brewfile` + pinned tool versions; wrapper preflight prints actionable diagnostics
-- [x] Docs: `docs/LOCAL-DEV.md` (bootstrap, port map, engine split, triage) *(remaining: `ACCESS-BOUNDARIES.md` bootstrap-exemption amendment; root `CLAUDE.md` local-dev section)*
+- [x] Docs: `docs/LOCAL-DEV.md` (bootstrap, port map, engine split, triage) *(remaining: `ACCESS-BOUNDARIES.md` bootstrap-exemption amendment; root `AGENTS.md` local-dev section)*
 - [ ] BATS: wrapper refusal behavior; inventory example validity *(status 2026-06-12: compose-overlay BATS landed; wrapper-guard BATS still to write)*
 
 **Gate 0B:** CI green; `make local-init` produces a valid working inventory on a clean machine; multi-arch manifests verified (`podman manifest inspect` shows both arches).
@@ -213,7 +213,7 @@ Loopback ports alone give services addresses, not names. A local DNS server give
 
 ### Phase 3 — Promotion pipeline proven
 
-- [ ] `.pre-commit-config.yaml`: shellcheck, yamllint, ansible-lint, secrets/IP grep (fast checks only) — automates the Mandatory Pre-Push Audit; update root `CLAUDE.md` accordingly
+- [ ] `.pre-commit-config.yaml`: shellcheck, yamllint, ansible-lint, secrets/IP grep (fast checks only) — automates the Mandatory Pre-Push Audit; update root `AGENTS.md` accordingly
 - [ ] `make promote`: `local-validate` → pre-push checks → branch push → PR open (CI takes over); soft local gate (`--force` to override) — CI remains the hard floor
 - [ ] Risk-class policy added to `BRANCH-TESTING-WORKFLOW.md` (§8)
 - [ ] Triage runbook: prod-branch-deploy failure that local passed — the parity-boundary checklist (§7 right column)
@@ -314,7 +314,7 @@ Boundaries revisit (§11): after a sustained run of local-pass→prod-pass agree
 | Engine policy | podman default / Docker only where root is required — prod's exact split, locally too |
 | One codebase / no forks | Inventory-var switching + centralized prereqs; slim profiles are overlays, never forks; Gate 0A render-unchanged check |
 | Make bootstraps, Semaphore operates | Wrapper logic is bootstrap-only; platforms, validation, and data seeding all run via local Semaphore templates |
-| Pre-Push Audit | Automated via `.pre-commit-config.yaml` (P3); CLAUDE.md updated |
+| Pre-Push Audit | Automated via `.pre-commit-config.yaml` (P3); AGENTS.md updated |
 | Plan doc standards | Status header, mermaid-only diagrams, phase gates, validation table, security section, decision criteria with rejected alternatives + owner overrides, revision history |
 
 ## 12A. Bootstrap ordering — secure foundation before the orchestrator (2026-06-15)
@@ -355,7 +355,7 @@ Net: the model is de-risked; the remaining build is the bootstrap re-sequence + 
 
 Tags: *(repo)* agent-cloud file · *(panel)* multi-agent review artifact · *(local)* measurement on the reference machine · *(assumption)* unverified, tracked in §11. Repo citations verified by the panel's repo reads on 2026-06-12; panel-reported line ranges are anchors, not exact pins.
 
-1. *(repo)* `CLAUDE.md` — Critical Deployment Rules #1–#5; secret flow; engine policy; branch workflow.
+1. *(repo)* `AGENTS.md` — Critical Deployment Rules #1–#5; secret flow; engine policy; branch workflow.
 2. *(repo)* `plan/architecture/01-automation-model.md` — the composable pattern reused locally; references the two absent tasks (≈ lines 185–186) that P0A de-references.
 3. *(repo)* `plan/architecture/05-platform-infra.md` — engine selection; podman-compose 1.0.6 gaps; privileged-container constraints behind the NetBox split.
 4. *(repo)* `plan/architecture/03-testing-ci-quality.md` — `service_branch` branch-deploy mechanism (Gate 4); gains the risk-class table at P3.
@@ -422,7 +422,7 @@ Tags: *(repo)* agent-cloud file · *(panel)* multi-agent review artifact · *(lo
 | `platform/playbooks/bootstrap-local-dev.yml` | Genesis orchestration | Insert foundation-deploy stage; move Semaphore start last; add fail-safe OIDC env |
 | `Makefile` | Entry points | `local-up` drops the foundation targets (now in bootstrap) |
 | `platform/tests/test_bootstrap_12a.bats` | Static structural guard | New — assert ordering/env/fixes are present |
-| `plan/architecture/04-credentials-access.md`, `plan/development/02-sso-auth.md`, `docs/LOCAL-DEV.md`, `LOCAL-DEV-README.md`, `CLAUDE.md` | Docs | Reflect the reorder + Semaphore-OIDC done |
+| `plan/architecture/04-credentials-access.md`, `plan/development/02-sso-auth.md`, `docs/LOCAL-DEV.md`, `LOCAL-DEV-README.md`, `AGENTS.md` | Docs | Reflect the reorder + Semaphore-OIDC done |
 
 ---
 
@@ -630,7 +630,7 @@ Insert after "Generate AppRole secret-id" (and before the current Stage 2 Semaph
       loop: [dns, step-ca, caddy, authentik]
       register: _genesis
       changed_when: true
-      no_log: false   # deploys/verification must stay diagnosable (CLAUDE.md no_log scope)
+      no_log: false   # deploys/verification must stay diagnosable (AGENTS.md no_log scope)
 ```
 
 Add to the play `vars:` (near `_state_dir`):
@@ -883,7 +883,7 @@ Run: `yamllint -c .yamllint.yml platform/playbooks platform/semaphore platform/i
 - Modify: `plan/architecture/04-credentials-access.md` (confirm/extend the bootstrap exemption to the foundation set)
 - Modify: `plan/development/02-sso-auth.md` (Semaphore OIDC control-plane side: PENDING → DONE)
 - Modify: `docs/LOCAL-DEV.md`, `LOCAL-DEV-README.md` (bootstrap now = full foundation; local-up = Tier-3)
-- Modify: `CLAUDE.md` (bootstrap-local-dev.yml description; Independent Workflows note if needed)
+- Modify: `AGENTS.md` (bootstrap-local-dev.yml description; Independent Workflows note if needed)
 - Modify: `plan/development/00-foundation-local-dev.md` §12A probe-findings → mark implemented; add a revision-history row
 
 - [ ] **Step 1:** Update each doc to reflect the reorder; flip AUTH-SSO Semaphore row to implemented with the issuer/redirect specifics.
@@ -891,7 +891,7 @@ Run: `yamllint -c .yamllint.yml platform/playbooks platform/semaphore platform/i
 - [ ] **Step 3: Commit**
 
 ```bash
-git add plan docs LOCAL-DEV-README.md CLAUDE.md
+git add plan docs LOCAL-DEV-README.md AGENTS.md
 git commit -m "docs(local-dev): §12A bootstrap reorder implemented; Semaphore OIDC control-plane side done"
 ```
 
@@ -1029,7 +1029,7 @@ implementation:
 2. *(repo)* `plan/development/00-foundation-local-dev.md` — the `make local-dns-resolver` / `make local-https` idempotent-sudo pattern this mirrors; the `:8443` reality.
 3. *(repo)* `plan/development/00-foundation-local-dev.md` — the **prod** TLS path (ACME DNS-01); this plan is explicitly the *local* counterpart, not prod.
 4. *(repo)* `plan/development/02-sso-auth.md` — SSO depends on trusted TLS; this fix is sequenced right after it.
-5. *(repo)* `CLAUDE.md` — "Foundational Over One-Shot": the trust step is an idempotent make target, not a manual keychain edit.
+5. *(repo)* `AGENTS.md` — "Foundational Over One-Shot": the trust step is an idempotent make target, not a manual keychain edit.
 
 ## 9. Revision history
 | Date | Change |
@@ -1198,7 +1198,7 @@ Caddy then orders `*.agent-cloud.test` leaves from step-ca via ACME. The **ACME 
 2. *(repo)* `plan/development/00-foundation-local-dev.md` — the Caddy-root-trust approach this supersedes (tooling reused); decision table already listed step-ca as the heavier/prod option now promoted.
 3. *(repo)* `plan/development/00-foundation-local-dev.md` §2 — internal-zone ACME options; step-ca is option (c), now the chosen internal-CA mechanism.
 4. *(repo)* `platform/services/caddy/deployment/` — Caddy local profile (`local_certs` today → `acme_ca`/`acme_ca_root`); the `make local-tls-trust` tooling that adapts.
-5. *(repo)* `CLAUDE.md` — OpenBao as source of truth (the key-decryption password + provisioner secrets); "config/policy as code"; "Foundational Over One-Shot" (a reusable platform CA over a per-machine chore).
+5. *(repo)* `AGENTS.md` — OpenBao as source of truth (the key-decryption password + provisioner secrets); "config/policy as code"; "Foundational Over One-Shot" (a reusable platform CA over a per-machine chore).
 6. *(repo)* `plan/development/CREDENTIAL-LIFECYCLE-PLAN.md` — rotation lifecycle the CA's keys join.
 7. *(repo)* `plan/development/02-sso-auth.md` — Authentik (built after this) benefits from trusted TLS issued by this CA.
 
@@ -1336,7 +1336,7 @@ No runtime AppRole: the container never talks to OpenBao (deploy-time access use
 - [ ] `deploy-dns.yml` + `clean-deploy-dns.yml` using composable tasks; `dig`-based verify phase (SOA, a known A record, a wildcard miss→hit pair, and one forwarded external name)
 - [ ] Semaphore templates **Deploy DNS** / **Clean Deploy DNS** in `platform/semaphore/templates.yml`; local variant in `templates-local.yml`
 - [ ] site-config: `dns_svc` host group (VM IP), zone vars (`internal_zone`, `local_dev_zone`, record maps, upstream resolvers), `secret/services/ssh/dns` keypair
-- [ ] Docs: root `CLAUDE.md` (secrets table + workflows row), `README.md` service list, and this plan added to `plan/architecture/00-foundation-standards.md`'s Development Plans Index
+- [ ] Docs: root `AGENTS.md` (secrets table + workflows row), `README.md` service list, and this plan added to `plan/architecture/00-foundation-standards.md`'s Development Plans Index
 
 **Gate 0:** CI green; templates registered; `ansible-playbook --syntax-check` clean; zone templates render valid master files (`hickory-dns --validate` in a container against rendered output).
 
@@ -1418,7 +1418,7 @@ No runtime AppRole: the container never talks to OpenBao (deploy-time access use
 5. *(repo)* `plan/development/00-foundation-local-dev.md` §5.1 — the local half of this design (same engine/templates; loopback 5300; `/etc/resolver` integration).
 6. *(repo)* `plan/architecture/05-platform-infra.md` — current TLS/DNS-01 posture this plan's Phase 2 amends.
 7. *(repo)* `plan/development/08-erpnext.md` §8.1 — the pfSense host-override step this service replaces with zone templates.
-8. *(repo)* `CLAUDE.md` — Critical Deployment Rules #1–#5; secrets layout table this plan extends.
+8. *(repo)* `AGENTS.md` — Critical Deployment Rules #1–#5; secrets layout table this plan extends.
 
 ## 11. Revision history
 

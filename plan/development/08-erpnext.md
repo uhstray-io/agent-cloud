@@ -230,7 +230,8 @@ platform/services/erpnext/
     templates/
       env.j2                 -> .env (rendered by manage-secrets)
       caddy-site.j2          -> central Caddy fragment (domain from inventory)
-    CLAUDE.md / README.md    operational reference / quick-start
+    AGENTS.md / README.md    operational reference / quick-start
+    CLAUDE.md                one line: @AGENTS.md
   context/
     mcp/                     MCP server configs + exposure profiles (Phase 3)
     prompts/                 report/summary prompt templates (Phase 5)
@@ -914,9 +915,9 @@ No runtime AppRole: no container here authenticates to OpenBao; deploy-time acce
 
 ### 7.13 Documentation updates (same PR)
 
-- [ ] Root `CLAUDE.md`: secrets-table rows (§7.12), the ERPNext workflows in the Independent Workflows table, the dev-VM pattern (`<service>_dev_svc` + `erpnext_target`) as a documented convention, sub-directory docs entry, In Progress status.
+- [ ] Root `AGENTS.md`: secrets-table rows (§7.12), the ERPNext workflows in the Independent Workflows table, the dev-VM pattern (`<service>_dev_svc` + `erpnext_target`) as a documented convention, sub-directory docs entry, In Progress status.
 - [ ] Root `README.md`: ERPNext in the service list.
-- [ ] `platform/services/erpnext/deployment/CLAUDE.md` + `README.md`: stack, Semaphore template names, emergency read-only SSH commands, podman-compose staged-startup notes.
+- [ ] `platform/services/erpnext/deployment/AGENTS.md`, with a one-line `CLAUDE.md`, + `README.md`: stack, Semaphore template names, emergency read-only SSH commands, podman-compose staged-startup notes.
 
 ### 7.14 Phase 0 work items
 
@@ -1275,7 +1276,8 @@ platform/services/llm-gate/
     app/                     main.py, redaction.py, ledger.py
     tests/                   test_redaction.py, test_budget.py, test_tenants.py
     templates/env.j2         -> gate.env (key, webhook, global budget)
-    CLAUDE.md / README.md
+    AGENTS.md / README.md
+    CLAUDE.md                one line: @AGENTS.md
 
 platform/playbooks/deploy-llm-gate.yml       composable: secrets -> deploy.sh -> verify /healthz
 platform/playbooks/clean-deploy-llm-gate.yml
@@ -1594,7 +1596,7 @@ Adjacent plans supply the rest: Plane A consumes the inference design in plan 06
 
 Tags: *(repo)* agent-cloud file · *(private)* site-config · *(web)* external · *(skill)* bundled reference material.
 
-1. *(repo)* `CLAUDE.md` — Critical Deployment Rules #1–#5; credential flow; OpenBao layout table; branch workflow.
+1. *(repo)* `AGENTS.md` — Critical Deployment Rules #1–#5; credential flow; OpenBao layout table; branch workflow.
 2. *(repo)* `plan/architecture/01-automation-model.md:229-344` — composable task library; `_secret_definitions`/`_env_templates` schema (§7.7).
 3. *(repo)* `plan/architecture/02-service-onboarding.md:55-173` — new-service onboarding checklist (Phases 0–1, §11.1).
 4. *(repo)* `plan/architecture/05-platform-infra.md` — engine selection; podman-compose 1.0.6 gaps driving §7.2–§7.3; cross-runtime best practices.

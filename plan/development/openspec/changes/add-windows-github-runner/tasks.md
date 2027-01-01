@@ -8,7 +8,7 @@
 - [ ] 0.2 Confirm `make git-setup` has been run in this clone (`core.hooksPath` is
       `.githooks`, `merge.ours.driver` is set), so the secret-scanning hooks are active.
 - [ ] 0.3 Read `add-github-actions-runners` (design D1 to D9 and its spec) and
-      `platform/services/github-runner/CLAUDE.md`. This change extends that plane; it
+      `platform/services/github-runner/AGENTS.md`. This change extends that plane; it
       re-uses its group, credential chain and egress declaration and must not fork them.
 - [ ] 0.4 Validation gate: the branch is `feat/windows-github-runner`, the hooks path is
       `.githooks`, and `openspec validate add-windows-github-runner --store agent-cloud`
@@ -345,7 +345,7 @@ under the decision it settles.
       14 days of each upstream release, shared with the Linux pool, reporting a pending
       release and any runner within a week of the window closing, design Risks), and record queue time
       for Windows jobs over the first month.
-- [ ] 8.4 Update `platform/services/github-runner/CLAUDE.md`: the Windows member, its label
+- [ ] 8.4 Update `platform/services/github-runner/AGENTS.md`: the Windows member, its label
       contract, its isolation table (including the three things that do not hold, D10),
       the toolchain manifest, and the gotchas found in phases 1 to 7.
 - [ ] 8.5 Update root `AGENTS.md` (playbooks in the Independent Workflows table, the new

@@ -467,7 +467,7 @@ a lowered threshold and routes to the Discord contact point. The threshold is th
 - [15 — Service deployment workflow agents](15-service-deployment-workflow-agents.md)
 - [Architecture reference and document standards](../architecture/00-foundation-standards.md)
 - [PRINCIPLES.md](../../PRINCIPLES.md)
-- [AGENTS.md](../../AGENTS.md), with [CLAUDE.md](../../CLAUDE.md) as its symlink
+- [AGENTS.md](../../AGENTS.md)
 - [Semaphore operating guide](../../platform/semaphore/README.md)
 - [Semaphore templates as code](../../platform/semaphore/templates.yml)
 - [docs/MISTAKES.md](../../docs/MISTAKES.md), entry 1.18

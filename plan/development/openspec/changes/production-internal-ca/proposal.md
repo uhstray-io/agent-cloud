@@ -118,7 +118,7 @@ The platform already has one, but only in local-dev:
   `platform/semaphore/templates.yml`, `platform/services/step-ca/deployment/templates/env.j2`
   (new parameters only if the existing ones do not suffice),
   `platform/services/step-ca/context/architecture.md`, o11y `templates/alerts.yml.j2`,
-  BATS for the tasks, `plan/architecture/05-platform-infra.md`, root `CLAUDE.md` rows.
+  BATS for the tasks, `plan/architecture/05-platform-infra.md`, root `AGENTS.md` rows.
 - site-config: a `vm-specs.yml` entry, the `step_ca_svc` group with firewall variables,
   the declared leaf list, and the backup branches the playbooks push.
 - OpenBao: `secret/services/step-ca` gains the issuing provisioner's password beside the

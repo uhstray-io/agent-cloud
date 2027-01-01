@@ -219,7 +219,7 @@ this file, after an earlier consolidation), and covers:
 
 The repository had **zero automated testing or linting infrastructure** at the start of this plan. No GitHub Actions, no pre-commit hooks, no pytest, no shellcheck, no ansible-lint. The only quality gates were:
 
-- A manual `grep`-based pre-push audit for leaked IPs/credentials (CLAUDE.md)
+- A manual `grep`-based pre-push audit for leaked IPs/credentials (AGENTS.md)
 - Runtime validation playbooks in Semaphore (`validate-all.yml`, `validate-secrets.yml`, `check-discovery.yml`)
 - CodeRabbit automated code review on PRs
 
@@ -314,7 +314,7 @@ exclude_paths:
 
 **Scope:** All committed content + staged changes
 **Tool:** `trufflehog` as pre-commit hook and CI gate
-**Rationale:** The manual grep patterns in CLAUDE.md catch IPs and simple passwords but miss API tokens, SSH keys, base64 credentials, JWTs, PEM content. trufflehog covers all of these.
+**Rationale:** The manual grep patterns in AGENTS.md catch IPs and simple passwords but miss API tokens, SSH keys, base64 credentials, JWTs, PEM content. trufflehog covers all of these.
 
 ---
 

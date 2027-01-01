@@ -1,7 +1,7 @@
 # step-ca service — architecture (context for agents)
 
 Smallstep `step-ca` as the platform's **internal** CA. Read with the root
-[`CLAUDE.md`](../../../../CLAUDE.md) and the plan it implements:
+[`AGENTS.md`](../../../../AGENTS.md) and the plan it implements:
 [`plan/development/00-foundation-local-dev.md`](../../../../plan/development/00-foundation-local-dev.md).
 
 ## What it is — and is NOT

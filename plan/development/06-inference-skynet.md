@@ -23,7 +23,7 @@ The OPA role catalog (`platform/services/opa/deployment/policies/agentcloud/data
 
 Policy gates in skynet ask OPA as the role before inference.
 
-Agent launches reach Semaphore only through the launch gate, the only identity that may ask Semaphore to launch a task on behalf of an agent (`platform/services/launch-gate/deployment/CLAUDE.md`).
+Agent launches reach Semaphore only through the launch gate, the only identity that may ask Semaphore to launch a task on behalf of an agent (`platform/services/launch-gate/deployment/AGENTS.md`).
 
 ```mermaid
 flowchart LR

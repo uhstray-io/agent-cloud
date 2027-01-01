@@ -23,7 +23,7 @@
 > traces receiver that forwards to Tempo (see the 2026-10-04 correction and
 > Phase 4). The generic Service Overview JSON
 > includes a `service` selector. Alert rules are rendered from
-> `platform/services/o11y/deployment/templates/alerts.yml.j2` (`platform/services/o11y/deployment/CLAUDE.md`).
+> `platform/services/o11y/deployment/templates/alerts.yml.j2` (`platform/services/o11y/deployment/AGENTS.md`).
 > `o11y_alerts_enabled` is required for a rule to be unpaused and routed to the Discord contact point, but it is
 > not sufficient: the switch defaults off (`alerts.yml.j2:16,65`), a set `o11y_alert_canary_service` pauses most
 > rule sets, and several carry further gates — the per-target missing-telemetry rules need
@@ -32,7 +32,7 @@
 > host with OTLP traces and `o11y_tempo_gateway_exclusive_sender_reviewed` (`:513-519`), the alerting-health
 > rules need non-local mode (`:528`), and availability rules need declared targets (`:14-17`). The
 > `benchmark-gate` placeholder stays paused. The `inference-failing`, `telemetry-missing`, `memory-thermal` and
-> `benchmark-gate` groups follow `dgx_spark_scrape_enabled` (`platform/services/o11y/deployment/CLAUDE.md:169`).
+> `benchmark-gate` groups follow `dgx_spark_scrape_enabled` (`platform/services/o11y/deployment/AGENTS.md:173`).
 > Production rule state is recorded in the 2026-10-04 correction below and is not re-verified here. A read-only
 > local check on
 > 2026-09-22 found all four containers healthy and their health/ready endpoints
@@ -101,7 +101,7 @@
 >
 > **Context:** The o11y stack (Grafana + Prometheus + Loki + Alloy — `O11Y-DEPLOYMENT.md`) is deployed, and **logs are already zero-touch**: Alloy discovers every container over the podman/docker socket and ships stdout/stderr to Loki labeled by container name (`config.alloy`). But **metrics, dashboards, and alerts are opt-in and mostly absent** — Prometheus today scrapes only itself (`prometheus.yml`), no per-service dashboards exist beyond one overview, and there are no alerts. So a newly-added service lands **observability-blind for metrics** and is triaged ad-hoc (`podman logs`). This document defines a **reusable instrumentation contract** every service satisfies on onboarding, plus the **Grafana MCP** triage workflow, so any service can be diagnosed conversationally and consistently.
 >
-> **For agentic workers:** This is a standard + process, not a one-shot build. The centerpiece is the **metrics auto-discovery** mechanism (Phase 1) that makes metrics as zero-touch as logs. Extend the "Adding a New Service" checklist (root `CLAUDE.md`, `SERVICE-INTEGRATION-PLAN.md`) with the contract here — that is what makes it repeatable.
+> **For agentic workers:** This is a standard + process, not a one-shot build. The centerpiece is the **metrics auto-discovery** mechanism (Phase 1) that makes metrics as zero-touch as logs. Extend the "Adding a New Service" checklist (root `AGENTS.md`, `SERVICE-INTEGRATION-PLAN.md`) with the contract here — that is what makes it repeatable.
 
 **Goal:** Every service added to agent-cloud is automatically diagnosable through Grafana (logs, metrics, health, dashboards, alerts) and triageable via the **Grafana MCP** — with no bespoke per-service plumbing beyond declaring intent in the service's compose file.
 
@@ -119,7 +119,7 @@
 | 2 | **No per-service dashboards** | only `agent-cloud-overview.json` provisioned | No at-a-glance health per service; triage is manual |
 | 3 | **No alerts** | no `provisioning/alerting/` | Failures are noticed by humans, not surfaced |
 | 4 | **Triage is ad-hoc** | `podman logs <name>` by hand | No consistent, queryable, conversational diagnosis path |
-| 5 | **No instrumentation step in onboarding** | "Adding a New Service" (CLAUDE.md) has no observability item | Each service reinvents (or skips) observability |
+| 5 | **No instrumentation step in onboarding** | "Adding a New Service" (AGENTS.md) has no observability item | Each service reinvents (or skips) observability |
 | 6 | **MCP not wired** | Grafana MCP absent from MCP config | Claude can't query the telemetry it needs to triage |
 
 Logs are the one pillar that already works for free — the model to replicate, not rebuild.
@@ -130,7 +130,7 @@ Logs are the one pillar that already works for free — the model to replicate, 
 
 1. **Zero-touch by default, opt-in by declaration.** Logs need nothing (Alloy). Metrics need only two **compose labels** — discovery + relabel does the rest, exactly mirroring how Alloy labels logs. No `prometheus.yml` edit per service.
 2. **One generic dashboard covers everyone; bespoke is additive.** A templated "Service Overview" (variable = `service`/`container`) gives every service log-rate/error-rate/restarts/resource panels immediately; services add a bespoke dashboard only when they need depth.
-3. **Everything as code.** Datasources, dashboards, alerts, and the MCP service-account token are provisioned/declared in the repo — never clicked in the UI or created by ad-hoc API calls (root `CLAUDE.md` → *Policy and Configuration Changes — Code Only*).
+3. **Everything as code.** Datasources, dashboards, alerts, and the MCP service-account token are provisioned/declared in the repo — never clicked in the UI or created by ad-hoc API calls (root `AGENTS.md` → *Policy and Configuration Changes — Code Only*).
 4. **Consistent label taxonomy.** `service`, `component`, `cluster`, `env` on every signal so logs↔metrics↔alerts correlate and the MCP can pivot across them. The normalization contract that makes this deterministic — how `OTEL_SERVICE_NAME`, the Prometheus relabel, and the Loki labels all resolve to the *same* `service` value — is spelled out under *Grafana datasource + correlation* below.
 5. **The MCP is the triage interface, not a data store.** It reads Loki/Prometheus/dashboards/alerts; all truth stays in the stack. Token is least-privilege and OpenBao-managed.
 6. **Same contract local↔prod.** The instrumentation a service ships is environment-agnostic; only scrape endpoints/labels differ by inventory (no forks).
@@ -464,7 +464,7 @@ Querying Prometheus (metrics) and Loki (logs) via their datasource UIDs (`promet
 
 - `plan/development/05-observability.md` — the Grafana/Prometheus/Loki/Alloy stack this instruments (Phase 2 metrics/OTLP hooks referenced here)
 - `plan/architecture/02-service-onboarding.md` — the onboarding checklist this extends (add the Observability Contract step)
-- root `CLAUDE.md` → *Adding a New Service* — add "instrument observability (OBSERVABILITY-INSTRUMENTATION.md)" as a step
+- root `AGENTS.md` → *Adding a New Service* — add "instrument observability (OBSERVABILITY-INSTRUMENTATION.md)" as a step
 - `plan/architecture/03-testing-ci-quality.md` — testing standard this parallels for observability
 - `plan/development/02-sso-auth.md` — Grafana behind Caddy + Authentik (the network/identity gate for the MCP's Grafana access)
 - Grafana MCP — https://grafana.com/docs/grafana/latest/developer-resources/mcp/ · image `grafana/mcp-grafana`

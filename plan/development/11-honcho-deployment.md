@@ -46,7 +46,7 @@ flowchart TD
 
 Per `02-service-onboarding.md` and `00-foundation-local-dev.md`, honcho uses the same composable mechanism as every service ("one codebase, no forks"):
 
-- **Service dir** `platform/services/<svc>/deployment/`: `deploy.sh` (lifecycle only — pull/up/wait-healthy, no secrets), `compose.yml`, `compose.local.yml` (SELinux `label=disable` + local port shifts), `templates/env.j2`, `CLAUDE.md`, `README.md`.
+- **Service dir** `platform/services/<svc>/deployment/`: `deploy.sh` (lifecycle only — pull/up/wait-healthy, no secrets), `compose.yml`, `compose.local.yml` (SELinux `label=disable` + local port shifts), `templates/env.j2`, `AGENTS.md`, a one-line `CLAUDE.md`, `README.md`.
 - **Playbook** `deploy-<svc>.yml` on the composable pattern: `manage-secrets` (define `_secret_definitions` + `_env_templates` + `_shared_reads`) → `deploy.sh` → health verify → (Caddy fragment only if `caddy_composable`; prod is flat, so Caddy is handled via `manage-caddy-sites.yml`). Plus `clean-deploy-<svc>.yml` via `tasks/clean-service.yml`.
 - **Inventory in three files**: `platform/inventory/local-dev.yml.example` (local), `platform/inventory/production.yml` (public placeholders), `site-config/inventory/production.yml` (real IPs).
 - **Semaphore templates**: add Deploy + Clean-Deploy to `platform/semaphore/templates.yml` (+ `templates-local.yml`), then run `setup-templates.yml`.
@@ -72,7 +72,7 @@ Per `02-service-onboarding.md` and `00-foundation-local-dev.md`, honcho uses the
 ## Phase 1 — local-dev ⬜
 
 For honcho:
-1. Create `platform/services/<svc>/deployment/` (`deploy.sh`, `compose.yml`, `compose.local.yml`, `templates/env.j2`, `CLAUDE.md`, `README.md`).
+1. Create `platform/services/<svc>/deployment/` (`deploy.sh`, `compose.yml`, `compose.local.yml`, `templates/env.j2`, `AGENTS.md`, a one-line `CLAUDE.md`, `README.md`).
 2. Write `deploy-<svc>.yml` + `clean-deploy-<svc>.yml` (composable pattern).
 3. Add the `<svc>_svc` group to the working local inventory + `local-dev.yml.example` (`ansible_host: 127.0.0.1`, `ansible_connection: local`, `service_name`, `monorepo_deploy_path`, `container_engine: podman`, `<svc>_port`).
 4. Add the `caddy_routes` entry (`/docs` forward_auth vs `/v3` direct) and re-run `make local-deploy-caddy`.

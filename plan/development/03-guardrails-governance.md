@@ -25,7 +25,7 @@ deploy.sh → verify pattern (not sparse-checkout); image pinned to the multi-ar
 `-static` tag (plain tag is amd64-only, crashes under arm64 emulation); Phase 1
 has no secrets so no manage-secrets/AppRole yet (added in Phase 2/3). Token auth
 and Loki decision logs (Phase 3) remain.
-**Context:** The Four-Layer Guardrails Model (CLAUDE.md) already positions OPA in the Guardrail Layer alongside OpenBao and Kyverno. This plan operationalizes that architecture — defining how OPA deploys, what policies it enforces, how it integrates with the composable automation patterns, and where it fits in the implementation roadmap.
+**Context:** The Four-Layer Guardrails Model (AGENTS.md) already positions OPA in the Guardrail Layer alongside OpenBao and Kyverno. This plan operationalizes that architecture — defining how OPA deploys, what policies it enforces, how it integrates with the composable automation patterns, and where it fits in the implementation roadmap.
 
 ---
 
@@ -39,7 +39,7 @@ The current agent-cloud stack has a **policy gap between credential access and a
 
 3. **No unified audit of agent decisions** — OpenBao's audit log captures secret access. But there's no single decision log that records "an agent attempted action X on service Y and was {allowed|denied} because of policy Z."
 
-4. **The Guardrails Model is incomplete without OPA** — The CLAUDE.md Four-Layer architecture lists OPA explicitly. Kyverno handles Kubernetes admission control. OPA handles everything else: Docker/Podman environments, agent API authorization, cross-service policy decisions. Without OPA, the Guardrail Layer is only enforcing secrets (OpenBao) and future k8s policies (Kyverno).
+4. **The Guardrails Model is incomplete without OPA** — The AGENTS.md Four-Layer architecture lists OPA explicitly. Kyverno handles Kubernetes admission control. OPA handles everything else: Docker/Podman environments, agent API authorization, cross-service policy decisions. Without OPA, the Guardrail Layer is only enforcing secrets (OpenBao) and future k8s policies (Kyverno).
 
 ---
 
@@ -680,7 +680,7 @@ graph TD
 
 | Document | How OPA Integrates |
 |---|---|
-| **CLAUDE.md** | OPA fills the "OPA (policy)" slot in the Four-Layer Guardrails Model |
+| **AGENTS.md** | OPA fills the "OPA (policy)" slot in the Four-Layer Guardrails Model |
 | **AUTOMATION-COMPOSABILITY.md** | OPA follows the 4-phase composable playbook pattern; `deploy-opa.yml` uses the standard task library |
 | **CREDENTIAL-LIFECYCLE-PLAN.md** | OPA credentials (bearer tokens) follow Create→Verify→Retire rotation; OPA included in `audit-credentials.yml` scope; metadata written via `write-secret-metadata.yml` |
 
@@ -765,7 +765,7 @@ GitHub's `delete_branch_on_merge` repository setting deleted the long-lived `dev
 
 ## Problem
 
-The branch workflow in `CLAUDE.md` ("never push directly to main, never merge before checks pass") is currently **convention, not enforcement**. Nothing on the GitHub side prevents:
+The branch workflow in `AGENTS.md` ("never push directly to main, never merge before checks pass") is currently **convention, not enforcement**. Nothing on the GitHub side prevents:
 
 - A direct push to `main` (human, Claude Code, or a misconfigured playbook)
 - A force push that rewrites `main` history that production VMs pull from
@@ -798,7 +798,7 @@ Plan-tier constraints originally assumed (uhstray-io was assumed to be on **GitH
 
 1. **Org-level rulesets** (one ruleset targeting many repos) require Team/Enterprise. This plan uses a repo-level ruleset; if the org ever upgrades, the same JSON migrates up.
 2. **"Evaluate" enforcement status** (dry-run mode) is Enterprise-only. We compensate with a short manual test matrix (see Verification).
-3. **Metadata restrictions** (commit message / author email rules) are Enterprise-only — branch-name conventions like `feat/*` stay convention-only in `CLAUDE.md`.
+3. **Metadata restrictions** (commit message / author email rules) are Enterprise-only — branch-name conventions like `feat/*` stay convention-only in `AGENTS.md`.
 4. **Important side-effect for site-config:** rulesets and branch protection on **private** repos require Pro/Team. If the org is on Free, the private `site-config` repo **cannot be protected the same way**. Mitigation: site-config has a tiny collaborator set (you + agents with read-only deploy keys), which is the real control there. Flag for re-evaluation if the org upgrades.
 
 ---
@@ -827,7 +827,7 @@ Target: default branch (`~DEFAULT_BRANCH`), enforcement `active`.
 |---|---|---|
 | Restrict deletions | On | `main` is the production deploy source; deletion = outage of every deploy/rollback path |
 | Block force pushes | On | VMs `git pull` from main; rewritten history breaks sparse checkouts and rollback guarantees |
-| Require a pull request | On | Mechanizes the CLAUDE.md branch workflow |
+| Require a pull request | On | Mechanizes the AGENTS.md branch workflow |
 | → Required approvals | 0 | Solo maintainer; self-approval impossible (see constraints) |
 | → Dismiss stale approvals on push | On | Future-proofing for when approvals > 0 |
 | → Require conversation resolution | On | The CodeRabbit enforcement hook |
@@ -982,7 +982,7 @@ Also confirm the agents' happy path end-to-end once: Claude Code pushes a featur
 
 ## Open Questions
 
-1. **Merge method:** ~~squash-only vs. keeping merge commits~~ — ~~DECIDED 2026-06-16: squash-only + linear history.~~ **SUPERSEDED 2026-06-26: merge commits re-allowed (the default) + `required_linear_history` dropped.** Squashing the long-lived `dev` into `main` severed ancestry every promotion (new sha, frozen merge-base) and forced a recurring manual back-merge; merge-commit promotions keep `dev`↔`main` ancestry intact so promotions never diverge. `allowed_merge_methods: ["merge", "squash"]`; squash reserved for scrubbing accidental sensitive content. A `sync-main-to-dev.yml` Action keeps `dev` current with `main`-only changes (e.g. dependabot). See the root CLAUDE.md "Branch Workflow".
+1. **Merge method:** ~~squash-only vs. keeping merge commits~~ — ~~DECIDED 2026-06-16: squash-only + linear history.~~ **SUPERSEDED 2026-06-26: merge commits re-allowed (the default) + `required_linear_history` dropped.** Squashing the long-lived `dev` into `main` severed ancestry every promotion (new sha, frozen merge-base) and forced a recurring manual back-merge; merge-commit promotions keep `dev`↔`main` ancestry intact so promotions never diverge. `allowed_merge_methods: ["merge", "squash"]`; squash reserved for scrubbing accidental sensitive content. A `sync-main-to-dev.yml` Action keeps `dev` current with `main`-only changes (e.g. dependabot). See the root AGENTS.md "Branch Workflow".
 2. **CodeRabbit status check:** does the current CodeRabbit offer a commit status / check-run that can be a required check, or is conversation-resolution the only enforceable hook? Verify against current CodeRabbit docs during Phase 3. *(Still open.)*
 3. **Strict up-to-date checks:** ~~leave `strict: false`?~~ — **DECIDED: keep `false`** until concurrent PR volume (multiple agents) makes stale-branch merges a real risk; revisit then.
 4. **site-config protection:** ~~accept "unprotectable on Free plan"~~ — **RESOLVED 2026-06-16: the org is Enterprise, so the private `site-config` repo *can* be protected the same way.** Tracked as a Phase 4 follow-up (separate repo, out of this branch's scope).
@@ -991,7 +991,7 @@ Also confirm the agents' happy path end-to-end once: Claude Code pushes a featur
 
 ## Documentation Updates on Completion
 
-- `CLAUDE.md` — Branch Workflow section: **DONE** — notes the workflow is enforced by the `protect-main` ruleset; bypass is break-glass only.
+- `AGENTS.md` — Branch Workflow section: **DONE** — notes the workflow is enforced by the `protect-main` ruleset; bypass is break-glass only.
 - `plan/architecture/03-testing-ci-quality.md` — PR Merge Rules section: **DONE** — checks are now mechanically required, not just procedural.
 - `.github/rulesets/README.md` — **DONE** — config-as-code reference (rules, idempotent apply, evaluate→active, verification matrix).
 - ~~`plan/NEXT-STEPS.md`~~ — file does not exist; the Phase 2 hook is moot because required status checks ship in the initial ruleset.
@@ -1014,7 +1014,7 @@ Establish **exactly one authoritative source per concern** across the platform, 
 - no second writer or "convenience" reflection can silently invert authority;
 - the model degrades honestly during the long Compose→k8s transition instead of pretending the future state already exists.
 
-This document is **both** an architecture decision record (PART I) and a development plan (PART II). It is the canonical reference cited from `CLAUDE.md` and `plan/architecture/00-foundation-standards.md`.
+This document is **both** an architecture decision record (PART I) and a development plan (PART II). It is the canonical reference cited from `AGENTS.md` and `plan/architecture/00-foundation-standards.md`.
 
 ## Architecture summary
 
@@ -1111,7 +1111,7 @@ These resolve the conflicts surfaced in the cross-challenge round. Each is a **d
 
 **Decision: Cloud wins. `compose.yml` is the single hand-authored desired-state artifact; `platform/k8s/base/<svc>` is a CI-generated, committed-but-never-hand-edited build artifact.** Overlays carry the only hand-authored k8s-specific deltas (replicas/HPA/PDB/Ingress/NetworkPolicy/digest pins).
 
-**Rationale:** Two hand-authored desired-state files for one service is a fork by construction (INV-1, INV-5) and directly violates CLAUDE.md's one-codebase principle — they drift the moment someone edits an env var in one. A CI check fails any PR that edits `platform/k8s/base/<svc>` without regenerating it from `compose.yml`. Tier selection (compose vs k8s) is bound by inventory var (`cluster_mode`), not a runtime fork. A service is **fully migrated** to k8s only when its site is multi-site; until then its compose base is retained and remains the authored surface.
+**Rationale:** Two hand-authored desired-state files for one service is a fork by construction (INV-1, INV-5) and directly violates AGENTS.md's one-codebase principle — they drift the moment someone edits an env var in one. A CI check fails any PR that edits `platform/k8s/base/<svc>` without regenerating it from `compose.yml`. Tier selection (compose vs k8s) is bound by inventory var (`cluster_mode`), not a runtime fork. A service is **fully migrated** to k8s only when its site is multi-site; until then its compose base is retained and remains the authored surface.
 
 ### D2 — ArgoCD prod sync is MANUAL (two gates); dev/staging may auto-sync
 
@@ -1245,7 +1245,7 @@ Phased, grounded in the verified repo state: NetBox + Diode + OpenBao + OPA + hi
 
 **1.2 Pin all floating image tags** — eliminate `:latest` defaults (verified live on `openbao`, `semaphore`, `postiz`) to explicit tags in the compose bases, keeping `${SVC_IMAGE:-pinned}` so a future Harbor digest repoint is a one-line default change. *(Interim: Git-pinned tag is the version SoT until Harbor lands; authority transfers to Harbor at Phase 3.)* — *Touchpoints:* `platform/services/{openbao,semaphore,postiz}/deployment/compose.yml`.
 
-**1.3 Retire `local-netbox-discover.sh` → tagged read-only reflection (D5)** — replace the ORM-shell writer with either (a) a small podman-ps **Diode worker** writing `container`-role Devices under `source=podman-reflect` with `last-seen`, or (b) nothing-to-NetBox + the §7 podman read path for local-dev. Add a prune-on-absence sweep scoped strictly by tag with a refuse-to-touch-untagged guard + test. Document it as a reflection sink in the netbox CLAUDE.md. *Then flip the 1.1 NetBox-writer guard to FAIL.* — *Touchpoints:* `scripts/local-netbox-discover.sh` (retire), `platform/services/netbox/deployment/workers/` (new worker or removal), `platform/services/netbox/deployment/CLAUDE.md`.
+**1.3 Retire `local-netbox-discover.sh` → tagged read-only reflection (D5)** — replace the ORM-shell writer with either (a) a small podman-ps **Diode worker** writing `container`-role Devices under `source=podman-reflect` with `last-seen`, or (b) nothing-to-NetBox + the §7 podman read path for local-dev. Add a prune-on-absence sweep scoped strictly by tag with a refuse-to-touch-untagged guard + test. Document it as a reflection sink in the netbox AGENTS.md. *Then flip the 1.1 NetBox-writer guard to FAIL.* — *Touchpoints:* `scripts/local-netbox-discover.sh` (retire), `platform/services/netbox/deployment/workers/` (new worker or removal), `platform/services/netbox/deployment/AGENTS.md`.
 
 **1.4 Add a stale-sweep to `proxmox_discovery`** — Diode is **additive-only** (verified: the 873-line worker has no `delete`/prune). Destroyed VMs linger in IPAM forever today. Add a NetBox-side reconciliation sweep that deactivates `source=*-reflect`/discovery objects whose `last-seen` is older than 2× the 15-min cadence. — *Touchpoints:* `platform/services/netbox/deployment/workers/`, a new prune task.
 
@@ -1255,7 +1255,7 @@ Phased, grounded in the verified repo state: NetBox + Diode + OpenBao + OPA + hi
 
 **1.7 Promote the DR plan from stub to runbook** — fill Scenarios 3/5/7; add the Tier-A/Tier-B table (D9), the §12A bootstrap chain, and the OpenBao↔step-ca TLS two-phase note. Add anti-affinity placement for OpenBao + Semaphore (the two recovery-critical VMs must not co-pin to one Proxmox node). — *Touchpoints:* `plan/development/10-infra-resilience.md`, cross-ref `plan/architecture/04-credentials-access.md`.
 
-**1.8 NetBox IPAM partition (pre-cluster) (D3/D6)** — define site-config Prefixes: management/node subnet, **Caddy/compose-tier ingress range** (role=ingress, status=active — *add Caddy's live VIPs now*), a reserved LB-pool range, a Proxmox-VM range, and per-cluster aggregate pod/service CIDR supernets (role=container, status=reserved). Scope the `kubernetes-cluster`/`container` roles in `roles.yaml` to reflection-only via comment; document that pod/ClusterIP `/32`s are NEVER ingested and no authoritative `container`-role device may be authored. — *Touchpoints:* `platform/services/netbox/deployment/discovery/seed-data.yaml`, `discovery/roles.yaml`, `platform/services/netbox/deployment/CLAUDE.md`, site-config inventory.
+**1.8 NetBox IPAM partition (pre-cluster) (D3/D6)** — define site-config Prefixes: management/node subnet, **Caddy/compose-tier ingress range** (role=ingress, status=active — *add Caddy's live VIPs now*), a reserved LB-pool range, a Proxmox-VM range, and per-cluster aggregate pod/service CIDR supernets (role=container, status=reserved). Scope the `kubernetes-cluster`/`container` roles in `roles.yaml` to reflection-only via comment; document that pod/ClusterIP `/32`s are NEVER ingested and no authoritative `container`-role device may be authored. — *Touchpoints:* `platform/services/netbox/deployment/discovery/seed-data.yaml`, `discovery/roles.yaml`, `platform/services/netbox/deployment/AGENTS.md`, site-config inventory.
 
 **1.9 Per-agent SoT-access metadata** — add a machine-readable "SoT access" section to each agent's `context/` (READS vs PROPOSES-TO) so 1.1 CI can audit INV-7. — *Touchpoints:* `agents/*/context/`, `platform/services/a2a-registry/context/`.
 

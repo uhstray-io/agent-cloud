@@ -73,7 +73,7 @@
       do not force an undeclared job into a container on any engine, so that half of the
       gate cannot be met by a runtime choice; it belongs to the ephemeral-runner work (12).
       D4 no longer says "unverified". Open: a job that DECLARES `container:` runs end to
-      end on both live runners after the runbook deploy (the service CLAUDE.md,
+      end on both live runners after the runbook deploy (the service AGENTS.md,
       "Container jobs under rootless podman", Verify on the live hosts).
       **Open half closed 2026-10-28** (issue #609). Semaphore tasks 9849 (Install Podman (Dev):
       `docker-ce-cli 29.9.1` on both hosts) and 9856 (Deploy GitHub Runner (Dev): runner
@@ -319,7 +319,7 @@
       both.
 - [ ] 9.3 Confirm `resize-vm.yml` converges a runner host from a changed declaration and
       is a no-op against a matching one.
-- [ ] 9.4 Write `platform/services/github-runner/CLAUDE.md` (deployment, credential
+- [ ] 9.4 Write `platform/services/github-runner/AGENTS.md` (deployment, credential
       flow, isolation model, egress posture, exclusion of the public repo and why) and
       `context/` for agent use, matching the depth of the postiz and honcho service docs.
 - [ ] 9.5 Document the label contract for workflow authors — the exact `runs-on` value,
@@ -327,7 +327,7 @@
       job steps are NOT containerised unless the workflow declares a container, and what
       that means for what may sit on the host. Put it where a workflow author in another
       repository will actually find it.
-- [ ] 9.6 Update the root `AGENTS.md`/`CLAUDE.md`: new service doc pointer, the new
+- [ ] 9.6 Update the root `AGENTS.md`: new service doc pointer, the new
       playbooks in the Independent Workflows table, the new
       `secret/services/github-runner` row in the secrets layout, and the new firewall
       egress capability.

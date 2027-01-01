@@ -76,7 +76,7 @@ certificates depend on.
   a new read-only reconcile playbook under `platform/playbooks/`,
   `platform/semaphore/templates.yml`, BATS tests under `platform/tests/`,
   `platform/services/dns/context/architecture.md`, `plan/architecture/05-platform-infra.md`,
-  root `CLAUDE.md` workflow rows.
+  root `AGENTS.md` workflow rows.
 - site-config: the naming variables, `dns_instances` on each managed host, the
   `dns_records_only_hosts` list, and NetBox `dns_name` values rewritten to host names.
 - NetBox: `dns_name` on the platform's IP-address records; no schema change.

@@ -119,7 +119,8 @@ without private addresses or credentials.
       compose.yml          # Docker Compose service definitions
       templates/
         <name>.env.j2      # Jinja2 env file template(s)
-      CLAUDE.md            # Service-specific operational reference
+      AGENTS.md            # Service-specific operational reference
+      CLAUDE.md            # One line that imports it: @AGENTS.md
       README.md            # Quick-start deployment notes
   ```
 - [ ] For AI/Agent tier, additionally create `context/` with skills, prompts, MCP configs
@@ -212,14 +213,14 @@ without private addresses or credentials.
 
 ### Phase 7: Documentation
 
-- [ ] `CLAUDE.md` in deployment directory (operational reference — see NetBox exemplar):
+- [ ] `AGENTS.md` in deployment directory, with a one-line `CLAUDE.md` (operational reference — see NetBox exemplar):
   - Service stack (what containers run)
   - Configuration layers (env files, config files, mounts)
   - Common commands (deploy, manage, troubleshoot)
   - File structure
   - Container runtime notes
 - [ ] `README.md` (quick-start for operators)
-- [ ] Update `CLAUDE.md` at repo root if the service adds new cross-cutting patterns
+- [ ] Update `AGENTS.md` at repo root if the service adds new cross-cutting patterns
 
 ---
 

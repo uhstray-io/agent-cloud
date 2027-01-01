@@ -17,7 +17,7 @@ The API key is **separate from interactive sign-in**. Human users authenticate
 through Authentik OIDC; automation authenticates with the key. That separation is
 the reason Postiz is *not* gated by `forward_auth` at Caddy — an edge gate would
 redirect a key-bearing API call into a browser sign-in flow and the automation would
-break. See `deployment/CLAUDE.md`.
+break. See `deployment/AGENTS.md`.
 
 The key is captured by `store-postiz-api-key.yml` (Semaphore: `Store Postiz API
 Key`) into `secret/services/postiz:postiz_api_key` — postiz owns it, the same

@@ -196,7 +196,7 @@ and `<site>` stay placeholders in this repository; their values live in site-con
 
 ## 7. Documentation and archive
 - [ ] 7.1 `platform/services/dns/context/architecture.md` "Conventions" gains the naming
-      rules and a pointer to the ratified section; root `CLAUDE.md` gains the reconcile
+      rules and a pointer to the ratified section; root `AGENTS.md` gains the reconcile
       playbook's workflow row; `plan/architecture/05-platform-infra.md` gains a dated note
       under its section with the phase 3 measurements (the section's text is not edited)
 - [ ] 7.2 Record the local-dev migration (local names onto the scheme, then the local

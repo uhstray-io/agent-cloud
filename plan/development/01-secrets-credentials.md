@@ -17,7 +17,7 @@
 > **Location:** `plan/development/01-secrets-credentials.md`
 > **Date:** 2026-06-14 · **Status:** ACTIVE (Phase A1 landed 2026-06-14; local-dev OpenBao uses the `file` storage backend, `platform/playbooks/bootstrap-local-dev.yml:237`, checked 2026-11-09) · **Owner:** uhstray-io
 >
-> **Context:** OpenBao is the platform's root of trust — every deploy, every AppRole login, and every service `.env` flows from it (root `CLAUDE.md` → Secrets Management). Yet it is today the least-resilient component in the stack. Local-dev *was* in-memory (a `podman machine` restart wiped all secrets and bricked every stateful volume — see [[local-openbao-is-in-memory-vm-restart-resets-all-secrets]]); that is now fixed with a persistent file backend (Track A, Phase A1 — landed). Production runs a **single-node Raft** vault with **manual Shamir unseal** (sealed after every reboot — a manual SSH operation in `ACCESS-BOUNDARIES.md:57`), **no TLS** (`tls_disable = 1`), **no snapshots**, and a **legacy bash `deploy.sh`** that generates secrets + writes policies + creates AppRoles itself — a direct violation of Critical Rules #2/#4. This plan makes local-dev resilient for testing and brings production to a convenient, self-healing HA cluster.
+> **Context:** OpenBao is the platform's root of trust — every deploy, every AppRole login, and every service `.env` flows from it (root `AGENTS.md` → Secrets Management). Yet it is today the least-resilient component in the stack. Local-dev *was* in-memory (a `podman machine` restart wiped all secrets and bricked every stateful volume — see [[local-openbao-is-in-memory-vm-restart-resets-all-secrets]]); that is now fixed with a persistent file backend (Track A, Phase A1 — landed). Production runs a **single-node Raft** vault with **manual Shamir unseal** (sealed after every reboot — a manual SSH operation in `ACCESS-BOUNDARIES.md:57`), **no TLS** (`tls_disable = 1`), **no snapshots**, and a **legacy bash `deploy.sh`** that generates secrets + writes policies + creates AppRoles itself — a direct violation of Critical Rules #2/#4. This plan makes local-dev resilient for testing and brings production to a convenient, self-healing HA cluster.
 >
 > **For agentic workers:** Execute phase-by-phase; every phase ends at a validation gate. The root/recovery keys and unseal material are the crown jewels — `no_log` every task that touches them, escrow them to site-config, never commit them. Real domains/IPs stay in site-config. TLS (Phase B0) is a hard prerequisite for Raft HA — do not reorder it.
 
@@ -34,7 +34,7 @@
 | # | Gap | Evidence | Impact |
 |---|-----|----------|--------|
 | 1 | **Single-node Raft, no quorum/failover** | prod `config/openbao.hcl`: `node_id="node1"`, `cluster_addr=http://127.0.0.1:8201` (loopback) | OpenBao VM loss = total platform credential outage |
-| 2 | **Manual Shamir unseal, no auto-unseal** | `site-config/CLAUDE.md:95` "OpenBao starts sealed"; `ACCESS-BOUNDARIES.md:57` | Every reboot needs a manual SSH unseal; a **sealed standby cannot fail over** [4] |
+| 2 | **Manual Shamir unseal, no auto-unseal** | `site-config/AGENTS.md` "OpenBao starts sealed"; `ACCESS-BOUNDARIES.md:57` | Every reboot needs a manual SSH unseal; a **sealed standby cannot fail over** [4] |
 | 3 | **No snapshot/backup** | no `bao operator raft snapshot` anywhere in repo; DR Scenario 3 is an unchecked stub | No recovery path for storage corruption / lost quorum |
 | 4 | **TLS disabled** | `tls_disable = 1` in prod + local HCL; `openbao_addr: http://192.168.1.164:8200` | Secrets cross the LAN in plaintext; **TLS is a hard prerequisite for Raft cluster traffic** [1][4] |
 | 5 | **No OpenBao Agent** | clients use bespoke curl/`uri` (`bao-client.sh`, `manage-secrets.yml`) | Token lifecycle hand-rolled; no caching/renewal sidecar |
@@ -201,7 +201,7 @@ escrow work in problem 7 blocks any runbook that avoids SSH.
 
 ## Design Principles
 
-Aligned with root `CLAUDE.md` → *Engineering Principles — Foundational Over One-Shot* and `AUTOMATION-DECLARATIVE-VS-IMPERATIVE.md`:
+Aligned with root `AGENTS.md` → *Engineering Principles — Foundational Over One-Shot* and `AUTOMATION-DECLARATIVE-VS-IMPERATIVE.md`:
 
 1. **One codebase, no forks.** Local-dev and prod use the **same Raft backend** and the **same `openbao.hcl.j2`**, differing only by inventory vars (`node_id`, `retry_join`, TLS paths, seal stanza). Kill the file-vs-raft fork (Problem #8).
 2. **Genesis is the only imperative step.** First-init, first-unseal, and the auto-unseal bootstrap are irreducibly one-directional (`AUTOMATION-DECLARATIVE-VS-IMPERATIVE.md:99`); everything else (policies, AppRoles, secrets, snapshots) reconciles declaratively. Do **not** reproduce the 594-line hand-rolled `deploy.sh`.
@@ -235,7 +235,7 @@ Raft also forbids a separate `ha_storage` stanza (it *is* the HA layer) [1], sim
 | Cloud KMS auto-unseal (AWS/GCP/Azure) | Auto-unseals | High | External cloud dependency — conflicts with privacy-focused/self-hosted posture | Rejected (no cloud trust anchor) |
 | Manual Shamir | **Stays sealed** until human unseals | Low | Sealed standbys can't fail over [4] | Rejected for prod (the current pain); **kept for local** single-node (1-of-1, key escrowed) |
 
-**Why Transit, not KMS:** the platform is self-hosted and privacy-focused (root `CLAUDE.md`). A small dedicated OpenBao "seal" instance gives auto-unseal with no third party. The SPOF is acknowledged and mitigated: the seal vault is itself snapshotted, and **recovery keys** (Shamir-split, PGP-encrypted, escrowed to site-config) authorize break-glass root-token generation and seal migration if the seal service is ever lost [seal-concept].
+**Why Transit, not KMS:** the platform is self-hosted and privacy-focused (root `AGENTS.md`). A small dedicated OpenBao "seal" instance gives auto-unseal with no third party. The SPOF is acknowledged and mitigated: the seal vault is itself snapshotted, and **recovery keys** (Shamir-split, PGP-encrypted, escrowed to site-config) authorize break-glass root-token generation and seal migration if the seal service is ever lost [seal-concept].
 
 ### D3 — Secret delivery to services
 
@@ -415,14 +415,14 @@ flowchart LR
 
 ## Cross-references
 
-- Root `CLAUDE.md` — Secrets Management, Critical Deployment Rules #2/#4, OpenBao Secrets Layout
+- Root `AGENTS.md` — Secrets Management, Critical Deployment Rules #2/#4, OpenBao Secrets Layout
 - `plan/architecture/01-automation-model.md` — composable task pattern this plan adopts
 - `plan/architecture/01-automation-model.md` — genesis-only-imperative principle (`:96`, `:99`)
 - `plan/development/00-foundation-local-dev.md` — step-ca, the TLS issuer for Phase B0
 - `plan/development/00-foundation-local-dev.md` — local control-plane bootstrap (Track A host)
 - `plan/development/10-infra-resilience.md` — Scenarios 2/3/7 fulfilled by B4
 - `plan/architecture/04-credentials-access.md` — `:57` (manual unseal as standing SSH op, retired by B2)
-- site-config — `inventory/production.yml` (`openbao_svc`, `openbao_addr`), `CLAUDE.md:95` (sealed-on-boot known issue), `secrets/openbao/` (to be created in B2)
+- site-config — `inventory/production.yml` (`openbao_svc`, `openbao_addr`), `AGENTS.md` (sealed-on-boot known issue), `secrets/openbao/` (to be created in B2)
 
 ### References (OpenBao docs, accessed 2026-06-14)
 
@@ -476,7 +476,7 @@ Today the mount name `secret` is hardcoded in ~33 files across five categories (
 | KV engine enable | `bootstrap-local-dev.yml` (`sys/mounts/secret`), `services/openbao/deployment/deploy.sh` (`secrets enable -path=secret`) | **migration-sensitive** — creates the mount |
 | OpenBao policies | `.hcl` files in `services/openbao/deployment/config/policies/` | `path "secret/data/services/*"` — must template |
 | `hashi_vault` lookups | `distribute-ssh-keys.yml`, `harden-ssh.yml`, `proxmox-validate.yml`, `provision-vm.yml` | `secret=secret/data/…` lookup args |
-| Documentation | `CLAUDE.md` (layout table) + several `plan/` docs | reference only |
+| Documentation | `AGENTS.md` (layout table) + several `plan/` docs | reference only |
 
 **Why now:** prod will run multiple agent-cloud instances; per-instance vaults keep their secrets, policies, and AppRoles isolated under distinct mounts.
 
@@ -725,11 +725,11 @@ local mount="${BAO_KV_MOUNT:-secret}"
 ## Task 10: Documentation
 
 **Files:**
-- Modify: `CLAUDE.md` — the "OpenBao Secrets Layout" table: note paths are under `{{ bao_kv_mount }}/` (default `secret/`); add a one-liner under Secrets Management explaining per-instance mounts and the `bao_kv_mount` var.
+- Modify: `AGENTS.md` — the "OpenBao Secrets Layout" table: note paths are under `{{ bao_kv_mount }}/` (default `secret/`); add a one-liner under Secrets Management explaining per-instance mounts and the `bao_kv_mount` var.
 - Modify: `plan/architecture/04-credentials-access.md` — add a note that `bao_kv_mount` (mount-level) is **orthogonal** to `vault_secret_prefix` (path-prefix); they compose.
 - Modify: `platform/services/openbao/deployment/config/policies/README.md` — `.hcl.j2` rendering + the variable.
 
-- [ ] **Step 1:** Make the edits above. **Step 2:** `grep -n bao_kv_mount CLAUDE.md` shows the note.
+- [ ] **Step 1:** Make the edits above. **Step 2:** `grep -n bao_kv_mount AGENTS.md` shows the note.
 
 ---
 
@@ -1653,7 +1653,7 @@ Update `platform/playbooks/README.md` to remove the `no_log: true` convention an
 | All 17 playbook/task files listed above | Remove `no_log: true` |
 | `platform/playbooks/README.md` | Update credential handling docs |
 | `.github/workflows/lint-and-test.yml` | Add `no_log` ban enforcement step |
-| `CLAUDE.md` | Document callback plugin convention |
+| `AGENTS.md` | Document callback plugin convention |
 
 ## Revision History
 

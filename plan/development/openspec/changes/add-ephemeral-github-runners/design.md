@@ -12,7 +12,7 @@ rollout through reviewed configuration and Semaphore, with a bounded fallback wh
 registration or replacement fails. It also states that `--ephemeral` alone is not
 isolation.
 
-**What holds today** (service `CLAUDE.md`, "What isolation you actually get"): the workspace
+**What holds today** (service `AGENTS.md`, "What isolation you actually get"): the workspace
 wipe, no host administration from a job, and the egress denial. Not enforced: per-job
 containerisation, per-job process reaping, the container engine out of a job container's
 reach, and setuid programs out of a job's reach. A job runs as `ghrunner` on the host and

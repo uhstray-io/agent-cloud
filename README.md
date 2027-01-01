@@ -7,7 +7,7 @@ Privacy-focused, open-source AI platform for startups and small business. Custom
 ## Conventions
 
 - **[AGENTS.md](AGENTS.md)** — canonical operating instructions for AI agents and
-  human contributors (`CLAUDE.md` is a symlink to it; there is exactly one source
+  human contributors (`CLAUDE.md` imports it; there is exactly one source
   of truth). Includes the memory/spec store routing.
 - **[kickstart.md](kickstart.md)** — set up, run, and develop here.
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** — current-state architecture summary.
@@ -93,7 +93,7 @@ deploy.sh does NOT generate secrets or interact with OpenBao. All credential man
 
 ## AI Agents
 
-The AI layer is skynet, the orchestration API ([`platform/services/skynet/deployment/CLAUDE.md`](platform/services/skynet/deployment/CLAUDE.md)). Its agent roles are `infra-agent`, `security-agent`, `o11y-agent`, `service-agent`, `network-agent` and `skynet-eval`. Models are reached through the agentgateway inference edge.
+The AI layer is skynet, the orchestration API ([`platform/services/skynet/deployment/AGENTS.md`](platform/services/skynet/deployment/AGENTS.md)). Its agent roles are `infra-agent`, `security-agent`, `o11y-agent`, `service-agent`, `network-agent` and `skynet-eval`. Models are reached through the agentgateway inference edge.
 
 When the agentgateway decision route is enabled, its operator Models configuration includes `elephant-1`. `/v1/models` returns it only to the declared decision-route identities, and LLM completion requests for it are denied.
 

@@ -23,7 +23,7 @@ private **site-config** repo; this repo holds templates, placeholders, and code.
 
    plan/architecture/  The per-area HOW and why-in-depth (00..06 and 08..09, deep + dense).
    plan/development/   The execution ROADMAP — service-by-service implementation plans.
-   CLAUDE.md           The turn-by-turn operational rules an agent follows while editing.
+   AGENTS.md           The turn-by-turn operational rules an agent follows while editing.
 ```
 
 If you only read one thing, read `PRINCIPLES.md`. If you only read two, add this file.
@@ -141,7 +141,7 @@ jump to that doc.
 
 | Subsystem | What it is | Layer | Owning doc |
 |---|---|---|---|
-| **skynet** | Orchestration API and its agent roles (`infra-agent`, `security-agent`, `o11y-agent`, `service-agent`, `network-agent`, `skynet-eval`): runs the onboarding workflow, asks OPA for each decision, calls models through agentgateway. Deployed 2026-10-30; the gateway's `/skynet/` route is not yet in production | AI | [skynet/deployment/CLAUDE.md](platform/services/skynet/deployment/CLAUDE.md) |
+| **skynet** | Orchestration API and its agent roles (`infra-agent`, `security-agent`, `o11y-agent`, `service-agent`, `network-agent`, `skynet-eval`): runs the onboarding workflow, asks OPA for each decision, calls models through agentgateway. Deployed 2026-10-30; the gateway's `/skynet/` route is not yet in production | AI | [skynet/deployment/AGENTS.md](platform/services/skynet/deployment/AGENTS.md) |
 | **OpenBao** | Sole source of truth for every credential | Guardrail | [04-credentials-access.md](plan/architecture/04-credentials-access.md) |
 | **OPA / Kyverno** | Policy-as-code: agent-action authorization (OPA now), k8s admission (Kyverno, post-migration) | Guardrail | [plan/development/03-guardrails-governance.md](plan/development/03-guardrails-governance.md) |
 | **Authentik** | Central IdP/SSO; groups are the source of truth for human identity → roles | Guardrail | [04-credentials-access.md](plan/architecture/04-credentials-access.md) |

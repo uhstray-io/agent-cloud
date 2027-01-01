@@ -152,10 +152,10 @@ What each zone is, at a glance:
 | Front door | One Caddy container, the only HTTPS ingress | LIVE [8] | `05-platform-infra.md` |
 | Service VMs | One service per Proxmox VM | LIVE (per-service status in `service-architecture.md`) | `02-service-onboarding.md` |
 | Control plane | Semaphore and OpenBao | LIVE | `04-credentials-access.md` |
-| Policy and launch | OPA decision API (LIVE, production 2026-10-29); launch gate (HTTPS service, live in production since 2026-11-09) | mixed [52][53][54] | `platform/services/opa/deployment/context/architecture.md`, `platform/services/launch-gate/deployment/CLAUDE.md` |
+| Policy and launch | OPA decision API (LIVE, production 2026-10-29); launch gate (HTTPS service, live in production since 2026-11-09) | mixed [52][53][54] | `platform/services/opa/deployment/context/architecture.md`, `platform/services/launch-gate/deployment/AGENTS.md` |
 | Internal trust | step-ca (LIVE), hickory-dns (VM provisioned, service not deployed in production) | mixed [9][10] | `05-platform-infra.md` |
 | GPU nodes | vLLM, managed by the dgx-spark repository, not agent-cloud | LIVE (outside this repo) | `plan/development/06-inference-skynet.md` |
-| Semi-trusted | Self-hosted CI runners | LIVE [11] | `platform/services/github-runner/CLAUDE.md` |
+| Semi-trusted | Self-hosted CI runners | LIVE [11] | `platform/services/github-runner/AGENTS.md` |
 
 ### 2. The public edge: Cloudflare
 
@@ -759,7 +759,7 @@ document; for the long, frequently edited documents the section name is given as
 8. `platform/services/caddy/context/README.md:52-59`
 9. `platform/services/step-ca/context/architecture.md:35-89` (Production, deployed 2026-09-29)
 10. `platform/services/dns/context/architecture.md:9-20`
-11. `platform/services/github-runner/CLAUDE.md:28-35` and `:68-78` (What isolation you actually get)
+11. `platform/services/github-runner/AGENTS.md:27-35` and `:75-84` (What isolation you actually get)
 12. `platform/infra/cloudflare/dns.tf:1-48`; `platform/infra/cloudflare/imports-inference.tf:1-23`
 13. `platform/infra/cloudflare/waf.tf:14-196`
 14. `platform/infra/cloudflare/ratelimit.tf:1-116`
@@ -777,7 +777,7 @@ document; for the long, frequently edited documents the section name is given as
 26. `plan/architecture/05-platform-infra.md:352-394` (MCP endpoint and the one admin list; PROPOSED 2026-10-15)
 27. `plan/development/openspec/changes/agentgateway-mcp/tasks.md:453-460` and `:596-612`
 28. `platform/playbooks/rollback-inference-route.yml:1-140`; `plan/development/openspec/changes/inference-gateway-agentgateway/tasks.md:644-672`
-29. `platform/services/skynet/deployment/CLAUDE.md:1-25` and `:66-72`
+29. `platform/services/skynet/deployment/AGENTS.md:1-25` and `:152-155`
 30. `platform/playbooks/vars/step-ca-issuance.yml:1-28`
 31. `platform/semaphore/templates.yml:945-950` (`Renew Internal Certs (Dev)` schedule)
 32. `plan/development/openspec/changes/internal-dns-naming/tasks.md:170-182`; `AGENTS.md`, Deployment Status, "Internal DNS and CA hosts (2026-09-28)"
@@ -786,7 +786,7 @@ document; for the long, frequently edited documents the section name is given as
 35. `platform/playbooks/apply-firewall.yml:1-190`
 36. `plan/development/openspec/changes/inference-telemetry-production/tasks.md:143-148` (task 1.4)
 37. `AGENTS.md`, Deployment Status, "Service boot persistence and health (prod, 2026-09-26)"
-38. `platform/services/github-runner/CLAUDE.md:355-362`
+38. `platform/services/github-runner/AGENTS.md:365-367`
 39. `platform/playbooks/tasks/assert-bao-transport.yml:1-22`
 40. `plan/architecture/04-credentials-access.md:325-340` and `:415-420`
 41. `platform/playbooks/instrument-host-o11y.yml:1-30`
@@ -802,7 +802,7 @@ document; for the long, frequently edited documents the section name is given as
 51. `plan/development/openspec/changes/production-internal-ca/proposal.md:1-25`
 52. `platform/services/opa/deployment/context/architecture.md:31-46` (production specifics, deployed 2026-10-29)
 53. `platform/playbooks/deploy-opa.yml` (production refusals; `opa_tls` defaults to false)
-54. `platform/playbooks/deploy-launch-gate.yml`; `platform/services/launch-gate/deployment/CLAUDE.md:1-36` (status: deployed in production since 2026-11-09); `AGENTS.md`, Deployment Status, "Launch gate deployed (prod, 2026-11-09)"
+54. `platform/playbooks/deploy-launch-gate.yml`; `platform/services/launch-gate/deployment/AGENTS.md:1-36` (status: deployed in production since 2026-11-09); `AGENTS.md`, Deployment Status, "Launch gate deployed (prod, 2026-11-09)"
 55. `platform/services/o11y/deployment/compose.otlp-tls.yml`; `platform/playbooks/tasks/assert-o11y-otlp-tls.yml`; `platform/playbooks/deploy-o11y-journal-collector.yml` (switch `o11y_otlp_tls_enabled`, default false; merged as PR #756, commit `0bc41a8b`)
 56. `plan/development/29-platform-mail.md`, "Production rollout (2026-12-13)"
 

@@ -155,7 +155,7 @@ The following skills do not yet exist but would significantly improve developmen
 
 ## Mapping Skills to Branch Workflow
 
-The agent-cloud branch workflow (from CLAUDE.md) maps to skills at each step:
+The agent-cloud branch workflow (from AGENTS.md) maps to skills at each step:
 
 ```mermaid
 graph TD

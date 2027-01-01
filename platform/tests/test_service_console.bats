@@ -550,13 +550,11 @@ _arg_pair() {
   grep -qF 'exec console /usr/local/app/server probe /healthz 200' "$v"
 }
 
-@test "console: deployment has its .gitignore for rendered files and an AGENTS.md link" {
+@test "console: deployment has its .gitignore for rendered files" {
   local g="$DEPLOY_DIR/.gitignore"
   grep -qx '.env' "$g"
   grep -qx 'config/' "$g"
   grep -qx 'certs/' "$g"
-  [ -L "$DEPLOY_DIR/AGENTS.md" ]
-  [ "$(readlink "$DEPLOY_DIR/AGENTS.md")" = "CLAUDE.md" ]
 }
 
 @test "console: build-context ignore file keeps .env, config/, certs/ and target/ out of the image build" {
