@@ -258,7 +258,7 @@ Token handling is G6 and R6; the shared token's blast radius is R2; recovery lin
 | [13-cloudflare-iac.md](13-cloudflare-iac.md) | Its mail line changes in S8. |
 | [16-plane-work-management.md](16-plane-work-management.md) | Plane, which gains instance mail settings (S6). |
 | [22-console-access-requests.md](22-console-access-requests.md) | A6 waits on enrollment links. This plan unblocks it (D2, G7). |
-| [CLAUDE.md](../../CLAUDE.md) (root, a link to `AGENTS.md`) | The index line for this plan (S1) and the secrets layout table (S3). |
+| [AGENTS.md](../../AGENTS.md) (root) | The index line for this plan (S1) and the secrets layout table (S3). |
 | [docs/MISTAKES.md](../../docs/MISTAKES.md) | Entries 3.20, 3.21, 3.22, 4.6 and 10.13, which shape S8, S9, R5 and R6. |
 
 ## Revision History

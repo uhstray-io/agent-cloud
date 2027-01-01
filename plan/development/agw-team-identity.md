@@ -74,7 +74,7 @@ For rollback, render the last approved source with current enrollment and curren
 
 ## Cross-references
 
-- [Project standards](../../CLAUDE.md)
+- [Project standards](../../AGENTS.md)
 - [Automation model](../architecture/01-automation-model.md)
 - [Testing and quality](../architecture/03-testing-ci-quality.md)
 - [Credential management](../architecture/04-credentials-access.md)

@@ -61,7 +61,7 @@ flowchart LR
 
 | Document | Relationship |
 |---|---|
-| [Engineering standards](../../CLAUDE.md) | Sets the rules for gateway changes and verification. |
+| [Engineering standards](../../AGENTS.md) | Sets the rules for gateway changes and verification. |
 | [Team access](agw-team-access.md) | Defines provider routing and the personal sign-in boundary. |
 | [Gateway architecture](../../platform/services/agentgateway/context/architecture.md) | Describes the gateway architecture and model routing. |
 | [Discovery tests](../../platform/tests/test_agw_model_discovery.py) | Covers rendered discovery catalogs and client compatibility. |

@@ -34,7 +34,7 @@
 | # | Gap | Evidence | Impact |
 |---|-----|----------|--------|
 | 1 | **Single-node Raft, no quorum/failover** | prod `config/openbao.hcl`: `node_id="node1"`, `cluster_addr=http://127.0.0.1:8201` (loopback) | OpenBao VM loss = total platform credential outage |
-| 2 | **Manual Shamir unseal, no auto-unseal** | `site-config/AGENTS.md:90` "OpenBao starts sealed"; `ACCESS-BOUNDARIES.md:57` | Every reboot needs a manual SSH unseal; a **sealed standby cannot fail over** [4] |
+| 2 | **Manual Shamir unseal, no auto-unseal** | `site-config/AGENTS.md` "OpenBao starts sealed"; `ACCESS-BOUNDARIES.md:57` | Every reboot needs a manual SSH unseal; a **sealed standby cannot fail over** [4] |
 | 3 | **No snapshot/backup** | no `bao operator raft snapshot` anywhere in repo; DR Scenario 3 is an unchecked stub | No recovery path for storage corruption / lost quorum |
 | 4 | **TLS disabled** | `tls_disable = 1` in prod + local HCL; `openbao_addr: http://192.168.1.164:8200` | Secrets cross the LAN in plaintext; **TLS is a hard prerequisite for Raft cluster traffic** [1][4] |
 | 5 | **No OpenBao Agent** | clients use bespoke curl/`uri` (`bao-client.sh`, `manage-secrets.yml`) | Token lifecycle hand-rolled; no caching/renewal sidecar |
@@ -422,7 +422,7 @@ flowchart LR
 - `plan/development/00-foundation-local-dev.md` — local control-plane bootstrap (Track A host)
 - `plan/development/10-infra-resilience.md` — Scenarios 2/3/7 fulfilled by B4
 - `plan/architecture/04-credentials-access.md` — `:57` (manual unseal as standing SSH op, retired by B2)
-- site-config — `inventory/production.yml` (`openbao_svc`, `openbao_addr`), `AGENTS.md:90` (sealed-on-boot known issue), `secrets/openbao/` (to be created in B2)
+- site-config — `inventory/production.yml` (`openbao_svc`, `openbao_addr`), `AGENTS.md` (sealed-on-boot known issue), `secrets/openbao/` (to be created in B2)
 
 ### References (OpenBao docs, accessed 2026-06-14)
 

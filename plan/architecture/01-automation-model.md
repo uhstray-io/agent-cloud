@@ -477,7 +477,7 @@ These replace `generate-secrets.sh`'s env-writing logic. Variables come from the
 
 ## Configuration-as-Code for Deployments and Templates
 
-All deployment configs, Semaphore templates, and service settings are managed as code — never via manual UI actions or ad-hoc API calls (see PRINCIPLES.md Config-as-Code; CLAUDE.md "Policy and Configuration Changes — Code Only").
+All deployment configs, Semaphore templates, and service settings are managed as code — never via manual UI actions or ad-hoc API calls (see PRINCIPLES.md Config-as-Code; AGENTS.md "Policy and Configuration Changes — Code Only").
 
 ### Principle: Templates Define the Deployment Surface
 
@@ -575,7 +575,7 @@ During migration, unconverted services keep using `clone-and-deploy.yml`; the `m
 - **CLONE_DIR validation:** deploy.sh checks `CLONE_DIR` contains `.git` before sourcing libs — prevents library injection via env-var manipulation.
 - **Minimal disk footprint:** only `.env` + `env/*.env` (Compose-required) exist in the runtime dir, overwritten every deploy.
 - **Secrets never in bash variables long-term:** Ansible holds secrets in memory during rendering then discards; deploy.sh reads `.env` only when needed (compose exec).
-- **Ansible `no_log: true`** on all secret-handling tasks — prevents leakage in Semaphore logs (scoping: CLAUDE.md "Credential Handling").
+- **Ansible `no_log: true`** on all secret-handling tasks — prevents leakage in Semaphore logs (scoping: AGENTS.md "Credential Handling").
 - **AppRole least privilege:** Semaphore's AppRole reads/writes all service paths (orchestrator role); per-service AppRoles are more restrictive.
 - **AppRole TTL enforcement:** `manage-approle.yml` sets `secret_id_ttl` (90 days) + `token_num_uses` (25). TTL=0 means one leaked credential grants indefinite access; `token_num_uses` bounds the damage window if a token is intercepted. Semaphore's orchestrator AppRole is the documented exception (unlimited uses, cross-service role).
 - **Verify before retiring (all credentials):** rotating Diode OAuth2 clients, AppRole secret_ids, or any credential: (1) create new, (2) verify against live service, (3) only then revoke old. Never atomically swap — keep a dual-valid window with explicit verification, bounded by a single playbook execution; if verification fails the old credential stays active.
@@ -720,7 +720,7 @@ The old `~/netbox` → clone-deploy-path symlink is replaced by `~/services/<nam
 > **Location:** `plan/architecture/01-automation-model.md`
 > **Date:** 2026-06-14 · **Status:** ADOPTED (reference standard) · **Owner:** uhstray-io
 >
-> **Purpose:** decide *where* agent-cloud uses **declarative** vs **imperative** automation — a standing reference for classifying existing surfaces and authoring new ones. Read with the Composability half of this doc (the mechanics it builds on) and root `CLAUDE.md` ("Foundational Over One-Shot").
+> **Purpose:** decide *where* agent-cloud uses **declarative** vs **imperative** automation — a standing reference for classifying existing surfaces and authoring new ones. Read with the Composability half of this doc (the mechanics it builds on) and root `AGENTS.md` ("Foundational Over One-Shot").
 
 **Goal:** a shared vocabulary + rules telling an engineer, for any automation surface, *which style it should be and why* — and naming the platform's real automation debt honestly.
 

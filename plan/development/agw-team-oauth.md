@@ -94,7 +94,7 @@ The local proof uses no real inventory, user, credential, live API, or deploymen
 - [Architecture document standards](../architecture/00-foundation-standards.md)
 - [Identity and secrets architecture](../architecture/04-credentials-access.md)
 - [Testing and CI quality](../architecture/03-testing-ci-quality.md)
-- [Repository instructions](../../CLAUDE.md)
+- [Repository instructions](../../AGENTS.md)
 - [Codex gateway OAuth requirements](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway)
 - [Authentik OAuth2 provider documentation](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/)
 

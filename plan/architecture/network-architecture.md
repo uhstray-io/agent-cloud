@@ -759,7 +759,7 @@ document; for the long, frequently edited documents the section name is given as
 8. `platform/services/caddy/context/README.md:52-59`
 9. `platform/services/step-ca/context/architecture.md:35-89` (Production, deployed 2026-09-29)
 10. `platform/services/dns/context/architecture.md:9-20`
-11. `platform/services/github-runner/AGENTS.md:28-35` and `:68-78` (What isolation you actually get)
+11. `platform/services/github-runner/AGENTS.md:27-35` and `:75-84` (What isolation you actually get)
 12. `platform/infra/cloudflare/dns.tf:1-48`; `platform/infra/cloudflare/imports-inference.tf:1-23`
 13. `platform/infra/cloudflare/waf.tf:14-196`
 14. `platform/infra/cloudflare/ratelimit.tf:1-116`
@@ -777,7 +777,7 @@ document; for the long, frequently edited documents the section name is given as
 26. `plan/architecture/05-platform-infra.md:352-394` (MCP endpoint and the one admin list; PROPOSED 2026-10-15)
 27. `plan/development/openspec/changes/agentgateway-mcp/tasks.md:453-460` and `:596-612`
 28. `platform/playbooks/rollback-inference-route.yml:1-140`; `plan/development/openspec/changes/inference-gateway-agentgateway/tasks.md:644-672`
-29. `platform/services/skynet/deployment/AGENTS.md:1-25` and `:66-72`
+29. `platform/services/skynet/deployment/AGENTS.md:1-25` and `:152-155`
 30. `platform/playbooks/vars/step-ca-issuance.yml:1-28`
 31. `platform/semaphore/templates.yml:945-950` (`Renew Internal Certs (Dev)` schedule)
 32. `plan/development/openspec/changes/internal-dns-naming/tasks.md:170-182`; `AGENTS.md`, Deployment Status, "Internal DNS and CA hosts (2026-09-28)"
@@ -786,7 +786,7 @@ document; for the long, frequently edited documents the section name is given as
 35. `platform/playbooks/apply-firewall.yml:1-190`
 36. `plan/development/openspec/changes/inference-telemetry-production/tasks.md:143-148` (task 1.4)
 37. `AGENTS.md`, Deployment Status, "Service boot persistence and health (prod, 2026-09-26)"
-38. `platform/services/github-runner/AGENTS.md:355-362`
+38. `platform/services/github-runner/AGENTS.md:365-367`
 39. `platform/playbooks/tasks/assert-bao-transport.yml:1-22`
 40. `plan/architecture/04-credentials-access.md:325-340` and `:415-420`
 41. `platform/playbooks/instrument-host-o11y.yml:1-30`

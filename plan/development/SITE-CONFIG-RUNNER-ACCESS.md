@@ -82,7 +82,7 @@ The group remains selected-only with public repositories disabled. `agent-cloud`
 
 ## Cross-references
 
-- [Runner service operating notes](../../platform/services/github-runner/CLAUDE.md)
+- [Runner service operating notes](../../platform/services/github-runner/AGENTS.md)
 - [Runner group playbook](../../platform/playbooks/manage-github-runner-group.yml)
 - [Ansible automation standards](../architecture/08-ansible-automation-standards.md)
-- [Root operating guidance](../../CLAUDE.md)
+- [Root operating guidance](../../AGENTS.md)

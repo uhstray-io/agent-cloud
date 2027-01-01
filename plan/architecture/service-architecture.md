@@ -40,7 +40,7 @@ In diagrams a solid line is LIVE or BUILT and a dashed line is PLANNED or not ve
 
 A newcomer asking "what does agent-cloud run, and how do the pieces depend on each other?" had to
 read the four-layer summary in `ARCHITECTURE.md` [2], the workflow catalog in `AGENTS.md` [3], the
-Authentik app catalog [4], each service's `CLAUDE.md` or `context/` record, and the dated Deployment
+Authentik app catalog [4], each service's `AGENTS.md` or `context/` record, and the dated Deployment
 Status list. Those sources also disagree in places, because statuses moved faster than the older
 documents (see [Where older documents disagree](#where-older-documents-disagree)). The cost was
 paid every time: a deploy planned against a service that had been retired, or a dependency missed
@@ -496,7 +496,7 @@ This document synthesises existing records; it adds no new decision.
 - **Identity.** The Authentik app catalog is the authority for which app uses which integration and
   tier [4]; the single admin list is recorded in `05-platform-infra.md` [28].
 - **Secrets.** Each `_shared_reads` edge is read from the service's own deploy playbook [30][37].
-- **Per-service facts.** Each service's `CLAUDE.md`, `README.md` or `context/architecture.md`, cited
+- **Per-service facts.** Each service's `AGENTS.md`, `README.md` or `context/architecture.md`, cited
   per row in the catalog.
 - **In-flight work.** Plan 15 for the deployment workflow [31], plan 16 for Plane [22], plan 17 for
   the console [36], plan 06 for skynet [32], and the active OpenSpec changes under
@@ -642,7 +642,7 @@ document; for long, frequently edited documents the section name is given as wel
 16. `platform/services/agentgateway/context/architecture.md:1-80`, `:225-247` and `:278-300`; `plan/development/openspec/changes/inference-gateway-agentgateway/tasks.md:513-535`
 17. `platform/services/opa/deployment/context/architecture.md:1-45`; `plan/development/03-guardrails-governance.md:16`; `AGENTS.md`, Deployment Status, "OPA in production (since 2026-10-29)"
 18. `platform/services/github-runner/AGENTS.md:1-80`
-19. `platform/services/skynet/deployment/AGENTS.md:1-25` and `:66-72`
+19. `platform/services/skynet/deployment/AGENTS.md:1-25` and `:152-155`
 20. `platform/services/console/deployment/AGENTS.md:1-115`; `plan/development/17-dispatch-console.md:1-60`
 21. `platform/services/honcho/deployment/AGENTS.md:1-19`
 22. `plan/development/16-plane-work-management.md:1-110`; `plan/development/openspec/changes/deploy-plane-work-management/tasks.md` (28 of 87 checkbox tasks checked; 59 open)
@@ -664,7 +664,7 @@ document; for long, frequently edited documents the section name is given as wel
 38. `platform/services/opa/deployment/policies/agentcloud/data.json:71-160` (infra-, security-, o11y-, service- and network-agent identities)
 39. `platform/services/launch-gate/deployment/AGENTS.md:1-36` (the gate's request path and its status); `AGENTS.md`, Deployment Status, "Launch gate deployed (prod, 2026-11-09)"
 40. `platform/services/plane-mcp/deployment/AGENTS.md:136` ("Production edge (not yet in place)"); `AGENTS.md`, Sub-directory Documentation (plane-mcp row)
-41. `platform/services/console/deployment/AGENTS.md:196-200` (credentials; production order; the production start and its health probe)
+41. `platform/services/console/deployment/AGENTS.md:305-311` (credentials; production order; the production start and its health probe)
 42. `AGENTS.md`, Deployment Status, skynet entry (prod, 2026-10-30); `platform/services/skynet/deployment/AGENTS.md:10-16` (launch steps refused while svc-skynet is guest); `docs/MISTAKES.md` line 437 (the 2026-10-31 launcher narrowing; a separate Semaphore project is not a security control)
 43. `platform/services/plane/deployment/AGENTS.md:19-22` (production fetch step recorded under Semaphore task 11139)
 44. `platform/playbooks/deploy-honcho.yml` (`gemini_api_key` at `secret/services/honcho:gemini_api_key`, with no shared read)

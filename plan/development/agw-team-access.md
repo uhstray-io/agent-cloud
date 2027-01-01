@@ -75,7 +75,7 @@ uses its SHA-256 hash and an environment reference. The value enters the gateway
 
 ## Cross-references
 
-[Engineering standards](../../CLAUDE.md) · [Principles](../../PRINCIPLES.md) ·
+[Engineering standards](../../AGENTS.md) · [Principles](../../PRINCIPLES.md) ·
 [Credential lifecycle](../architecture/04-credentials-access.md) ·
 [Testing standards](../architecture/03-testing-ci-quality.md) ·
 [Gateway architecture](../../platform/services/agentgateway/context/architecture.md)

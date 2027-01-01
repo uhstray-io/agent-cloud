@@ -830,7 +830,7 @@ task 2.8.
 | [add-github-actions-runners/design.md](../add-github-actions-runners/design.md) | The Linux plane this change extends |
 | [add-ephemeral-github-runners/design.md](../add-ephemeral-github-runners/design.md) | The just-in-time lifecycle D7 adopts |
 | `add-macos-github-runner`, kept on branch `docs/add-macos-github-runner` and not on `dev` | The macOS member planned beside this one |
-| [platform/services/github-runner/CLAUDE.md](../../../../../platform/services/github-runner/CLAUDE.md) | The runner service's operating notes and isolation table |
+| [platform/services/github-runner/AGENTS.md](../../../../../platform/services/github-runner/AGENTS.md) | The runner service's operating notes and isolation table |
 | [plan/architecture/00-foundation-standards.md](../../../../architecture/00-foundation-standards.md) | The plan-document standard this file follows |
 | [Root AGENTS.md](../../../../../AGENTS.md) | Platform rules and the workflow table |
 
