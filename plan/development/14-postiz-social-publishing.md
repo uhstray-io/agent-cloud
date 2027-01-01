@@ -72,7 +72,7 @@ Postiz sits in the Platform layer, reached through the central Caddy. Users auth
 | `deploy.sh` | Container lifecycle only (Rule #2): `detect_runtime` → verify both rendered env files present → `compose pull` → `compose up -d --force-recreate` → `wait_for_healthy postiz 300`. `--force-recreate` because an `env_file`/mounted-config content change is not a compose-spec change, so plain `up -d` would leave stale env loaded (the honcho lesson). 300s: first boot runs Prisma migrations *and* Temporal schema setup |
 | `templates/env.j2` | Compose substitution only — image tags, bind/port, the two Postgres passwords |
 | `templates/postiz.env.j2` | **Option B payload.** All app config: URLs, `JWT_SECRET`, `DATABASE_URL`, `REDIS_URL`, `TEMPORAL_ADDRESS`, `IS_GENERAL`, `RUN_CRON`, `DISABLE_REGISTRATION`, `API_LIMIT`, storage vars, the OIDC block, and every social provider slot (empty-rendered when unseeded, so adding a provider later is a seed + redeploy with no code change) |
-| `README.md` / `CLAUDE.md` | Operator + agent docs |
+| `README.md` / `AGENTS.md` | Operator + agent docs |
 
 ### Secrets — `secret/services/postiz`
 

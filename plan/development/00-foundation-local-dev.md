@@ -188,7 +188,7 @@ Loopback ports alone give services addresses, not names. A local DNS server give
 - [x] `platform/playbooks/bootstrap-local-dev.yml` — persistent file-backed OpenBao up (init/unseal key escrowed to `~/.agent-cloud-local/openbao-init.json`; secrets survive a podman-machine restart); local AppRole + policy; fake secrets seeded (**`LOCAL_FAKE_` prefix**); local Semaphore deployed (pinned v2.18.12, sqlite — `latest`/bolt both panic); `setup-templates.yml` run against it with `templates-local.yml` merged only under `local_mode`; API token auto-created; environment carries the local AppRole + engine socket (idempotent, re-runnable after VM reset). *(Execution additions beyond the original design: the VM's rootful podman socket is mounted into Semaphore (`label=disable` — SELinux blocks cross-container sockets otherwise) so in-container deploys drive the real engine; the **working tree is bind-mounted and registered as a Semaphore local-path repository** — tasks execute uncommitted changes, the entire point of the inner loop; local-mode plays copy the workspace via tar, never `git clone` from GitHub)*
 - [ ] Multi-arch CI: owned-image workflows publish arm64+amd64 manifests
 - [x] Multi-dev floor: `Brewfile` + pinned tool versions; wrapper preflight prints actionable diagnostics
-- [x] Docs: `docs/LOCAL-DEV.md` (bootstrap, port map, engine split, triage) *(remaining: `ACCESS-BOUNDARIES.md` bootstrap-exemption amendment; root `CLAUDE.md` local-dev section)*
+- [x] Docs: `docs/LOCAL-DEV.md` (bootstrap, port map, engine split, triage) *(remaining: `ACCESS-BOUNDARIES.md` bootstrap-exemption amendment; root `AGENTS.md` local-dev section)*
 - [ ] BATS: wrapper refusal behavior; inventory example validity *(status 2026-06-12: compose-overlay BATS landed; wrapper-guard BATS still to write)*
 
 **Gate 0B:** CI green; `make local-init` produces a valid working inventory on a clean machine; multi-arch manifests verified (`podman manifest inspect` shows both arches).
@@ -883,7 +883,7 @@ Run: `yamllint -c .yamllint.yml platform/playbooks platform/semaphore platform/i
 - Modify: `plan/architecture/04-credentials-access.md` (confirm/extend the bootstrap exemption to the foundation set)
 - Modify: `plan/development/02-sso-auth.md` (Semaphore OIDC control-plane side: PENDING → DONE)
 - Modify: `docs/LOCAL-DEV.md`, `LOCAL-DEV-README.md` (bootstrap now = full foundation; local-up = Tier-3)
-- Modify: `CLAUDE.md` (bootstrap-local-dev.yml description; Independent Workflows note if needed)
+- Modify: `AGENTS.md` (bootstrap-local-dev.yml description; Independent Workflows note if needed)
 - Modify: `plan/development/00-foundation-local-dev.md` §12A probe-findings → mark implemented; add a revision-history row
 
 - [ ] **Step 1:** Update each doc to reflect the reorder; flip AUTH-SSO Semaphore row to implemented with the issuer/redirect specifics.
@@ -891,7 +891,7 @@ Run: `yamllint -c .yamllint.yml platform/playbooks platform/semaphore platform/i
 - [ ] **Step 3: Commit**
 
 ```bash
-git add plan docs LOCAL-DEV-README.md CLAUDE.md
+git add plan docs LOCAL-DEV-README.md AGENTS.md
 git commit -m "docs(local-dev): §12A bootstrap reorder implemented; Semaphore OIDC control-plane side done"
 ```
 

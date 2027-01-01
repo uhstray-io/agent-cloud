@@ -1653,7 +1653,7 @@ Update `platform/playbooks/README.md` to remove the `no_log: true` convention an
 | All 17 playbook/task files listed above | Remove `no_log: true` |
 | `platform/playbooks/README.md` | Update credential handling docs |
 | `.github/workflows/lint-and-test.yml` | Add `no_log` ban enforcement step |
-| `CLAUDE.md` | Document callback plugin convention |
+| `AGENTS.md` | Document callback plugin convention |
 
 ## Revision History
 

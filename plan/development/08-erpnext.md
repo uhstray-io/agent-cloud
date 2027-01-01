@@ -230,7 +230,7 @@ platform/services/erpnext/
     templates/
       env.j2                 -> .env (rendered by manage-secrets)
       caddy-site.j2          -> central Caddy fragment (domain from inventory)
-    CLAUDE.md / README.md    operational reference / quick-start
+    AGENTS.md / README.md    operational reference / quick-start
   context/
     mcp/                     MCP server configs + exposure profiles (Phase 3)
     prompts/                 report/summary prompt templates (Phase 5)
@@ -1275,7 +1275,7 @@ platform/services/llm-gate/
     app/                     main.py, redaction.py, ledger.py
     tests/                   test_redaction.py, test_budget.py, test_tenants.py
     templates/env.j2         -> gate.env (key, webhook, global budget)
-    CLAUDE.md / README.md
+    AGENTS.md / README.md
 
 platform/playbooks/deploy-llm-gate.yml       composable: secrets -> deploy.sh -> verify /healthz
 platform/playbooks/clean-deploy-llm-gate.yml
