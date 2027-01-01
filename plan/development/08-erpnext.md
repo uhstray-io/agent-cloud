@@ -914,9 +914,9 @@ No runtime AppRole: no container here authenticates to OpenBao; deploy-time acce
 
 ### 7.13 Documentation updates (same PR)
 
-- [ ] Root `CLAUDE.md`: secrets-table rows (§7.12), the ERPNext workflows in the Independent Workflows table, the dev-VM pattern (`<service>_dev_svc` + `erpnext_target`) as a documented convention, sub-directory docs entry, In Progress status.
+- [ ] Root `AGENTS.md`: secrets-table rows (§7.12), the ERPNext workflows in the Independent Workflows table, the dev-VM pattern (`<service>_dev_svc` + `erpnext_target`) as a documented convention, sub-directory docs entry, In Progress status.
 - [ ] Root `README.md`: ERPNext in the service list.
-- [ ] `platform/services/erpnext/deployment/CLAUDE.md` + `README.md`: stack, Semaphore template names, emergency read-only SSH commands, podman-compose staged-startup notes.
+- [ ] `platform/services/erpnext/deployment/AGENTS.md`, with a one-line `CLAUDE.md`, + `README.md`: stack, Semaphore template names, emergency read-only SSH commands, podman-compose staged-startup notes.
 
 ### 7.14 Phase 0 work items
 

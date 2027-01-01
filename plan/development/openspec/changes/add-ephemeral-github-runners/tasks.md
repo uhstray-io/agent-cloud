@@ -84,7 +84,7 @@
 ## 8. Second host and close-out
 
 - [ ] 8.1 Declare `github_runner_lifecycle: ephemeral` on `gh-runner-01`; deploy; repeat 4.2.
-- [ ] 8.2 Update the service `CLAUDE.md` isolation table from "planned" to measured, and
+- [ ] 8.2 Update the service `AGENTS.md` isolation table from "planned" to measured, and
       `add-github-actions-runners` tasks 12.1 and 12.2 to done with the evidence.
 - [ ] 8.3 Validation gate: both hosts ephemeral, spec scenario **"A runner accepts only one
       job"** holds on each.

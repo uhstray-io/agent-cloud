@@ -213,7 +213,7 @@ Loopback ports alone give services addresses, not names. A local DNS server give
 
 ### Phase 3 — Promotion pipeline proven
 
-- [ ] `.pre-commit-config.yaml`: shellcheck, yamllint, ansible-lint, secrets/IP grep (fast checks only) — automates the Mandatory Pre-Push Audit; update root `CLAUDE.md` accordingly
+- [ ] `.pre-commit-config.yaml`: shellcheck, yamllint, ansible-lint, secrets/IP grep (fast checks only) — automates the Mandatory Pre-Push Audit; update root `AGENTS.md` accordingly
 - [ ] `make promote`: `local-validate` → pre-push checks → branch push → PR open (CI takes over); soft local gate (`--force` to override) — CI remains the hard floor
 - [ ] Risk-class policy added to `BRANCH-TESTING-WORKFLOW.md` (§8)
 - [ ] Triage runbook: prod-branch-deploy failure that local passed — the parity-boundary checklist (§7 right column)
@@ -1336,7 +1336,7 @@ No runtime AppRole: the container never talks to OpenBao (deploy-time access use
 - [ ] `deploy-dns.yml` + `clean-deploy-dns.yml` using composable tasks; `dig`-based verify phase (SOA, a known A record, a wildcard miss→hit pair, and one forwarded external name)
 - [ ] Semaphore templates **Deploy DNS** / **Clean Deploy DNS** in `platform/semaphore/templates.yml`; local variant in `templates-local.yml`
 - [ ] site-config: `dns_svc` host group (VM IP), zone vars (`internal_zone`, `local_dev_zone`, record maps, upstream resolvers), `secret/services/ssh/dns` keypair
-- [ ] Docs: root `CLAUDE.md` (secrets table + workflows row), `README.md` service list, and this plan added to `plan/architecture/00-foundation-standards.md`'s Development Plans Index
+- [ ] Docs: root `AGENTS.md` (secrets table + workflows row), `README.md` service list, and this plan added to `plan/architecture/00-foundation-standards.md`'s Development Plans Index
 
 **Gate 0:** CI green; templates registered; `ansible-playbook --syntax-check` clean; zone templates render valid master files (`hickory-dns --validate` in a container against rendered output).
 

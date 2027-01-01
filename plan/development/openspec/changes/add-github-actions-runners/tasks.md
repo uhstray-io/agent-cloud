@@ -319,7 +319,7 @@
       both.
 - [ ] 9.3 Confirm `resize-vm.yml` converges a runner host from a changed declaration and
       is a no-op against a matching one.
-- [ ] 9.4 Write `platform/services/github-runner/CLAUDE.md` (deployment, credential
+- [ ] 9.4 Write `platform/services/github-runner/AGENTS.md` (deployment, credential
       flow, isolation model, egress posture, exclusion of the public repo and why) and
       `context/` for agent use, matching the depth of the postiz and honcho service docs.
 - [ ] 9.5 Document the label contract for workflow authors — the exact `runs-on` value,
@@ -327,7 +327,7 @@
       job steps are NOT containerised unless the workflow declares a container, and what
       that means for what may sit on the host. Put it where a workflow author in another
       repository will actually find it.
-- [ ] 9.6 Update the root `AGENTS.md`/`CLAUDE.md`: new service doc pointer, the new
+- [ ] 9.6 Update the root `AGENTS.md`: new service doc pointer, the new
       playbooks in the Independent Workflows table, the new
       `secret/services/github-runner` row in the secrets layout, and the new firewall
       egress capability.
