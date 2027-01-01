@@ -114,11 +114,8 @@ def test_active_markdown_links_resolve_inside_repository():
 
 
 def test_each_rules_file_is_one_agents_md_that_claude_md_imports():
-    listed = subprocess.run(
-        ["git", "ls-files", "-z", "--", "AGENTS.md", "CLAUDE.md", "**/AGENTS.md", "**/CLAUDE.md"],
-        cwd=REPO_ROOT, capture_output=True, check=True, text=True,
-    ).stdout
-    folders = {(REPO_ROOT / name).parent for name in listed.split("\0") if name}
+    names = ("AGENTS.md", "CLAUDE.md")
+    folders = {path.parent for path in map(REPO_ROOT.joinpath, tracked_markdown()) if path.name in names}
     assert REPO_ROOT in folders
 
     wrong = []

@@ -134,19 +134,19 @@ the service; the network path itself is in the companion document. The runtime c
 | Caddy | Sole HTTPS ingress | Infrastructure | Rootless podman, legacy directory | Per route (see network doc) | LIVE [11] | `05-platform-infra.md` |
 | step-ca | Internal CA, two issuing profiles | Infrastructure | Rootless podman, own VM | None: API on host loopback | LIVE 2026-09-29 [12] | `step-ca/context/architecture.md` |
 | hickory-dns | Internal zone, forwarder | Infrastructure | Podman | None (DNS) | LIVE-LOCAL; production VM provisioned [13] | `dns/context/architecture.md` |
-| NetBox | IPAM authority + Diode discovery | Infrastructure | Docker, 12 services; separate privileged, host-networked `netbox-orb-agent` | Authentik forward_auth | LIVE; discovery freshness UNVERIFIED [3][14] | `netbox/deployment/CLAUDE.md` |
-| o11y | Prometheus, Loki, Alloy, Tempo, Pyroscope, Grafana, node exporter | Infrastructure | Rootless podman, own VM | Grafana native OIDC | LIVE [15] | `o11y/deployment/CLAUDE.md` |
+| NetBox | IPAM authority + Diode discovery | Infrastructure | Docker, 12 services; separate privileged, host-networked `netbox-orb-agent` | Authentik forward_auth | LIVE; discovery freshness UNVERIFIED [3][14] | `netbox/deployment/AGENTS.md` |
+| o11y | Prometheus, Loki, Alloy, Tempo, Pyroscope, Grafana, node exporter | Infrastructure | Rootless podman, own VM | Grafana native OIDC | LIVE [15] | `o11y/deployment/AGENTS.md` |
 | Mailpit | Local-dev mail catcher for the services' outbound mail | Infrastructure | Podman, local-dev only | None: published on loopback by default (`mailpit_bind`, passed as `MAILPIT_BIND`); the Caddy route to the web UI has no login gate | LIVE-LOCAL [46] | `mailpit/deployment/README.md` |
 | agentgateway | Inference edge gateway with per-identity keys and budgets | AI | Podman, gateway + its own Postgres | API key per identity; UI by gateway OIDC (admins) | LIVE since 2026-10-14 [16] | `agentgateway/context/architecture.md` |
 | OPA | Agent-action authorization (Rego) | Guardrail | Podman | None in Phase 1 (decisions, not secrets) | LIVE; production since 2026-10-29 [17] | `opa/deployment/context/architecture.md` |
-| GitHub runners | Self-hosted CI for private repos | Automation | Host service; jobs run on the host unless a job declares a rootless podman container | None (outbound only) | LIVE, two hosts [18] | `github-runner/CLAUDE.md` |
-| skynet | Orchestration API: runs the onboarding workflow, asks OPA, calls the model through agentgateway. Its launches through Semaphore are refused since svc-skynet became `guest` on 2026-10-31; its launch path is now the launch gate | AI | Podman, API + its own Postgres | agentgateway key + skynet bearer | LIVE API since 2026-10-30; no production route; Semaphore launches refused since 2026-10-31; launch gate wired; skynet launch through it proven in local-dev, not yet in production [19][39][42] | `skynet/deployment/CLAUDE.md` |
-| Dispatch Console | Operator administration UI (Rust) | Operator app | Podman, image built on the host | Native OIDC | BUILT; a production build and start are recorded, and that deploy failed its health check; no later passing production verify is cited in the repo [20][41] | `console/deployment/CLAUDE.md` |
-| Launch gate | Only identity that asks Semaphore to launch an agent's task: authenticates the caller, checks the agent and template allowlist, asks OPA, then launches | Guardrail | Podman (deploy playbooks and templates) | Caller bearer token; agent and template checks | LIVE in production since 2026-11-09; skynet-initiated launch proven in local-dev, not yet in production [39] | `launch-gate/deployment/CLAUDE.md` |
-| plane-mcp | Plane's MCP server for harnesses | Auxiliary | Podman, own compose project beside Plane | API-key endpoint for service identities; OAuth endpoint for people | BUILT; production edge not in place [40] | `plane-mcp/deployment/CLAUDE.md` |
-| honcho | Memory API for team memory | Auxiliary | Rootless podman, 4 containers | JWT on `/v3`; Authentik forward_auth on `/docs` | LIVE [21] | `honcho/deployment/CLAUDE.md` |
+| GitHub runners | Self-hosted CI for private repos | Automation | Host service; jobs run on the host unless a job declares a rootless podman container | None (outbound only) | LIVE, two hosts [18] | `github-runner/AGENTS.md` |
+| skynet | Orchestration API: runs the onboarding workflow, asks OPA, calls the model through agentgateway. Its launches through Semaphore are refused since svc-skynet became `guest` on 2026-10-31; its launch path is now the launch gate | AI | Podman, API + its own Postgres | agentgateway key + skynet bearer | LIVE API since 2026-10-30; no production route; Semaphore launches refused since 2026-10-31; launch gate wired; skynet launch through it proven in local-dev, not yet in production [19][39][42] | `skynet/deployment/AGENTS.md` |
+| Dispatch Console | Operator administration UI (Rust) | Operator app | Podman, image built on the host | Native OIDC | BUILT; a production build and start are recorded, and that deploy failed its health check; no later passing production verify is cited in the repo [20][41] | `console/deployment/AGENTS.md` |
+| Launch gate | Only identity that asks Semaphore to launch an agent's task: authenticates the caller, checks the agent and template allowlist, asks OPA, then launches | Guardrail | Podman (deploy playbooks and templates) | Caller bearer token; agent and template checks | LIVE in production since 2026-11-09; skynet-initiated launch proven in local-dev, not yet in production [39] | `launch-gate/deployment/AGENTS.md` |
+| plane-mcp | Plane's MCP server for harnesses | Auxiliary | Podman, own compose project beside Plane | API-key endpoint for service identities; OAuth endpoint for people | BUILT; production edge not in place [40] | `plane-mcp/deployment/AGENTS.md` |
+| honcho | Memory API for team memory | Auxiliary | Rootless podman, 4 containers | JWT on `/v3`; Authentik forward_auth on `/docs` | LIVE [21] | `honcho/deployment/AGENTS.md` |
 | Plane | Work tracker | Auxiliary | Podman (production placement unverified) | Authentik OIDC (blueprint and catalog entry in repo) | Production deploy run recorded (task 11139); live state UNVERIFIED [22][43] | `plan/development/16-plane-work-management.md` |
-| Postiz | Social publishing | Auxiliary | Rootless podman, 5 containers + search node | Native OIDC; public API path keyed by the app | LIVE-LOCAL; production host hardened, app pending [23] | `postiz/deployment/CLAUDE.md` |
+| Postiz | Social publishing | Auxiliary | Rootless podman, 5 containers + search node | Native OIDC; public API path keyed by the app | LIVE-LOCAL; production host hardened, app pending [23] | `postiz/deployment/AGENTS.md` |
 | ERPNext | ERP, the financial system of record | Business | Podman, 9 containers | Native OIDC | BUILT; local deploy pending image pull [24] | `erpnext/deployment/context/architecture.md` |
 | weft | uhstray's agent harness, sold as a subscription: one front door (identity across companies; redirects, never proxies) and one VM per company workspace, plus a staging pair; each rack host pinned in site-config to a version and its `release.json` digest, and moved only when a person launches a deploy | AI | Rootless podman; the workspace's orchestrator starts agent containers through the deploy user's podman socket | weft's own password sign-in, `auth_mode` per hostname to be declared [45] | BUILT; nothing has run on a host [45] | `plan/development/25-weft-service.md` |
 | vLLM | Model serving on the GPU pair | External | Owned by dgx-spark | Upstream key held by agentgateway | EXTERNAL [16] | dgx-spark repository |
@@ -638,13 +638,13 @@ document; for long, frequently edited documents the section name is given as wel
 12. `platform/services/step-ca/context/architecture.md:35-89`
 13. `platform/services/dns/context/architecture.md:1-72`; `AGENTS.md`, Deployment Status, "Internal DNS and CA hosts (2026-09-28)"
 14. `AGENTS.md`, Deployment Status, "NetBox deployment recorded; discovery recovery unverified"; `platform/services/netbox/deployment/docker-compose.yml:1-260`
-15. `platform/services/o11y/deployment/CLAUDE.md:1-30`
+15. `platform/services/o11y/deployment/AGENTS.md:1-30`
 16. `platform/services/agentgateway/context/architecture.md:1-80`, `:225-247` and `:278-300`; `plan/development/openspec/changes/inference-gateway-agentgateway/tasks.md:513-535`
 17. `platform/services/opa/deployment/context/architecture.md:1-45`; `plan/development/03-guardrails-governance.md:16`; `AGENTS.md`, Deployment Status, "OPA in production (since 2026-10-29)"
-18. `platform/services/github-runner/CLAUDE.md:1-80`
-19. `platform/services/skynet/deployment/CLAUDE.md:1-25` and `:66-72`
-20. `platform/services/console/deployment/CLAUDE.md:1-115`; `plan/development/17-dispatch-console.md:1-60`
-21. `platform/services/honcho/deployment/CLAUDE.md:1-19`
+18. `platform/services/github-runner/AGENTS.md:1-80`
+19. `platform/services/skynet/deployment/AGENTS.md:1-25` and `:66-72`
+20. `platform/services/console/deployment/AGENTS.md:1-115`; `plan/development/17-dispatch-console.md:1-60`
+21. `platform/services/honcho/deployment/AGENTS.md:1-19`
 22. `plan/development/16-plane-work-management.md:1-110`; `plan/development/openspec/changes/deploy-plane-work-management/tasks.md` (28 of 87 checkbox tasks checked; 59 open)
 23. `platform/services/postiz/deployment/README.md:1-30`; `AGENTS.md`, Deployment Status, "Postiz local bring-up recorded"
 24. `platform/services/erpnext/deployment/context/architecture.md:1-20`; `AGENTS.md`, Sub-directory Documentation (erpnext row)
@@ -662,13 +662,13 @@ document; for long, frequently edited documents the section name is given as wel
 36. `plan/development/17-dispatch-console.md:30-60` (Decisions D1 to D21)
 37. `platform/playbooks/deploy-{o11y,skynet,agentgateway,console,postiz,erpnext}.yml`, each playbook's `_shared_reads`
 38. `platform/services/opa/deployment/policies/agentcloud/data.json:71-160` (infra-, security-, o11y-, service- and network-agent identities)
-39. `platform/services/launch-gate/deployment/CLAUDE.md:1-36` (the gate's request path and its status); `AGENTS.md`, Deployment Status, "Launch gate deployed (prod, 2026-11-09)"
-40. `platform/services/plane-mcp/deployment/CLAUDE.md:104` ("Production edge (not yet in place)"); `AGENTS.md`, Sub-directory Documentation (plane-mcp row)
-41. `platform/services/console/deployment/CLAUDE.md:196-200` (credentials; production order; the production start and its health probe)
-42. `AGENTS.md`, Deployment Status, skynet entry (prod, 2026-10-30); `platform/services/skynet/deployment/CLAUDE.md:10-16` (launch steps refused while svc-skynet is guest); `docs/MISTAKES.md` line 437 (the 2026-10-31 launcher narrowing; a separate Semaphore project is not a security control)
-43. `platform/services/plane/deployment/CLAUDE.md:19-22` (production fetch step recorded under Semaphore task 11139)
+39. `platform/services/launch-gate/deployment/AGENTS.md:1-36` (the gate's request path and its status); `AGENTS.md`, Deployment Status, "Launch gate deployed (prod, 2026-11-09)"
+40. `platform/services/plane-mcp/deployment/AGENTS.md:136` ("Production edge (not yet in place)"); `AGENTS.md`, Sub-directory Documentation (plane-mcp row)
+41. `platform/services/console/deployment/AGENTS.md:196-200` (credentials; production order; the production start and its health probe)
+42. `AGENTS.md`, Deployment Status, skynet entry (prod, 2026-10-30); `platform/services/skynet/deployment/AGENTS.md:10-16` (launch steps refused while svc-skynet is guest); `docs/MISTAKES.md` line 437 (the 2026-10-31 launcher narrowing; a separate Semaphore project is not a security control)
+43. `platform/services/plane/deployment/AGENTS.md:19-22` (production fetch step recorded under Semaphore task 11139)
 44. `platform/playbooks/deploy-honcho.yml` (`gemini_api_key` at `secret/services/honcho:gemini_api_key`, with no shared read)
-45. `plan/development/25-weft-service.md` (status); `plan/development/openspec/changes/add-weft-service/design.md` (declared deviations, `auth_mode` per hostname); `platform/services/weft-workspace/deployment/CLAUDE.md` and `platform/services/weft-door/deployment/CLAUDE.md` (what runs where)
+45. `plan/development/25-weft-service.md` (status); `plan/development/openspec/changes/add-weft-service/design.md` (declared deviations, `auth_mode` per hostname); `platform/services/weft-workspace/deployment/AGENTS.md` and `platform/services/weft-door/deployment/AGENTS.md` (what runs where)
 46. `platform/services/mailpit/deployment/README.md` ("What it runs", "Ports"); `docs/LOCAL-DEV.md`, "Mail catcher (Mailpit)"
 
 ## Revision History

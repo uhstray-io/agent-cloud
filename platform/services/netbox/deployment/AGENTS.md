@@ -1,7 +1,6 @@
 # NetBox deployment — agent guidance
 
 Read [README.md](README.md) with the root [AGENTS.md](../../../../AGENTS.md).
-`AGENTS.md` in this directory links to this file; maintain one copy of the rules.
 
 ## Platform boundaries
 

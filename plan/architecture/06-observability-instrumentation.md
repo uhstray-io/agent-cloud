@@ -23,7 +23,7 @@
 > traces receiver that forwards to Tempo (see the 2026-10-04 correction and
 > Phase 4). The generic Service Overview JSON
 > includes a `service` selector. Alert rules are rendered from
-> `platform/services/o11y/deployment/templates/alerts.yml.j2` (`platform/services/o11y/deployment/CLAUDE.md`).
+> `platform/services/o11y/deployment/templates/alerts.yml.j2` (`platform/services/o11y/deployment/AGENTS.md`).
 > `o11y_alerts_enabled` is required for a rule to be unpaused and routed to the Discord contact point, but it is
 > not sufficient: the switch defaults off (`alerts.yml.j2:16,65`), a set `o11y_alert_canary_service` pauses most
 > rule sets, and several carry further gates — the per-target missing-telemetry rules need
@@ -32,7 +32,7 @@
 > host with OTLP traces and `o11y_tempo_gateway_exclusive_sender_reviewed` (`:513-519`), the alerting-health
 > rules need non-local mode (`:528`), and availability rules need declared targets (`:14-17`). The
 > `benchmark-gate` placeholder stays paused. The `inference-failing`, `telemetry-missing`, `memory-thermal` and
-> `benchmark-gate` groups follow `dgx_spark_scrape_enabled` (`platform/services/o11y/deployment/CLAUDE.md:169`).
+> `benchmark-gate` groups follow `dgx_spark_scrape_enabled` (`platform/services/o11y/deployment/AGENTS.md:173`).
 > Production rule state is recorded in the 2026-10-04 correction below and is not re-verified here. A read-only
 > local check on
 > 2026-09-22 found all four containers healthy and their health/ready endpoints

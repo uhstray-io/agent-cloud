@@ -18,7 +18,7 @@ context: |
   Conventions: Conventional Commits, no AI attribution in commits/PRs. Changes
   land feature -> dev -> main, all through PRs, merged with merge commits (never
   squash, except to scrub sensitive history). Never open a PR unless the human
-  explicitly asks. AGENTS.md is canonical (CLAUDE.md is a symlink to it).
+  explicitly asks. AGENTS.md is canonical (CLAUDE.md only imports it).
   Planning documents live under plan/ — architecture in plan/architecture/
   (numbered docs, the repo's own decision-record convention), implementation
   plans in plan/development/, which is also this OpenSpec store root.

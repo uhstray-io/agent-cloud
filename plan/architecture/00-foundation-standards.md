@@ -44,7 +44,7 @@ Every architecture or development plan document must include all of these (conte
 6. **Implementation Phases** -- Ordered steps with per-phase acceptance criteria
 7. **Validation Criteria** -- Table of checks and pass conditions
 8. **Security Considerations** -- Credential handling, blast radius, access control, network exposure
-9. **Cross-references** -- Links to related `plan/` documents and root `CLAUDE.md`
+9. **Cross-references** -- Links to related `plan/` documents and root `AGENTS.md`
 10. **Revision History** -- Date and summary of significant changes (optional for initial drafts)
 
 Stub documents (PLANNING or TODO) may defer sections 5-8 with a pending note.
