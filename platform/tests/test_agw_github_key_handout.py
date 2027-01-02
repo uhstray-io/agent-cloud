@@ -1,0 +1,129 @@
+"""A client key handed to a GitHub repository (tasks/agw-seal-client-keys.yml).
+
+The deploy encrypts the key for the repository's GitHub Actions public key and shows only the result. What each
+test pins: the shown value opens with the repository's private key and gives the client key; the key itself never
+reaches the output at -vvv; a declaration that names anything but a service client, or carries a malformed field, is
+refused, and so is one passed as an extra var, before the secrets are read. The real tasks run on localhost through
+harness_sandbox, except the package install, which needs root.
+"""
+
+import json
+import re
+import subprocess
+import sys
+from base64 import b64decode, b64encode
+
+import harness_sandbox
+import pytest
+import yaml
+from nacl.public import PrivateKey, SealedBox
+from test_agw_admin_identities import PHASE1, REPO, _ansible, _task, admin
+
+SCRIPT = REPO / "platform/playbooks/files/seal_github_secret.py"
+TASKS = yaml.safe_load((REPO / "platform/playbooks/tasks/agw-seal-client-keys.yml").read_text())
+REFUSE_EXTRA_VAR = "Refuse the GitHub key handouts as an extra var"
+REFUSE_MALFORMED = "Refuse a malformed GitHub key handout"
+KEY = "synthetic-client-key-5b21"
+REPOSITORY_KEY = PrivateKey(bytes(range(32)))
+HANDOUT = {
+    "client": "app",
+    "repository": "example-org/app",
+    "secret": "APP_KEY",
+    "key_id": "1234567890",
+    "public_key": b64encode(bytes(REPOSITORY_KEY.public_key)).decode(),
+}
+
+
+def _open(sealed: str) -> str:
+    return SealedBox(REPOSITORY_KEY).decrypt(b64decode(sealed)).decode()
+
+
+def _seal(value: str) -> subprocess.CompletedProcess:
+    given = json.dumps({"public_key": HANDOUT["public_key"], "value": value})
+    return subprocess.run([sys.executable, str(SCRIPT)], input=given, capture_output=True, text=True, timeout=30)
+
+
+def test_only_the_repositorys_private_key_opens_the_result():
+    r = _seal(KEY)
+    assert r.returncode == 0, r.stderr
+    assert _open(r.stdout) == KEY
+
+
+def test_an_empty_value_is_refused():
+    r = _seal("")
+    assert r.returncode != 0 and r.stdout == ""
+
+
+def test_the_run_shows_the_encrypted_key_and_never_the_key(tmp_path, monkeypatch):
+    # -vvv prints every result and argument of a task without no_log.
+    monkeypatch.setenv("ANSIBLE_VERBOSITY", "3")
+    (tmp_path / "files").symlink_to(SCRIPT.parent)
+    tasks = [t for t in TASKS if "ansible.builtin.apt" not in t]
+    assert len(tasks) == len(TASKS) - 1
+    (command,) = [t["ansible.builtin.command"] for t in tasks if "ansible.builtin.command" in t]
+    command["argv"][0] = sys.executable  # the host's own python3 has the library from the skipped install
+    host_vars = {"agw_github_key_handouts": [HANDOUT], "_resolved": {"client_app": KEY, "client_other": "other-key"}}
+    r = _ansible(tmp_path, host_vars, tasks)
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    (sealed,) = re.findall(r'"encrypted_value": "([^"]+)"', out)
+    assert _open(sealed) == KEY
+    assert KEY not in out and "other-key" not in out
+    assert HANDOUT["repository"] in out and HANDOUT["secret"] in out and HANDOUT["key_id"] in out
+
+
+def _guard(tmp_path, handouts, **host_vars):
+    declared = {"agw_clients": ["app", "mcp-self"], "agw_github_key_handouts": handouts, **host_vars}
+    return _ansible(tmp_path, declared, [_task(PHASE1, REFUSE_MALFORMED)])
+
+
+@pytest.mark.parametrize("handouts", [[], None, [HANDOUT]])
+def test_a_proper_declaration_or_none_passes(tmp_path, handouts):
+    r = _guard(tmp_path, handouts)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize(
+    ("handouts", "named"),
+    [
+        ("app", "it must be a list of entries"),
+        ([{k: v for k, v in HANDOUT.items() if k != "key_id"}], "entry #1 needs exactly"),
+        ([{**HANDOUT, "key_id": 1234567890}], "entry #1 needs exactly"),
+        ([HANDOUT, {**HANDOUT, "client": "undeclared"}], 'entry #2 names "undeclared"'),
+        ([{**HANDOUT, "client": "mcp-self"}], 'entry #1 names "mcp-self"'),
+        ([{**HANDOUT, "client": "alice"}], 'entry #1 names "alice"'),
+        ([{**HANDOUT, "repository": "app"}], "repository must be"),
+        ([{**HANDOUT, "secret": "app key"}], "secret must be"),
+        ([{**HANDOUT, "key_id": "x"}], "key_id must be"),
+        ([{**HANDOUT, "public_key": "c2hvcnQ="}], "public_key must be"),
+    ],
+)
+def test_anything_else_is_refused_by_name(tmp_path, handouts, named):
+    r = _guard(tmp_path, handouts, platform_admins=[admin("alice", "alice")])
+    assert r.returncode != 0
+    # Ansible's JSON output escapes the quotes of a message.
+    assert named in (r.stdout + r.stderr).replace('\\"', '"')
+
+
+def test_a_handout_passed_as_an_extra_var_is_refused(tmp_path):
+    play = [{"hosts": "localhost", "gather_facts": False, "tasks": [_task(PHASE1, REFUSE_EXTRA_VAR)]}]
+    (tmp_path / "play.yml").write_text(yaml.safe_dump(play))
+    base = ["ansible-playbook", "-i", "localhost,", "-c", "local", str(tmp_path / "play.yml")]
+    extra = ["-e", json.dumps({"agw_github_key_handouts": [HANDOUT]})]
+    runs = [
+        harness_sandbox.run(cmd, tmp_path, cwd=REPO, env=harness_sandbox.env_for(tmp_path))
+        for cmd in (base, base + extra)
+    ]
+    assert runs[0].returncode == 0, runs[0].stdout + runs[0].stderr
+    assert runs[1].returncode != 0 and "declared in inventory only" in runs[1].stdout
+
+
+def test_the_refusals_come_before_the_secrets_and_the_handout_after_them():
+    names = [t.get("name") for t in PHASE1["tasks"]]
+    order = [
+        REFUSE_EXTRA_VAR,
+        REFUSE_MALFORMED,
+        "Manage secrets and render env + config",
+        "Encrypt the client keys handed to GitHub repositories",
+    ]
+    assert [n for n in names if n in order] == order

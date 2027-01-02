@@ -80,6 +80,10 @@
 #                          already another identity's key, is refused. Members are not on /mcp and reach Anthropic or
 #                          OpenRouter only through those explicit lists. To retire a member, remove its entry, deploy, then
 #                          run Manage agentgateway Client Key with action=revoke
+#   agw_github_key_handouts  (optional, default []; site-config only, refused as an extra var) [{client, repository,
+#                          secret, key_id, public_key}]: every real deploy encrypts the key of that agw_clients entry for the
+#                          repository's GitHub Actions public key and shows the result, which only GitHub can open
+#                          (tasks/agw-seal-client-keys.yml)
 #   agw_client_policies    (optional) {name: {allowed_models: [...], tokens_per_hour: N, tier: T}}
 #   agw_models[].pool_identity  (optional) a shared hourly cap on that model for every caller together: the
 #                          named agw_clients identity's tokens_per_hour (config.yaml.j2, "Shared model pools")
@@ -243,6 +247,19 @@
         msg: >-
           Merged once, migration overlap (platform_admins and agw_clients): {{ _agw_identity_overlap | join(', ') }}.
       when: _agw_identity_overlap | length > 0
+
+    # Whoever holds the private half of a declared public key can read that client key, so the
+    # declaration is a reviewed change in site-config, never an input of one launch.
+    - name: "Refuse the GitHub key handouts as an extra var"
+      ansible.builtin.assert:
+        that: "'agw_github_key_handouts' not in ('' | extra_var_names)"
+        fail_msg: "agw_github_key_handouts is declared in inventory only (site-config), never as an extra var."
+
+    - name: "Refuse a malformed GitHub key handout"
+      ansible.builtin.assert:
+        that: _agw_handout_problems | length == 0
+        fail_msg: "agw_github_key_handouts cannot be used: {{ _agw_handout_problems | join('; ') }}."
+        quiet: true
 
     # Names are interpolated into YAML, JSON (the secret definitions) and a CEL
     # string literal; restrict them to a charset that is inert in all three.
@@ -991,6 +1008,11 @@
       when:
         - not ansible_check_mode
         - agw_skynet_route_enabled | default(false) | bool
+
+    # Before the restart, so a missing package stops the deploy while the running gateway is untouched.
+    - name: "Encrypt the client keys handed to GitHub repositories"
+      ansible.builtin.include_tasks: tasks/agw-seal-client-keys.yml
+      when: agw_github_key_handouts | default([], true) | length > 0
 
     # Shared-key retirement (gateway task 5.1): while the grace period runs, record the shared
     # key's sha256 fingerprint once; on or after legacy_shared_expires the render above has

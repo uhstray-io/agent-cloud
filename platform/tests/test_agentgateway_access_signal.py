@@ -76,3 +76,9 @@ def test_otlp_switches_default_off():
     policies = rendered["frontendPolicies"]
     assert "otlp" not in policies["accessLog"]
     assert "tracing" not in policies
+
+
+def test_the_database_keeps_metadata_only_whatever_is_exported():
+    for logs in (False, True):
+        rendered = _render(agw_otlp_logs=logs, agw_otlp_traces=logs)
+        assert rendered["frontendPolicies"]["accessLog"]["database"] == {"llm": "metadata"}

@@ -1,0 +1,52 @@
+---
+# agw-seal-client-keys.yml — hand a client key to a GitHub repository without anyone seeing it.
+#
+# For each agw_github_key_handouts entry the client's key is encrypted for that repository's GitHub
+# Actions public key. Only GitHub can open the result, so the run shows it, and whoever administers the
+# repository stores it (platform/services/agentgateway/context/architecture.md, "Hand out to GitHub").
+# The key itself is never shown, written to a file or passed as an argument.
+#
+# The public key decides who can read the client key. It therefore comes from site-config only, and the
+# deploy refuses the declaration as an extra var before it reaches this file.
+#
+# Caller provides: _resolved (manage-secrets), agw_github_key_handouts (checked: _agw_handout_problems).
+
+- name: "Install the encryption library GitHub's format needs"
+  ansible.builtin.apt:
+    name: python3-nacl
+    state: present
+    update_cache: true
+  become: true
+
+- name: "Encrypt each handed-out client key for its GitHub repository"
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -c, "{{ lookup('ansible.builtin.file', playbook_dir ~ '/files/seal_github_secret.py') }}"]
+    stdin: "{{ {'public_key': handout.public_key, 'value': _resolved['client_' ~ handout.client]} | to_json }}"
+  loop: "{{ agw_github_key_handouts }}"
+  loop_control:
+    loop_var: handout
+    label: "{{ handout.client }}"
+  register: _agw_sealed
+  changed_when: false
+  no_log: true
+  when: not ansible_check_mode
+
+- name: "Keep the encrypted values only"
+  ansible.builtin.set_fact:
+    _agw_sealed_values: "{{ _agw_sealed.results | map(attribute='stdout') | list }}"
+  no_log: true
+  when: not ansible_check_mode
+
+- name: "Show the encrypted client keys (only GitHub can open them)"
+  ansible.builtin.debug:
+    msg:
+      repository: "{{ handout.repository }}"
+      secret: "{{ handout.secret }}"
+      key_id: "{{ handout.key_id }}"
+      encrypted_value: "{{ _agw_sealed_values[handout_index] }}"
+  loop: "{{ agw_github_key_handouts }}"
+  loop_control:
+    loop_var: handout
+    index_var: handout_index
+    label: "{{ handout.client }}"
+  when: not ansible_check_mode

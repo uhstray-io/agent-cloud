@@ -386,6 +386,13 @@ frontendPolicies:
   # bounded client identity without recording prompts or completions. The old
   # config.logging setting cannot coexist with this policy (v1.5.0).
   accessLog:
+    # The database keeps request metadata only, never a prompt or an answer. Left out, v1.5.0 would
+    # also store whatever text an expression below happens to read. The mode holds for every client of
+    # this gateway, so do not set it to `full` while `canvas-product` is one of them: its callers are
+    # users of a public product (agentgateway-observability design decision 5).
+    # https://github.com/agentgateway/agentgateway/blob/v1.5.0/crates/agentgateway/src/telemetry/log.rs#L68-L75
+    database:
+      llm: metadata
 {% if _sso_enabled %}
     # The pinned gateway otherwise logs the signed subject even on denied requests.
     remove: [jwt.sub]
