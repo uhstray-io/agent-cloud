@@ -56,7 +56,8 @@ PY
   refute_grep -qF 'uri.path eq \"/\"' "$BATS_TEST_TMPDIR/weft.tf"
   assert_grep -qF 'phases   = ["http_request_sbfm"]' "$BATS_TEST_TMPDIR/weft.tf"
   # Appended after the rules that were there, so none of them moved; later rules follow it.
-  [ "$(grep -E '^      ref +=' "$WAF" | grep -B1 'weft-health-bypass-challenge' | head -1 | cut -d'"' -f2)" = "plane-github-webhook-bypass-challenge" ]
+  assert_contains "$(grep -E '^      ref +=' "$WAF" | cut -d'"' -f2 | paste -sd' ' -)" \
+    "plane-github-webhook-bypass-challenge weft-health-bypass-challenge"
   # The four names are platform records, which the record resource proxies.
   for name in '"weft",' '"\*.weft",' '"staging.weft",' '"\*.staging.weft",'; do
     assert_grep -qE "^[[:space:]]*${name}" "$DNS"
