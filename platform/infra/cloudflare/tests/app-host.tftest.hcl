@@ -16,6 +16,10 @@ run "undeclared" {
     condition     = length(cloudflare_dns_record.app_host) == 0 && length(cloudflare_origin_ca_certificate.app_host) == 0 && length(cloudflare_ruleset.app_host_cache) == 0 && length(cloudflare_ruleset.app_host_config) == 0 && length([for r in cloudflare_ruleset.custom_firewall.rules : r if startswith(r.ref, "app-host")]) == 0
     error_message = "something is created undeclared"
   }
+  assert {
+    condition     = output.app_host_certificate == null
+    error_message = "the certificate output is set undeclared, so every plan would show a change"
+  }
 }
 run "declared" {
   command = plan
