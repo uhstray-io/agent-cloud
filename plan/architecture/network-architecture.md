@@ -184,8 +184,8 @@ flowchart TD
     LOGONLY --> ORIGIN
 ```
 
-The machine paths that skip the challenge are deliberately narrow. Each skip covers only the bot
-checks (`bic`, security level); the country and AI-bot blocks still apply [13].
+Except for the app host in the last row, the machine paths that skip the challenge are deliberately
+narrow, and each skip covers only the bot checks (`bic`, security level). The country and AI-bot blocks still apply [13].
 
 | Hostname | Paths that skip the challenge | Extra condition | Source |
 |---|---|---|---|
@@ -195,7 +195,7 @@ checks (`bic`, security level); the country and AI-bot blocks still apply [13].
 | `inference.<zone>` | `/v1/*`, `/health` | none: a keyless caller gets a cheap 401 from Caddy instead of a challenge page | [13] |
 | `auth.<zone>` (Authentik) | the OIDC machine endpoints only (token, userinfo, revoke, introspect, device, discovery, JWKS) | browser login pages stay challenged | [13] |
 | `mcp.<zone>` | exactly `/mcp` | none | [13] |
-| the app host, when `cloudflare_app_host` is declared | every path | none: the app runs on its own server outside the site, not behind Caddy, and does its own sign-in | [13] |
+| the app host, when `cloudflare_app_host` is declared | every path | none: the app runs on its own server outside the site, not behind Caddy, and does its own sign-in; writes on its declared `unfiltered_paths` also skip the managed firewall rules | `platform/infra/cloudflare/app-host.tf` |
 
 The rate limit is one ruleset on the zone's Pro plan, which allows two rules [14]. Its current modes are **inference: block; MCP: log only** [14]. The inference
 rule counts `/v1/*` on both the inference host and the gateway's operator-UI host per source

@@ -24,10 +24,7 @@ variable "app_host" {
 
   # The name goes into rule expressions, so it must be one plain label under the zone.
   validation {
-    condition = var.app_host == null ? true : (
-      can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?\\.", var.app_host.hostname)) &&
-      try(join(".", slice(split(".", var.app_host.hostname), 1, length(split(".", var.app_host.hostname)))) == var.zone_name, false)
-    )
+    condition     = var.app_host == null ? true : can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?\\.${replace(var.zone_name, ".", "\\.")}$", var.app_host.hostname))
     error_message = "app_host.hostname must be one lower-case label directly under the zone."
   }
 
@@ -37,7 +34,7 @@ variable "app_host" {
   }
 
   validation {
-    condition     = var.app_host == null ? true : can(cidrhost("${var.app_host.address}/32", 0)) && can(regex("^[0-9.]+$", var.app_host.address))
+    condition     = var.app_host == null ? true : can(cidrnetmask("${var.app_host.address}/32")) # refuses IPv6
     error_message = "app_host.address must be an IPv4 address."
   }
 

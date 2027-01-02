@@ -321,8 +321,9 @@
           {%- set out = [] -%}
           {%- for r in _app_host_rules_read.results if r.status == 200 -%}
             {%- set refs = r.json.result.rules | default([], true) | map(attribute='ref') | list -%}
-            {%- if refs != [r.item.ref] and (_app_host_declared | bool or r.item.ref in refs)
-                   and out.append(r.item.phase) -%}{%- endif -%}
+            {%- if refs != [r.item.ref] and (_app_host_declared | bool or r.item.ref in refs) -%}
+              {%- set _ = out.append(r.item.phase) -%}
+            {%- endif -%}
           {%- endfor -%}
           {{ out }}
 

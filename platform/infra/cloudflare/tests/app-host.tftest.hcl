@@ -2,14 +2,8 @@
 # and record, and every declaration its validations refuse. No token, no state, no network call.
 # Targeted, because the managed firewall root reads live rules the mock does not have.
 
-mock_provider "cloudflare" {
-  mock_data "cloudflare_rulesets" {
-    defaults = { rulesets = [{ id = "0123456789abcdef0123456789abcdef", kind = "zone", phase = "http_request_firewall_managed", name = "default", description = "", last_updated = "2026-01-01T00:00:00Z", version = "1" }] }
-  }
-}
-override_resource {
-  target = cloudflare_ruleset.managed_firewall
-}
+mock_provider "cloudflare" {}
+
 variables {
   zone_name       = "example.test"
   zone_id         = "0123456789abcdef0123456789abcdef"

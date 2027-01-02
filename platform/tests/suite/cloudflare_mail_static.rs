@@ -15,6 +15,7 @@ use regex::Regex;
 
 const MAIL_TF: &str = "platform/infra/cloudflare/mail.tf";
 const HEALTH_TF: &str = "platform/infra/cloudflare/health.tf";
+const APP_HOST_TF: &str = "platform/infra/cloudflare/app-host.tf";
 const GITIGNORE: &str = "platform/infra/cloudflare/.gitignore";
 const IMPORTS: &str = "platform/infra/cloudflare/mail-imports.tf";
 const PLAYBOOK: &str = "platform/playbooks/apply-cloudflare-tofu.yml";
@@ -74,10 +75,10 @@ fn mail_tf_keeps_its_protections() {
     );
 }
 
-/// mail.tf and health.tf (AC-1829) take their values from the inventory.
+/// mail.tf, health.tf (AC-1829) and app-host.tf take their values from the inventory.
 #[test]
 fn the_inventory_fed_files_hold_no_instance_value() {
-    for file in [MAIL_TF, HEALTH_TF] {
+    for file in [MAIL_TF, HEALTH_TF, APP_HOST_TF] {
         refute_line(file, r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b");
         refute_line(file, "[0-9a-fA-F]{32}");
         refute_line(file, "(?i)uhstray");
