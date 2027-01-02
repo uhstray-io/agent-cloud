@@ -32,6 +32,10 @@ QUERIES = {
     ),
     "peak_running_requests": 'max_over_time(sum(vllm:num_requests_running{job="dgx-spark-vllm"})[7d:1m])',
     "peak_waiting_requests": 'max_over_time(sum(vllm:num_requests_waiting{job="dgx-spark-vllm"})[7d:1m])',
+    "shared_key_series_7d": (
+        'count(count_over_time(agentgateway_requests_total{job="agentgateway",identity="legacy-shared"}[7d])) '
+        'or 0 * count(count_over_time(agentgateway_requests_total{job="agentgateway"}[7d]))'
+    ),
     **{
         f"shared_key_requests_{span}": (
             f'sum(increase(agentgateway_requests_total{{job="agentgateway",identity="legacy-shared"}}[{span}])) '
@@ -41,7 +45,7 @@ QUERIES = {
     },
 }
 
-READ = "Read seven-day inference usage peak from vLLM"
+READ = "Read seven-day inference usage from vLLM and the gateway"
 FOLD = "Fold the inference peak readings into named figures"
 REPORT = "Report the sanitized production budget receipt"
 

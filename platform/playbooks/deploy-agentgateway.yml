@@ -82,8 +82,9 @@
 #                          run Manage agentgateway Client Key with action=revoke
 #   agw_github_key_handouts  (optional, default []; site-config only, refused as an extra var) [{client, repository,
 #                          secret, key_id, public_key}]: every real deploy encrypts the key of that agw_clients entry for the
-#                          repository's GitHub Actions public key and shows the result, which only GitHub can open
-#                          (tasks/agw-seal-client-keys.yml)
+#                          repository's GitHub Actions public key and shows the result, which only GitHub can open.
+#                          An entry with only client and public_key is for someone's own key pair: only the holder of
+#                          its private half can open the result (tasks/agw-seal-client-keys.yml)
 #   agw_client_policies    (optional) {name: {allowed_models: [...], tokens_per_hour: N, tier: T}}
 #   agw_models[].pool_identity  (optional) a shared hourly cap on that model for every caller together: the
 #                          named agw_clients identity's tokens_per_hour (config.yaml.j2, "Shared model pools")
