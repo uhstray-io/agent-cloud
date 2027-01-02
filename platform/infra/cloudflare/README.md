@@ -253,6 +253,8 @@ cloudflare_app_host:
   hostname: <hostname>
   address: <address>
   unfiltered_paths: ["<path>"]   # optional
+  certificate_request: |         # optional
+    <request>
 ```
 
 | Placeholder | Meaning | Where the real value lives |
@@ -260,8 +262,10 @@ cloudflare_app_host:
 | `<hostname>` | The public name: one lower-case label directly under the zone, and no name from `dns.tf` | site-config inventory |
 | `<address>` | The IPv4 address of the app's server | site-config inventory |
 | `<path>` | A path whose writes skip the managed firewall rules. With a `/` at the end it covers everything below it, otherwise it is exact. `/` alone is refused. Declare only paths where the app itself checks sign-in, size and content | site-config inventory |
+| `<request>` | The app's certificate request in PEM form, made on its server so that the private key stays there. It is not secret | site-config inventory |
 
-Removing the declaration removes the record and the rules at the next apply. Both the configuration
+Removing the declaration removes the record and the rules at the next apply, and revokes the certificate
+issued here. Both the configuration
 rules and the cache rules of a zone are one list each, which this root creates and deletes as a
 whole. The playbook therefore refuses to apply a plan that deletes one of them while it holds a rule made
 elsewhere.
@@ -269,13 +273,17 @@ elsewhere.
 ### Before the first apply
 
 1. Give the token in OpenBao `secret/services/cloudflare:api_token` two more rights:
-   Zone > Config Rules > Edit and Zone > Cache Rules > Edit. The playbook tests both before it
-   writes anything and names the missing one. A token that holds only the read right passes this
+   Zone > Config Rules > Edit and Zone > Cache Rules > Edit. With a `certificate_request` it needs a
+   third, Zone > SSL and Certificates > Edit. The playbook tests them before it writes anything and
+   names the missing ones. A token that holds only the read right passes this
    test, and the apply then fails.
-2. Put a certificate on the server that Cloudflare trusts for the name, because Full (strict) refuses
-   any other. This root does not issue one. For a Cloudflare Origin CA certificate, use the
-   dashboard: **SSL/TLS > Origin Server > Create Certificate > Use my private key and CSR**, with the
-   app's own request and only the app's name in the list of hostnames.
+2. Decide where the server's certificate comes from, because Full (strict) refuses one Cloudflare does
+   not trust for the name:
+   - With `certificate_request` declared, the apply issues a Cloudflare Origin CA certificate for this
+     one name, valid for 15 years, and the run shows it. Put it on the server. Until the server presents it,
+     the name answers with Cloudflare's error 526. A changed request replaces the certificate and
+     revokes the old one, so the name fails again until the server has the new one.
+   - Without it, the server must present its own trusted certificate before the apply.
 
 The playbook also stops when the zone already has a list of configuration or cache rules that is not
 the app host's, even an empty one, because Cloudflare accepts no second list. It stops as well when the
@@ -283,8 +291,8 @@ name already has an A, AAAA or CNAME record this root did not create.
 
 ### Checking the result
 
-Run **Apply Cloudflare Tofu** with `tofu_action=plan`. The first plan shows three resources to add
-and one, `cloudflare_ruleset.custom_firewall`, to change. After the apply, compare an answer through the name with
+Run **Apply Cloudflare Tofu** with `tofu_action=plan`. The first plan shows three resources to add,
+or four with a `certificate_request`, and one, `cloudflare_ruleset.custom_firewall`, to change. After the apply, compare an answer through the name with
 the same answer from the server itself: status, body and `Cache-Control` must match, and
 `cf-cache-status` must never be `HIT`.
 

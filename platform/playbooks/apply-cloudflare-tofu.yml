@@ -36,10 +36,11 @@
 # Inventory var (site-config only, refused as an extra var), optional; absent or empty = no app host:
 #   cloudflare_app_host:
 #     {hostname: <one label under the zone>, address: <IPv4 of the app's server>,
-#      unfiltered_paths: [<optional paths whose writes skip the managed firewall rules>]}
+#      unfiltered_paths: [<optional paths whose writes skip the managed firewall rules>],
+#      certificate_request: <optional PEM request; its origin certificate is issued and shown>}
 # Declared, platform/infra/cloudflare/app-host.tf puts that name on the app's own server, with no
-# browser check and no caching. The api_token then needs two more rights, which this play tests
-# first: platform/infra/cloudflare/README.md, "App host".
+# browser check and no caching. The api_token then needs two more rights, and a third with a
+# certificate request, which this play tests first: platform/infra/cloudflare/README.md, "App host".
 #
 # tofu state lives in Cloudflare R2. See platform/infra/cloudflare/ +
 # plan/development/13-cloudflare-iac.md.
@@ -75,6 +76,7 @@
     _app_host: "{{ cloudflare_app_host | default({}, true) }}"
     # A string after templating, like _mail_declared: always read it with `| bool`.
     _app_host_declared: "{{ (cloudflare_app_host | default({}, true) | length) > 0 }}"
+    _app_host_certificate_declared: "{{ (_app_host.certificate_request | default('', true) | length) > 0 }}"
     # The phases only app-host.tf writes to, the one rule it puts in each, and the token right each needs.
     _app_host_phases:
       - {phase: http_config_settings, ref: app-host-settings, right: "Zone > Config Rules > Edit"}
@@ -133,10 +135,10 @@
           - cloudflare_app_host is not defined or cloudflare_app_host is none or cloudflare_app_host is mapping
           - >-
             (_app_host | length) == 0 or
-            (_app_host.keys() | difference(['unfiltered_paths']) | sort) == ['address', 'hostname']
+            (_app_host.keys() | difference(['unfiltered_paths', 'certificate_request']) | sort) == ['address', 'hostname']
         fail_msg: >-
           cloudflare_app_host must be a mapping with the keys hostname and address, and optionally
-          unfiltered_paths.
+          unfiltered_paths and certificate_request.
 
     # mail-imports.tf is generated per run; one left by an earlier run would import stale ids.
     - name: "Remove a stale generated mail imports file"
@@ -291,6 +293,19 @@
       check_mode: false
       when: _app_host_declared | bool
 
+    # Without the right this answers 403, or 400 with an authentication error in the body.
+    - name: "Read the zone's origin certificates"
+      ansible.builtin.uri:
+        url: "{{ _cf_api }}/certificates?zone_id={{ _zone_id }}"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ _cf.api_token }}"
+        status_code: [200, 400, 401, 403]
+      register: _app_host_certificates_read
+      no_log: true
+      check_mode: false
+      when: _app_host_certificate_declared | bool
+
     - name: "Require the token rights of the app host"
       ansible.builtin.assert:
         that: _app_host_missing_rights | length == 0
@@ -302,7 +317,9 @@
       vars:
         _app_host_missing_rights: >-
           {{ _app_host_rules_read.results | selectattr('status', 'in', [401, 403])
-             | map(attribute='item.right') | list }}
+             | map(attribute='item.right') | list
+             + (['Zone > SSL and Certificates > Edit']
+                if (_app_host_certificates_read.status | default(200)) != 200 else []) }}
       when: _app_host_declared | bool
 
     # A zone has one rule list per phase, and app-host.tf creates and deletes the whole list. So an
@@ -957,6 +974,28 @@
         fail_msg: >-
           tofu failed: {{ _tf_report }}. Its output is withheld because the commands run with
           the Cloudflare and R2 credentials; reproduce with the same plan from the controller.
+
+    # Only this one value leaves the protected plan. It is not secret: a certificate holds a public key
+    # and a name. Read from the last plan, so a plan run shows one that exists already.
+    - name: "Take the app host's certificate out of the last plan"
+      ansible.builtin.set_fact:
+        _app_host_certificate: >-
+          {%- if _show is not skipped and (_show.rc | default(1)) == 0 -%}
+          {%- for r in (_show.stdout | from_json).planned_values.root_module.resources | default([])
+              if r.address == 'cloudflare_origin_ca_certificate.app_host[0]' -%}
+          {{ r['values'].certificate | default('', true) }}
+          {%- endfor -%}{%- endif -%}
+      vars:
+        _show: >-
+          {{ _tf_dry_result.show if ansible_check_mode
+             else (_tf_show_plan if (_tf_show_verify is skipped) else _tf_show_verify) }}
+      no_log: true
+      when: _app_host_certificate_declared | bool
+
+    - name: "Show the app host's certificate"
+      ansible.builtin.debug:
+        msg: "{{ _app_host_certificate.splitlines() or 'Not issued yet: it is made by the next apply.' }}"
+      when: _app_host_certificate_declared | bool
 
     - name: "Judge edge-dns on the last plan"
       ansible.builtin.set_fact:

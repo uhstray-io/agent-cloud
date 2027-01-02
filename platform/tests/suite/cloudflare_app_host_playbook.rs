@@ -23,12 +23,19 @@ const CACHE: (&str, &str, &str) = (
     "Zone > Cache Rules > Edit",
 );
 
+const CERTIFICATE_RIGHT: &str = "Zone > SSL and Certificates > Edit";
+
 const REFUSE_EXTRA_VAR: &str = "Refuse the app host as an extra var";
 const REQUIRE_SHAPE: &str = "Require the app host to be a mapping with its keys";
 const CHECKS: [&str; 3] = [
     "Read the zone's rules in the app host's phases",
     "Require the token rights of the app host",
     "Refuse a rule list that is not the app host's alone",
+];
+const CERTIFICATE: &str = "Read the zone's origin certificates";
+const SHOW_CERTIFICATE: [&str; 2] = [
+    "Take the app host's certificate out of the last plan",
+    "Show the app host's certificate",
 ];
 const RECORDS: [&str; 2] = [
     "Read the address records the app host's name already has",
@@ -39,6 +46,12 @@ fn declared() -> Value {
     json!({
         "hostname": "app.example.test", "address": "203.0.113.9", "unfiltered_paths": ["/api/"],
     })
+}
+
+fn with_request() -> Value {
+    let mut host = declared();
+    host["certificate_request"] = json!("-----BEGIN CERTIFICATE REQUEST-----\n");
+    host
 }
 
 #[test]
@@ -73,7 +86,13 @@ fn the_app_host_needs_its_name_and_address_and_nothing_unknown() {
         .as_object_mut()
         .unwrap()
         .remove("unfiltered_paths");
-    let out = shapes(&[declared(), without_paths, json!({}), json!(null)]);
+    let out = shapes(&[
+        declared(),
+        with_request(),
+        without_paths,
+        json!({}),
+        json!(null),
+    ]);
     assert!(!out.contains("fatal:"), "{out}");
     let mut no_address = declared();
     no_address.as_object_mut().unwrap().remove("address");
@@ -174,10 +193,79 @@ fn a_list_that_is_not_the_app_hosts_alone_stops_the_run() {
 fn without_an_app_host_nothing_is_read() {
     let server = Server::start();
     let vars = json!({"_cf_api": server.url(), "_cf": {"api_token": TOKEN}, "_zone_id": ZONE});
-    let names = [CHECKS[0], CHECKS[1], CHECKS[2], RECORDS[0], RECORDS[1]];
+    let names = [
+        CHECKS[0],
+        CERTIFICATE,
+        CHECKS[1],
+        CHECKS[2],
+        RECORDS[0],
+        RECORDS[1],
+        SHOW_CERTIFICATE[0],
+        SHOW_CERTIFICATE[1],
+    ];
     let run = run(&names, vars, &[], &[]);
     assert!(run.success, "{}", run.out);
     assert!(server.requests().is_empty(), "{}", run.out);
+}
+
+/// Cloudflare answers a token without the right with 403, or with 400 and an authentication error.
+#[test]
+fn a_certificate_request_needs_a_third_right() {
+    for (status, passes) in [(200, true), (403, false), (400, false)] {
+        let server = Server::start();
+        server.mount(
+            Mock::given(matchers::method("GET"))
+                .and(matchers::path("/certificates"))
+                .and(matchers::query_param("zone_id", ZONE))
+                .respond_with(ResponseTemplate::new(status).set_body_json(json!({"result": []}))),
+        );
+        let vars = json!({
+            "_cf_api": server.url(),
+            "_cf": {"api_token": TOKEN},
+            "_zone_id": ZONE,
+            "_app_host_rules_read": {"results": []},
+            "cloudflare_app_host": with_request(),
+        });
+        let run = run(&[CERTIFICATE, CHECKS[1]], vars, &[], &["-vvv"]);
+        assert_eq!(server.requests().len(), 1, "{}", run.out);
+        assert_eq!(run.success, passes, "{status}: {}", run.out);
+        let needs = format!("cloudflare_app_host needs: {CERTIFICATE_RIGHT}.");
+        assert_eq!(run.out.contains(&needs), !passes, "{status}: {}", run.out);
+        seed::assert_never_printed(&run.out, &[("api_token", TOKEN)]);
+    }
+}
+
+/// The certificate is shown from the plan after the apply, else from the first plan. Nothing else of
+/// a plan is: it holds the server's address.
+#[test]
+fn the_certificate_is_shown_and_nothing_else_of_the_plan() {
+    let plan = |certificate: Value| {
+        let resources = json!([
+            {"address": "cloudflare_dns_record.app_host[0]", "values": {"content": "192.0.2.77"}},
+            {"address": "cloudflare_origin_ca_certificate.app_host[0]",
+             "values": {"certificate": certificate}},
+        ]);
+        let stdout = json!({"planned_values": {"root_module": {"resources": resources}}});
+        json!({"rc": 0, "stdout": stdout.to_string()})
+    };
+    let issued = plan(json!("first-line\nsecond-line\n"));
+    let skipped = json!({"skipped": true});
+    for (first, after_apply, shown) in [
+        (plan(json!(null)), issued.clone(), "\"second-line\""),
+        (issued, skipped.clone(), "\"second-line\""),
+        (plan(json!(null)), skipped.clone(), "Not issued yet"),
+        (skipped.clone(), skipped, "Not issued yet"),
+    ] {
+        let vars = json!({
+            "_tf_show_plan": first,
+            "_tf_show_verify": after_apply,
+            "cloudflare_app_host": with_request(),
+        });
+        let run = run(&SHOW_CERTIFICATE, vars, &[], &["-vvv"]);
+        assert!(run.success, "{}", run.out);
+        assert!(run.out.contains(shown), "{shown}: {}", run.out);
+        seed::assert_never_printed(&run.out, &[("address", "192.0.2.77")]);
+    }
 }
 
 /// Runs the record read and its assert with the fake API answering these `(type, comment)` records.
@@ -230,6 +318,7 @@ fn a_name_with_a_record_made_elsewhere_is_refused() {
 fn everything_is_checked_before_anything_is_written() {
     let order = [
         CHECKS[0],
+        CERTIFICATE,
         CHECKS[1],
         CHECKS[2],
         RECORDS[0],

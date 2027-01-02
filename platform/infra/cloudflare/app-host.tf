@@ -10,16 +10,17 @@
 # TF_VAR_app_host. Undeclared, this file creates nothing and adds no rule to waf.tf. Nothing here
 # holds a host name or an address.
 #
-# The server must present a certificate Cloudflare trusts for this name before the apply (Full
-# (strict) below), for example a Cloudflare Origin CA certificate. See README.md, "App host".
+# Cloudflare must trust the server's certificate for this name (Full (strict) below). With the app's
+# own certificate request declared, this file issues one. See README.md, "App host".
 
 variable "app_host" {
   type = object({
-    hostname         = string
-    address          = string
-    unfiltered_paths = optional(list(string), [])
+    hostname            = string
+    address             = string
+    unfiltered_paths    = optional(list(string), [])
+    certificate_request = optional(string)
   })
-  description = "The public app outside the site: its name, its server's IPv4 address and the paths whose writes skip the managed firewall rules (TF_VAR_app_host; from site-config)."
+  description = "The public app outside the site: its name, its server's IPv4 address, the paths whose writes skip the managed firewall rules and the app's certificate request (TF_VAR_app_host; from site-config)."
   default     = null
 
   # The name goes into rule expressions, so it must be one plain label under the zone.
@@ -45,6 +46,15 @@ variable "app_host" {
       for p in var.app_host.unfiltered_paths : can(regex("^(/[A-Za-z0-9._-]+)+/?$", p))
     ])
     error_message = "Each app_host.unfiltered_paths entry must be a plain path such as /hook (exact) or /api/ (prefix)."
+  }
+
+  # One request and nothing around it: a private key pasted beside it would end up in the state.
+  validation {
+    condition = try(var.app_host.certificate_request, null) == null ? true : can(regex(
+      "^-----BEGIN CERTIFICATE REQUEST-----\n[A-Za-z0-9+/=\n]+\n-----END CERTIFICATE REQUEST-----$",
+      trimspace(var.app_host.certificate_request)
+    ))
+    error_message = "app_host.certificate_request must be one PEM certificate request and nothing else."
   }
 }
 
@@ -152,7 +162,24 @@ resource "cloudflare_ruleset" "app_host_cache" {
   ]
 }
 
-# Last, so the name reaches the app's server only once every rule above is in place.
+# The certificate the app's server presents to Cloudflare, signed from the app's own request, so the
+# private key never leaves that server. Only Cloudflare trusts it. It is not secret; the playbook shows
+# it. Cloudflare sends no expiry notice, hence the longest validity. Another request or name replaces it
+# and revokes the old one; so does removing the declaration.
+resource "cloudflare_origin_ca_certificate" "app_host" {
+  count = try(var.app_host.certificate_request, null) == null ? 0 : 1
+
+  csr                = trimspace(var.app_host.certificate_request)
+  hostnames          = [var.app_host.hostname]
+  request_type       = "origin-ecc"
+  requested_validity = 5475 # days
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+# Last, so the name reaches the app's server only once everything above is in place.
 resource "cloudflare_dns_record" "app_host" {
   count = local.app_host_count
 
@@ -165,6 +192,7 @@ resource "cloudflare_dns_record" "app_host" {
   comment = "app host (agent-cloud app-host.tf)" # the playbook knows the record by this text
 
   depends_on = [
+    cloudflare_origin_ca_certificate.app_host,
     cloudflare_ruleset.app_host_cache,
     cloudflare_ruleset.app_host_config,
     cloudflare_ruleset.custom_firewall,

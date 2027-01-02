@@ -11,17 +11,21 @@ variables {
 }
 run "undeclared" {
   command = plan
-  plan_options { target = [cloudflare_ruleset.custom_firewall, cloudflare_ruleset.app_host_config, cloudflare_ruleset.app_host_cache, cloudflare_dns_record.app_host] }
+  plan_options { target = [cloudflare_ruleset.custom_firewall, cloudflare_ruleset.app_host_config, cloudflare_ruleset.app_host_cache, cloudflare_dns_record.app_host, cloudflare_origin_ca_certificate.app_host] }
   assert {
-    condition     = length(cloudflare_dns_record.app_host) == 0 && length(cloudflare_ruleset.app_host_cache) == 0 && length(cloudflare_ruleset.app_host_config) == 0 && length([for r in cloudflare_ruleset.custom_firewall.rules : r if startswith(r.ref, "app-host")]) == 0
+    condition     = length(cloudflare_dns_record.app_host) == 0 && length(cloudflare_origin_ca_certificate.app_host) == 0 && length(cloudflare_ruleset.app_host_cache) == 0 && length(cloudflare_ruleset.app_host_config) == 0 && length([for r in cloudflare_ruleset.custom_firewall.rules : r if startswith(r.ref, "app-host")]) == 0
     error_message = "something is created undeclared"
   }
 }
 run "declared" {
   command = plan
-  plan_options { target = [cloudflare_ruleset.custom_firewall, cloudflare_ruleset.app_host_config, cloudflare_ruleset.app_host_cache, cloudflare_dns_record.app_host] }
+  plan_options { target = [cloudflare_ruleset.custom_firewall, cloudflare_ruleset.app_host_config, cloudflare_ruleset.app_host_cache, cloudflare_dns_record.app_host, cloudflare_origin_ca_certificate.app_host] }
   variables {
     app_host = { hostname = "app.example.test", address = "203.0.113.9", unfiltered_paths = ["/api/", "/mcp"] }
+  }
+  assert {
+    condition     = length(cloudflare_origin_ca_certificate.app_host) == 0
+    error_message = "a certificate without a request"
   }
   assert {
     condition     = [for r in cloudflare_ruleset.custom_firewall.rules : r.ref if startswith(r.ref, "app-host")] == ["app-host-bypass-challenge", "app-host-skip-managed-rules"]
@@ -116,6 +120,33 @@ run "refuses_expression_in_path" {
   plan_options { target = [cloudflare_dns_record.app_host] }
   variables {
     app_host = { hostname = "app.example.test", address = "203.0.113.9", unfiltered_paths = ["/a\" or true"] }
+  }
+  expect_failures = [var.app_host]
+}
+run "certificate" {
+  command = plan
+  plan_options { target = [cloudflare_origin_ca_certificate.app_host] }
+  variables {
+    app_host = { hostname = "app.example.test", address = "203.0.113.9", certificate_request = "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\nAb+/==\n-----END CERTIFICATE REQUEST-----\n" }
+  }
+  assert {
+    condition     = cloudflare_origin_ca_certificate.app_host[0].hostnames == tolist(["app.example.test"]) && cloudflare_origin_ca_certificate.app_host[0].csr == trimspace("-----BEGIN CERTIFICATE REQUEST-----\nMIIB\nAb+/==\n-----END CERTIFICATE REQUEST-----\n")
+    error_message = "certificate"
+  }
+}
+run "refuses_a_private_key_as_the_request" {
+  command = plan
+  plan_options { target = [cloudflare_origin_ca_certificate.app_host] }
+  variables {
+    app_host = { hostname = "app.example.test", address = "203.0.113.9", certificate_request = "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----" }
+  }
+  expect_failures = [var.app_host]
+}
+run "refuses_a_private_key_beside_the_request" {
+  command = plan
+  plan_options { target = [cloudflare_origin_ca_certificate.app_host] }
+  variables {
+    app_host = { hostname = "app.example.test", address = "203.0.113.9", certificate_request = "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\nAb+/==\n-----END CERTIFICATE REQUEST-----\n-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----" }
   }
   expect_failures = [var.app_host]
 }
