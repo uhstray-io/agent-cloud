@@ -4,9 +4,9 @@
 # OpenBao-wrapper: reads EVERYTHING it needs (secrets AND service config) from
 # OpenBao secret/services/cloudflare — matching the platform's service pattern
 # where config lives alongside secrets (e.g. secret/services/semaphore:url).
-# This makes it a self-contained `hosts: localhost` orchestration task: its two
-# inventory inputs are cloudflare_mail_dns_records and cloudflare_health_check,
-# declared at the `all` level (a localhost play reads no group vars), and no laptop-run
+# This makes it a self-contained `hosts: localhost` orchestration task: its three
+# inventory inputs are cloudflare_mail_dns_records, cloudflare_health_check and
+# cloudflare_app_host, declared at the `all` level (a localhost play reads no group vars), and no laptop-run
 # tofu. Secrets exist only in the task process env. Every tofu command is a
 # no_log task; the run reports exit codes and change counts only (PR 436).
 #
@@ -32,6 +32,15 @@
 # Declared, platform/infra/cloudflare/health.tf creates one Cloudflare health check on that address
 # and one mail notification for it. The api_token then needs two more rights, which this play tests
 # first: platform/infra/cloudflare/README.md, "Public address health check".
+#
+# Inventory var (site-config only, refused as an extra var), optional; absent or empty = no app host:
+#   cloudflare_app_host:
+#     {hostname: <one label under the zone>, address: <IPv4 of the app's server>,
+#      unfiltered_paths: [<optional paths whose writes skip the managed firewall rules>],
+#      certificate_request: <optional PEM request; its origin certificate is issued and shown>}
+# Declared, platform/infra/cloudflare/app-host.tf puts that name on the app's own server, with no
+# browser check and no caching. The api_token then needs two more rights, and a third with a
+# certificate request, which this play tests first: platform/infra/cloudflare/README.md, "App host".
 #
 # tofu state lives in Cloudflare R2. See platform/infra/cloudflare/ +
 # plan/development/13-cloudflare-iac.md.
@@ -64,6 +73,16 @@
     _health_check: "{{ cloudflare_health_check | default({}, true) }}"
     # A string after templating, like _mail_declared: always read it with `| bool`.
     _health_declared: "{{ (cloudflare_health_check | default({}, true) | length) > 0 }}"
+    _app_host: "{{ cloudflare_app_host | default({}, true) }}"
+    # A string after templating, like _mail_declared: always read it with `| bool`.
+    _app_host_declared: "{{ (cloudflare_app_host | default({}, true) | length) > 0 }}"
+    _app_host_certificate_declared: "{{ (_app_host.certificate_request | default('', true) | length) > 0 }}"
+    # The phases only app-host.tf writes to, the one rule it puts in each, and the token right each needs.
+    _app_host_phases:
+      - {phase: http_config_settings, ref: app-host-settings, right: "Zone > Config Rules > Edit"}
+      - {phase: http_request_cache_settings, ref: app-host-no-cache, right: "Zone > Cache Rules > Edit"}
+    # The comment app-host.tf writes on its record, by which the record is recognised.
+    _app_host_record_comment: "app host (agent-cloud app-host.tf)"
     # Only read with a health check declared.
     _account_id: "{{ _cf_zone.json.result[0].account.id }}"
     _mail_guard_script: "{{ playbook_dir }}/files/cloudflare_mail_plan_guard.py"
@@ -103,6 +122,24 @@
         fail_msg: >-
           cloudflare_health_check must be a mapping with exactly the keys hostname, path,
           expected_codes and notify_email.
+
+    - name: "Refuse the app host as an extra var"
+      ansible.builtin.assert:
+        that: "'cloudflare_app_host' not in ('' | extra_var_names)"
+        fail_msg: "cloudflare_app_host is declared in inventory only (site-config), never as an extra var."
+
+    - name: "Require the app host to be a mapping with its keys"
+      ansible.builtin.assert:
+        that:
+          # Read before the default: `false` or `[]` would otherwise count as "no app host".
+          - cloudflare_app_host is not defined or cloudflare_app_host is none or cloudflare_app_host is mapping
+          - >-
+            (_app_host | length) == 0 or
+            (_app_host.keys() | difference(['unfiltered_paths', 'certificate_request']) | sort) == ['address', 'hostname']
+          - ('certificate_request' not in _app_host) or (_app_host_certificate_declared | bool)
+        fail_msg: >-
+          cloudflare_app_host must be a mapping with the keys hostname and address, and optionally
+          unfiltered_paths and a certificate_request that is not empty.
 
     # mail-imports.tf is generated per run; one left by an earlier run would import stale ids.
     - name: "Remove a stale generated mail imports file"
@@ -243,6 +280,97 @@
           would then fail.
       when: _health_declared | bool
 
+    # A list that does not exist answers 404; a token without the right gets 403.
+    - name: "Read the zone's rules in the app host's phases"
+      ansible.builtin.uri:
+        url: "{{ _cf_api }}/zones/{{ _zone_id }}/rulesets/phases/{{ item.phase }}/entrypoint"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ _cf.api_token }}"
+        status_code: [200, 401, 403, 404]
+      loop: "{{ _app_host_phases }}"
+      register: _app_host_rules_read
+      no_log: true
+      check_mode: false
+      when: _app_host_declared | bool
+
+    # Without the right this answers 403, or 400 with an authentication error in the body.
+    - name: "Read the zone's origin certificates"
+      ansible.builtin.uri:
+        url: "{{ _cf_api }}/certificates?zone_id={{ _zone_id }}"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ _cf.api_token }}"
+        status_code: [200, 400, 401, 403]
+      register: _app_host_certificates_read
+      no_log: true
+      check_mode: false
+      when: _app_host_certificate_declared | bool
+
+    - name: "Require the token rights of the app host"
+      ansible.builtin.assert:
+        that: _app_host_missing_rights | length == 0
+        fail_msg: >-
+          The Cloudflare token (OpenBao secret/services/cloudflare:api_token) lacks a right that
+          cloudflare_app_host needs: {{ _app_host_missing_rights | join(' and ') }}.
+          Grant Edit, not Read: a token with the read right alone passes this check, and the apply
+          would then fail.
+      vars:
+        _app_host_missing_rights: >-
+          {{ _app_host_rules_read.results | selectattr('status', 'in', [401, 403])
+             | map(attribute='item.right') | list
+             + (['Zone > SSL and Certificates > Edit']
+                if (_app_host_certificates_read.status | default(200)) != 200 else []) }}
+      when: _app_host_declared | bool
+
+    # A zone has one rule list per phase, and app-host.tf creates and deletes the whole list. So an
+    # existing list must hold the app host's rule and nothing else. An empty one is refused as well:
+    # Cloudflare accepts no second list, and the apply would stop halfway. The removal of the
+    # declaration is checked on the saved plan instead (cloudflare_managed_import_guard.py).
+    - name: "Refuse a rule list that is not the app host's alone"
+      ansible.builtin.assert:
+        that: _app_host_foreign | length == 0
+        fail_msg: >-
+          The zone's rule list in {{ _app_host_foreign | join(' and ') }} is not the app host's alone.
+          Bring its other rules into platform/infra/cloudflare, or delete the list if it is empty,
+          before declaring cloudflare_app_host.
+      vars:
+        _app_host_foreign: >-
+          {%- set out = [] -%}
+          {%- for r in _app_host_rules_read.results if r.status == 200 -%}
+            {%- set refs = r.json.result.rules | default([], true) | map(attribute='ref') | list -%}
+            {%- if refs != [r.item.ref] -%}
+              {%- set _ = out.append(r.item.phase) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ out }}
+      when: _app_host_declared | bool
+
+    - name: "Read the address records the app host's name already has"
+      ansible.builtin.uri:
+        url: "{{ _cf_api }}/zones/{{ _zone_id }}/dns_records?name={{ _app_host.hostname | urlencode }}"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ _cf.api_token }}"
+        status_code: [200]
+      register: _app_host_records_read
+      no_log: true
+      check_mode: false
+      when: _app_host_declared | bool
+
+    # Cloudflare accepts a second A record for a name and would split the visitors between both.
+    - name: "Refuse a name that another record already uses"
+      ansible.builtin.assert:
+        that: _app_host_other_records | length == 0
+        fail_msg: >-
+          The name in cloudflare_app_host already has a record this code did not create
+          ({{ _app_host_other_records | join(', ') }}). Choose another name, or remove that record first.
+      vars:
+        _app_host_other_records: >-
+          {{ _app_host_records_read.json.result | selectattr('type', 'in', ['A', 'AAAA', 'CNAME'])
+             | rejectattr('comment', 'equalto', _app_host_record_comment) | map(attribute='type') | list }}
+      when: _app_host_declared | bool
+
     - name: "Read the live ids of the declared mail records"
       ansible.builtin.include_tasks: tasks/read-cloudflare-record-ids.yml
       when: _mail_declared | bool
@@ -335,7 +463,8 @@
                         'AC_MAIL_IMPORTS': _mail_ids.imports_hcl} if (_mail_declared | bool) else {})
              | combine({'TF_VAR_public_health_check': _health_check | to_json,
                         'TF_VAR_account_id': _account_id}
-                       if (_health_declared | bool) else {}) }}
+                       if (_health_declared | bool) else {})
+             | combine({'TF_VAR_app_host': _app_host | to_json} if (_app_host_declared | bool) else {}) }}
       no_log: true
 
     - name: "OpenTofu run"
@@ -556,7 +685,8 @@
             - tofu_action == 'apply'
 
         # Keep plan JSON private. Managed-firewall imports must be isolated, and managed-firewall
-        # updates must be the only change; ordinary plans without either remain available.
+        # updates must be the only change; ordinary plans without either remain available. A plan that
+        # deletes one of the app host's rule lists while it holds another rule is refused as well.
         - name: "Inspect the saved plan before apply"
           when:
             - not ansible_check_mode
@@ -573,7 +703,7 @@
 
             - name: "Check managed firewall plan isolation"
               ansible.builtin.command:
-                argv: ["{{ ansible_playbook_python }}", "{{ _managed_import_guard_script }}"]
+                argv: ["{{ ansible_playbook_python }}", "{{ _managed_import_guard_script }}", "{{ _app_host_phases | to_json }}"]
                 stdin: "{{ _tf_show_plan.stdout }}"
                 stdin_add_newline: false
               register: _managed_import_check
@@ -584,8 +714,16 @@
 
             - name: "Require an isolated managed firewall plan"
               ansible.builtin.assert:
-                that: _managed_import_check.rc == 0
+                that: _managed_import_check.rc in [0, 3]
                 fail_msg: "Cloudflare apply refused: the saved plan is invalid or its managed firewall action is not isolated."
+
+            - name: "Require a removed app host to take no other rule with it"
+              ansible.builtin.assert:
+                that: _managed_import_check.rc == 0
+                fail_msg: >-
+                  Cloudflare apply refused: the plan deletes a configuration or cache rule list that also
+                  holds a rule made elsewhere. Take that rule out of the list first, or keep the list in
+                  platform/infra/cloudflare under another resource with a `moved` block.
 
         - name: "OpenTofu apply"
           ansible.builtin.command:
@@ -837,6 +975,26 @@
         fail_msg: >-
           tofu failed: {{ _tf_report }}. Its output is withheld because the commands run with
           the Cloudflare and R2 credentials; reproduce with the same plan from the controller.
+
+    # Only this one value leaves the protected plan. It is not secret: a certificate holds a public key
+    # and a name. Read from the last plan, so a plan run shows one that exists already.
+    - name: "Take the app host's certificate out of the last plan"
+      ansible.builtin.set_fact:
+        _app_host_certificate: >-
+          {%- if _show is not skipped and (_show.rc | default(1)) == 0 -%}
+          {{ (_show.stdout | from_json).planned_values.outputs.app_host_certificate.value | default('', true) }}
+          {%- endif -%}
+      vars:
+        _show: >-
+          {{ _tf_dry_result.show if ansible_check_mode
+             else (_tf_show_plan if (_tf_show_verify is skipped) else _tf_show_verify) }}
+      no_log: true
+      when: _app_host_certificate_declared | bool
+
+    - name: "Show the app host's certificate"
+      ansible.builtin.debug:
+        msg: "{{ (_app_host_certificate | default('', true)).splitlines() or 'Not issued yet: it is made by the next apply.' }}"
+      when: _app_host_certificate_declared | bool
 
     - name: "Judge edge-dns on the last plan"
       ansible.builtin.set_fact:
