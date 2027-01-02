@@ -13,11 +13,12 @@ import subprocess
 import sys
 from base64 import b64decode, b64encode
 
+import forgeries
 import harness_sandbox
 import pytest
 import yaml
 from nacl.public import PrivateKey, SealedBox
-from test_agw_admin_identities import PHASE1, REPO, _ansible, _task, admin
+from test_agw_admin_identities import MANAGE, PHASE1, REPO, _ansible, _task, admin
 
 SCRIPT = REPO / "platform/playbooks/files/seal_github_secret.py"
 TASKS = yaml.safe_load((REPO / "platform/playbooks/tasks/agw-seal-client-keys.yml").read_text())
@@ -60,7 +61,7 @@ def test_the_run_shows_the_encrypted_key_and_never_the_key(tmp_path, monkeypatch
     (tmp_path / "files").symlink_to(SCRIPT.parent)
     tasks = [t for t in TASKS if "ansible.builtin.apt" not in t]
     assert len(tasks) == len(TASKS) - 1
-    (command,) = [t["ansible.builtin.command"] for t in tasks if "ansible.builtin.command" in t]
+    (command,) = [c for t in tasks if (c := t.get("ansible.builtin.command")) and "stdin" in c]
     command["argv"][0] = sys.executable  # the host's own python3 has the library from the skipped install
     host_vars = {"agw_github_key_handouts": [HANDOUT], "_resolved": {"client_app": KEY, "client_other": "other-key"}}
     r = _ansible(tmp_path, host_vars, tasks)
@@ -91,7 +92,7 @@ def test_a_proper_declaration_or_none_passes(tmp_path, handouts):
         ([{**HANDOUT, "key_id": 1234567890}], "entry #1 needs exactly"),
         ([HANDOUT, {**HANDOUT, "client": "undeclared"}], 'entry #2 names "undeclared"'),
         ([{**HANDOUT, "client": "mcp-self"}], 'entry #1 names "mcp-self"'),
-        ([{**HANDOUT, "client": "alice"}], 'entry #1 names "alice"'),
+        ([{**HANDOUT, "client": "alice"}], 'entry #1 names "alice"'),  # a service client and a person
         ([{**HANDOUT, "repository": "app"}], "repository must be"),
         ([{**HANDOUT, "secret": "app key"}], "secret must be"),
         ([{**HANDOUT, "key_id": "x"}], "key_id must be"),
@@ -99,17 +100,19 @@ def test_a_proper_declaration_or_none_passes(tmp_path, handouts):
     ],
 )
 def test_anything_else_is_refused_by_name(tmp_path, handouts, named):
-    r = _guard(tmp_path, handouts, platform_admins=[admin("alice", "alice")])
+    clients = ["app", "mcp-self", "alice"]
+    r = _guard(tmp_path, handouts, agw_clients=clients, platform_admins=[admin("alice", "alice")])
     assert r.returncode != 0
     # Ansible's JSON output escapes the quotes of a message.
     assert named in (r.stdout + r.stderr).replace('\\"', '"')
 
 
-def test_a_handout_passed_as_an_extra_var_is_refused(tmp_path):
+@pytest.mark.parametrize("forge", forgeries.templated_forgeries("agw_github_key_handouts", [], [HANDOUT]))
+def test_a_handout_passed_as_an_extra_var_is_refused(tmp_path, forge):
     play = [{"hosts": "localhost", "gather_facts": False, "tasks": [_task(PHASE1, REFUSE_EXTRA_VAR)]}]
     (tmp_path / "play.yml").write_text(yaml.safe_dump(play))
     base = ["ansible-playbook", "-i", "localhost,", "-c", "local", str(tmp_path / "play.yml")]
-    extra = ["-e", json.dumps({"agw_github_key_handouts": [HANDOUT]})]
+    extra = ["-e", forge(tmp_path)]
     runs = [
         harness_sandbox.run(cmd, tmp_path, cwd=REPO, env=harness_sandbox.env_for(tmp_path))
         for cmd in (base, base + extra)
@@ -127,3 +130,13 @@ def test_the_refusals_come_before_the_secrets_and_the_handout_after_them():
         "Encrypt the client keys handed to GitHub repositories",
     ]
     assert [n for n in names if n in order] == order
+
+
+def test_a_rotate_or_revoke_refuses_the_same_handouts_before_it_changes_the_store():
+    plays = yaml.safe_load(MANAGE.read_text())
+    play = next(p for p in plays if p.get("name") == "Rotate or revoke one agentgateway client key")
+    names = [t.get("name") for t in play["tasks"]]
+    for refusal in (REFUSE_EXTRA_VAR, REFUSE_MALFORMED):
+        early = f"{refusal} before the store changes"
+        assert _task(play, early)["ansible.builtin.assert"] == _task(PHASE1, refusal)["ansible.builtin.assert"]
+        assert names.index(early) < names.index("Require an explicit client and action")
