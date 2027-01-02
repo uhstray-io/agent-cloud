@@ -92,9 +92,12 @@ def test_a_declaration_that_mixes_the_two_gateways_is_refused(tmp_path, mixed):
     assert "Nothing was changed" in " ".join(r.stdout.split())
 
 
-def test_the_team_gateways_address_under_another_name_is_refused(tmp_path):
+@pytest.mark.parametrize(
+    "team", [{"team": {"ansible_host": "127.0.0.1"}}, {"127.0.0.1": {}}], ids=["ansible_host", "inventory-name"]
+)
+def test_the_team_gateways_address_under_another_name_is_refused(tmp_path, team):
     children = {
-        "agentgateway_svc": {"hosts": {"team": {"ansible_host": "127.0.0.1"}}},
+        "agentgateway_svc": {"hosts": team},
         GROUP: {"hosts": {"product": {"ansible_host": "127.0.0.1", "ansible_connection": "local", **DECLARED}}},
     }
     r = _guard(tmp_path, children, [])

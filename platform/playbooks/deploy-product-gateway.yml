@@ -42,15 +42,21 @@
         that:
           - ansible_play_hosts_all | length == 1
           - inventory_hostname not in groups['agentgateway_svc'] | default([])
-          - >-
-            (ansible_host | default(inventory_hostname)) not in (groups['agentgateway_svc'] | default([])
-            | map('extract', hostvars) | map(attribute='ansible_host', default='') | list)
+          - (ansible_host | default(inventory_hostname)) not in _team_addresses
           - service_name | default('') is match('^agentgateway-[a-z0-9-]+$')
         fail_msg: >-
           agentgateway_product_svc needs exactly one host, neither the team gateway's host nor its
           address, and a service_name that starts with agentgateway-: it names the gateway's own secrets
           path. Nothing was changed.
         quiet: true
+      vars:
+        # A host without ansible_host is reached by its inventory name.
+        _team_addresses: >-
+          {%- set out = [] -%}
+          {%- for host in groups['agentgateway_svc'] | default([]) -%}
+          {%- set _ = out.append(hostvars[host].ansible_host | default(host)) -%}
+          {%- endfor -%}
+          {{ out }}
 
     # Each of these belongs to the team: its people, its paid providers, its tools, its admin UI or the
     # shared key. agw_ui_enabled defaults to true, so it has to be declared false.

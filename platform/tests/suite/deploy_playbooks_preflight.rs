@@ -78,7 +78,8 @@
 //! `guard_key_reads_the_key_from_the_original_text`,
 //! `a_templated_target_is_covered_only_by_its_own_variable_and_default`,
 //! `a_templated_target_with_a_matching_or_empty_key_default_is_covered`,
-//! `a_vars_file_that_does_not_set_the_variable_keeps_a_matching_default`, the `getdefaultexpr` row
+//! `a_vars_file_that_does_not_set_the_variable_keeps_a_matching_default`,
+//! `an_imported_plays_vars_file_is_read_beside_the_playbook_that_declares_it`, the `getdefaultexpr` row
 //! of `NOT_ACCEPTED`, `a_variable_the_play_defines_cannot_bind_a_defaulted_guard` and
 //! `a_variable_the_play_defines_is_still_covered_by_an_empty_default`.
 
@@ -213,9 +214,8 @@ fn check_playbook(path: &Path) -> (Option<String>, bool) {
     let mut inline: Vec<GuardKey> = vec![];
     let mut reasons: Vec<String> = vec![];
     let mut targets = false;
-    let dir = path.parent().unwrap_or(Path::new("."));
 
-    for play in plays(path, &[]) {
+    for (play, dir) in plays(path, &[]) {
         if import_target(&play).is_some() {
             match preflight_group(&play) {
                 Some(group) => {
@@ -232,12 +232,12 @@ fn check_playbook(path: &Path) -> (Option<String>, bool) {
             continue;
         };
         if LOCAL.contains(&hosts.trim()) {
-            inline.extend(inline_guard_items(&play, dir));
+            inline.extend(inline_guard_items(&play, &dir));
             continue;
         }
         targets = true;
         for subject in target_parts(&hosts) {
-            if !groups.contains(&subject) && !covered_inline(&subject, &inline, &play, dir) {
+            if !groups.contains(&subject) && !covered_inline(&subject, &inline, &play, &dir) {
                 reasons.push(format!(
                     "play {} targets {subject:?} before any pre-flight covers it",
                     play_name(&play)
@@ -250,8 +250,9 @@ fn check_playbook(path: &Path) -> (Option<String>, bool) {
 
 /// The plays a playbook runs, in order, with every non-pre-flight `import_playbook` expanded. A
 /// missing or templated target contributes nothing. `seen` holds the playbooks already on this
-/// import chain, so a cycle ends.
-fn plays(path: &Path, seen: &[PathBuf]) -> Vec<Node> {
+/// import chain, so a cycle ends. Each play comes with the directory of the playbook that declares
+/// it, which its `vars_files` are relative to.
+fn plays(path: &Path, seen: &[PathBuf]) -> Vec<(Node, PathBuf)> {
     if seen.iter().any(|p| p == path) || !path.is_file() {
         return vec![];
     }
@@ -262,13 +263,13 @@ fn plays(path: &Path, seen: &[PathBuf]) -> Vec<Node> {
     let Some(Node::Seq(items)) = yaml::load_one(path) else {
         return out;
     };
+    let dir = path.parent().unwrap_or(Path::new("."));
     for play in items.iter().filter(|item| item.as_map().is_some()) {
         match import_target(play) {
             Some(target) if Path::new(target).file_name() != Some(OsStr::new(PREFLIGHT)) => {
-                let dir = path.parent().unwrap_or(Path::new("."));
                 out.extend(plays(&dir.join(target), &seen));
             }
-            _ => out.push(play.clone()),
+            _ => out.push((play.clone(), dir.to_path_buf())),
         }
     }
     out
@@ -1306,6 +1307,37 @@ fn a_vars_file_that_does_not_set_the_variable_keeps_a_matching_default() {
 
     // Assert
     assert!(report.offenders.is_empty(), "{:?}", report.offenders);
+    assert_eq!(report.checked, 1);
+}
+
+#[test]
+fn an_imported_plays_vars_file_is_read_beside_the_playbook_that_declares_it() {
+    // Arrange: the wrapper's directory has a file of the same name that does not set the variable.
+    let inner = inline_playbook_for(
+        "{{ target_service | default('app_svc') }}",
+        "groups[target_service | default('app_svc')] | default([]) | length > 0",
+    )
+    .replace(
+        "\n  tasks: []",
+        "\n  vars_files:\n    - own.yml\n  tasks: []",
+    );
+    let dir = fixture(&[
+        ("deploy-wrapper.yml", "- import_playbook: sub/inner.yml\n"),
+        ("own.yml", "another: value\n"),
+    ]);
+    fs::create_dir(dir.path().join("sub")).expect("the imported playbook's directory");
+    fs::write(dir.path().join("sub/inner.yml"), inner).expect("the imported playbook");
+    fs::write(
+        dir.path().join("sub/own.yml"),
+        "target_service: other_svc\n",
+    )
+    .expect("its vars");
+
+    // Act
+    let report = offenders(dir.path());
+
+    // Assert
+    assert_eq!(report.offenders.len(), 1, "{:?}", report.offenders);
     assert_eq!(report.checked, 1);
 }
 
