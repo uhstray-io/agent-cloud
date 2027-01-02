@@ -98,7 +98,8 @@
 #   agw_rate_requests_per_minute_total  (optional) one global request bucket
 #   agw_rate_tokens_per_hour             (optional) per-identity token budget (needs the db)
 #   agw_upstream_key_service             (optional) read vllm_api_key from secret/services/<this service>
-#                                        instead of this gateway's own path
+#                                        instead of this gateway's own path; refused with
+#                                        legacy_shared_expires or agw_upstream_requires_key: false
 #   agw_upstream_requires_key            (default true) refuse a deploy with an empty vllm_api_key;
 #                                        false makes the key optional (still sent when present)
 #   agw_otlp_host          (optional) declared o11y Alloy OTLP host:port
@@ -226,6 +227,19 @@
         fail_msg: >-
           agentgateway_svc needs agw_upstream_base_url and a non-empty agw_models
           list in inventory — an empty gateway would answer 404 for every model.
+
+    # The borrowed key is another gateway's: it has to exist there, and only its own gateway may enrol it as the
+    # shared client key (the grace-period steps read this gateway's own path).
+    - name: "Refuse a borrowed upstream key that is optional or also enrolled as the shared client key"
+      ansible.builtin.assert:
+        that:
+          - agw_upstream_requires_key | default(true) | bool
+          - legacy_shared_expires is not defined
+        fail_msg: >-
+          agw_upstream_key_service reads the vLLM key from another service's path, so it cannot be combined with
+          agw_upstream_requires_key: false or legacy_shared_expires. Nothing was changed.
+        quiet: true
+      when: not (_agw_vllm_own_key | bool)
 
     # The shared admin list, loaded only when admin identities are enabled
     # (tasks/load-platform-admins.yml); every play that reads agw_identities includes it.

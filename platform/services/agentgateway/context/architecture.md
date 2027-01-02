@@ -287,7 +287,8 @@ spends that limit for all its users together. The Caddy block is declared in sit
 Not covered yet: metrics and alerts for this gateway (the receiver scrapes the team's only), renewal of a
 server certificate (`renew-internal-certs.yml` knows one gateway, so `agw_listener_tls` stays off here and
 Caddy reaches it over plain HTTP on the private network), and its own copies of the probe and key-rotation
-templates. To withdraw a product's key, remove the client and deploy.
+templates. To withdraw a product's key, remove the client and its
+`agw_github_key_handouts` entry, then deploy.
 
 ## Upstream
 

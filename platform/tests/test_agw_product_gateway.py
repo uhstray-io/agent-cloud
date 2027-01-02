@@ -19,6 +19,7 @@ GROUP = "agentgateway_product_svc"
 GUARD = next(p for p in PRODUCT if p.get("hosts") == GROUP)
 PREFLIGHT = next(p for p in PLAYS if p.get("ansible.builtin.import_playbook") == "preflight-target-group.yml")
 NO_KEY = "Refuse to deploy without the upstream key when the upstream requires one"
+BORROWED = "Refuse a borrowed upstream key that is optional or also enrolled as the shared client key"
 DECLARED = {
     "service_name": "agentgateway-product",
     "agw_ui_enabled": False,
@@ -121,6 +122,21 @@ def test_a_shared_upstream_key_is_read_from_the_other_path_and_not_stored_again(
     assert got["required"] == ([] if shared else ["vllm_api_key"])
     assert got["read"] == ([{"from_service": "agentgateway", "read_keys": ["vllm_api_key"]}] if shared else [])
     assert "client_app" in got["stored"] and "agw_db_password" in got["stored"]
+
+
+@pytest.mark.parametrize(
+    ("declared", "refused"),
+    [
+        ({"agw_upstream_key_service": "agentgateway"}, False),
+        ({"agw_upstream_key_service": "agentgateway", "agw_upstream_requires_key": False}, True),
+        ({"agw_upstream_key_service": "agentgateway", "legacy_shared_expires": "2099-01-01"}, True),
+        ({"agw_upstream_requires_key": False, "legacy_shared_expires": "2099-01-01"}, False),  # its own key
+    ],
+)
+def test_a_borrowed_upstream_key_is_neither_optional_nor_the_shared_client_key(tmp_path, declared, refused):
+    r = _ansible(tmp_path, {**DECLARED, **declared}, [_task(PHASE1, BORROWED)])
+    assert (r.returncode != 0) is refused, r.stdout + r.stderr
+    assert not refused or "cannot be combined with" in " ".join(r.stdout.split())
 
 
 @pytest.mark.parametrize("key", ["synthetic-upstream-key", ""])
