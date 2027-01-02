@@ -29,13 +29,6 @@
     _bao_role_id: "{{ bao_role_id | default(lookup('env', 'BAO_ROLE_ID')) }}"
     _bao_secret_id: "{{ bao_secret_id | default(lookup('env', 'BAO_SECRET_ID')) }}"
   tasks:
-    # The deploy this run ends with refuses it too, but only after this run has changed something.
-    - name: "Refuse the deploy's target group as an extra var"
-      ansible.builtin.assert:
-        that: "'agw_hosts' not in ('' | extra_var_names)"
-        fail_msg: "agw_hosts is set by the importing playbook only, never as an extra var."
-        quiet: true
-
     - name: "Confirm the gateway reset"
       ansible.builtin.include_tasks: tasks/assert-reset-confirmed.yml
 

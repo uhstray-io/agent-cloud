@@ -1,8 +1,8 @@
 """The second agentgateway, for products outside the team (deploy-product-gateway.yml).
 
-What each test pins: every play of the shared deploy follows the group the launcher names; that group cannot be set
-from outside; a declaration that would mix the two gateways is refused; the upstream key is read from the team
-gateway's path, is not stored again, and its absence is refused by the path it was read from.
+What each test pins: every play of the shared deploy follows the group the launcher names; a declaration that would
+mix the two gateways is refused, and so is one passed as extra vars; the upstream key is read from the team gateway's
+path, is not stored again, and its absence is refused by the path it was read from.
 """
 
 import json
@@ -11,7 +11,7 @@ import forgeries
 import harness_sandbox
 import pytest
 import yaml
-from test_agw_admin_identities import DEPLOY, MANAGE, PHASE1, REPO, _ansible, _task
+from test_agw_admin_identities import DEPLOY, PHASE1, REPO, _ansible, _task
 
 PRODUCT = yaml.safe_load((REPO / "platform/playbooks/deploy-product-gateway.yml").read_text())
 PLAYS = yaml.safe_load(DEPLOY.read_text())
@@ -30,25 +30,24 @@ DECLARED = {
 def test_the_launcher_sends_every_play_of_the_deploy_to_the_group_it_checked():
     hosts = [p["hosts"] for p in PLAYS if "hosts" in p and p is not PREFLIGHT]
     assert len(hosts) == 4
-    assert set(hosts) == {"{{ agw_hosts | default('agentgateway_svc') }}"}
+    assert set(hosts) == {"{{ _agw_hosts | default('agentgateway_svc') }}"}
     checked, deploy = (p["vars"] for p in PRODUCT if "vars" in p)
     assert checked == {"preflight_group": GROUP, "preflight_group_expected": GROUP}
-    assert deploy["agw_hosts"] == GROUP
+    assert deploy["_agw_hosts"] == GROUP
 
 
 @pytest.mark.parametrize(
-    ("group", "extra", "said"),
+    ("group", "said"),
     [
-        ("agentgateway_svc", {}, None),
-        ("other_svc", {}, "agentgateway_svc is not a populated inventory group"),
-        ("other_svc", {"agw_hosts": "other_svc"}, "never as an extra var"),
+        ("agentgateway_svc", None),
+        ("other_svc", "agentgateway_svc is not a populated inventory group"),
     ],
 )
-def test_the_deploys_own_group_guard(tmp_path, group, extra, said):
+def test_the_deploys_own_group_guard(tmp_path, group, said):
     (tmp_path / "inv.yml").write_text(yaml.safe_dump({"all": {"children": {group: {"hosts": {"gw": {}}}}}}))
     tasks = [t for t in PREFLIGHT["tasks"] if "ansible.builtin.include_tasks" not in t]
     (tmp_path / "play.yml").write_text(yaml.safe_dump([{**PREFLIGHT, "tasks": tasks}]))
-    cmd = ["ansible-playbook", "-i", str(tmp_path / "inv.yml"), str(tmp_path / "play.yml"), "-e", json.dumps(extra)]
+    cmd = ["ansible-playbook", "-i", str(tmp_path / "inv.yml"), str(tmp_path / "play.yml")]
     r = harness_sandbox.run(cmd, tmp_path, cwd=REPO, env=harness_sandbox.env_for(tmp_path))
     out = " ".join((r.stdout + r.stderr).split())
     assert (r.returncode == 0) is (said is None), out
@@ -107,13 +106,6 @@ def test_the_declaration_is_refused_as_an_extra_var(tmp_path, forge):
     children = {GROUP: {"hosts": {"product": {"ansible_connection": "local", **DECLARED}}}}
     r = _guard(tmp_path, children, ["-e", forge(tmp_path)])
     assert r.returncode != 0 and "never by extra vars" in " ".join(r.stdout.split())
-
-
-def test_the_runs_that_end_with_the_deploy_refuse_another_group_first():
-    clean = REPO / "platform/playbooks/clean-deploy-agentgateway.yml"
-    for path in (MANAGE, clean):
-        play = next(p for p in yaml.safe_load(path.read_text()) if p.get("hosts") == "agentgateway_svc")
-        assert play["tasks"][0]["ansible.builtin.assert"]["that"] == "'agw_hosts' not in ('' | extra_var_names)", path
 
 
 @pytest.mark.parametrize("shared", [False, True])

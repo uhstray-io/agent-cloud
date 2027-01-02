@@ -865,18 +865,18 @@ templates:
         default_value: "main"
 
   # The second agentgateway, for products whose users are outside the team (agentgateway's
-  # context/architecture.md, "Product gateway"). Dev-only, like the team's gateway above.
-  - name: Deploy Product Gateway (Dev)
+  # context/architecture.md, "Product gateway"). Launched as its "(Dev)" variant, like the team's gateway above.
+  - name: Deploy Product Gateway
     playbook: platform/playbooks/deploy-product-gateway.yml
-    repository: agent-cloud dev
     isolated_environment: Deploy Product Gateway inputs
+    dev_variant: true
     survey_vars:
       - name: service_branch
         title: "Branch"
-        description: "Git branch to deploy (dev)"
+        description: "Git branch to deploy (leave as 'main' for production)"
         type: string
         required: false
-        default_value: "dev"
+        default_value: "main"
 
   # The production internal CA (openspec production-internal-ca). Dev-bound until the
   # step-ca guards are promoted: main's deploy-step-ca.yml has no first-boot guard and main's

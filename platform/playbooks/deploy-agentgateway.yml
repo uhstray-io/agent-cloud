@@ -140,34 +140,27 @@
 # missing group looks exactly like a deploy that worked (preflight-target-group.yml
 # header; seen on this very playbook 2026-09-17: three "no hosts matched", task green,
 # zero containers).
-# The guard is inline because it must read the same variable as the plays below. agw_hosts is set
-# only by an importing playbook (deploy-product-gateway.yml); as an extra var it would send the team's
-# deploy to another machine, so it is refused.
+# The guard is inline because it must read the same variable as the plays below. Only an importing
+# playbook sets _agw_hosts (deploy-product-gateway.yml): the first entry above refuses it as an extra var.
 - name: "Pre-flight: the target group is declared and populated"
   hosts: localhost
   connection: local
   gather_facts: false
   any_errors_fatal: true
   tasks:
-    - name: "Refuse the target group as an extra var"
-      ansible.builtin.assert:
-        that: "'agw_hosts' not in ('' | extra_var_names)"
-        fail_msg: "agw_hosts is set by the importing playbook only, never as an extra var."
-        quiet: true
-
     - name: "Require the inventory to have parsed"
       ansible.builtin.include_tasks: tasks/require-parsed-inventory.yml
 
     - name: "Refuse an empty or undeclared target group"
       ansible.builtin.assert:
-        that: groups[agw_hosts | default('agentgateway_svc')] | default([]) | length > 0
+        that: groups[_agw_hosts | default('agentgateway_svc')] | default([]) | length > 0
         fail_msg: >-
-          {{ agw_hosts | default('agentgateway_svc') }} is not a populated inventory group, so this deploy
+          {{ _agw_hosts | default('agentgateway_svc') }} is not a populated inventory group, so this deploy
           would do nothing and report success. Declare its host in site-config.
 
 # ── Phase 1: Place repo + secrets + rendered config ────────────────────────
 - name: "Phase 1: Place repo + manage agentgateway secrets"
-  hosts: "{{ agw_hosts | default('agentgateway_svc') }}"
+  hosts: "{{ _agw_hosts | default('agentgateway_svc') }}"
   gather_facts: false
   become: false
   vars_files:
@@ -177,7 +170,7 @@
     _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
     _deploy_dir: "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}"
     # The shipped MCP target schemas, on the controller beside config.yaml.j2 (the template src's directory).
-    _agw_mcp_schema_dir: "{{ playbook_dir }}/../services/agentgateway/deployment/mcp-schemas"
+    _agw_mcp_schema_dir: "{{ playbook_dir ~ '/../services/' ~ service_name ~ '/deployment/mcp-schemas' }}"
     # Every gateway renders the same templates; service_name only names its own secrets path.
     _templates_src: "{{ playbook_dir }}/../services/agentgateway/deployment/templates"
     _branch: "{{ service_branch | default('main') }}"
@@ -1016,7 +1009,7 @@
     - name: "Refuse to deploy without the upstream key when the upstream requires one"
       ansible.builtin.assert:
         that: >-
-          ((_shared | default({})).vllm_api_key | default(_resolved.vllm_api_key | default(''), true) | length > 0)
+          ((_resolved | combine(_shared | default({}))).vllm_api_key | default('') | length > 0)
           or not (agw_upstream_requires_key | default(true) | bool)
         fail_msg: >-
           secret/services/{{ agw_upstream_key_service | default(service_name, true) }}:vllm_api_key is empty. Seed it (Seed OpenBao Key,
@@ -1121,7 +1114,7 @@
 
 # ── Phase 2: Container lifecycle ────────────────────────────────────────────
 - name: "Phase 2: Start agentgateway"
-  hosts: "{{ agw_hosts | default('agentgateway_svc') }}"
+  hosts: "{{ _agw_hosts | default('agentgateway_svc') }}"
   gather_facts: false
   become: false
   vars_files:
@@ -1206,7 +1199,7 @@
 # The compose-network probes address the gateway by IP (gateway-addr.sh): by name,
 # a VM named `agentgateway` resolved it to the db container itself (task 1215).
 - name: "Phase 3: Verify agentgateway"
-  hosts: "{{ agw_hosts | default('agentgateway_svc') }}"
+  hosts: "{{ _agw_hosts | default('agentgateway_svc') }}"
   gather_facts: false
   become: false
   # agw_identities for the default verifying identity below (a play's vars_files do not cross plays).
@@ -2820,7 +2813,7 @@
 # Last on purpose: a failure here must not stop Phase 2 from removing the expired identity from
 # the running gateway. Reads only the booleans Phase 1's credential task set.
 - name: "Phase 4: Shared-key retirement verdict"
-  hosts: "{{ agw_hosts | default('agentgateway_svc') }}"
+  hosts: "{{ _agw_hosts | default('agentgateway_svc') }}"
   gather_facts: false
   become: false
   tasks:

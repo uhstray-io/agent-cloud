@@ -1,6 +1,6 @@
 ---
 # deploy-product-gateway.yml — deploy the second agentgateway, for products whose users are outside the
-# team ("Deploy Product Gateway (Dev)").
+# team ("Deploy Product Gateway").
 #
 # The same plays as the team's gateway (deploy-agentgateway.yml), on a machine of their own and with
 # their own secrets, keys, database and logs. A product is one client here, never one of its users.
@@ -80,4 +80,4 @@
   ansible.builtin.import_playbook: deploy-agentgateway.yml
   vars:
     _extra_var_guard_nested: true
-    agw_hosts: agentgateway_product_svc
+    _agw_hosts: agentgateway_product_svc

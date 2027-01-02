@@ -26,8 +26,9 @@
 //!      `| default('<name>')` is absent or empty, or equals the target's default.
 //!    - Ansible templates a play's `hosts:` with that play's own `vars:` (ansible-core 2.20.8,
 //!      `ansible/executor/playbook_executor.py`, `get_vars(play=play)` before `post_validate`). So
-//!      when the target play sets the identifier, or has `vars_files` or `vars_prompt`, only an
-//!      absent or empty key default covers it; and a localhost guard play that sets the
+//!      when the target play sets the identifier in `vars` or in a file of `vars_files`, or has
+//!      `vars_prompt` or a `vars_files` entry that cannot be read here, only an absent or empty key
+//!      default covers it; and a localhost guard play that sets the
 //!      identifier itself does not count.
 //!    - So a key default of `other_svc` covers neither `{{ target_service }}` nor
 //!      `{{ target_service | default('app_svc') }}`, and an empty one covers both. Quoted text is
@@ -76,7 +77,8 @@
 //! `a_guard_keyed_on_the_literal_group_covers_the_play`,
 //! `guard_key_reads_the_key_from_the_original_text`,
 //! `a_templated_target_is_covered_only_by_its_own_variable_and_default`,
-//! `a_templated_target_with_a_matching_or_empty_key_default_is_covered`, the `getdefaultexpr` row
+//! `a_templated_target_with_a_matching_or_empty_key_default_is_covered`,
+//! `a_vars_file_that_does_not_set_the_variable_keeps_a_matching_default`, the `getdefaultexpr` row
 //! of `NOT_ACCEPTED`, `a_variable_the_play_defines_cannot_bind_a_defaulted_guard` and
 //! `a_variable_the_play_defines_is_still_covered_by_an_empty_default`.
 
@@ -211,6 +213,7 @@ fn check_playbook(path: &Path) -> (Option<String>, bool) {
     let mut inline: Vec<GuardKey> = vec![];
     let mut reasons: Vec<String> = vec![];
     let mut targets = false;
+    let dir = path.parent().unwrap_or(Path::new("."));
 
     for play in plays(path, &[]) {
         if import_target(&play).is_some() {
@@ -229,12 +232,12 @@ fn check_playbook(path: &Path) -> (Option<String>, bool) {
             continue;
         };
         if LOCAL.contains(&hosts.trim()) {
-            inline.extend(inline_guard_items(&play));
+            inline.extend(inline_guard_items(&play, dir));
             continue;
         }
         targets = true;
         for subject in target_parts(&hosts) {
-            if !groups.contains(&subject) && !covered_inline(&subject, &inline, &play) {
+            if !groups.contains(&subject) && !covered_inline(&subject, &inline, &play, dir) {
                 reasons.push(format!(
                     "play {} targets {subject:?} before any pre-flight covers it",
                     play_name(&play)
@@ -340,7 +343,7 @@ fn play_name(play: &Node) -> String {
 
 /// Whether an inline guard key covers the subject group of the target `play`, by the binding rule
 /// in the module doc (point 2).
-fn covered_inline(subject: &str, keys: &[GuardKey], play: &Node) -> bool {
+fn covered_inline(subject: &str, keys: &[GuardKey], play: &Node, dir: &Path) -> bool {
     if !subject.contains("{{") {
         return keys
             .iter()
@@ -354,18 +357,37 @@ fn covered_inline(subject: &str, keys: &[GuardKey], play: &Node) -> bool {
         GuardKey::Var { name, default } => {
             name == &caps[1]
                 && (default.as_deref().is_none_or(str::is_empty)
-                    || (default.as_deref() == hosts_default && !play_defines(play, &caps[1])))
+                    || (default.as_deref() == hosts_default && !play_defines(play, &caps[1], dir)))
         }
         GuardKey::Group(_) => false,
     })
 }
 
 /// Whether `play` sets `name` itself, so the value its `hosts:` template runs is one another play
-/// cannot see. A `vars:` map that names it does, and so does any `vars_files` or `vars_prompt`,
-/// which can set any name. A `vars:` that is neither a map nor null cannot be read, so it counts
-/// as setting every name (AC-915).
-fn play_defines(play: &Node, name: &str) -> bool {
-    if play.get("vars_files").is_some() || play.get("vars_prompt").is_some() {
+/// cannot see. A `vars:` map that names it does, and so does a file in `vars_files` that names it,
+/// read beside the playbook in `dir`. What cannot be read counts as setting every name: any
+/// `vars_prompt`, a `vars_files` entry that is templated, missing or not a map, and a `vars:` that
+/// is neither a map nor null (AC-915).
+fn play_defines(play: &Node, name: &str, dir: &Path) -> bool {
+    let sets_it = |file: &Node| {
+        let Some(path) = file.as_str().filter(|f| !f.contains("{{")) else {
+            return true;
+        };
+        let path = dir.join(path);
+        if !path.is_file() {
+            return true;
+        }
+        match yaml::load_one(&path) {
+            Some(Node::Map(entries)) => entries.iter().any(|(key, _)| key.as_str() == Some(name)),
+            _ => true,
+        }
+    };
+    let by_file = match play.get("vars_files") {
+        None => false,
+        Some(Node::Seq(files)) => files.iter().any(sets_it),
+        Some(_) => true,
+    };
+    if by_file || play.get("vars_prompt").is_some() {
         return true;
     }
     match play.get("vars") {
@@ -380,7 +402,7 @@ fn play_defines(play: &Node, name: &str) -> bool {
 /// skip or soften it, minus any variable key the play sets itself (its value is not the one the
 /// target reads; module doc, point 2). The play's other keys are not read: the repository's guard
 /// plays carry `tags: [verify]` (AC-912).
-fn inline_guard_items(play: &Node) -> Vec<GuardKey> {
+fn inline_guard_items(play: &Node, dir: &Path) -> Vec<GuardKey> {
     let mut out = vec![];
     for task in tasks(play.get("tasks")) {
         for key in ASSERT_KEYS {
@@ -398,7 +420,7 @@ fn inline_guard_items(play: &Node) -> Vec<GuardKey> {
                     .filter_map(Node::as_str)
                     .filter_map(guard_key)
                     .filter(|key| match key {
-                        GuardKey::Var { name, .. } => !play_defines(play, name),
+                        GuardKey::Var { name, .. } => !play_defines(play, name, dir),
                         GuardKey::Group(_) => true,
                     }),
             );
@@ -1181,8 +1203,8 @@ fn a_templated_target_with_a_matching_or_empty_key_default_is_covered() {
 fn a_variable_the_play_defines_cannot_bind_a_defaulted_guard() {
     // Arrange: each guard is an offender (AC-915). (a) the target play sets target_service, so the
     // group it runs is app_svc whatever the guard reads, and the guard's other_svc default cannot
-    // stand for it. (b) the target play has vars_files, which can set the variable too, so even a
-    // default equal to the target's (app_svc) does not cover it. (c) the localhost guard play sets
+    // stand for it. (b) the target play has a vars_files entry that sets the variable, or that is not
+    // there to read, so even a default equal to the target's (app_svc) does not cover it. (c) the localhost guard play sets
     // target_service: play vars do not reach the target, so the guard tests other_svc while the
     // target reads its own value, and with no default that value is unset and the play errors
     // (the rule is what is refused here, not a silent run). (c2) the same guard, with the target
@@ -1211,6 +1233,7 @@ fn a_variable_the_play_defines_cannot_bind_a_defaulted_guard() {
     - x.yml
   tasks: []
 "#;
+    let vars_files_set = vars_files.replace("x.yml", "sets.yml");
     let guard_vars = r#"- name: "Inline guard"
   hosts: localhost
   vars:
@@ -1238,6 +1261,8 @@ fn a_variable_the_play_defines_cannot_bind_a_defaulted_guard() {
     let dir = fixture(&[
         ("deploy-target-vars.yml", target_vars),
         ("deploy-vars-files.yml", vars_files),
+        ("deploy-vars-files-set.yml", &vars_files_set),
+        ("sets.yml", "target_service: other_svc\n"),
         ("deploy-guard-vars.yml", guard_vars),
         ("deploy-guard-vars-default.yml", guard_vars_default),
     ]);
@@ -1252,11 +1277,36 @@ fn a_variable_the_play_defines_cannot_bind_a_defaulted_guard() {
             "deploy-guard-vars-default.yml",
             "deploy-guard-vars.yml",
             "deploy-target-vars.yml",
+            "deploy-vars-files-set.yml",
             "deploy-vars-files.yml"
         ],
         "{:?}",
         report.offenders
     );
+}
+
+#[test]
+fn a_vars_file_that_does_not_set_the_variable_keeps_a_matching_default() {
+    // Arrange: deploy-agentgateway.yml's shape. The file is read and sets something else, so the
+    // guard and the target both fall back to app_svc.
+    let text = inline_playbook_for(
+        "{{ target_service | default('app_svc') }}",
+        "groups[target_service | default('app_svc')] | default([]) | length > 0",
+    )
+    .replace(
+        "\n  tasks: []",
+        "\n  vars_files:\n    - vars/other.yml\n  tasks: []",
+    );
+    let dir = fixture(&[("deploy-other-vars.yml", text.as_str())]);
+    fs::create_dir(dir.path().join("vars")).expect("the vars directory");
+    fs::write(dir.path().join("vars/other.yml"), "another: value\n").expect("the vars file");
+
+    // Act
+    let report = offenders(dir.path());
+
+    // Assert
+    assert!(report.offenders.is_empty(), "{:?}", report.offenders);
+    assert_eq!(report.checked, 1);
 }
 
 #[test]
