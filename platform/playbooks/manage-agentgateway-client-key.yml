@@ -30,7 +30,7 @@
 #
 # Usage (Semaphore template "Manage agentgateway Client Key"):
 #   -e client=opencode -e action=rotate
-#   -e client=old-laptop -e action=revoke     # after removing it from agw_clients / platform_admins / agw_group_members
+#   -e client=old-laptop -e action=revoke     # after removing every inventory entry that names it
 #
 # Every run ends by importing deploy-agentgateway.yml: it re-renders config.yaml
 # from the store (new hash in, revoked hash out) and force-recreates the gateway,
@@ -102,6 +102,10 @@
         that: _agw_tier_problems | length == 0
         fail_msg: "The budget tiers cannot be rendered: {{ _agw_tier_problems | join('; ') }}."
         quiet: true
+
+    # The deploy this run ends with refuses these too, after the store had already been written. Refuse first.
+    - name: "Refuse GitHub key handouts that cannot be used"
+      ansible.builtin.include_tasks: tasks/agw-handout-inputs.yml
 
     - name: "Require an explicit client and action"
       ansible.builtin.assert:

@@ -22,6 +22,9 @@ locals {
     # proxy. Two-level name: covered at the edge by the zone's Total TLS (ACM), which issues
     # a per-hostname certificate for every proxied record (read from the API 2026-09-22).
     "admin.inference",
+    # The second agentgateway, for products whose users are outside the team (NEW record, created by
+    # apply; waf.tf, ratelimit.tf and managed-waf.tf cover its /v1 API like inference's).
+    "product.inference",
     "mcp",    # agentgateway MCP endpoint (NEW record, created by apply; waf.tf + ratelimit.tf)
     "memory", # honcho
     "mixpost",

@@ -31,6 +31,9 @@ test = [
     # Runs the suite across the runner's cores (`-n auto --dist worksteal`). Pinned because
     # the scheduler flags are its interface, not pytest's.
     "pytest-xdist==3.8.0",
+    # Opens what platform/playbooks/files/seal_github_secret.py encrypts. The deploy itself uses the
+    # gateway host's python3-nacl package, never this one.
+    "pynacl",
 ]
 # Packages the ORCHESTRATOR (Semaphore controller) needs beyond what Ansible itself pulls
 # in, used by playbooks running on localhost and never installed on a service VM. Tests

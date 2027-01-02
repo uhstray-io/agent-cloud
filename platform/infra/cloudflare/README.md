@@ -10,7 +10,10 @@ code. Run changes through Semaphore **Apply Cloudflare Tofu**, which invokes
 machine APIs) and `dns.tf` declare managed resources. `imports.tf` records completed
 WAF/DNS adoption; it is not a pending DNS phase. `health.tf` declares one health check and its
 mail notification, only when the inventory declares them (see
-[Public address health check](#public-address-health-check)). Unmanaged resources remain outside
+[Public address health check](#public-address-health-check)). `app-host.tf` declares one
+public app outside the site, also only when the inventory declares it (see [App host](#app-host)).
+`product-client.tf` excepts the product gateway's own client from the rate limit, also only when declared
+(see [Product client](#product-client)). Unmanaged resources remain outside
 this root. Removing a resource already owned in state from configuration can plan
 its deletion, so review the complete plan before applying.
 
@@ -228,4 +231,95 @@ apply then fails.
 
 None of this has been run against Cloudflare (not verified).
 
+## App host
+
+`app-host.tf` puts one name of the zone on a server outside the site, for a public app that does its
+own sign-in and has callers that are not browsers. Undeclared, it creates nothing and adds no rule.
+Declared, it covers that one name only:
+
+- a proxied A record to the app's own server, created after all rules below;
+- no browser check (the zone answers every other name without a skip rule with a challenge, HTTP 403).
+  The country and AI-crawler blocks in `waf.tf` still apply;
+- encryption Full (strict), no caching, and no rewriting of the answers;
+- writes (`POST`, `PATCH`, `DELETE`) on the declared paths skip the managed firewall rules. Every
+  other request stays filtered.
+
+### Declaring the app host
+
+The inventory variable `cloudflare_app_host` is read from site-config inventory only; the playbook
+refuses it as an extra var and passes it to tofu as `TF_VAR_app_host`. Declare it under the
+inventory's `all` vars (or as `localhost` host vars), as for the health check above.
+
+```yaml
+cloudflare_app_host:
+  hostname: <hostname>
+  address: <address>
+  unfiltered_paths: ["<path>"]   # optional
+  certificate_request: |         # optional
+    <request>
+```
+
+| Placeholder | Meaning | Where the real value lives |
+| --- | --- | --- |
+| `<hostname>` | The public name: one lower-case label directly under the zone, and no name from `dns.tf` | site-config inventory |
+| `<address>` | The IPv4 address of the app's server | site-config inventory |
+| `<path>` | A path whose writes skip the managed firewall rules. With a `/` at the end it covers everything below it, otherwise it is exact. `/` alone is refused. Declare only paths where the app itself checks sign-in, size and content | site-config inventory |
+| `<request>` | The app's certificate request in PEM form, made on its server so that the private key stays there. It is not secret | site-config inventory |
+
+Removing the declaration removes the record and the rules at the next apply, and revokes the certificate
+issued here. Both the configuration
+rules and the cache rules of a zone are one list each, which this root creates and deletes as a
+whole. The playbook therefore refuses to apply a plan that deletes one of them while it holds a rule made
+elsewhere.
+
+### Before the first apply
+
+1. Give the token in OpenBao `secret/services/cloudflare:api_token` two more rights:
+   Zone > Config Rules > Edit and Zone > Cache Rules > Edit. With a `certificate_request` it needs a
+   third, Zone > SSL and Certificates > Edit. The playbook tests them before it writes anything and
+   names the missing ones. A token that holds only the read right passes this
+   test, and the apply then fails.
+2. Decide where the server's certificate comes from, because Full (strict) refuses one Cloudflare does
+   not trust for the name:
+   - With `certificate_request` declared, the apply issues a Cloudflare Origin CA certificate for this
+     one name, valid for 15 years, and the run shows it. Put it on the server. Until the server presents it,
+     the name answers with Cloudflare's error 526. A changed request replaces the certificate and
+     revokes the old one, so the name fails again until the server has the new one.
+   - Without it, the server must present its own trusted certificate before the apply.
+
+The playbook also stops when the zone already has a list of configuration or cache rules that is not
+the app host's, even an empty one, because Cloudflare accepts no second list. It stops as well when the
+name already has an A, AAAA or CNAME record this root did not create.
+
+### Checking the result
+
+Run **Apply Cloudflare Tofu** with `tofu_action=plan`. The first plan shows three resources to add,
+or four with a `certificate_request`, and one, `cloudflare_ruleset.custom_firewall`, to change. After the apply, compare an answer through the name with
+the same answer from the server itself: status, body and `Cache-Control` must match, and
+`cf-cache-status` must never be `HIT`.
+
+This has not been run against Cloudflare (not verified). `tests/app-host.tftest.hcl` plans the
+declaration against a mocked Cloudflare: run `tofu init -backend=false` and `tofu test` in this
+directory. CI has no OpenTofu, so it does not run there.
+
 See the [Cloudflare plan](../../../plan/development/13-cloudflare-iac.md) for design history.
+
+## Product client
+
+`ratelimit.tf` allows ten requests in ten seconds per source address. A product calls the product gateway
+(`product.inference.<zone>`) from one server, so all its users together share the ten. `product-client.tf`
+adds one custom rule that lets the declared addresses skip the rate-limit phase on that name, and nothing
+else. Every other sender keeps the limit, and the gateway's own budget limits the product.
+
+```yaml
+cloudflare_product_client_addresses: ["<address>"]
+```
+
+`<address>` is one public IPv4 or IPv6 address the product's server calls **from**, declared under the
+inventory's `all` vars (site-config). Ranges are refused. Cloudflare answers every name of the zone over
+IPv6 too, so a server with IPv6 needs that address as well. Take an address out before its server is given
+up, because the provider hands it to somebody else.
+
+Declare it only when the product needs more than ten requests in ten seconds. To check it after the
+apply, send more than ten requests in ten seconds to a `/v1/` path of the name: from the declared server
+none gets status 429, from any other address the eleventh does.

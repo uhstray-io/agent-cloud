@@ -11,7 +11,8 @@ resource "cloudflare_ruleset" "custom_firewall" {
   phase       = "http_request_firewall_custom"
   description = ""
 
-  rules = [
+  # The app host's rules (app-host.tf) come last; that list is empty while no app host is declared.
+  rules = concat([
     {
       ref         = "18ca3c2e79b845c59acb2148f295c07e"
       action      = "block"
@@ -282,5 +283,22 @@ resource "cloudflare_ruleset" "custom_firewall" {
         enabled = true
       }
     },
-  ]
+    # The product gateway's /v1 API - bypass the challenge, as for the inference API above: its caller is a
+    # product's server, not a browser. Caddy refuses a request without a Bearer header and the gateway
+    # checks the key. Every other path of this name is a 404 at Caddy and stays challenged.
+    {
+      ref         = "product-inference-bypass-challenge"
+      action      = "skip"
+      enabled     = true
+      description = "Product inference API - bypass challenge for non-browser clients"
+      expression  = "(http.host eq \"${local.product_inference_host}\" and starts_with(http.request.uri.path, \"/v1/\"))"
+      action_parameters = {
+        phases   = ["http_request_sbfm"]
+        products = ["bic", "securityLevel"]
+      }
+      logging = {
+        enabled = true
+      }
+    },
+  ], local.app_host_firewall_rules, local.product_client_firewall_rules)
 }

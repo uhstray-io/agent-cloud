@@ -177,14 +177,15 @@
 
     # Seven-day inference usage peak (inference-telemetry-production 4.2): the rate figures the
     # route-switch gate needs to judge whether the `legacy-shared` identity fits 2,000,000
-    # tokens/hour and the 120 requests/minute global ceiling. Whole-estate vLLM traffic (every
-    # client, shared key and gateway), so by scope each figure is an upper bound for that one
-    # identity. Subqueries evaluate at step-aligned instants, so the 5m (tokens) and 1m (rate,
-    # gauges) steps make each figure a near-rolling peak; a coarser step would understate it.
-    # request_success counts requests by completion time, not arrival, so aborts and 429s do
-    # not appear in it. Query semantics are pinned here as text; CI does not evaluate them.
+    # tokens/hour and the 120 requests/minute global ceiling. The `peak_*` figures are whole-estate
+    # vLLM traffic (every client, shared key and gateway), so by scope each is an upper bound for that
+    # one identity; the `shared_key_*` figures come from the gateway and count that identity alone.
+    # Subqueries evaluate at step-aligned instants, so the 5m (tokens) and 1m (rate, gauges) steps make
+    # each figure a near-rolling peak; a coarser step would understate it. request_success counts
+    # requests by completion time, not arrival, so aborts and 429s do not appear in it. Query semantics
+    # are pinned here as text; CI does not evaluate them.
     # Same exec path, read-only, and `unavailable` semantics as the daily ingestion read above.
-    - name: Read seven-day inference usage peak from vLLM
+    - name: Read seven-day inference usage from vLLM and the gateway
       ansible.builtin.command:
         argv:
           - "{{ _engine }}"
@@ -209,6 +210,24 @@
           query: 'max_over_time(sum(vllm:num_requests_running{job="dgx-spark-vllm"})[7d:1m])'
         - name: peak_waiting_requests
           query: 'max_over_time(sum(vllm:num_requests_waiting{job="dgx-spark-vllm"})[7d:1m])'
+        # Gateway requests still made with the shared vLLM key, for its retirement. 0 needs the gateway's
+        # own counter to be there, so a missing metric reads as unavailable and not as "nobody".
+        # increase() leaves out what a series counted before its first scrape, so 0 requests can hide a
+        # few calls after a gateway restart: only 0 series means that no scrape saw the key used. Every
+        # real gateway deploy probes /v1/models with the key, so one deploy gives a series by itself.
+        # Use of the key directly at vLLM, past the gateway, is in none of these figures.
+        - name: shared_key_series_7d
+          query: >-
+            count(count_over_time(agentgateway_requests_total{job="agentgateway",identity="legacy-shared"}[7d]))
+            or 0 * count(count_over_time(agentgateway_requests_total{job="agentgateway"}[7d]))
+        - name: shared_key_requests_7d
+          query: >-
+            sum(increase(agentgateway_requests_total{job="agentgateway",identity="legacy-shared"}[7d]))
+            or 0 * sum(increase(agentgateway_requests_total{job="agentgateway"}[7d]))
+        - name: shared_key_requests_24h
+          query: >-
+            sum(increase(agentgateway_requests_total{job="agentgateway",identity="legacy-shared"}[24h]))
+            or 0 * sum(increase(agentgateway_requests_total{job="agentgateway"}[24h]))
       loop_control:
         label: "{{ item.name }}"
       register: _inference_peak_reads
