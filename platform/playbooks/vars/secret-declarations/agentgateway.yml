@@ -788,6 +788,37 @@ _agw_allowed_models_undeclared: >-
     {%- endif -%}
   {%- endfor -%}
   {{ out }}
+# What is wrong with agw_github_key_handouts (tasks/agw-seal-client-keys.yml), one sentence per fault,
+# empty when nothing is. Only an agw_clients service client is handed out: never a person's key, and
+# never an internal identity.
+_agw_handout_problems: >-
+  {%- set out = [] -%}
+  {%- set handouts = agw_github_key_handouts | default([], true) -%}
+  {%- if handouts is string or handouts is mapping or handouts is not sequence -%}
+    {%- if out.append('it must be a list of entries') -%}{%- endif -%}
+  {%- else -%}
+    {%- set people = (_agw_admin_identities + _agw_member_identities) | map(attribute='name') | list -%}
+    {%- for h in handouts -%}
+      {%- set who = 'entry #' ~ loop.index -%}
+      {%- if h is not mapping
+             or (h.keys() | sort) not in [['client', 'public_key'], ['client', 'key_id', 'public_key', 'repository', 'secret']]
+             or (h.values() | reject('string') | list | length) > 0 -%}
+        {%- if out.append(who ~ ' needs exactly client and public_key, and for GitHub also repository, secret and key_id, each as text') -%}{%- endif -%}
+      {%- else -%}
+        {%- if (h.client not in (agw_clients | default([])) or h.client in _agw_internal_identities or h.client in people)
+               and out.append(who ~ ' names "' ~ h.client ~ '", which is not a service client in agw_clients (when you remove a client, remove its entry here too)') -%}{%- endif -%}
+        {%- for field, pattern, rule in [
+              ('repository', '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$', '<owner>/<name>'),
+              ('secret', '^[A-Z_][A-Z0-9_]*$', 'an upper-case secret name'),
+              ('key_id', '^[0-9]+$', 'digits'),
+              ('public_key', '^[A-Za-z0-9+/]{43}=$', '32 bytes in base64')] -%}
+          {%- if field in h and not (h[field] is match(pattern))
+                 and out.append(who ~ ': ' ~ field ~ ' must be ' ~ rule) -%}{%- endif -%}
+        {%- endfor -%}
+      {%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {{ out }}
 # agw_db_password: the gateway's own Postgres (budget usage only) — generated
 # once, reused; a new value would orphan the existing data directory.
 # agw_oidc_cookie_seed: random seed the env template hashes into the 64-hex

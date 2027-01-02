@@ -80,6 +80,11 @@
 #                          already another identity's key, is refused. Members are not on /mcp and reach Anthropic or
 #                          OpenRouter only through those explicit lists. To retire a member, remove its entry, deploy, then
 #                          run Manage agentgateway Client Key with action=revoke
+#   agw_github_key_handouts  (optional, default []; site-config only, refused as an extra var) [{client, repository,
+#                          secret, key_id, public_key}]: every real deploy encrypts the key of that agw_clients entry for the
+#                          repository's GitHub Actions public key and shows the result, which only GitHub can open.
+#                          An entry with only client and public_key is for someone's own key pair: only the holder of
+#                          its private half can open the result (tasks/agw-seal-client-keys.yml)
 #   agw_client_policies    (optional) {name: {allowed_models: [...], tokens_per_hour: N, tier: T}}
 #   agw_models[].pool_identity  (optional) a shared hourly cap on that model for every caller together: the
 #                          named agw_clients identity's tokens_per_hour (config.yaml.j2, "Shared model pools")
@@ -243,6 +248,9 @@
         msg: >-
           Merged once, migration overlap (platform_admins and agw_clients): {{ _agw_identity_overlap | join(', ') }}.
       when: _agw_identity_overlap | length > 0
+
+    - name: "Refuse GitHub key handouts that cannot be used"
+      ansible.builtin.include_tasks: tasks/agw-handout-inputs.yml
 
     # Names are interpolated into YAML, JSON (the secret definitions) and a CEL
     # string literal; restrict them to a charset that is inert in all three.
@@ -2745,6 +2753,21 @@
         _img_unproven: >-
           {{ (_keyed_img_bucket | default(false) | bool) or (_keyed_img_gen_bucket | default(false) | bool)
              or (_keyed_img_refused_bucket | default(false) | bool) }}
+
+    # After the restart and its checks: a rotate or revoke has already changed the store, so a package that
+    # cannot be installed must not keep the old key accepted. Nor may it stop what follows here or in
+    # manage-agentgateway-client-key.yml, which then removes the config that still enrols the old key.
+    - name: "Encrypt the client keys handed to GitHub repositories"
+      when: agw_github_key_handouts | default([], true) | length > 0
+      block:
+        - name: "Encrypt and show each handed-out client key"
+          ansible.builtin.include_tasks: tasks/agw-seal-client-keys.yml
+      rescue:
+        - name: "Warn that no client key was handed out"
+          ansible.builtin.debug:
+            msg: >-
+              WARNING: the client keys of agw_github_key_handouts were NOT handed out: {{ ansible_failed_task.name }}
+              failed. The gateway itself is deployed and checked. Fix the cause and deploy again.
 
     # Last: every verify task above passed (a failure stops the play before this records).
     # `verified` is false when the keyed round-trip, the MCP check, the OpenRouter or Anthropic
