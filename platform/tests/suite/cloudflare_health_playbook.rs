@@ -13,8 +13,8 @@ use std::sync::LazyLock;
 use tempfile::TempDir;
 
 const PLAYBOOK: &str = "platform/playbooks/apply-cloudflare-tofu.yml";
-const TOKEN: &str = "fake-bearer-7c7c7c";
-const ZONE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeee05";
+pub(crate) const TOKEN: &str = "fake-bearer-7c7c7c";
+pub(crate) const ZONE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeee05";
 const ACCOUNT: &str = "cccccccccccccccccccccccccccccc03";
 const ZONE_RIGHT: &str = "Zone > Health Checks > Edit";
 const ACCOUNT_RIGHT: &str = "Account > Notifications > Edit";
@@ -35,30 +35,31 @@ fn declared() -> Value {
     })
 }
 
-static PLAY: LazyLock<Value> = LazyLock::new(|| playbook::plays(PLAYBOOK).remove(0));
+pub(crate) static PLAY: LazyLock<Value> = LazyLock::new(|| playbook::plays(PLAYBOOK).remove(0));
 
 fn tasks() -> &'static [Value] {
     PLAY["tasks"].as_array().unwrap()
 }
 
-fn position(name: &str) -> usize {
+pub(crate) fn position(name: &str) -> usize {
     tasks()
         .iter()
         .position(|t| t["name"] == name)
         .unwrap_or_else(|| panic!("no task named {name}"))
 }
 
-fn task(name: &str) -> Value {
+pub(crate) fn task(name: &str) -> Value {
     tasks()[position(name)].clone()
 }
 
-struct Run {
-    success: bool,
-    out: String,
+pub(crate) struct Run {
+    pub(crate) success: bool,
+    pub(crate) out: String,
 }
 
-/// Runs the named tasks, then `after`, with the play's own vars under `vars`.
-fn run(names: &[&str], vars: Value, after: &[Value], args: &[&str]) -> Run {
+/// Runs the named tasks, then `after`, with the play's own vars under `vars`. Shared, like the items
+/// above and `tofu_env` and `shapes` below, with `cloudflare_app_host_playbook`.
+pub(crate) fn run(names: &[&str], vars: Value, after: &[Value], args: &[&str]) -> Run {
     let tmp = TempDir::new().unwrap();
     let mut lifted: Vec<Value> = names.iter().map(|n| task(n)).collect();
     lifted.extend_from_slice(after);
@@ -84,7 +85,7 @@ fn run(names: &[&str], vars: Value, after: &[Value], args: &[&str]) -> Run {
 }
 
 /// Runs "Build the tofu environment" and returns the `_tf_env` it set.
-fn tofu_env(extra: Value) -> Value {
+pub(crate) fn tofu_env(extra: Value) -> Value {
     let out_dir = TempDir::new().unwrap();
     let dest = out_dir.path().join("env.json");
     let mut vars = json!({
@@ -158,23 +159,26 @@ fn the_check_is_refused_as_an_extra_var() {
     assert!(accepted.success, "{}", accepted.out);
 }
 
+/// Runs the assert `name` once per value of the inventory variable `var`, all in one
+/// ansible-playbook run, and returns the output. A refused value shows there as `fatal:`.
+pub(crate) fn shapes(name: &str, var: &str, values: &[Value]) -> String {
+    let copies: Vec<Value> = values
+        .iter()
+        .map(|value| {
+            let mut copy = task(name);
+            copy["vars"] = json!({(var): value});
+            copy["ignore_errors"] = json!(true);
+            copy
+        })
+        .collect();
+    let shaped = run(&[], json!({}), &copies, &[]);
+    assert!(shaped.success, "{}", shaped.out);
+    shaped.out
+}
+
 #[test]
 fn the_check_needs_exactly_its_four_keys() {
-    // The assert once per value, one ansible-playbook run for the good values and one for the bad.
-    let shapes = |checks: &[Value]| {
-        let copies: Vec<Value> = checks
-            .iter()
-            .map(|check| {
-                let mut copy = task(REQUIRE_SHAPE);
-                copy["vars"] = json!({"cloudflare_health_check": check});
-                copy["ignore_errors"] = json!(true);
-                copy
-            })
-            .collect();
-        let shaped = run(&[], json!({}), &copies, &[]);
-        assert!(shaped.success, "{}", shaped.out);
-        shaped.out
-    };
+    let shapes = |checks: &[Value]| shapes(REQUIRE_SHAPE, "cloudflare_health_check", checks);
     let out = shapes(&[declared(), json!({}), json!(null)]);
     assert!(!out.contains("fatal:"), "{out}");
     let mut missing = declared();

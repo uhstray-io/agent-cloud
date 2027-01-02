@@ -450,6 +450,46 @@ fn a_mixed_managed_import_plan_is_refused_before_apply() {
     assert!(!run.out.contains("synthetic-private-import-id"));
 }
 
+/// Removing the app host deletes its two rule lists whole. Its own rules may go; a rule made
+/// elsewhere stops the apply, also when it has replaced the app host's rule.
+#[test]
+fn a_removed_app_host_takes_no_other_rule_with_it() {
+    for (config_refs, applied) in [
+        (vec!["app-host-settings"], true),
+        (vec!["app-host-settings", "made-in-the-dashboard"], false),
+        (vec!["made-in-the-dashboard"], false),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let list = |name: &str, phase: &str, refs: &[&str]| {
+            let rules: Vec<Value> = refs.iter().map(|r| json!({"ref": r})).collect();
+            json!({
+                "address": format!("cloudflare_ruleset.{name}[0]"),
+                "change": {"actions": ["delete"], "before": {"phase": phase, "rules": rules}, "after": null},
+            })
+        };
+        let plan = vec![
+            list("app_host_config", "http_config_settings", &config_refs),
+            list(
+                "app_host_cache",
+                "http_request_cache_settings",
+                &["app-host-no-cache"],
+            ),
+        ];
+        let mut o = opts(false, "apply", false, show_json(plan));
+        o.plan_rc = 2;
+        o.plan_stdout = "Plan: 0 to add, 0 to change, 2 to destroy.".to_owned();
+        o.verify_show = Some(show_json(vec![]));
+        let run = tofu_run(tmp.path(), &o);
+        assert_eq!(run.success, applied, "{config_refs:?}: {}", run.out);
+        assert_eq!(
+            run.calls.iter().any(|call| call.command == "apply"),
+            applied
+        );
+        let refusal = "holds a rule made elsewhere";
+        assert_eq!(run.out.contains(refusal), !applied, "{}", run.out);
+    }
+}
+
 #[test]
 fn an_isolated_managed_firewall_update_uses_the_saved_plan() {
     let tmp = TempDir::new().unwrap();

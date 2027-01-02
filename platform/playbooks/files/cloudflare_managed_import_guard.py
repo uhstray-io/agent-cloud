@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Require managed-firewall imports and updates to be isolated in saved plans."""
+"""Check a saved plan before it is applied.
+
+Exit 1: the plan is unreadable, or a managed-firewall import or update is not isolated.
+Exit 3: the plan deletes one of the app host's rule lists while it holds any other rule. A zone has
+one list per phase, so a rule made elsewhere for another name would be deleted with it.
+
+The argument is the playbook's `_app_host_phases`: each phase with the one rule app-host.tf puts in it.
+"""
 
 import json
 import sys
@@ -56,8 +63,26 @@ def safe_saved_plan(text):
     )
 
 
+def deletes_foreign_rules(text, app_host_phases):
+    """Only for a plan safe_saved_plan accepted. `before` is the live list, refreshed by the plan."""
+    own_rules = {entry["phase"]: entry["ref"] for entry in app_host_phases}
+    for change in json.loads(text)["resource_changes"]:
+        before = change["change"].get("before") or {}
+        own = own_rules.get(before.get("phase"))
+        if own is None or "delete" not in change["change"]["actions"]:
+            continue
+        rules = before.get("rules") or []
+        if any(rule.get("ref") != own for rule in rules):
+            return True
+    return False
+
+
 def main():
-    return 0 if safe_saved_plan(sys.stdin.read()) else 1
+    app_host_phases = json.loads(sys.argv[1])
+    text = sys.stdin.read()
+    if not safe_saved_plan(text):
+        return 1
+    return 3 if deletes_foreign_rules(text, app_host_phases) else 0
 
 
 if __name__ == "__main__":

@@ -11,7 +11,8 @@ resource "cloudflare_ruleset" "custom_firewall" {
   phase       = "http_request_firewall_custom"
   description = ""
 
-  rules = [
+  # The app host's rules (app-host.tf) come last; that list is empty while no app host is declared.
+  rules = concat([
     {
       ref         = "18ca3c2e79b845c59acb2148f295c07e"
       action      = "block"
@@ -299,5 +300,5 @@ resource "cloudflare_ruleset" "custom_firewall" {
         enabled = true
       }
     },
-  ]
+  ], local.app_host_firewall_rules)
 }

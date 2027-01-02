@@ -31,4 +31,5 @@ tiers:
     - edge_dns_tofu_run_playbook
     - cloudflare_mail_tofu_run_playbook
     - cloudflare_mail_record_ids_playbook
+    - cloudflare_app_host_playbook
     - cloudflare_health_playbook
