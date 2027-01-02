@@ -21,7 +21,7 @@ variable "app_host" {
     certificate_request = optional(string)
     assistant_paths     = optional(list(string), [])
   })
-  description = "The public app outside the site: its name, its server's IPv4 address, the paths whose writes skip the managed firewall rules, the app's certificate request and the paths AI assistants may call (TF_VAR_app_host; from site-config)."
+  description = "The public app outside the site: its name, its server's IPv4 address, the paths whose writes skip the managed firewall rules, the app's certificate request and the paths AI programs may call (TF_VAR_app_host; from site-config)."
   default     = null
 
   # The name goes into rule expressions, so it must be one plain label under the zone.
@@ -71,13 +71,14 @@ locals {
   app_host_unfiltered = var.app_host == null ? [] : [for p in var.app_host.unfiltered_paths : local.app_host_path_expressions[p]]
   app_host_assistant  = var.app_host == null ? [] : [for p in var.app_host.assistant_paths : local.app_host_path_expressions[p]]
 
-  # Appended to the "AI Assistant" and "ChatGPT-User" conditions of two block rules in waf.tf. These
-  # are programs that act for a person who asked them to; AI crawlers and search bots stay blocked.
-  app_host_assistant_exception = length(local.app_host_assistant) == 0 ? "" : " and not (http.host eq \"${var.app_host.hostname}\" and (${join(" or ", local.app_host_assistant)}))"
+  # Put around the conditions of the two rules in waf.tf that block AI programs, so neither applies on
+  # these paths, whoever calls. By path and not by sender: the callers are many and change.
+  app_host_assistant_open  = length(local.app_host_assistant) == 0 ? "" : "("
+  app_host_assistant_close = length(local.app_host_assistant) == 0 ? "" : ") and not (http.host eq \"${var.app_host.hostname}\" and (${join(" or ", local.app_host_assistant)}))"
 
   # Appended to the custom firewall rules in waf.tf, after every other rule, so no existing rule
-  # moves. The country and AI-crawler blocks come first there and still apply to this host, except
-  # for AI assistants on declared paths (above).
+  # moves. The country and AI-crawler blocks come first there and still apply to this host; the
+  # AI-crawler blocks make an exception for declared paths (above).
   app_host_firewall_rules = concat(
     var.app_host == null ? [] : [{
       ref         = "app-host-bypass-challenge"

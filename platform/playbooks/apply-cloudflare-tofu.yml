@@ -38,7 +38,7 @@
 #     {hostname: <one label under the zone>, address: <IPv4 of the app's server>,
 #      unfiltered_paths: [<optional paths whose writes skip the managed firewall rules>],
 #      certificate_request: <optional PEM request; its origin certificate is issued and shown>,
-#      assistant_paths: [<optional paths AI assistants may call; the zone blocks them everywhere else>]}
+#      assistant_paths: [<optional paths AI programs may call; the zone blocks them everywhere else>]}
 # Declared, platform/infra/cloudflare/app-host.tf puts that name on the app's own server, with no
 # browser check and no caching. The api_token then needs two more rights, and a third with a
 # certificate request, which this play tests first: platform/infra/cloudflare/README.md, "App host".
