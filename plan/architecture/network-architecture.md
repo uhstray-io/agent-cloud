@@ -195,6 +195,7 @@ checks (`bic`, security level); the country and AI-bot blocks still apply [13].
 | `inference.<zone>` | `/v1/*`, `/health` | none: a keyless caller gets a cheap 401 from Caddy instead of a challenge page | [13] |
 | `auth.<zone>` (Authentik) | the OIDC machine endpoints only (token, userinfo, revoke, introspect, device, discovery, JWKS) | browser login pages stay challenged | [13] |
 | `mcp.<zone>` | exactly `/mcp` | none | [13] |
+| the app host, when `cloudflare_app_host` is declared | every path | none: the app runs on its own server outside the site, not behind Caddy, and does its own sign-in | [13] |
 
 The rate limit is one ruleset on the zone's Pro plan, which allows two rules [14]. Its current modes are **inference: block; MCP: log only** [14]. The inference
 rule counts `/v1/*` on both the inference host and the gateway's operator-UI host per source

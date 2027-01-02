@@ -10,7 +10,8 @@ code. Run changes through Semaphore **Apply Cloudflare Tofu**, which invokes
 machine APIs) and `dns.tf` declare managed resources. `imports.tf` records completed
 WAF/DNS adoption; it is not a pending DNS phase. `health.tf` declares one health check and its
 mail notification, only when the inventory declares them (see
-[Public address health check](#public-address-health-check)). Unmanaged resources remain outside
+[Public address health check](#public-address-health-check)). `app-host.tf` declares one
+public app outside the site, also only when the inventory declares it (see [App host](#app-host)). Unmanaged resources remain outside
 this root. Removing a resource already owned in state from configuration can plan
 its deletion, so review the complete plan before applying.
 
@@ -227,5 +228,62 @@ apply then fails.
 4. Declare the right code and apply again. A second mail says the address is healthy.
 
 None of this has been run against Cloudflare (not verified).
+
+## App host
+
+`app-host.tf` puts one name of the zone on a server outside the site, for a public app that does its
+own sign-in and has callers that are not browsers. Undeclared, it creates nothing and adds no rule.
+Declared, it covers that one name only:
+
+- a proxied A record to the app's own server, created after all rules below;
+- no browser check (the zone answers every other name without a skip rule with a challenge, HTTP 403).
+  The country and AI-crawler blocks in `waf.tf` still apply;
+- encryption Full (strict), no caching, and no rewriting of the answers;
+- writes (`POST`, `PATCH`, `DELETE`) on the declared paths skip the managed firewall rules. Every
+  other request stays filtered.
+
+### Declaring the app host
+
+The inventory variable `cloudflare_app_host` is read from site-config inventory only; the playbook
+refuses it as an extra var and passes it to tofu as `TF_VAR_app_host`. Declare it under the
+inventory's `all` vars (or as `localhost` host vars), as for the health check above.
+
+```yaml
+cloudflare_app_host:
+  hostname: <hostname>
+  address: <address>
+  unfiltered_paths: ["<path>"]   # optional
+```
+
+| Placeholder | Meaning | Where the real value lives |
+| --- | --- | --- |
+| `<hostname>` | The public name: one lower-case label directly under the zone, and no name from `dns.tf` | site-config inventory |
+| `<address>` | The IPv4 address of the app's server | site-config inventory |
+| `<path>` | A path whose writes skip the managed firewall rules. With a `/` at the end it covers everything below it, otherwise it is exact. `/` alone is refused. Declare only paths where the app itself checks sign-in, size and content | site-config inventory |
+
+Removing the declaration removes the record and the rules at the next apply.
+
+### Before the first apply
+
+1. Give the token in OpenBao `secret/services/cloudflare:api_token` two more rights:
+   Zone > Config Rules > Edit and Zone > Cache Rules > Edit. The playbook tests both before it
+   writes anything and names the missing one. A token that holds only the read right passes this
+   test, and the apply then fails.
+2. Put a certificate on the server that Cloudflare trusts for the name, because Full (strict) refuses
+   any other. This root does not issue one. For a Cloudflare Origin CA certificate, use the
+   dashboard: **SSL/TLS > Origin Server > Create Certificate > Use my private key and CSR**, with the
+   app's own request and only the app's name in the list of hostnames.
+
+The playbook also stops when the zone already has a configuration or cache rule that this root does
+not declare, because the apply would otherwise replace it or fail.
+
+### Checking the result
+
+Run **Apply Cloudflare Tofu** with `tofu_action=plan`. The first plan shows three resources to add
+and one, `cloudflare_ruleset.custom_firewall`, to change. After the apply, compare an answer through the name with
+the same answer from the server itself: status, body and `Cache-Control` must match, and
+`cf-cache-status` must never be `HIT`.
+
+This has not been run against Cloudflare (not verified).
 
 See the [Cloudflare plan](../../../plan/development/13-cloudflare-iac.md) for design history.
