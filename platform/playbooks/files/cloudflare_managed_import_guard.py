@@ -10,10 +10,10 @@ import json
 import sys
 
 MANAGED_FIREWALL = "cloudflare_ruleset.managed_firewall"
-# The app host's lists and the one rule app-host.tf puts in each.
-APP_HOST_LISTS = {
-    "cloudflare_ruleset.app_host_config[0]": "app-host-settings",
-    "cloudflare_ruleset.app_host_cache[0]": "app-host-no-cache",
+# The phases of the app host's lists and the one rule app-host.tf puts in each.
+APP_HOST_PHASES = {
+    "http_config_settings": "app-host-settings",
+    "http_request_cache_settings": "app-host-no-cache",
 }
 
 
@@ -69,10 +69,11 @@ def safe_saved_plan(text):
 def deletes_foreign_rules(text):
     """Only for a plan safe_saved_plan accepted. `before` is the live list, refreshed by the plan."""
     for change in json.loads(text)["resource_changes"]:
-        own = APP_HOST_LISTS.get(change["address"])
+        before = change["change"].get("before") or {}
+        own = APP_HOST_PHASES.get(before.get("phase"))
         if own is None or "delete" not in change["change"]["actions"]:
             continue
-        rules = (change["change"].get("before") or {}).get("rules") or []
+        rules = before.get("rules") or []
         if any(rule.get("ref") != own for rule in rules):
             return True
     return False

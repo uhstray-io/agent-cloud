@@ -460,16 +460,20 @@ fn a_removed_app_host_takes_no_other_rule_with_it() {
         (vec!["made-in-the-dashboard"], false),
     ] {
         let tmp = TempDir::new().unwrap();
-        let list = |name: &str, refs: &[&str]| {
+        let list = |name: &str, phase: &str, refs: &[&str]| {
             let rules: Vec<Value> = refs.iter().map(|r| json!({"ref": r})).collect();
             json!({
                 "address": format!("cloudflare_ruleset.{name}[0]"),
-                "change": {"actions": ["delete"], "before": {"rules": rules}, "after": null},
+                "change": {"actions": ["delete"], "before": {"phase": phase, "rules": rules}, "after": null},
             })
         };
         let plan = vec![
-            list("app_host_config", &config_refs),
-            list("app_host_cache", &["app-host-no-cache"]),
+            list("app_host_config", "http_config_settings", &config_refs),
+            list(
+                "app_host_cache",
+                "http_request_cache_settings",
+                &["app-host-no-cache"],
+            ),
         ];
         let mut o = opts(false, "apply", false, show_json(plan));
         o.plan_rc = 2;

@@ -667,7 +667,8 @@
             - tofu_action == 'apply'
 
         # Keep plan JSON private. Managed-firewall imports must be isolated, and managed-firewall
-        # updates must be the only change; ordinary plans without either remain available.
+        # updates must be the only change; ordinary plans without either remain available. A plan that
+        # deletes one of the app host's rule lists while it holds another rule is refused as well.
         - name: "Inspect the saved plan before apply"
           when:
             - not ansible_check_mode
@@ -703,7 +704,8 @@
                 that: _managed_import_check.rc == 0
                 fail_msg: >-
                   Cloudflare apply refused: the plan deletes a configuration or cache rule list that also
-                  holds a rule made elsewhere. Bring that rule into platform/infra/cloudflare first.
+                  holds a rule made elsewhere. Take that rule out of the list first, or keep the list in
+                  platform/infra/cloudflare under another resource with a `moved` block.
 
         - name: "OpenTofu apply"
           ansible.builtin.command:

@@ -95,8 +95,9 @@ locals {
   )
 }
 
-# The two phases below hold no other rule of this root. The playbook reads both on every run, before
-# it writes anything, and stops when the app host's rule is not alone in its list.
+# The two phases below hold no other rule of this root. With an app
+# host declared, the playbook reads both before it writes anything and stops when the app host's rule
+# is not alone in its list. A removal is checked on the saved plan.
 resource "cloudflare_ruleset" "app_host_config" {
   count = local.app_host_count
 
