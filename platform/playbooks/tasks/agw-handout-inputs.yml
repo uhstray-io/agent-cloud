@@ -18,7 +18,5 @@
 - name: "Refuse a malformed GitHub key handout"
   ansible.builtin.assert:
     that: _agw_handout_problems | length == 0
-    fail_msg: >-
-      agw_github_key_handouts cannot be used: {{ _agw_handout_problems | join('; ') }}.
-      The entry of a client that is removed from agw_clients has to be removed with it.
+    fail_msg: "agw_github_key_handouts cannot be used: {{ _agw_handout_problems | join('; ') }}."
     quiet: true
