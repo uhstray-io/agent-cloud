@@ -18,7 +18,7 @@ import harness_sandbox
 import pytest
 import yaml
 from nacl.public import PrivateKey, SealedBox
-from test_agw_admin_identities import MANAGE, PHASE1, REPO, _ansible, _task, admin
+from test_agw_admin_identities import MANAGE, PHASE1, PHASE3, REPO, _ansible, _task, admin
 
 SCRIPT = REPO / "platform/playbooks/files/seal_github_secret.py"
 TASKS = yaml.safe_load((REPO / "platform/playbooks/tasks/agw-seal-client-keys.yml").read_text())
@@ -125,15 +125,14 @@ def test_a_handout_passed_as_an_extra_var_is_refused(tmp_path, forge):
     assert runs[1].returncode != 0 and "declared in inventory only" in runs[1].stdout
 
 
-def test_the_refusals_come_before_the_secrets_and_the_handout_after_them():
+def test_the_refusals_come_before_the_secrets_and_the_handout_after_the_checked_restart():
+    """A handout that fails before the restart would leave a rotated or revoked key accepted."""
+    seal = "Encrypt the client keys handed to GitHub repositories"
     names = [t.get("name") for t in PHASE1["tasks"]]
-    order = [
-        REFUSE_EXTRA_VAR,
-        REFUSE_MALFORMED,
-        "Manage secrets and render env + config",
-        "Encrypt the client keys handed to GitHub repositories",
-    ]
-    assert [n for n in names if n in order] == order
+    order = [REFUSE_EXTRA_VAR, REFUSE_MALFORMED, "Manage secrets and render env + config"]
+    assert [n for n in names if n in [*order, seal]] == order
+    after = [t.get("name") for t in PHASE3["tasks"]]
+    assert after.index("Require a completion the upstream produced") < after.index("Report") < after.index(seal)
 
 
 def test_a_rotate_or_revoke_refuses_the_same_handouts_before_it_changes_the_store():
