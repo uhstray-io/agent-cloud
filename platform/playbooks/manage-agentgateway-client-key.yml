@@ -103,6 +103,19 @@
         fail_msg: "The budget tiers cannot be rendered: {{ _agw_tier_problems | join('; ') }}."
         quiet: true
 
+    # The deploy refuses these handouts too, and by then a revoke would have deleted the key from the store
+    # while the running gateway still accepts it. Refuse first, with the deploy's own conditions.
+    - name: "Refuse the GitHub key handouts as an extra var before the store changes"
+      ansible.builtin.assert:
+        that: "'agw_github_key_handouts' not in ('' | extra_var_names)"
+        fail_msg: "agw_github_key_handouts is declared in inventory only (site-config), never as an extra var."
+
+    - name: "Refuse a malformed GitHub key handout before the store changes"
+      ansible.builtin.assert:
+        that: _agw_handout_problems | length == 0
+        fail_msg: "agw_github_key_handouts cannot be used: {{ _agw_handout_problems | join('; ') }}."
+        quiet: true
+
     - name: "Require an explicit client and action"
       ansible.builtin.assert:
         that:
