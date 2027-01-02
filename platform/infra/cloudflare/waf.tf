@@ -300,5 +300,5 @@ resource "cloudflare_ruleset" "custom_firewall" {
         enabled = true
       }
     },
-  ], local.app_host_firewall_rules)
+  ], local.app_host_firewall_rules, local.product_client_firewall_rules)
 }

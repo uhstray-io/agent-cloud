@@ -68,7 +68,7 @@ locals {
     endswith(p, "/") ? "starts_with(http.request.uri.path, \"${p}\")" : "http.request.uri.path eq \"${p}\""
   ]
 
-  # Appended to the custom firewall rules in waf.tf, after every other rule, so no existing rule
+  # Appended to the custom firewall rules in waf.tf, after the rules declared there, so no existing rule
   # moves. The country and AI-crawler blocks come first there and still apply to this host.
   app_host_firewall_rules = concat(
     var.app_host == null ? [] : [{

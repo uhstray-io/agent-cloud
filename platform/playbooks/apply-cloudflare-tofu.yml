@@ -4,9 +4,9 @@
 # OpenBao-wrapper: reads EVERYTHING it needs (secrets AND service config) from
 # OpenBao secret/services/cloudflare — matching the platform's service pattern
 # where config lives alongside secrets (e.g. secret/services/semaphore:url).
-# This makes it a self-contained `hosts: localhost` orchestration task: its three
-# inventory inputs are cloudflare_mail_dns_records, cloudflare_health_check and
-# cloudflare_app_host, declared at the `all` level (a localhost play reads no group vars), and no laptop-run
+# This makes it a self-contained `hosts: localhost` orchestration task: its
+# inventory inputs are cloudflare_mail_dns_records, cloudflare_health_check,
+# cloudflare_app_host and cloudflare_product_client_addresses, declared at the `all` level (a localhost play reads no group vars), and no laptop-run
 # tofu. Secrets exist only in the task process env. Every tofu command is a
 # no_log task; the run reports exit codes and change counts only (PR 436).
 #
@@ -41,6 +41,11 @@
 # Declared, platform/infra/cloudflare/app-host.tf puts that name on the app's own server, with no
 # browser check and no caching. The api_token then needs two more rights, and a third with a
 # certificate request, which this play tests first: platform/infra/cloudflare/README.md, "App host".
+#
+# Inventory var (site-config only, refused as an extra var), optional; absent or empty = no exception:
+#   cloudflare_product_client_addresses: [<public IPv4 or IPv6 address the product's server calls from>]
+# Declared, platform/infra/cloudflare/product-client.tf lets these addresses past the per-source rate
+# limit on the product gateway's name: platform/infra/cloudflare/README.md, "Product client".
 #
 # tofu state lives in Cloudflare R2. See platform/infra/cloudflare/ +
 # plan/development/13-cloudflare-iac.md.
@@ -83,6 +88,7 @@
       - {phase: http_request_cache_settings, ref: app-host-no-cache, right: "Zone > Cache Rules > Edit"}
     # The comment app-host.tf writes on its record, by which the record is recognised.
     _app_host_record_comment: "app host (agent-cloud app-host.tf)"
+    _product_client_addresses: "{{ cloudflare_product_client_addresses | default([], true) }}"
     # Only read with a health check declared.
     _account_id: "{{ _cf_zone.json.result[0].account.id }}"
     _mail_guard_script: "{{ playbook_dir }}/files/cloudflare_mail_plan_guard.py"
@@ -140,6 +146,17 @@
         fail_msg: >-
           cloudflare_app_host must be a mapping with the keys hostname and address, and optionally
           unfiltered_paths and a certificate_request that is not empty.
+
+    - name: "Refuse the product client's addresses as an extra var"
+      ansible.builtin.assert:
+        that: "'cloudflare_product_client_addresses' not in ('' | extra_var_names)"
+        fail_msg: "cloudflare_product_client_addresses is declared in inventory only (site-config), never as an extra var."
+
+    # tofu checks each address (product-client.tf).
+    - name: "Require the product client's addresses to be a list"
+      ansible.builtin.assert:
+        that: _product_client_addresses is sequence and _product_client_addresses is not string and _product_client_addresses is not mapping
+        fail_msg: "cloudflare_product_client_addresses must be a list of addresses."
 
     # mail-imports.tf is generated per run; one left by an earlier run would import stale ids.
     - name: "Remove a stale generated mail imports file"
@@ -464,7 +481,9 @@
              | combine({'TF_VAR_public_health_check': _health_check | to_json,
                         'TF_VAR_account_id': _account_id}
                        if (_health_declared | bool) else {})
-             | combine({'TF_VAR_app_host': _app_host | to_json} if (_app_host_declared | bool) else {}) }}
+             | combine({'TF_VAR_app_host': _app_host | to_json} if (_app_host_declared | bool) else {})
+             | combine({'TF_VAR_product_client_addresses': _product_client_addresses | to_json}
+                       if _product_client_addresses | length > 0 else {}) }}
       no_log: true
 
     - name: "OpenTofu run"

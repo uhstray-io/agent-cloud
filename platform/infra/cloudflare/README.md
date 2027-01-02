@@ -11,7 +11,9 @@ machine APIs) and `dns.tf` declare managed resources. `imports.tf` records compl
 WAF/DNS adoption; it is not a pending DNS phase. `health.tf` declares one health check and its
 mail notification, only when the inventory declares them (see
 [Public address health check](#public-address-health-check)). `app-host.tf` declares one
-public app outside the site, also only when the inventory declares it (see [App host](#app-host)). Unmanaged resources remain outside
+public app outside the site, also only when the inventory declares it (see [App host](#app-host)).
+`product-client.tf` excepts the product gateway's own client from the rate limit, also only when declared
+(see [Product client](#product-client)). Unmanaged resources remain outside
 this root. Removing a resource already owned in state from configuration can plan
 its deletion, so review the complete plan before applying.
 
@@ -301,3 +303,23 @@ declaration against a mocked Cloudflare: run `tofu init -backend=false` and `tof
 directory. CI has no OpenTofu, so it does not run there.
 
 See the [Cloudflare plan](../../../plan/development/13-cloudflare-iac.md) for design history.
+
+## Product client
+
+`ratelimit.tf` allows ten requests in ten seconds per source address. A product calls the product gateway
+(`product.inference.<zone>`) from one server, so all its users together share the ten. `product-client.tf`
+adds one custom rule that lets the declared addresses skip the rate-limit phase on that name, and nothing
+else. Every other sender keeps the limit, and the gateway's own budget limits the product.
+
+```yaml
+cloudflare_product_client_addresses: ["<address>"]
+```
+
+`<address>` is one public IPv4 or IPv6 address the product's server calls **from**, declared under the
+inventory's `all` vars (site-config). Ranges are refused. Cloudflare answers every name of the zone over
+IPv6 too, so a server with IPv6 needs that address as well. Take an address out before its server is given
+up, because the provider hands it to somebody else.
+
+Declare it only when the product needs more than ten requests in ten seconds. To check it after the
+apply, send more than ten requests in ten seconds to a `/v1/` path of the name: from the declared server
+none gets status 429, from any other address the eleventh does.
