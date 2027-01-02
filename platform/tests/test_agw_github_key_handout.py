@@ -18,12 +18,15 @@ import harness_sandbox
 import pytest
 import yaml
 from nacl.public import PrivateKey, SealedBox
-from test_agw_admin_identities import MANAGE, PHASE1, PHASE3, REPO, _ansible, _task, admin
+from test_agw_admin_identities import MANAGE_PLAY, PHASE1, PHASE3, REPO, _ansible, _task, admin
 
 SCRIPT = REPO / "platform/playbooks/files/seal_github_secret.py"
 TASKS = yaml.safe_load((REPO / "platform/playbooks/tasks/agw-seal-client-keys.yml").read_text())
-REFUSE_EXTRA_VAR = "Refuse the GitHub key handouts as an extra var"
-REFUSE_MALFORMED = "Refuse a malformed GitHub key handout"
+REFUSE_EXTRA_VAR, REFUSE_MALFORMED = yaml.safe_load(
+    (REPO / "platform/playbooks/tasks/agw-handout-inputs.yml").read_text()
+)
+REFUSE = "Refuse GitHub key handouts that cannot be used"
+SEAL = "Encrypt the client keys handed to GitHub repositories"
 KEY = "synthetic-client-key-5b21"
 REPOSITORY_KEY = PrivateKey(bytes(range(32)))
 HANDOUT = {
@@ -76,70 +79,82 @@ def test_the_run_shows_the_encrypted_key_and_never_the_key(tmp_path, monkeypatch
     assert all(value in out for value in handout.values())
 
 
-def _guard(tmp_path, handouts, **host_vars):
-    declared = {"agw_clients": ["app", "mcp-self"], "agw_github_key_handouts": handouts, **host_vars}
-    return _ansible(tmp_path, declared, [_task(PHASE1, REFUSE_MALFORMED)])
-
-
-@pytest.mark.parametrize("handouts", [[], None, [HANDOUT], [HANDOUT, OWN_KEY_PAIR]])
-def test_a_proper_declaration_or_none_passes(tmp_path, handouts):
-    r = _guard(tmp_path, handouts)
+def test_a_proper_declaration_or_none_passes(tmp_path):
+    declarations = [[], None, [HANDOUT], [HANDOUT, OWN_KEY_PAIR]]
+    tasks = [{**REFUSE_MALFORMED, "vars": {"agw_github_key_handouts": d}} for d in declarations]
+    r = _ansible(tmp_path, {"agw_clients": ["app", "mcp-self"]}, tasks)
     assert r.returncode == 0, r.stdout + r.stderr
 
 
-@pytest.mark.parametrize(
-    ("handouts", "named"),
-    [
-        ("app", "it must be a list of entries"),
-        ([{k: v for k, v in HANDOUT.items() if k != "key_id"}], "entry #1 needs exactly"),
-        ([{**HANDOUT, "key_id": 1234567890}], "entry #1 needs exactly"),
-        ([HANDOUT, {**HANDOUT, "client": "undeclared"}], 'entry #2 names "undeclared"'),
-        ([{**HANDOUT, "client": "mcp-self"}], 'entry #1 names "mcp-self"'),
-        ([{**HANDOUT, "client": "alice"}], 'entry #1 names "alice"'),  # a service client and a person
-        ([{**OWN_KEY_PAIR, "public_key": "c2hvcnQ="}], "public_key must be"),
-        ([{**HANDOUT, "repository": "app"}], "repository must be"),
-        ([{**HANDOUT, "secret": "app key"}], "secret must be"),
-        ([{**HANDOUT, "key_id": "x"}], "key_id must be"),
-        ([{**HANDOUT, "public_key": "c2hvcnQ="}], "public_key must be"),
-    ],
-)
-def test_anything_else_is_refused_by_name(tmp_path, handouts, named):
-    clients = ["app", "mcp-self", "alice"]
-    r = _guard(tmp_path, handouts, agw_clients=clients, platform_admins=[admin("alice", "alice")])
+def _refusal(tmp_path, handouts) -> str:
+    # alice is a service client and a person.
+    declared = {"agw_clients": ["app", "mcp-self", "alice"], "platform_admins": [admin("alice", "alice")]}
+    r = _ansible(tmp_path, {**declared, "agw_github_key_handouts": handouts}, [REFUSE_MALFORMED])
     assert r.returncode != 0
     # Ansible's JSON output escapes the quotes of a message.
-    assert named in (r.stdout + r.stderr).replace('\\"', '"')
+    return (r.stdout + r.stderr).replace('\\"', '"')
+
+
+def test_anything_else_is_refused_by_name(tmp_path):
+    bad = [
+        ({k: v for k, v in HANDOUT.items() if k != "key_id"}, " needs exactly"),
+        ({**HANDOUT, "key_id": 1234567890}, " needs exactly"),
+        ({**HANDOUT, "client": "undeclared"}, ' names "undeclared"'),
+        ({**HANDOUT, "client": "mcp-self"}, ' names "mcp-self"'),
+        ({**HANDOUT, "client": "alice"}, ' names "alice"'),
+        ({**OWN_KEY_PAIR, "public_key": "c2hvcnQ="}, ": public_key must be"),
+        ({**HANDOUT, "repository": "app"}, ": repository must be"),
+        ({**HANDOUT, "secret": "app key"}, ": secret must be"),
+        ({**HANDOUT, "key_id": "x"}, ": key_id must be"),
+        ({**HANDOUT, "public_key": "c2hvcnQ="}, ": public_key must be"),
+    ]
+    out = _refusal(tmp_path, [entry for entry, _ in bad] + [HANDOUT])
+    for number, (_, reason) in enumerate(bad, start=1):
+        assert f"entry #{number}{reason}" in out
+    assert set(re.findall(r"entry #(\d+)", out)) == {str(n) for n in range(1, len(bad) + 1)}
+
+
+def test_a_declaration_that_is_no_list_is_refused(tmp_path):
+    assert "it must be a list of entries" in _refusal(tmp_path, "app")
+
+
+def _refuse_extra_var(tmp_path, *args):
+    play = [{"hosts": "localhost", "gather_facts": False, "tasks": [REFUSE_EXTRA_VAR]}]
+    (tmp_path / "play.yml").write_text(yaml.safe_dump(play))
+    return harness_sandbox.run_playbook(tmp_path / "play.yml", tmp_path, "-c", "local", *args)
+
+
+def test_without_an_extra_var_the_refusal_passes(tmp_path):
+    r = _refuse_extra_var(tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
 @pytest.mark.parametrize("forge", forgeries.templated_forgeries("agw_github_key_handouts", [], [HANDOUT]))
 def test_a_handout_passed_as_an_extra_var_is_refused(tmp_path, forge):
-    play = [{"hosts": "localhost", "gather_facts": False, "tasks": [_task(PHASE1, REFUSE_EXTRA_VAR)]}]
-    (tmp_path / "play.yml").write_text(yaml.safe_dump(play))
-    base = ["ansible-playbook", "-i", "localhost,", "-c", "local", str(tmp_path / "play.yml")]
-    extra = ["-e", forge(tmp_path)]
-    runs = [
-        harness_sandbox.run(cmd, tmp_path, cwd=REPO, env=harness_sandbox.env_for(tmp_path))
-        for cmd in (base, base + extra)
-    ]
-    assert runs[0].returncode == 0, runs[0].stdout + runs[0].stderr
-    assert runs[1].returncode != 0 and "declared in inventory only" in runs[1].stdout
+    r = _refuse_extra_var(tmp_path, "-e", forge(tmp_path))
+    assert r.returncode != 0 and "declared in inventory only" in r.stdout
 
 
-def test_the_refusals_come_before_the_secrets_and_the_handout_after_the_checked_restart():
+def test_the_refusals_come_before_the_store_changes_and_the_handout_after_the_checked_restart():
     """A handout that fails before the restart would leave a rotated or revoked key accepted."""
-    seal = "Encrypt the client keys handed to GitHub repositories"
-    names = [t.get("name") for t in PHASE1["tasks"]]
-    order = [REFUSE_EXTRA_VAR, REFUSE_MALFORMED, "Manage secrets and render env + config"]
-    assert [n for n in names if n in [*order, seal]] == order
+    for play, later in (
+        (PHASE1, "Manage secrets and render env + config"),
+        (MANAGE_PLAY, "Require an explicit client and action"),
+    ):
+        names = [t.get("name") for t in play["tasks"]]
+        assert names.index("Load the shared platform admin list") < names.index(REFUSE) < names.index(later)
+        assert _task(play, REFUSE)["ansible.builtin.include_tasks"] == "tasks/agw-handout-inputs.yml"
+        assert SEAL not in names
     after = [t.get("name") for t in PHASE3["tasks"]]
-    assert after.index("Require a completion the upstream produced") < after.index("Report") < after.index(seal)
+    assert after.index("Require a completion the upstream produced") < after.index("Report") < after.index(SEAL)
 
 
-def test_a_rotate_or_revoke_refuses_the_same_handouts_before_it_changes_the_store():
-    plays = yaml.safe_load(MANAGE.read_text())
-    play = next(p for p in plays if p.get("name") == "Rotate or revoke one agentgateway client key")
-    names = [t.get("name") for t in play["tasks"]]
-    for refusal in (REFUSE_EXTRA_VAR, REFUSE_MALFORMED):
-        early = f"{refusal} before the store changes"
-        assert _task(play, early)["ansible.builtin.assert"] == _task(PHASE1, refusal)["ansible.builtin.assert"]
-        assert names.index(early) < names.index("Require an explicit client and action")
+def test_a_failed_handout_warns_and_the_run_goes_on(tmp_path):
+    """What follows records the deploy and, on a rotate or revoke, removes the config with the old key."""
+    block = _task(PHASE3, SEAL)
+    (step,) = block["block"]
+    assert step.pop("ansible.builtin.include_tasks") == "tasks/agw-seal-client-keys.yml"
+    step["ansible.builtin.fail"] = {"msg": "no package"}
+    r = _ansible(tmp_path, {"agw_github_key_handouts": [HANDOUT]}, [block])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "were NOT handed out" in " ".join(r.stdout.split())

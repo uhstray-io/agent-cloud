@@ -1,0 +1,22 @@
+---
+# agw-handout-inputs.yml — refuse key handouts that tasks/agw-seal-client-keys.yml cannot use.
+#
+# Included by the deploy, and by manage-agentgateway-client-key.yml before it changes the store: the deploy
+# that run ends with would refuse them only after a revoke had deleted the key, with the running gateway
+# still accepting it.
+#
+# Whoever holds the private half of a declared public key can read that client key, so the declaration is a
+# reviewed change in site-config, never an input of one launch.
+#
+# Caller provides: the admin list (tasks/load-platform-admins.yml), which _agw_handout_problems reads.
+
+- name: "Refuse the GitHub key handouts as an extra var"
+  ansible.builtin.assert:
+    that: "'agw_github_key_handouts' not in ('' | extra_var_names)"
+    fail_msg: "agw_github_key_handouts is declared in inventory only (site-config), never as an extra var."
+
+- name: "Refuse a malformed GitHub key handout"
+  ansible.builtin.assert:
+    that: _agw_handout_problems | length == 0
+    fail_msg: "agw_github_key_handouts cannot be used: {{ _agw_handout_problems | join('; ') }}."
+    quiet: true
