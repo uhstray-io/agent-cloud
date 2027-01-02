@@ -19,8 +19,9 @@ variable "app_host" {
     address             = string
     unfiltered_paths    = optional(list(string), [])
     certificate_request = optional(string)
+    assistant_paths     = optional(list(string), [])
   })
-  description = "The public app outside the site: its name, its server's IPv4 address, the paths whose writes skip the managed firewall rules and the app's certificate request (TF_VAR_app_host; from site-config)."
+  description = "The public app outside the site: its name, its server's IPv4 address, the paths whose writes skip the managed firewall rules, the app's certificate request and the paths AI assistants may call (TF_VAR_app_host; from site-config)."
   default     = null
 
   # The name goes into rule expressions, so it must be one plain label under the zone.
@@ -43,9 +44,9 @@ variable "app_host" {
   # managed rules, so it is refused.
   validation {
     condition = var.app_host == null ? true : alltrue([
-      for p in var.app_host.unfiltered_paths : can(regex("^(/[A-Za-z0-9._-]+)+/?$", p))
+      for p in concat(var.app_host.unfiltered_paths, var.app_host.assistant_paths) : can(regex("^(/[A-Za-z0-9._-]+)+/?$", p))
     ])
-    error_message = "Each app_host.unfiltered_paths entry must be a plain path such as /hook (exact) or /api/ (prefix)."
+    error_message = "Each app_host.unfiltered_paths and app_host.assistant_paths entry must be a plain path such as /hook (exact) or /api/ (prefix)."
   }
 
   # One request and nothing around it: a private key pasted beside it would end up in the state.
@@ -63,13 +64,20 @@ locals {
   app_host_expression = var.app_host == null ? "" : "(http.host eq \"${var.app_host.hostname}\")"
 
   # A path that ends in "/" covers everything below it; any other path is exact.
-  app_host_unfiltered = var.app_host == null ? [] : [
-    for p in var.app_host.unfiltered_paths :
-    endswith(p, "/") ? "starts_with(http.request.uri.path, \"${p}\")" : "http.request.uri.path eq \"${p}\""
-  ]
+  app_host_path_expressions = var.app_host == null ? {} : {
+    for p in toset(concat(var.app_host.unfiltered_paths, var.app_host.assistant_paths)) :
+    p => endswith(p, "/") ? "starts_with(http.request.uri.path, \"${p}\")" : "http.request.uri.path eq \"${p}\""
+  }
+  app_host_unfiltered = var.app_host == null ? [] : [for p in var.app_host.unfiltered_paths : local.app_host_path_expressions[p]]
+  app_host_assistant  = var.app_host == null ? [] : [for p in var.app_host.assistant_paths : local.app_host_path_expressions[p]]
+
+  # Appended to the "AI Assistant" and "ChatGPT-User" conditions of two block rules in waf.tf. These
+  # are programs that act for a person who asked them to; AI crawlers and search bots stay blocked.
+  app_host_assistant_exception = length(local.app_host_assistant) == 0 ? "" : " and not (http.host eq \"${var.app_host.hostname}\" and (${join(" or ", local.app_host_assistant)}))"
 
   # Appended to the custom firewall rules in waf.tf, after every other rule, so no existing rule
-  # moves. The country and AI-crawler blocks come first there and still apply to this host.
+  # moves. The country and AI-crawler blocks come first there and still apply to this host, except
+  # for AI assistants on declared paths (above).
   app_host_firewall_rules = concat(
     var.app_host == null ? [] : [{
       ref         = "app-host-bypass-challenge"

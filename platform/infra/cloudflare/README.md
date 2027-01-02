@@ -237,7 +237,8 @@ Declared, it covers that one name only:
 
 - a proxied A record to the app's own server, created after all rules below;
 - no browser check (the zone answers every other name without a skip rule with a challenge, HTTP 403).
-  The country and AI-crawler blocks in `waf.tf` still apply;
+  The country and AI-crawler blocks in `waf.tf` still apply, except that AI assistants reach the paths
+  declared in `assistant_paths`;
 - encryption Full (strict), no caching, and no rewriting of the answers;
 - writes (`POST`, `PATCH`, `DELETE`) on the declared paths skip the managed firewall rules. Every
   other request stays filtered.
@@ -255,6 +256,7 @@ cloudflare_app_host:
   unfiltered_paths: ["<path>"]   # optional
   certificate_request: |         # optional
     <request>
+  assistant_paths: ["<assistant path>"]   # optional
 ```
 
 | Placeholder | Meaning | Where the real value lives |
@@ -263,6 +265,7 @@ cloudflare_app_host:
 | `<address>` | The IPv4 address of the app's server | site-config inventory |
 | `<path>` | A path whose writes skip the managed firewall rules. With a `/` at the end it covers everything below it, otherwise it is exact. `/` alone is refused. Declare only paths where the app itself checks sign-in, size and content | site-config inventory |
 | `<request>` | The app's certificate request in PEM form, made on its server so that the private key stays there. It is not secret | site-config inventory |
+| `<assistant path>` | A path that AI assistants may call, written like `<path>`. It lifts the zone's block for the bot category "AI Assistant" and for the user agent `ChatGPT-User`, on this name and path only. AI crawlers, AI search bots and the other blocked user agents stay blocked there | site-config inventory |
 
 Removing the declaration removes the record and the rules at the next apply, and revokes the certificate
 issued here. Both the configuration

@@ -16,6 +16,10 @@ run "undeclared" {
     condition     = length(cloudflare_dns_record.app_host) == 0 && length(cloudflare_origin_ca_certificate.app_host) == 0 && length(cloudflare_ruleset.app_host_cache) == 0 && length(cloudflare_ruleset.app_host_config) == 0 && length([for r in cloudflare_ruleset.custom_firewall.rules : r if startswith(r.ref, "app-host")]) == 0
     error_message = "something is created undeclared"
   }
+  assert {
+    condition     = cloudflare_ruleset.custom_firewall.rules[1].expression == "(cf.verified_bot_category eq \"AI Crawler\") or (cf.verified_bot_category eq \"AI Assistant\") or (cf.verified_bot_category eq \"AI Search\")" && cloudflare_ruleset.custom_firewall.rules[2].expression == "(http.user_agent contains \"bingbot\") or (http.user_agent contains \"ChatGPT-User\") or (http.user_agent contains \"Googlebot\") or (http.user_agent contains \"meta-externalfetcher\") or (http.user_agent contains \"MistralAI-User\") or (http.user_agent contains \"OAI-SearchBot\") or (http.user_agent contains \"Perplexity-User\") or (http.user_agent contains \"PerplexityBot\") or (http.user_agent contains \"ProRataInc\")"
+    error_message = "the AI blocks changed undeclared"
+  }
 }
 run "declared" {
   command = plan
@@ -147,6 +151,29 @@ run "refuses_a_private_key_beside_the_request" {
   plan_options { target = [cloudflare_origin_ca_certificate.app_host] }
   variables {
     app_host = { hostname = "app.example.test", address = "203.0.113.9", certificate_request = "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\nAb+/==\n-----END CERTIFICATE REQUEST-----\n-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----" }
+  }
+  expect_failures = [var.app_host]
+}
+run "assistants_reach_their_path_only" {
+  command = plan
+  plan_options { target = [cloudflare_ruleset.custom_firewall] }
+  variables {
+    app_host = { hostname = "app.example.test", address = "203.0.113.9", assistant_paths = ["/mcp"] }
+  }
+  assert {
+    condition     = cloudflare_ruleset.custom_firewall.rules[1].expression == "(cf.verified_bot_category eq \"AI Crawler\") or (cf.verified_bot_category eq \"AI Assistant\" and not (http.host eq \"app.example.test\" and (http.request.uri.path eq \"/mcp\"))) or (cf.verified_bot_category eq \"AI Search\")" && cloudflare_ruleset.custom_firewall.rules[2].expression == "(http.user_agent contains \"bingbot\") or (http.user_agent contains \"ChatGPT-User\" and not (http.host eq \"app.example.test\" and (http.request.uri.path eq \"/mcp\"))) or (http.user_agent contains \"Googlebot\") or (http.user_agent contains \"meta-externalfetcher\") or (http.user_agent contains \"MistralAI-User\") or (http.user_agent contains \"OAI-SearchBot\") or (http.user_agent contains \"Perplexity-User\") or (http.user_agent contains \"PerplexityBot\") or (http.user_agent contains \"ProRataInc\")"
+    error_message = "assistants"
+  }
+  assert {
+    condition     = [for r in cloudflare_ruleset.custom_firewall.rules : r.ref if startswith(r.ref, "app-host")] == ["app-host-bypass-challenge"]
+    error_message = "an assistant path opened more than the two blocks"
+  }
+}
+run "refuses_assistants_on_the_whole_host" {
+  command = plan
+  plan_options { target = [cloudflare_ruleset.custom_firewall] }
+  variables {
+    app_host = { hostname = "app.example.test", address = "203.0.113.9", assistant_paths = ["/"] }
   }
   expect_failures = [var.app_host]
 }
