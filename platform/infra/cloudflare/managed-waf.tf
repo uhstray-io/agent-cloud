@@ -1,7 +1,5 @@
 # Manage the adopted managed-firewall entrypoint, preserving both execute rules.
-# Three scoped inference exceptions (Freehand's SSO chat, the key-authenticated chat API and the product
-# gateway's chat API) each skip
-# only the one confirmed matching Cloudflare rule.
+# Each scoped inference exception below skips only the one confirmed matching Cloudflare rule.
 
 locals {
   managed_firewall_rulesets = [

@@ -280,7 +280,8 @@ and every model with a `provider`. It also refuses these values as extra vars.
 
 The public name is `product.inference.<zone>` (`platform/infra/cloudflare`). Only `/v1/*` passes
 Cloudflare's browser check. It shares the inference API's limit of ten requests in ten seconds per source
-address, because the zone's two rate-limit rules are both used. The Caddy block is declared in site-config
+address, because the zone's two rate-limit rules are both used. A product that calls from one server
+spends that limit for all its users together. The Caddy block is declared in site-config
 (`caddy_managed_sites`), like the inference API's.
 
 Not covered yet: metrics and alerts for this gateway (the receiver scrapes the team's only), renewal of a

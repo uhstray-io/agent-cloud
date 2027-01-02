@@ -17,7 +17,7 @@ PRODUCT = yaml.safe_load((REPO / "platform/playbooks/deploy-product-gateway.yml"
 PLAYS = yaml.safe_load(DEPLOY.read_text())
 GROUP = "agentgateway_product_svc"
 GUARD = next(p for p in PRODUCT if p.get("hosts") == GROUP)
-PREFLIGHT = next(p for p in PLAYS if p.get("hosts") == "localhost")
+PREFLIGHT = next(p for p in PLAYS if p.get("ansible.builtin.import_playbook") == "preflight-target-group.yml")
 NO_KEY = "Refuse to deploy without the upstream key when the upstream requires one"
 DECLARED = {
     "service_name": "agentgateway-product",
@@ -28,37 +28,31 @@ DECLARED = {
 
 
 def test_the_launcher_sends_every_play_of_the_deploy_to_the_group_it_checked():
-    hosts = [p["hosts"] for p in PLAYS if "hosts" in p and p is not PREFLIGHT]
-    assert len(hosts) == 4
-    assert set(hosts) == {"{{ _agw_hosts | default('agentgateway_svc') }}"}
+    target = "{{ _agw_hosts | default('agentgateway_svc') }}"
+    assert [p["hosts"] for p in PLAYS if "hosts" in p] == [target] * 4
+    assert PREFLIGHT["vars"] == {"preflight_group": target, "preflight_group_expected": target}
     checked, deploy = (p["vars"] for p in PRODUCT if "vars" in p)
     assert checked == {"preflight_group": GROUP, "preflight_group_expected": GROUP}
     assert deploy["_agw_hosts"] == GROUP
 
 
-@pytest.mark.parametrize(
-    ("group", "said"),
-    [
-        ("agentgateway_svc", None),
-        ("other_svc", "agentgateway_svc is not a populated inventory group"),
-    ],
-)
-def test_the_deploys_own_group_guard(tmp_path, group, said):
+@pytest.mark.parametrize("group", [GROUP, "agentgateway_svc"])
+def test_the_launchers_group_reaches_the_deploys_own_group_check(tmp_path, group):
+    """Two imports deep: with only the team's group declared, the check must still ask for the product's."""
     (tmp_path / "inv.yml").write_text(yaml.safe_dump({"all": {"children": {group: {"hosts": {"gw": {}}}}}}))
-    tasks = [t for t in PREFLIGHT["tasks"] if "ansible.builtin.include_tasks" not in t]
-    (tmp_path / "play.yml").write_text(yaml.safe_dump([{**PREFLIGHT, "tasks": tasks}]))
-    cmd = ["ansible-playbook", "-i", str(tmp_path / "inv.yml"), str(tmp_path / "play.yml")]
-    r = harness_sandbox.run(cmd, tmp_path, cwd=REPO, env=harness_sandbox.env_for(tmp_path))
-    out = " ".join((r.stdout + r.stderr).split())
-    assert (r.returncode == 0) is (said is None), out
-    assert said is None or said in out
+    shared = str(REPO / "platform/playbooks/preflight-target-group.yml")
+    (tmp_path / "deploy.yml").write_text(yaml.safe_dump([{**PREFLIGHT, "ansible.builtin.import_playbook": shared}]))
+    launcher = [{"ansible.builtin.import_playbook": "deploy.yml", "vars": {"_agw_hosts": GROUP}}]
+    (tmp_path / "play.yml").write_text(yaml.safe_dump(launcher))
+    r = harness_sandbox.run_playbook(tmp_path / "play.yml", tmp_path, inventory=tmp_path / "inv.yml")
+    assert (r.returncode == 0) is (group == GROUP), r.stdout + r.stderr
+    assert f"{GROUP}' " in r.stdout
 
 
 def _guard(tmp_path, children, args):
     (tmp_path / "inv.yml").write_text(yaml.safe_dump({"all": {"children": children}}))
     (tmp_path / "play.yml").write_text(yaml.safe_dump([GUARD]))
-    cmd = ["ansible-playbook", "-i", str(tmp_path / "inv.yml"), str(tmp_path / "play.yml"), *args]
-    return harness_sandbox.run(cmd, tmp_path, cwd=REPO, env=harness_sandbox.env_for(tmp_path))
+    return harness_sandbox.run_playbook(tmp_path / "play.yml", tmp_path, *args, inventory=tmp_path / "inv.yml")
 
 
 def test_a_product_only_declaration_passes(tmp_path):

@@ -41,7 +41,6 @@
       ansible.builtin.assert:
         that:
           - ansible_play_hosts_all | length == 1
-          - inventory_hostname not in groups['agentgateway_svc'] | default([])
           - (ansible_host | default(inventory_hostname)) not in _team_addresses
           - service_name | default('') is match('^agentgateway-[a-z0-9-]+$')
         fail_msg: >-

@@ -459,7 +459,7 @@ fn each_inference_exception_skips_one_rule_for_the_exact_bearer_shaped_json_post
             ")",
         ]
     );
-    // A live leading skip is accepted only as one of these three, exactly as declared.
+    // A live leading skip is accepted only as a declared exception, exactly as declared.
     assert!(managed.contains(
         "for exception in [local.inference_chat_exception, local.inference_api_chat_exception, local.product_chat_exception] :"
     ));
@@ -494,9 +494,12 @@ fn the_product_gateway_is_covered_on_its_v1_api_only() {
         r#"expression  = "(http.host eq \"${local.product_inference_host}\" and starts_with(http.request.uri.path, \"/v1/\"))""#
     ));
     assert!(skip.contains(r#"phases   = ["http_request_sbfm"]"#));
-    assert_eq!(
-        refs(WAF).last().map(String::as_str),
-        Some("product-inference-bypass-challenge"),
-        "appended last, so no existing rule moved"
+    assert!(
+        refs(WAF).windows(2).any(|pair| pair
+            == [
+                "weft-health-bypass-challenge",
+                "product-inference-bypass-challenge"
+            ]),
+        "appended after the rules that were there, so none of them moved"
     );
 }

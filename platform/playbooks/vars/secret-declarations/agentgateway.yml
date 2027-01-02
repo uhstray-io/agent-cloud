@@ -553,6 +553,9 @@ _agw_image_models: >-
 # key (`agw_image_uses_vllm_key: true`); then the env renders IMAGE_API_KEY from vllm_api_key and image_api_key is
 # neither declared nor required, so nothing is copied or seeded for it.
 _agw_image_own_key: "{{ _agw_image_models | length > 0 and not (agw_image_uses_vllm_key | default(false) | bool) }}"
+# Whether the vLLM key is this gateway's own. With agw_upstream_key_service the deploy reads it from that service's
+# path, and it is neither declared nor stored here, so a rotation stores it once.
+_agw_vllm_own_key: "{{ agw_upstream_key_service | default('', true) | length == 0 }}"
 # Who may call image models: the explicit `agw_image_identities` list, plus, when `agw_image_admins` is true (default
 # false), every admin-derived identity. The same union shape as the Anthropic one, each name once.
 _agw_image_identities: >-
@@ -830,7 +833,7 @@ _secret_definitions: >-
   {%- if agw_unified_provider_enabled | default(false) is sameas true and _existing is defined and not _agw_unified_keys_valid -%}
     {{ undef() | mandatory('Invalid unified provider credentials') }}
   {%- endif -%}
-  {{ ([] if agw_upstream_key_service | default('', true) | length > 0 else [{'name': 'vllm_api_key', 'type': 'existing'}])
+  {{ ([{'name': 'vllm_api_key', 'type': 'existing'}] if _agw_vllm_own_key | bool else [])
      + [{'name': 'agw_db_password', 'type': 'random', 'length': 32},
       {'name': 'agw_oidc_cookie_seed', 'type': 'random', 'length': 48}]
      + ([{'name': 'openrouter_api_key', 'type': 'existing'}] if _agw_openrouter_models | length > 0 else [])
@@ -840,8 +843,6 @@ _secret_definitions: >-
      + ([{'name': 'agw_unified_hop_key', 'type': 'random', 'length': 48}]
         if agw_unified_provider_enabled | default(false) is sameas true else [])
      + _client_defs }}
-# With agw_upstream_key_service the upstream key belongs to another gateway's path: the deploy reads it
-# there, and it is neither declared nor stored here.
 # The upstream key must be present unless the inventory declares an upstream that takes none
 # (agw_upstream_requires_key: false, LM Studio without authentication). The OpenRouter key
 # (`openrouter_api_key`, `existing` like the vLLM one: seeded by Seed OpenBao Key, never generated) is
@@ -849,8 +850,7 @@ _secret_definitions: >-
 # without one never writes an empty field into the store. manage-secrets enforces
 # this list at deploy time and check-secrets reads it, so both agree with the deploy's own assert.
 _required_existing_secrets: >-
-  {{ (['vllm_api_key'] if agw_upstream_requires_key | default(true) | bool
-      and agw_upstream_key_service | default('', true) | length == 0 else [])
+  {{ (['vllm_api_key'] if agw_upstream_requires_key | default(true) | bool and _agw_vllm_own_key | bool else [])
      + (['openrouter_api_key'] if _agw_openrouter_models | length > 0 else [])
      + (['anthropic_api_key'] if _agw_anthropic_models | length > 0 else [])
      + (['image_api_key'] if _agw_image_own_key | bool else [])

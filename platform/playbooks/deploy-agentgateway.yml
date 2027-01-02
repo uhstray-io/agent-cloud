@@ -141,23 +141,13 @@
 # missing group looks exactly like a deploy that worked (preflight-target-group.yml
 # header; seen on this very playbook 2026-09-17: three "no hosts matched", task green,
 # zero containers).
-# The guard is inline because it must read the same variable as the plays below. Only an importing
-# playbook sets _agw_hosts (deploy-product-gateway.yml): the first entry above refuses it as an extra var.
-- name: "Pre-flight: the target group is declared and populated"
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  any_errors_fatal: true
-  tasks:
-    - name: "Require the inventory to have parsed"
-      ansible.builtin.include_tasks: tasks/require-parsed-inventory.yml
-
-    - name: "Refuse an empty or undeclared target group"
-      ansible.builtin.assert:
-        that: groups[_agw_hosts | default('agentgateway_svc')] | default([]) | length > 0
-        fail_msg: >-
-          {{ _agw_hosts | default('agentgateway_svc') }} is not a populated inventory group, so this deploy
-          would do nothing and report success. Declare its host in site-config.
+# Only an importing playbook sets _agw_hosts (deploy-product-gateway.yml): the first entry above refuses it
+# as an extra var, so a launch cannot point this check at another group.
+- name: "Pre-flight"
+  ansible.builtin.import_playbook: preflight-target-group.yml
+  vars:
+    preflight_group: "{{ _agw_hosts | default('agentgateway_svc') }}"
+    preflight_group_expected: "{{ _agw_hosts | default('agentgateway_svc') }}"
 
 # ── Phase 1: Place repo + secrets + rendered config ────────────────────────
 - name: "Phase 1: Place repo + manage agentgateway secrets"
@@ -171,7 +161,7 @@
     _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
     _deploy_dir: "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}"
     # The shipped MCP target schemas, on the controller beside config.yaml.j2 (the template src's directory).
-    _agw_mcp_schema_dir: "{{ playbook_dir ~ '/../services/' ~ service_name ~ '/deployment/mcp-schemas' }}"
+    _agw_mcp_schema_dir: "{{ _templates_src | dirname }}/mcp-schemas"
     # Every gateway renders the same templates; service_name only names its own secrets path.
     _templates_src: "{{ playbook_dir }}/../services/agentgateway/deployment/templates"
     _branch: "{{ service_branch | default('main') }}"
@@ -201,10 +191,9 @@
     # Skipped with agw_ui_enabled: false, so /v1 deploys before that client exists.
     # The skynet route's backend token (agentgateway task 3.3) is skynet's own secret, read the same way and
     # only while the route is enabled: a missing key stops manage-secrets by name, so skynet deploys first.
-    # With agw_upstream_key_service the upstream key is another gateway's, so a rotation stores it once.
     _shared_reads: >-
-      {{ ([{'from_service': agw_upstream_key_service, 'read_keys': ['vllm_api_key']}]
-          if agw_upstream_key_service | default('', true) | length > 0 else [])
+      {{ ([] if _agw_vllm_own_key | bool
+          else [{'from_service': agw_upstream_key_service, 'read_keys': ['vllm_api_key']}])
          + ([{'from_service': 'authentik', 'read_keys': ['agentgateway_oidc_client_secret']}]
           if (agw_ui_enabled | default(true) | bool) else [])
          + ([{'from_service': 'skynet', 'read_keys': ['api_token']}]
