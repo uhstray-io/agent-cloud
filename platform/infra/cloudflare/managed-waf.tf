@@ -1,6 +1,5 @@
 # Manage the adopted managed-firewall entrypoint, preserving both execute rules.
-# Two scoped inference exceptions, Freehand's SSO chat and the key-authenticated chat API, each skip
-# only the one confirmed matching Cloudflare rule.
+# Each scoped inference exception below skips only the one confirmed matching Cloudflare rule.
 
 locals {
   managed_firewall_rulesets = [
@@ -11,11 +10,12 @@ locals {
   managed_firewall_rules               = data.cloudflare_ruleset.current.rules
   inference_chat_exception_enabled     = true
   inference_api_chat_exception_enabled = true
+  product_chat_exception_enabled       = true
 
   # Every exception this file declares, enabled or not, so a live one is recognised while its flag
   # is being turned off.
   managed_firewall_exceptions = {
-    for exception in [local.inference_chat_exception, local.inference_api_chat_exception] :
+    for exception in [local.inference_chat_exception, local.inference_api_chat_exception, local.product_chat_exception] :
     exception.ref => exception
   }
   managed_firewall_execute_rules = [
@@ -34,7 +34,7 @@ locals {
     }
   ]
 
-  # Shared by both exceptions: no query, one nonempty Bearer-shaped header, JSON content type; and the
+  # Shared by all exceptions: no query, one nonempty Bearer-shaped header, JSON content type; and the
   # one managed rule to skip (ruleset id = rule id).
   inference_exception_conditions = "http.request.uri.query eq \"\" and len(http.request.headers[\"authorization\"]) eq 1 and starts_with(lower(http.request.headers[\"authorization\"][0]), \"bearer \") and len(http.request.headers[\"authorization\"][0]) > 7 and len(http.request.headers[\"content-type\"]) eq 1 and lower(http.request.headers[\"content-type\"][0]) eq \"application/json\""
   inference_exception_parameters = {
@@ -74,6 +74,21 @@ locals {
       enabled = true
     }
   }
+
+  # The product gateway's chat API: the same managed rule would refuse a user's text that quotes a shell
+  # command. An exception of its own, because a live one must match its declaration exactly (the
+  # precondition below), so widening the one above would block the plan.
+  product_chat_exception = {
+    ref               = "product-inference-chat-managed-rule-skip"
+    action            = "skip"
+    enabled           = true
+    description       = "Product inference chat - skip the matched managed rule for JSON requests with a Bearer header"
+    expression        = "(http.host eq \"${local.product_inference_host}\" and http.request.method eq \"POST\" and http.request.uri.path eq \"/v1/chat/completions\" and ${local.inference_exception_conditions})"
+    action_parameters = local.inference_exception_parameters
+    logging = {
+      enabled = true
+    }
+  }
 }
 
 data "cloudflare_rulesets" "zone" {
@@ -94,6 +109,7 @@ resource "cloudflare_ruleset" "managed_firewall" {
   rules = concat(
     local.inference_chat_exception_enabled ? [local.inference_chat_exception] : [],
     local.inference_api_chat_exception_enabled ? [local.inference_api_chat_exception] : [],
+    local.product_chat_exception_enabled ? [local.product_chat_exception] : [],
     local.managed_firewall_existing_rules,
   )
 

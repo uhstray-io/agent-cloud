@@ -32,9 +32,21 @@ QUERIES = {
     ),
     "peak_running_requests": 'max_over_time(sum(vllm:num_requests_running{job="dgx-spark-vllm"})[7d:1m])',
     "peak_waiting_requests": 'max_over_time(sum(vllm:num_requests_waiting{job="dgx-spark-vllm"})[7d:1m])',
+    "shared_key_series_7d": (
+        'count(count_over_time(agentgateway_requests_total{job="agentgateway",identity="legacy-shared"}[7d])) '
+        'or 0 * count(count_over_time(agentgateway_requests_total{job="agentgateway"}[7d]))'
+    ),
+    "shared_key_requests_7d": (
+        'sum(increase(agentgateway_requests_total{job="agentgateway",identity="legacy-shared"}[7d])) '
+        'or 0 * sum(increase(agentgateway_requests_total{job="agentgateway"}[7d]))'
+    ),
+    "shared_key_requests_24h": (
+        'sum(increase(agentgateway_requests_total{job="agentgateway",identity="legacy-shared"}[24h])) '
+        'or 0 * sum(increase(agentgateway_requests_total{job="agentgateway"}[24h]))'
+    ),
 }
 
-READ = "Read seven-day inference usage peak from vLLM"
+READ = "Read seven-day inference usage from vLLM and the gateway"
 FOLD = "Fold the inference peak readings into named figures"
 REPORT = "Report the sanitized production budget receipt"
 
@@ -48,7 +60,7 @@ def _task(name: str) -> dict:
     return next(t for t in _tasks() if t["name"] == name)
 
 
-def test_the_five_queries_are_read_verbatim():
+def test_the_queries_are_read_verbatim():
     loop = _task(READ)["loop"]
     assert {i["name"]: i["query"] for i in loop} == QUERIES
     # Only the request rate keeps a decimal: its ceiling is 120/min and a rounded 0.4 hides headroom.

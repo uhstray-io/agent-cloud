@@ -290,8 +290,9 @@ def test_a_dry_run_reads_the_schema_from_the_controller_when_the_target_has_none
 
 
 def test_the_schema_directory_is_the_controllers_checkout_beside_the_template():
-    var = PHASE1["vars"]["_agw_mcp_schema_dir"]
-    assert var == "{{ playbook_dir ~ '/../services/' ~ service_name ~ '/deployment/mcp-schemas' }}"
+    play_vars = PHASE1["vars"]
+    assert play_vars["_agw_mcp_schema_dir"] == "{{ _templates_src | dirname }}/mcp-schemas"
+    assert play_vars["_templates_src"] == "{{ playbook_dir }}/../services/agentgateway/deployment/templates"
 
 
 def test_with_the_flag_false_nothing_is_read(tmp_path):

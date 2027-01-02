@@ -31,7 +31,7 @@ agentgateway alongside skynet" (Accepted 2026-10-12). OpenSpec change:
 | Stats | container `:19002`, published `AGW_STATS_BIND:AGW_STATS_PORT` | Prometheus text on `/metrics`; every metric carries `identity` (= `apiKey.name`). Access log adds `identity` to the default `gen_ai.*` fields and `agw.ai.time_to_first_token` (streams); prompt/completion content is never logged |
 | Operator UI | gateway listener `:4001` (`gateways.ui` + `ui.gateways: ui`), published `AGW_UI_BIND:AGW_UI_PORT` in prod; `compose.local.yml` `!override`s the publish away locally | The GATEWAY authenticates it: `ui.policies.oidc` against Authentik (`agentgateway-oidc.yaml`, admin tier, client secret shared-read) + an `authorization` rule requiring `platform-admins` in the token's `groups`; `OIDC_COOKIE_SECRET` = sha256 of a stored seed. Caddy at `admin.inference.<zone>` is a plain TLS proxy. Locally the gateway trusts step-ca via `SSL_CERT_FILE`. A Caddy forward_auth gate was tried first: it left the UI warning "exposed without authentication" because the UI only recognises its own policies. Paths: `/` → 308 `/ui`, `/ui/assets/*`, `/ui/api/*`, callback `/oidc/callback` Inventory `agw_ui_enabled: false` renders the gateway with none of this: no `:4001` listener, no OIDC policy, no Authentik shared read, `/v1` on the default gateway only. It exists because v1.5.0 fetches the OIDC discovery document when it loads config, so a UI-on gateway cannot start before its Authentik provider exists (`--validate-only`, 2026-09-22). Default `true` |
 | Admin | container loopback `:15000` | Never published |
-| Postgres | `agentgateway-db` (`postgres:16-alpine`), compose network only, volume `agentgateway-pg-data` | Exists for per-key budgets; v1.5.0 refuses budgets without `config.database`. Also receives request METADATA rows (`request_logs`); prompt/completion payloads are NOT stored by default (`request_log_payloads` stayed 0 after a completion, verified 2026-09-17) |
+| Postgres | `agentgateway-db` (`postgres:16-alpine`), compose network only, volume `agentgateway-pg-data` | Exists for per-key budgets; v1.5.0 refuses budgets without `config.database`. Also receives request METADATA rows (`request_logs`); prompt/completion payloads are NOT stored: `frontendPolicies.accessLog.database.llm` is `metadata` (`request_log_payloads` stayed 0 after a completion before that line existed, verified 2026-09-17) |
 
 ## Identity and limits
 
@@ -207,8 +207,9 @@ per-client layer. Everything is inventory-driven code (design §10):
 | Shared model cap | `pool_identity: <name>` on an `agw_models` entry, `<name>` in `agw_clients` with `agw_client_policies.<name>.tokens_per_hour`: every caller together is held to that figure for the model (v1.5.0 has no per-model budget, so the public entry relays over the loopback listener to a hidden `pool/<name>` entry only the pool identity may call). Calls are charged twice (caller and pool) and count twice against the global request bucket |
 | Budget tiers | `agw_tier_tokens_per_hour` maps `admin`, `developer`, `business` to hourly figures; `platform_admins` identities are `admin`, others set `agw_client_policies.<name>.tier`. Own `tokens_per_hour` wins, then the tier, then `agw_rate_tokens_per_hour` |
 | Rotate | Semaphore `Manage agentgateway Client Key`, `client=<name> action=rotate` (name must be declared); merges a new value, re-renders, reloads |
-| Revoke | Remove the name from `agw_clients` and `platform_admins` FIRST, then `action=revoke`: deletes the field (KV-v2 merge-patch null), re-renders, reloads; the old key is 401 |
+| Revoke | Remove the name from `agw_clients`, `platform_admins` and `agw_group_members`, and its entry from `agw_github_key_handouts`, FIRST, then `action=revoke`: deletes the field (KV-v2 merge-patch null), re-renders, reloads; the old key is 401 |
 | Hand out | `Back Up Credentials to site-config` with `credential_service=agentgateway credential_fields=client_<name>`: a site-config branch, names only in the task output |
+| Hand out to GitHub | For a client that runs from a GitHub repository. Declare it in `agw_github_key_handouts` (site-config) with the repository's `key_id` and public key from `gh api repos/<owner>/<name>/actions/secrets/public-key`, and deploy. The run shows the key encrypted for that repository; only GitHub can open it, and no copy reaches site-config. If that step fails, the run ends with a warning instead and the gateway is deployed all the same. An administrator of the repository stores it: `gh api -X PUT repos/<owner>/<name>/actions/secrets/<secret> -f encrypted_value=<encrypted_value> -f key_id=<key_id>`. Remove the entry afterwards: each deploy encrypts the key again while it stands. An entry with only `client` and `public_key` encrypts for someone's own key pair (a libsodium sealed box), to hand a key to one machine without showing it |
 | pi client | Lives in the harness repository, not here: `harnesses/pi/extensions/uhstray-provider/` in `uhstray-io/harness`. `/login uhstray` validates the key against `GET /v1/models` and pi stores it in `auth.json`; the model list is the gateway's own, per key, discovered live and kept as pi's persisted snapshot; streaming is pi's built-in OpenAI Chat Completions client. No secret in the package; `UHSTRAY_INFERENCE_BASE_URL` points it at the local-dev gateway |
 | UI key editor | Disabled on purpose: `UI_READ_ONLY=true` in `.env` puts the config store in read-only mode (writes get 403), and `config.yaml` is mounted `:ro`; configuration is code |
 | Saved keys in the playground | Local-dev only: `agw_plaintext_keys: true` renders values instead of hashes so the UI can offer them. Prod stays on hashes |
@@ -251,6 +252,43 @@ site-config #81, then to 2026-12-11 while dgx-spark#43 automates the vLLM key ro
 after that date drops `legacy-shared`, and fails until the vLLM key has been rotated (gateway task 5.1).
 If the key is rotated before the date, the grace-period probe is skipped rather than reporting a
 false failure (#631).
+
+## Product gateway
+
+A second agentgateway for products whose users are outside the team, so their traffic shares no
+machine, key, database or log with the team's. `Deploy Product Gateway (Dev)`
+(`deploy-product-gateway.yml`) runs the plays of `deploy-agentgateway.yml` on the group
+`agentgateway_product_svc`. Not deployed yet: it needs a VM and its declaration in site-config.
+
+A product is one client with one key and one budget. The gateway never learns who the product's users
+are. Access logs and the database hold metadata only, on both gateways.
+
+Its host declares in site-config, beside the usual host variables:
+
+| Variable | Value |
+|---|---|
+| `service_name` | its own name, for example `agentgateway-product`: the OpenBao path of its keys. It must start with `agentgateway-` |
+| `monorepo_deploy_path` | `platform/services/agentgateway/deployment`, the same as the team's |
+| `agw_upstream_key_service` | `agentgateway`: the vLLM key is read from the team gateway's path and not stored again. After a rotation both gateways are deployed |
+| `agw_ui_enabled` | `false` |
+| `agw_upstream_base_url`, `agw_models`, `agw_clients`, `agw_client_policies` | our own chat model, and one client per product with its budget and `allowed_models` |
+| `agw_github_key_handouts` | optional, as for the team's gateway |
+
+The deploy refuses the features that belong to the team: the operator UI, MCP, the skynet and decision
+routes, the unified provider, admin and group identities, personal SSO, the shared key, the log and trace receiver
+and every model with a `provider`. It also refuses these values as extra vars.
+
+The public name is `product.inference.<zone>` (`platform/infra/cloudflare`). Only `/v1/*` passes
+Cloudflare's browser check. It shares the inference API's limit of ten requests in ten seconds per source
+address, because the zone's two rate-limit rules are both used. A product that calls from one server
+spends that limit for all its users together. The Caddy block is declared in site-config
+(`caddy_managed_sites`), like the inference API's.
+
+Not covered yet: metrics and alerts for this gateway (the receiver scrapes the team's only), renewal of a
+server certificate (`renew-internal-certs.yml` knows one gateway, so `agw_listener_tls` stays off here and
+Caddy reaches it over plain HTTP on the private network), and its own copies of the probe and key-rotation
+templates. To withdraw a product's key, remove the client and its
+`agw_github_key_handouts` entry, then deploy.
 
 ## Upstream
 

@@ -1,0 +1,54 @@
+---
+# agw-seal-client-keys.yml — hand a client key to a GitHub repository without anyone seeing it.
+#
+# For each agw_github_key_handouts entry the client's key is encrypted for that repository's GitHub
+# Actions public key. Only GitHub can open the result, so the run shows it, and whoever administers the
+# repository stores it (platform/services/agentgateway/context/architecture.md, "Hand out to GitHub").
+# An entry without a repository is for a person's or a machine's own key pair: whoever holds the private
+# half opens the result.
+# The key itself is never shown or passed as an argument, and no task here writes it to a file.
+#
+# The public key decides who can read the client key. It therefore comes from site-config only, and the
+# deploy refuses the declaration as an extra var before it reaches this file.
+#
+# Caller provides: _resolved (manage-secrets), agw_github_key_handouts (checked: _agw_handout_problems).
+
+# Asked first, so a deploy, or the one a key rotation ends with, needs the package mirror only once.
+- name: "Is the encryption library GitHub's format needs installed?"
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -c, "import nacl.public"]
+  register: _agw_nacl
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: "Install the encryption library GitHub's format needs"
+  ansible.builtin.apt:
+    name: python3-nacl
+    state: present
+    update_cache: true
+  become: true
+  when: _agw_nacl.rc != 0
+
+- name: "Encrypt each handed-out client key for its GitHub repository"
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -c, "{{ lookup('ansible.builtin.file', playbook_dir ~ '/files/seal_github_secret.py') }}"]
+    stdin: "{{ {'public_key': handout.public_key, 'value': _resolved['client_' ~ handout.client]} | to_json }}"
+  loop: "{{ agw_github_key_handouts }}"
+  loop_control:
+    loop_var: handout
+    label: "{{ handout.client }}"
+  register: _agw_sealed
+  changed_when: false
+  no_log: true
+  when: not ansible_check_mode
+
+- name: "Show the encrypted client keys (only the holder of the private key can open them)"
+  ansible.builtin.debug:
+    msg: "{{ handout | combine({'encrypted_value': _agw_sealed.results[handout_index].stdout}) }}"
+  loop: "{{ agw_github_key_handouts }}"
+  loop_control:
+    loop_var: handout
+    index_var: handout_index
+    label: "{{ handout.client }}"
+  when: not ansible_check_mode

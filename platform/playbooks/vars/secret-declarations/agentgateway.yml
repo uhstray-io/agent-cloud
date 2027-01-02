@@ -553,6 +553,9 @@ _agw_image_models: >-
 # key (`agw_image_uses_vllm_key: true`); then the env renders IMAGE_API_KEY from vllm_api_key and image_api_key is
 # neither declared nor required, so nothing is copied or seeded for it.
 _agw_image_own_key: "{{ _agw_image_models | length > 0 and not (agw_image_uses_vllm_key | default(false) | bool) }}"
+# Whether the vLLM key is this gateway's own. With agw_upstream_key_service the deploy reads it from that service's
+# path, and it is neither declared nor stored here, so a rotation stores it once.
+_agw_vllm_own_key: "{{ agw_upstream_key_service | default('', true) | length == 0 }}"
 # Who may call image models: the explicit `agw_image_identities` list, plus, when `agw_image_admins` is true (default
 # false), every admin-derived identity. The same union shape as the Anthropic one, each name once.
 _agw_image_identities: >-
@@ -788,6 +791,37 @@ _agw_allowed_models_undeclared: >-
     {%- endif -%}
   {%- endfor -%}
   {{ out }}
+# What is wrong with agw_github_key_handouts (tasks/agw-seal-client-keys.yml), one sentence per fault,
+# empty when nothing is. Only an agw_clients service client is handed out: never a person's key, and
+# never an internal identity.
+_agw_handout_problems: >-
+  {%- set out = [] -%}
+  {%- set handouts = agw_github_key_handouts | default([], true) -%}
+  {%- if handouts is string or handouts is mapping or handouts is not sequence -%}
+    {%- if out.append('it must be a list of entries') -%}{%- endif -%}
+  {%- else -%}
+    {%- set people = (_agw_admin_identities + _agw_member_identities) | map(attribute='name') | list -%}
+    {%- for h in handouts -%}
+      {%- set who = 'entry #' ~ loop.index -%}
+      {%- if h is not mapping
+             or (h.keys() | sort) not in [['client', 'public_key'], ['client', 'key_id', 'public_key', 'repository', 'secret']]
+             or (h.values() | reject('string') | list | length) > 0 -%}
+        {%- if out.append(who ~ ' needs exactly client and public_key, and for GitHub also repository, secret and key_id, each as text') -%}{%- endif -%}
+      {%- else -%}
+        {%- if (h.client not in (agw_clients | default([])) or h.client in _agw_internal_identities or h.client in people)
+               and out.append(who ~ ' names "' ~ h.client ~ '", which is not a service client in agw_clients (when you remove a client, remove its entry here too)') -%}{%- endif -%}
+        {%- for field, pattern, rule in [
+              ('repository', '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$', '<owner>/<name>'),
+              ('secret', '^[A-Z_][A-Z0-9_]*$', 'an upper-case secret name'),
+              ('key_id', '^[0-9]+$', 'digits'),
+              ('public_key', '^[A-Za-z0-9+/]{43}=$', '32 bytes in base64')] -%}
+          {%- if field in h and not (h[field] is match(pattern))
+                 and out.append(who ~ ': ' ~ field ~ ' must be ' ~ rule) -%}{%- endif -%}
+        {%- endfor -%}
+      {%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {{ out }}
 # agw_db_password: the gateway's own Postgres (budget usage only) — generated
 # once, reused; a new value would orphan the existing data directory.
 # agw_oidc_cookie_seed: random seed the env template hashes into the 64-hex
@@ -799,8 +833,8 @@ _secret_definitions: >-
   {%- if agw_unified_provider_enabled | default(false) is sameas true and _existing is defined and not _agw_unified_keys_valid -%}
     {{ undef() | mandatory('Invalid unified provider credentials') }}
   {%- endif -%}
-  {{ [{'name': 'vllm_api_key', 'type': 'existing'},
-      {'name': 'agw_db_password', 'type': 'random', 'length': 32},
+  {{ ([{'name': 'vllm_api_key', 'type': 'existing'}] if _agw_vllm_own_key | bool else [])
+     + [{'name': 'agw_db_password', 'type': 'random', 'length': 32},
       {'name': 'agw_oidc_cookie_seed', 'type': 'random', 'length': 48}]
      + ([{'name': 'openrouter_api_key', 'type': 'existing'}] if _agw_openrouter_models | length > 0 else [])
      + ([{'name': 'anthropic_api_key', 'type': 'existing'}] if _agw_anthropic_models | length > 0 else [])
@@ -816,7 +850,7 @@ _secret_definitions: >-
 # without one never writes an empty field into the store. manage-secrets enforces
 # this list at deploy time and check-secrets reads it, so both agree with the deploy's own assert.
 _required_existing_secrets: >-
-  {{ (['vllm_api_key'] if agw_upstream_requires_key | default(true) | bool else [])
+  {{ (['vllm_api_key'] if agw_upstream_requires_key | default(true) | bool and _agw_vllm_own_key | bool else [])
      + (['openrouter_api_key'] if _agw_openrouter_models | length > 0 else [])
      + (['anthropic_api_key'] if _agw_anthropic_models | length > 0 else [])
      + (['image_api_key'] if _agw_image_own_key | bool else [])
