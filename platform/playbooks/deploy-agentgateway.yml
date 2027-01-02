@@ -1010,11 +1010,6 @@
         - not ansible_check_mode
         - agw_skynet_route_enabled | default(false) | bool
 
-    # Before the restart, so a missing package stops the deploy while the running gateway is untouched.
-    - name: "Encrypt the client keys handed to GitHub repositories"
-      ansible.builtin.include_tasks: tasks/agw-seal-client-keys.yml
-      when: agw_github_key_handouts | default([], true) | length > 0
-
     # Shared-key retirement (gateway task 5.1): while the grace period runs, record the shared
     # key's sha256 fingerprint once; on or after legacy_shared_expires the render above has
     # already dropped `legacy-shared`. The comparison lives in its own credential task file and
@@ -2768,6 +2763,13 @@
         _img_unproven: >-
           {{ (_keyed_img_bucket | default(false) | bool) or (_keyed_img_gen_bucket | default(false) | bool)
              or (_keyed_img_refused_bucket | default(false) | bool) }}
+
+    # After the restart and its checks: a rotate or revoke has already changed the store, so a package that
+    # cannot be installed must not keep the old key accepted. Here it only holds back the handout, and the
+    # next deploy shows it.
+    - name: "Encrypt the client keys handed to GitHub repositories"
+      ansible.builtin.include_tasks: tasks/agw-seal-client-keys.yml
+      when: agw_github_key_handouts | default([], true) | length > 0
 
     # Last: every verify task above passed (a failure stops the play before this records).
     # `verified` is false when the keyed round-trip, the MCP check, the OpenRouter or Anthropic
