@@ -98,8 +98,7 @@
 #   agw_rate_requests_per_minute_total  (optional) one global request bucket
 #   agw_rate_tokens_per_hour             (optional) per-identity token budget (needs the db)
 #   agw_upstream_key_service             (optional) read vllm_api_key from secret/services/<this service>
-#                                        instead of this gateway's own path; refused with
-#                                        legacy_shared_expires or agw_upstream_requires_key: false
+#                                        instead of this gateway's own path
 #   agw_upstream_requires_key            (default true) refuse a deploy with an empty vllm_api_key;
 #                                        false makes the key optional (still sent when present)
 #   agw_otlp_host          (optional) declared o11y Alloy OTLP host:port
@@ -228,13 +227,12 @@
           agentgateway_svc needs agw_upstream_base_url and a non-empty agw_models
           list in inventory — an empty gateway would answer 404 for every model.
 
-    # The borrowed key is another gateway's: it has to exist there, and only its own gateway may enrol it as the
-    # shared client key (the grace-period steps read this gateway's own path).
+    # The grace-period steps read this gateway's own path, so only the key's own gateway may enrol it.
     - name: "Refuse a borrowed upstream key that is optional or also enrolled as the shared client key"
       ansible.builtin.assert:
         that:
           - agw_upstream_requires_key | default(true) | bool
-          - legacy_shared_expires is not defined
+          - _legacy_expires | length == 0
         fail_msg: >-
           agw_upstream_key_service reads the vLLM key from another service's path, so it cannot be combined with
           agw_upstream_requires_key: false or legacy_shared_expires. Nothing was changed.
@@ -1007,8 +1005,8 @@
           or not (agw_upstream_requires_key | default(true) | bool)
         fail_msg: >-
           secret/services/{{ agw_upstream_key_service | default(service_name, true) }}:vllm_api_key is empty. Seed it (Seed OpenBao Key,
-          value staged by scripts/semaphore-seed-input.py) before deploying, or set
-          agw_upstream_requires_key: false for an upstream that takes no key.
+          value staged by scripts/semaphore-seed-input.py) before deploying. A gateway with its own
+          key may instead set agw_upstream_requires_key: false for an upstream that takes no key.
         success_msg: "Upstream key present (or not required by this upstream)."
 
     # The skynet token is shared-read, so manage-secrets refuses a missing KEY by name; this refuses an EMPTY

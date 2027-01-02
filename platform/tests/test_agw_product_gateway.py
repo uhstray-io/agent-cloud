@@ -130,11 +130,13 @@ def test_a_shared_upstream_key_is_read_from_the_other_path_and_not_stored_again(
         ({"agw_upstream_key_service": "agentgateway"}, False),
         ({"agw_upstream_key_service": "agentgateway", "agw_upstream_requires_key": False}, True),
         ({"agw_upstream_key_service": "agentgateway", "legacy_shared_expires": "2099-01-01"}, True),
+        ({"agw_upstream_key_service": "agentgateway", "legacy_shared_expires": ""}, False),  # no grace period
         ({"agw_upstream_requires_key": False, "legacy_shared_expires": "2099-01-01"}, False),  # its own key
     ],
 )
 def test_a_borrowed_upstream_key_is_neither_optional_nor_the_shared_client_key(tmp_path, declared, refused):
-    r = _ansible(tmp_path, {**DECLARED, **declared}, [_task(PHASE1, BORROWED)])
+    play_vars = {"_legacy_expires": PHASE1["vars"]["_legacy_expires"]}
+    r = _ansible(tmp_path, {**DECLARED, **declared}, [_task(PHASE1, BORROWED)], play_vars)
     assert (r.returncode != 0) is refused, r.stdout + r.stderr
     assert not refused or "cannot be combined with" in " ".join(r.stdout.split())
 
