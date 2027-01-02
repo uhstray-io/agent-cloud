@@ -5,8 +5,7 @@
 //! as it was. The declaration is refused as an extra var and with a missing or
 //! unknown key. The two rule lists are read from a fake Cloudflare API (`http::Server`): a 403 names
 //! that token right only, and a list passes only when it does not exist or holds the app host's rule
-//! alone. Without a declaration only a list that mixes that rule with others stops the run. A name
-//! with a record made elsewhere is refused.
+//! alone. A name with a record made elsewhere is refused. Without a declaration nothing is read.
 
 use crate::cloudflare_health_playbook::{PLAY, Run, TOKEN, ZONE, position, run, shapes, tofu_env};
 use agent_cloud_tests::http::{Mock, ResponseTemplate, Server, matchers};
@@ -80,15 +79,23 @@ fn the_app_host_needs_its_name_and_address_and_nothing_unknown() {
     no_address.as_object_mut().unwrap().remove("address");
     let mut unknown = declared();
     unknown["port"] = json!(443);
-    let out = shapes(&[no_address, unknown, json!("app.example.test")]);
+    // `false` and `[]` are no way to say "no app host": that would remove a live one.
+    let bad = [
+        no_address,
+        unknown,
+        json!("app.example.test"),
+        json!(false),
+        json!([]),
+    ];
+    let out = shapes(&bad);
     let refusal = "\"msg\": \"cloudflare_app_host must be a mapping with the keys";
-    assert_eq!(out.matches(refusal).count(), 3, "{out}");
+    assert_eq!(out.matches(refusal).count(), bad.len(), "{out}");
 }
 
 /// Runs the read and its two asserts with the fake API answering `(status, rule refs)` for the
 /// config phase and the cache phase. The run is at `-vvv`, where Ansible prints the headers of a
 /// request whose task is not `no_log`.
-fn checks(config: (u16, &[&str]), cache: (u16, &[&str]), host: Value) -> Run {
+fn checks(config: (u16, &[&str]), cache: (u16, &[&str])) -> Run {
     let server = Server::start();
     for ((phase, _, _), (status, refs)) in [(CONFIG, config), (CACHE, cache)] {
         let rules: Vec<Value> = refs.iter().map(|r| json!({"ref": r})).collect();
@@ -108,7 +115,7 @@ fn checks(config: (u16, &[&str]), cache: (u16, &[&str]), host: Value) -> Run {
         "_cf_api": server.url(),
         "_cf": {"api_token": TOKEN},
         "_zone_id": ZONE,
-        "cloudflare_app_host": host,
+        "cloudflare_app_host": declared(),
     });
     let run = run(&CHECKS, vars, &[], &["-vvv"]);
     let requests = server.requests();
@@ -129,7 +136,7 @@ fn no_rule_list_yet_and_the_own_rule_pass() {
         ((404, &[][..]), (404, &[][..])),
         ((200, &[CONFIG.1][..]), (200, &[CACHE.1][..])),
     ] {
-        let run = checks(config, cache, declared());
+        let run = checks(config, cache);
         assert!(run.success, "{}", run.out);
     }
 }
@@ -139,7 +146,7 @@ fn a_missing_right_is_named_and_the_other_is_not() {
     for (config, cache, named, other) in
         [(403, 404, CONFIG.2, CACHE.2), (404, 403, CACHE.2, CONFIG.2)]
     {
-        let run = checks((config, &[]), (cache, &[]), declared());
+        let run = checks((config, &[]), (cache, &[]));
         assert!(!run.success, "{}", run.out);
         // At -vvv the loop items print both rights, so read the assert's own sentence.
         let needs = |right: &str| format!("cloudflare_app_host needs: {right}.");
@@ -150,16 +157,13 @@ fn a_missing_right_is_named_and_the_other_is_not() {
 
 #[test]
 fn a_list_that_is_not_the_app_hosts_alone_stops_the_run() {
-    let mixed: &[&str] = &[CONFIG.1, "made-in-the-dashboard"];
-    // An empty list stops a declared run too: Cloudflare accepts no second one. The mixed list
-    // also stops a run without a declaration, which would delete it.
-    for (refs, host) in [
-        (mixed, declared()),
-        (&["made-in-the-dashboard"][..], declared()),
-        (&[][..], declared()),
-        (mixed, json!({})),
+    // An empty list too: Cloudflare accepts no second one.
+    for refs in [
+        &[CONFIG.1, "made-in-the-dashboard"][..],
+        &["made-in-the-dashboard"][..],
+        &[][..],
     ] {
-        let run = checks((200, refs), (404, &[]), host);
+        let run = checks((200, refs), (404, &[]));
         assert!(!run.success, "{refs:?}: {}", run.out);
         let named = format!("The zone's rule list in {} is not", CONFIG.0);
         assert!(run.out.contains(&named), "{refs:?}: {}", run.out);
@@ -167,15 +171,13 @@ fn a_list_that_is_not_the_app_hosts_alone_stops_the_run() {
 }
 
 #[test]
-fn without_an_app_host_other_lists_and_missing_rights_pass() {
-    for (config, cache) in [
-        ((403, &[][..]), (403, &[][..])),
-        ((200, &["made-in-the-dashboard"][..]), (200, &[][..])),
-        ((200, &[CONFIG.1][..]), (200, &[CACHE.1][..])),
-    ] {
-        let run = checks(config, cache, json!({}));
-        assert!(run.success, "{}", run.out);
-    }
+fn without_an_app_host_nothing_is_read() {
+    let server = Server::start();
+    let vars = json!({"_cf_api": server.url(), "_cf": {"api_token": TOKEN}, "_zone_id": ZONE});
+    let names = [CHECKS[0], CHECKS[1], CHECKS[2], RECORDS[0], RECORDS[1]];
+    let run = run(&names, vars, &[], &[]);
+    assert!(run.success, "{}", run.out);
+    assert!(server.requests().is_empty(), "{}", run.out);
 }
 
 /// Runs the record read and its assert with the fake API answering these `(type, comment)` records.

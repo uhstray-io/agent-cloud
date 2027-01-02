@@ -263,8 +263,8 @@ cloudflare_app_host:
 
 Removing the declaration removes the record and the rules at the next apply. Both the configuration
 rules and the cache rules of a zone are one list each, which this root creates and deletes as a
-whole. The playbook therefore refuses every run, also the removal, while one of these lists holds the app host's
-rule together with a rule made elsewhere.
+whole. The playbook therefore refuses to apply a plan that deletes one of them while it holds a rule made
+elsewhere.
 
 ### Before the first apply
 

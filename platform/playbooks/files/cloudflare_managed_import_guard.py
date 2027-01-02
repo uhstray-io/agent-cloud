@@ -1,10 +1,20 @@
 #!/usr/bin/env python3
-"""Require managed-firewall imports and updates to be isolated in saved plans."""
+"""Check a saved plan before it is applied.
+
+Exit 1: the plan is unreadable, or a managed-firewall import or update is not isolated.
+Exit 3: the plan deletes one of the app host's rule lists while it holds any other rule. A zone has
+one list per phase, so a rule made elsewhere for another name would be deleted with it.
+"""
 
 import json
 import sys
 
 MANAGED_FIREWALL = "cloudflare_ruleset.managed_firewall"
+# The app host's lists and the one rule app-host.tf puts in each.
+APP_HOST_LISTS = {
+    "cloudflare_ruleset.app_host_config[0]": "app-host-settings",
+    "cloudflare_ruleset.app_host_cache[0]": "app-host-no-cache",
+}
 
 
 def safe_saved_plan(text):
@@ -56,8 +66,23 @@ def safe_saved_plan(text):
     )
 
 
+def deletes_foreign_rules(text):
+    """Only for a plan safe_saved_plan accepted. `before` is the live list, refreshed by the plan."""
+    for change in json.loads(text)["resource_changes"]:
+        own = APP_HOST_LISTS.get(change["address"])
+        if own is None or "delete" not in change["change"]["actions"]:
+            continue
+        rules = (change["change"].get("before") or {}).get("rules") or []
+        if any(rule.get("ref") != own for rule in rules):
+            return True
+    return False
+
+
 def main():
-    return 0 if safe_saved_plan(sys.stdin.read()) else 1
+    text = sys.stdin.read()
+    if not safe_saved_plan(text):
+        return 1
+    return 3 if deletes_foreign_rules(text) else 0
 
 
 if __name__ == "__main__":

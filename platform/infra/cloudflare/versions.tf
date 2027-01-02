@@ -18,7 +18,7 @@
 # and injected by Semaphore — never in a .tf/.tfvars file.
 
 terraform {
-  required_version = ">= 1.6.0"
+  required_version = ">= 1.9.0" # validations that read other values (app-host.tf)
 
   required_providers {
     cloudflare = {
