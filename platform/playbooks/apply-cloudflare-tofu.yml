@@ -137,9 +137,10 @@
           - >-
             (_app_host | length) == 0 or
             (_app_host.keys() | difference(['unfiltered_paths', 'certificate_request', 'assistant_paths']) | sort) == ['address', 'hostname']
+          - _app_host.certificate_request is not defined or _app_host.certificate_request | default('', true) | length > 0
         fail_msg: >-
           cloudflare_app_host must be a mapping with the keys hostname and address, and optionally
-          unfiltered_paths, certificate_request and assistant_paths.
+          unfiltered_paths, assistant_paths and a certificate_request that is not empty.
 
     # mail-imports.tf is generated per run; one left by an earlier run would import stale ids.
     - name: "Remove a stale generated mail imports file"
@@ -995,7 +996,7 @@
 
     - name: "Show the app host's certificate"
       ansible.builtin.debug:
-        msg: "{{ _app_host_certificate.splitlines() or 'Not issued yet: it is made by the next apply.' }}"
+        msg: "{{ (_app_host_certificate | default('', true)).splitlines() or 'Not issued yet: it is made by the next apply.' }}"
       when: _app_host_certificate_declared | bool
 
     - name: "Judge edge-dns on the last plan"
