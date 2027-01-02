@@ -20,19 +20,21 @@ resource "cloudflare_ruleset" "custom_firewall" {
       description = "Regional Firewall Blocks"
       expression  = "(ip.geoip.country eq \"CN\") or (ip.geoip.country eq \"BY\") or (ip.geoip.country eq \"KP\") or (ip.geoip.country eq \"RU\") or (ip.geoip.country eq \"SA\") or (ip.geoip.country eq \"AF\") or (ip.geoip.country eq \"IR\") or (ip.geoip.country eq \"SY\") or (ip.geoip.country eq \"BR\") or (ip.geoip.country eq \"CO\") or (ip.geoip.country eq \"SV\")"
     },
+    # app-host.tf can except declared paths of the app host from this rule and the next. Both added
+    # texts are empty while none is declared, and the exception can never match another name.
     {
       ref         = "882488a5afd543eebc0037d22fcb1754"
       action      = "block"
       enabled     = true
       description = "Block AI Scrapers and Crawlers rule"
-      expression  = "(cf.verified_bot_category eq \"AI Crawler\") or (cf.verified_bot_category eq \"AI Assistant\") or (cf.verified_bot_category eq \"AI Search\")"
+      expression  = "${local.app_host_assistant_open}(cf.verified_bot_category eq \"AI Crawler\") or (cf.verified_bot_category eq \"AI Assistant\") or (cf.verified_bot_category eq \"AI Search\")${local.app_host_assistant_close}"
     },
     {
       ref         = "[CF AI Audit]"
       action      = "block"
       enabled     = true
       description = "AI Audit - Block AI bots by User Agent"
-      expression  = "(http.user_agent contains \"bingbot\") or (http.user_agent contains \"ChatGPT-User\") or (http.user_agent contains \"Googlebot\") or (http.user_agent contains \"meta-externalfetcher\") or (http.user_agent contains \"MistralAI-User\") or (http.user_agent contains \"OAI-SearchBot\") or (http.user_agent contains \"Perplexity-User\") or (http.user_agent contains \"PerplexityBot\") or (http.user_agent contains \"ProRataInc\")"
+      expression  = "${local.app_host_assistant_open}(http.user_agent contains \"bingbot\") or (http.user_agent contains \"ChatGPT-User\") or (http.user_agent contains \"Googlebot\") or (http.user_agent contains \"meta-externalfetcher\") or (http.user_agent contains \"MistralAI-User\") or (http.user_agent contains \"OAI-SearchBot\") or (http.user_agent contains \"Perplexity-User\") or (http.user_agent contains \"PerplexityBot\") or (http.user_agent contains \"ProRataInc\")${local.app_host_assistant_close}"
     },
     {
       ref         = "48c8a0a15cc64245a27285d298db0f32"

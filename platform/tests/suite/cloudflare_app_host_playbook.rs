@@ -59,8 +59,9 @@ fn declared() -> Value {
     })
 }
 
-fn with_request() -> Value {
+fn with_every_option() -> Value {
     let mut host = declared();
+    host["assistant_paths"] = json!(["/mcp"]);
     host["certificate_request"] = json!("-----BEGIN CERTIFICATE REQUEST-----\n");
     host
 }
@@ -99,7 +100,7 @@ fn the_app_host_needs_its_name_and_address_and_nothing_unknown() {
         .remove("unfiltered_paths");
     let out = shapes(&[
         declared(),
-        with_request(),
+        with_every_option(),
         without_paths,
         json!({}),
         json!(null),
@@ -229,7 +230,7 @@ fn a_certificate_request_needs_a_third_right() {
             "_cf": {"api_token": TOKEN},
             "_zone_id": ZONE,
             "_app_host_rules_read": {"results": []},
-            "cloudflare_app_host": with_request(),
+            "cloudflare_app_host": with_every_option(),
         });
         let run = run(&[CERTIFICATE, CHECKS[1]], vars, &[], &["-vvv"]);
         assert_eq!(server.requests().len(), 1, "{}", run.out);
@@ -273,7 +274,7 @@ fn the_certificate_is_shown_and_nothing_else_of_the_plan() {
         })
     })
     .collect();
-    let vars = json!({"cloudflare_app_host": with_request()});
+    let vars = json!({"cloudflare_app_host": with_every_option()});
     let run = run(&[], vars, &cases, &["-vvv"]);
     assert!(run.success, "{}", run.out);
     for (shown, times) in [
