@@ -469,6 +469,58 @@ cannot use), `firewall_deny_egress`, and optionally
 it — note that every legitimate target sits *inside* that prefix, so a guard phrased as
 "reject anything within an SSH CIDR" would reject every valid entry.
 
+## Adding a host to the pool
+
+A host is added by declaration only; no playbook changes. Declare it in a **child group of its
+own** under `github_runner_svc`, named `<name>_svc`:
+
+```yaml
+github_runner_svc:
+  children:
+    <name>_svc:
+      hosts:
+        <host>: { ... }   # vm_* and github_runner_name only; the rest is inherited
+```
+
+The child group is what protects the hosts that already take jobs. Every step below except 6
+takes its target from the survey, so with `<name>_svc` it reaches the new host alone. With
+`github_runner_svc` the same step runs on the whole pool, and a deploy there may restart a
+runner. A child host inherits the group's settings, and the scheduled just-in-time stock run
+skips it while it is on the persistent lifecycle.
+
+Use the `(Dev)` templates, in this order. Stop at the first failure.
+
+| # | Template | Values |
+|---|---|---|
+| 1 | Validate Proxmox Cluster | none; the node needs room for the declaration, and the vmid must be unused |
+| 2 | Allocate NetBox IP | `prefix`, `reserve=true`, `assignments` with the declared address. The only step that checks the address against the router's live DHCP ranges |
+| 3 | Validate Address Free | `target_service=<name>` |
+| 4 | Provision VM | `target_service=<name>`; dry run first. A node other than the template's is reached by a clone on the template's node and an offline move |
+| 5 | Verify Host Access, Distribute SSH Keys, Verify Host Access, Harden SSH, Verify Host Access, Apply Firewall | `target_service=<name>_svc` each |
+| 6 | Grow GitHub Runner Root | `expected_repository_sha`. **Runs on the whole pool**: dry run first, and continue only when every older host reports "Nothing to grow" |
+| 7 | Install Podman | `target_service=<name>_svc` |
+| 8 | Deploy GitHub Runner | `target_service=<name>_svc`, `service_branch=dev`. Registers the host; it takes jobs from here on |
+
+Steps 1 to 4 take the service name without `_svc`, steps 5 to 8 the group name. Step 6 comes
+before 7 because a fresh root has under 1 GiB free. Afterwards add the VM to the boot list
+(`proxmox_vm_boot`) and run Converge Proxmox VM Boot; that play refuses a declared VM that does
+not exist yet, so the entry cannot come earlier.
+
+## Removing a host
+
+1. Wait until the host runs no job. Destroying the VM loses a running job, and GitHub offers
+   the runner new work until the VM is gone.
+2. Run **Destroy VM (Dev)** with `target_service=<name>` and `confirm_destroy=<vmid>`, dry run
+   first. It refuses unless vmid, name and node all match the declaration. A host declared
+   directly in `github_runner_svc` needs `target_service=github_runner` and `target_host=<host>`.
+3. Remove the host from the inventory, the boot list and the VM ledger, and sync the inventory.
+4. The runner's record stays in the organisation as offline and takes no jobs. An organisation
+   owner can delete it in the runner settings; GitHub removes a persistent runner that has not
+   connected for more than 14 days by itself.
+
+To bring the host back, run steps 4 to 8 above again: the registration replaces the old record
+of the same name.
+
 ## Gotchas that cost real time
 
 - **`acl` is required.** Every step runs as the unprivileged account, and Ansible needs
@@ -526,7 +578,9 @@ it — note that every legitimate target sits *inside* that prefix, so a guard p
    resets only when the account should have no process at all. A stop of the unit is not a per-job reaper:
    it ends every process in the unit's cgroup, a leftover of a finished job included,
    because none of them belongs to a running runner any more (`KillMode=mixed`).
-2. Both hosts are on one hypervisor node. The cluster has no shared image storage and the
-   only Ubuntu template is node-local, so Proxmox refuses a cross-node clone. Node
-   separation needs a second template.
-3. The pool is fixed at two. Growth is a declaration plus a run; there is no autoscaling.
+2. `gh-runner-01` and `gh-runner-02` are on one hypervisor node. They were placed when
+   Provision VM could not yet reach another node: the only Ubuntu template is node-local and
+   Proxmox refuses a cross-node clone. Provision VM now clones on the template's node and moves
+   the new VM offline, so a new host can go on any node with room.
+3. The pool has the declared size. Growth is a declaration plus a run ("Adding a host to the
+   pool"); there is no autoscaling.
