@@ -7,7 +7,9 @@
 //! that token right only, and a list passes only when it does not exist or holds the app host's rule
 //! alone. A name with a record made elsewhere is refused. Without a declaration nothing is read.
 
-use crate::cloudflare_health_playbook::{PLAY, Run, TOKEN, ZONE, position, run, shapes, tofu_env};
+use crate::cloudflare_health_playbook::{
+    PLAY, Run, TOKEN, ZONE, position, run, shapes, task, tofu_env,
+};
 use agent_cloud_tests::http::{Mock, ResponseTemplate, Server, matchers};
 use agent_cloud_tests::{seed, text};
 use serde_json::{Value, json};
@@ -40,6 +42,15 @@ const SHOW_CERTIFICATE: [&str; 2] = [
 const RECORDS: [&str; 2] = [
     "Read the address records the app host's name already has",
     "Refuse a name that another record already uses",
+];
+/// Every read and refusal that needs the API, in the order they run.
+const BEFORE_WRITES: [&str; 6] = [
+    CHECKS[0],
+    CERTIFICATE,
+    CHECKS[1],
+    CHECKS[2],
+    RECORDS[0],
+    RECORDS[1],
 ];
 
 fn declared() -> Value {
@@ -197,16 +208,7 @@ fn a_list_that_is_not_the_app_hosts_alone_stops_the_run() {
 fn without_an_app_host_nothing_is_read() {
     let server = Server::start();
     let vars = json!({"_cf_api": server.url(), "_cf": {"api_token": TOKEN}, "_zone_id": ZONE});
-    let names = [
-        CHECKS[0],
-        CERTIFICATE,
-        CHECKS[1],
-        CHECKS[2],
-        RECORDS[0],
-        RECORDS[1],
-        SHOW_CERTIFICATE[0],
-        SHOW_CERTIFICATE[1],
-    ];
+    let names = [&BEFORE_WRITES[..], &SHOW_CERTIFICATE].concat();
     let run = run(&names, vars, &[], &[]);
     assert!(run.success, "{}", run.out);
     assert!(server.requests().is_empty(), "{}", run.out);
@@ -240,36 +242,54 @@ fn a_certificate_request_needs_a_third_right() {
 }
 
 /// The certificate is shown from the plan after the apply, else from the first plan. Nothing else of
-/// a plan is: it holds the server's address.
+/// a plan is: it holds the server's address. The cases run in one play, each over the last one's fact.
 #[test]
 fn the_certificate_is_shown_and_nothing_else_of_the_plan() {
     let plan = |certificate: Value| {
-        let resources = json!([
-            {"address": "cloudflare_dns_record.app_host[0]", "values": {"content": "192.0.2.77"}},
-            {"address": "cloudflare_origin_ca_certificate.app_host[0]",
-             "values": {"certificate": certificate}},
-        ]);
-        let stdout = json!({"planned_values": {"root_module": {"resources": resources}}});
+        let resources = json!([{"address": "cloudflare_dns_record.app_host[0]", "values": {"content": "192.0.2.77"}}]);
+        // tofu leaves the value out while it is unknown.
+        let stdout = json!({"planned_values": {
+            "outputs": {"app_host_certificate": certificate},
+            "root_module": {"resources": resources},
+        }});
         json!({"rc": 0, "stdout": stdout.to_string()})
     };
-    let issued = plan(json!("first-line\nsecond-line\n"));
+    let issued =
+        |name: &str| plan(json!({"sensitive": false, "value": format!("first\n{name}\n")}));
+    let unknown = plan(json!({"sensitive": false}));
     let skipped = json!({"skipped": true});
-    for (first, after_apply, shown) in [
-        (plan(json!(null)), issued.clone(), "\"second-line\""),
-        (issued, skipped.clone(), "\"second-line\""),
-        (plan(json!(null)), skipped.clone(), "Not issued yet"),
-        (skipped.clone(), skipped, "Not issued yet"),
+    let cases: Vec<Value> = [
+        (unknown.clone(), issued("after-the-apply")),
+        (issued("from-the-plan"), skipped.clone()),
+        (unknown, skipped.clone()),
+        (skipped.clone(), skipped),
+    ]
+    .iter()
+    .flat_map(|(first, after_apply)| {
+        SHOW_CERTIFICATE.map(|name| {
+            let mut copy = task(name);
+            copy["vars"]["_tf_show_plan"] = first.clone();
+            copy["vars"]["_tf_show_verify"] = after_apply.clone();
+            copy
+        })
+    })
+    .collect();
+    let vars = json!({"cloudflare_app_host": with_every_option()});
+    let run = run(&[], vars, &cases, &["-vvv"]);
+    assert!(run.success, "{}", run.out);
+    for (shown, times) in [
+        ("\"after-the-apply\"", 1),
+        ("\"from-the-plan\"", 1),
+        ("\"msg\": \"Not issued yet", 2),
     ] {
-        let vars = json!({
-            "_tf_show_plan": first,
-            "_tf_show_verify": after_apply,
-            "cloudflare_app_host": with_every_option(),
-        });
-        let run = run(&SHOW_CERTIFICATE, vars, &[], &["-vvv"]);
-        assert!(run.success, "{}", run.out);
-        assert!(run.out.contains(shown), "{shown}: {}", run.out);
-        seed::assert_never_printed(&run.out, &[("address", "192.0.2.77")]);
+        assert_eq!(
+            run.out.matches(shown).count(),
+            times,
+            "{shown}: {}",
+            run.out
+        );
     }
+    seed::assert_never_printed(&run.out, &[("address", "192.0.2.77")]);
 }
 
 /// Runs the record read and its assert with the fake API answering these `(type, comment)` records.
@@ -320,17 +340,15 @@ fn a_name_with_a_record_made_elsewhere_is_refused() {
 /// A refusal must leave no generated file behind, so the asserts come before both writes.
 #[test]
 fn everything_is_checked_before_anything_is_written() {
-    let order = [
-        CHECKS[0],
-        CERTIFICATE,
-        CHECKS[1],
-        CHECKS[2],
-        RECORDS[0],
-        RECORDS[1],
+    let writes = [
         "Write the generated mail imports file",
         "Write the R2 backend config",
-    ]
-    .map(position);
+    ];
+    let order: Vec<usize> = BEFORE_WRITES
+        .into_iter()
+        .chain(writes)
+        .map(position)
+        .collect();
     assert!(order.is_sorted(), "{order:?}");
 }
 
@@ -354,19 +372,21 @@ fn the_playbook_knows_the_rules_by_the_names_tofu_gives_them() {
     }
 }
 
-/// The playbook finds the certificate by its tofu address, and the name goes live only with it. No
-/// CI job runs `tofu test`, so the two settings a plan does not show are read from the text here.
+/// The playbook reads the certificate from a tofu output, and the name goes live only with it. No CI
+/// job runs `tofu test`, so the two settings a plan does not show are read from the text here.
 #[test]
-fn the_certificate_has_the_address_the_playbook_reads_and_comes_before_the_record() {
+fn the_certificate_is_the_output_the_playbook_reads_and_comes_before_the_record() {
     let app_host_tf = text::read("platform/infra/cloudflare/app-host.tf");
+    assert!(app_host_tf.contains("\noutput \"app_host_certificate\" {"));
     let resource = |head: &str| {
-        let start = app_host_tf.find(head).unwrap_or_else(|| panic!("{head}"));
-        let body = &app_host_tf[start..];
-        &body[..body.find("\n}").unwrap()]
+        app_host_tf
+            .split("\nresource ")
+            .find(|r| r.starts_with(head))
+            .unwrap_or_else(|| panic!("{head}"))
     };
-    let certificate = resource("resource \"cloudflare_origin_ca_certificate\" \"app_host\" {");
+    let certificate = resource("\"cloudflare_origin_ca_certificate\" \"app_host\" {");
     assert!(certificate.contains("create_before_destroy = true"));
-    let record = resource("resource \"cloudflare_dns_record\" \"app_host\" {");
+    let record = resource("\"cloudflare_dns_record\" \"app_host\" {");
     let (_, after) = record.split_once("depends_on = [").unwrap();
     assert!(after.contains("cloudflare_origin_ca_certificate.app_host,"));
 }

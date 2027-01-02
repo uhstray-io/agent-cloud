@@ -188,6 +188,11 @@ resource "cloudflare_origin_ca_certificate" "app_host" {
   }
 }
 
+# The playbook shows this value, and nothing else of a plan.
+output "app_host_certificate" {
+  value = one(cloudflare_origin_ca_certificate.app_host[*].certificate)
+}
+
 # Last, so the name reaches the app's server only once everything above is in place.
 resource "cloudflare_dns_record" "app_host" {
   count = local.app_host_count

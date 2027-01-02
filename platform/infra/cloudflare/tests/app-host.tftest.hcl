@@ -20,6 +20,10 @@ run "undeclared" {
     condition     = cloudflare_ruleset.custom_firewall.rules[1].expression == "(cf.verified_bot_category eq \"AI Crawler\") or (cf.verified_bot_category eq \"AI Assistant\") or (cf.verified_bot_category eq \"AI Search\")" && cloudflare_ruleset.custom_firewall.rules[2].expression == "(http.user_agent contains \"bingbot\") or (http.user_agent contains \"ChatGPT-User\") or (http.user_agent contains \"Googlebot\") or (http.user_agent contains \"meta-externalfetcher\") or (http.user_agent contains \"MistralAI-User\") or (http.user_agent contains \"OAI-SearchBot\") or (http.user_agent contains \"Perplexity-User\") or (http.user_agent contains \"PerplexityBot\") or (http.user_agent contains \"ProRataInc\")"
     error_message = "the AI blocks changed undeclared"
   }
+  assert {
+    condition     = output.app_host_certificate == null
+    error_message = "the certificate output is set undeclared, so every plan would show a change"
+  }
 }
 run "declared" {
   command = plan

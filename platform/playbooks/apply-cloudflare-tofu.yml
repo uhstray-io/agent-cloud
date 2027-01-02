@@ -137,7 +137,7 @@
           - >-
             (_app_host | length) == 0 or
             (_app_host.keys() | difference(['unfiltered_paths', 'certificate_request', 'assistant_paths']) | sort) == ['address', 'hostname']
-          - _app_host.certificate_request is not defined or _app_host.certificate_request | default('', true) | length > 0
+          - ('certificate_request' not in _app_host) or (_app_host_certificate_declared | bool)
         fail_msg: >-
           cloudflare_app_host must be a mapping with the keys hostname and address, and optionally
           unfiltered_paths, assistant_paths and a certificate_request that is not empty.
@@ -704,7 +704,7 @@
 
             - name: "Check managed firewall plan isolation"
               ansible.builtin.command:
-                argv: ["{{ ansible_playbook_python }}", "{{ _managed_import_guard_script }}"]
+                argv: ["{{ ansible_playbook_python }}", "{{ _managed_import_guard_script }}", "{{ _app_host_phases | to_json }}"]
                 stdin: "{{ _tf_show_plan.stdout }}"
                 stdin_add_newline: false
               register: _managed_import_check
@@ -983,10 +983,8 @@
       ansible.builtin.set_fact:
         _app_host_certificate: >-
           {%- if _show is not skipped and (_show.rc | default(1)) == 0 -%}
-          {%- for r in (_show.stdout | from_json).planned_values.root_module.resources | default([])
-              if r.address == 'cloudflare_origin_ca_certificate.app_host[0]' -%}
-          {{ r['values'].certificate | default('', true) }}
-          {%- endfor -%}{%- endif -%}
+          {{ (_show.stdout | from_json).planned_values.outputs.app_host_certificate.value | default('', true) }}
+          {%- endif -%}
       vars:
         _show: >-
           {{ _tf_dry_result.show if ansible_check_mode
