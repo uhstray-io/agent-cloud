@@ -807,13 +807,14 @@ _agw_handout_problems: >-
       {%- else -%}
         {%- if (h.client not in (agw_clients | default([])) or h.client in _agw_internal_identities or h.client in people)
                and out.append(who ~ ' names "' ~ h.client ~ '", which is not a service client in agw_clients') -%}{%- endif -%}
-        {%- if 'repository' in h and not (h.repository is match('^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$'))
-               and out.append(who ~ ': repository must be <owner>/<name>') -%}{%- endif -%}
-        {%- if 'secret' in h and not (h.secret is match('^[A-Z_][A-Z0-9_]*$'))
-               and out.append(who ~ ': secret must be an upper-case secret name') -%}{%- endif -%}
-        {%- if 'key_id' in h and not (h.key_id is match('^[0-9]+$')) and out.append(who ~ ': key_id must be digits') -%}{%- endif -%}
-        {%- if not (h.public_key is match('^[A-Za-z0-9+/]{43}=$'))
-               and out.append(who ~ ': public_key must be 32 bytes in base64') -%}{%- endif -%}
+        {%- for field, pattern, rule in [
+              ('repository', '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$', '<owner>/<name>'),
+              ('secret', '^[A-Z_][A-Z0-9_]*$', 'an upper-case secret name'),
+              ('key_id', '^[0-9]+$', 'digits'),
+              ('public_key', '^[A-Za-z0-9+/]{43}=$', '32 bytes in base64')] -%}
+          {%- if field in h and not (h[field] is match(pattern))
+                 and out.append(who ~ ': ' ~ field ~ ' must be ' ~ rule) -%}{%- endif -%}
+        {%- endfor -%}
       {%- endif -%}
     {%- endfor -%}
   {%- endif -%}

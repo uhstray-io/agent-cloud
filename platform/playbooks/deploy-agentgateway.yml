@@ -268,18 +268,8 @@
           Merged once, migration overlap (platform_admins and agw_clients): {{ _agw_identity_overlap | join(', ') }}.
       when: _agw_identity_overlap | length > 0
 
-    # Whoever holds the private half of a declared public key can read that client key, so the
-    # declaration is a reviewed change in site-config, never an input of one launch.
-    - name: "Refuse the GitHub key handouts as an extra var"
-      ansible.builtin.assert:
-        that: "'agw_github_key_handouts' not in ('' | extra_var_names)"
-        fail_msg: "agw_github_key_handouts is declared in inventory only (site-config), never as an extra var."
-
-    - name: "Refuse a malformed GitHub key handout"
-      ansible.builtin.assert:
-        that: _agw_handout_problems | length == 0
-        fail_msg: "agw_github_key_handouts cannot be used: {{ _agw_handout_problems | join('; ') }}."
-        quiet: true
+    - name: "Refuse GitHub key handouts that cannot be used"
+      ansible.builtin.include_tasks: tasks/agw-handout-inputs.yml
 
     # Names are interpolated into YAML, JSON (the secret definitions) and a CEL
     # string literal; restrict them to a charset that is inert in all three.
@@ -2789,11 +2779,19 @@
              or (_keyed_img_refused_bucket | default(false) | bool) }}
 
     # After the restart and its checks: a rotate or revoke has already changed the store, so a package that
-    # cannot be installed must not keep the old key accepted. Here it only holds back the handout, and the
-    # next deploy shows it.
+    # cannot be installed must not keep the old key accepted. Nor may it stop what follows here or in
+    # manage-agentgateway-client-key.yml, which then removes the config that still enrols the old key.
     - name: "Encrypt the client keys handed to GitHub repositories"
-      ansible.builtin.include_tasks: tasks/agw-seal-client-keys.yml
       when: agw_github_key_handouts | default([], true) | length > 0
+      block:
+        - name: "Encrypt and show each handed-out client key"
+          ansible.builtin.include_tasks: tasks/agw-seal-client-keys.yml
+      rescue:
+        - name: "Warn that no client key was handed out"
+          ansible.builtin.debug:
+            msg: >-
+              WARNING: the client keys of agw_github_key_handouts were NOT handed out: {{ ansible_failed_task.name }}
+              failed. The gateway itself is deployed and checked. Fix the cause and deploy again.
 
     # Last: every verify task above passed (a failure stops the play before this records).
     # `verified` is false when the keyed round-trip, the MCP check, the OpenRouter or Anthropic

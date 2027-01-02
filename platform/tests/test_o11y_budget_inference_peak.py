@@ -36,13 +36,14 @@ QUERIES = {
         'count(count_over_time(agentgateway_requests_total{job="agentgateway",identity="legacy-shared"}[7d])) '
         'or 0 * count(count_over_time(agentgateway_requests_total{job="agentgateway"}[7d]))'
     ),
-    **{
-        f"shared_key_requests_{span}": (
-            f'sum(increase(agentgateway_requests_total{{job="agentgateway",identity="legacy-shared"}}[{span}])) '
-            f'or 0 * sum(increase(agentgateway_requests_total{{job="agentgateway"}}[{span}]))'
-        )
-        for span in ("7d", "24h")
-    },
+    "shared_key_requests_7d": (
+        'sum(increase(agentgateway_requests_total{job="agentgateway",identity="legacy-shared"}[7d])) '
+        'or 0 * sum(increase(agentgateway_requests_total{job="agentgateway"}[7d]))'
+    ),
+    "shared_key_requests_24h": (
+        'sum(increase(agentgateway_requests_total{job="agentgateway",identity="legacy-shared"}[24h])) '
+        'or 0 * sum(increase(agentgateway_requests_total{job="agentgateway"}[24h]))'
+    ),
 }
 
 READ = "Read seven-day inference usage from vLLM and the gateway"
