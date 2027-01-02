@@ -1,0 +1,70 @@
+---
+# deploy-product-gateway.yml — deploy the second agentgateway, for products whose users are outside the
+# team ("Deploy Product Gateway (Dev)").
+#
+# The same plays as the team's gateway (deploy-agentgateway.yml), on a machine of their own and with
+# their own secrets, keys, database and logs. A product is one client here, never one of its users.
+#
+#   1. refuse an empty group, and a declaration that would mix the two gateways
+#   2. deploy-agentgateway.yml on agentgateway_product_svc
+#
+# Inventory: agentgateway_product_svc (one host). What it declares, and what it must leave off, is in
+# platform/services/agentgateway/context/architecture.md, "Product gateway".
+#
+# Run through Semaphore, never by hand on the VM.
+
+# An extra var outranks every value this playbook computes, so refuse any that sets an
+# internal (underscore-prefixed) name before anything runs (refuse-internal-extra-vars.yml).
+- name: "Refuse extra vars that set internal names"
+  ansible.builtin.import_playbook: refuse-internal-extra-vars.yml
+
+- name: "Pre-flight"
+  ansible.builtin.import_playbook: preflight-target-group.yml
+  vars:
+    preflight_group: agentgateway_product_svc
+    preflight_group_expected: agentgateway_product_svc
+
+- name: "Product gateway: keep it apart from the team's"
+  hosts: agentgateway_product_svc
+  gather_facts: false
+  become: false
+  any_errors_fatal: true
+  tasks:
+    - name: "Require its own machine and its own secrets path"
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname not in groups['agentgateway_svc'] | default([])
+          - service_name | default('agentgateway') != 'agentgateway'
+        fail_msg: >-
+          agentgateway_product_svc needs exactly one host that is not in agentgateway_svc, with a
+          service_name other than agentgateway: that name is the team gateway's secrets path. Nothing was changed.
+        quiet: true
+
+    # Each of these belongs to the team: its people, its paid providers, its tools, its admin UI or the
+    # shared key. agw_ui_enabled defaults to true, so it has to be declared false.
+    - name: "Require the team's features to be off"
+      ansible.builtin.assert:
+        that:
+          - not (agw_ui_enabled | default(true) | bool)
+          - not (agw_mcp_enabled | default(false) | bool)
+          - not (agw_skynet_route_enabled | default(false) | bool)
+          - not (agw_decision_route_enabled | default(false) | bool)
+          - not (agw_unified_provider_enabled | default(false) | bool)
+          - not (agw_admin_identities_enabled | default(false) | bool)
+          - agw_group_members | default([], true) | length == 0
+          - agw_personal_sso is not defined
+          - legacy_shared_expires is not defined
+          - agw_models | default([]) | selectattr('provider', 'defined') | list | length == 0
+        fail_msg: >-
+          The product gateway serves our own chat models to products and nothing else. Declare
+          agw_ui_enabled: false, and leave out MCP, the skynet and decision routes, the unified provider,
+          admin and group identities, personal SSO, legacy_shared_expires and every model with a provider.
+          Nothing was changed.
+        quiet: true
+
+- name: "Product gateway: deploy"
+  ansible.builtin.import_playbook: deploy-agentgateway.yml
+  vars:
+    _extra_var_guard_nested: true
+    agw_hosts: agentgateway_product_svc

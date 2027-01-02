@@ -96,6 +96,8 @@
 #                          and the deploy fails until vllm_api_key is rotated. Absent = no identity
 #   agw_rate_requests_per_minute_total  (optional) one global request bucket
 #   agw_rate_tokens_per_hour             (optional) per-identity token budget (needs the db)
+#   agw_upstream_key_service             (optional) read vllm_api_key from secret/services/<this service>
+#                                        instead of this gateway's own path
 #   agw_upstream_requires_key            (default true) refuse a deploy with an empty vllm_api_key;
 #                                        false makes the key optional (still sent when present)
 #   agw_otlp_host          (optional) declared o11y Alloy OTLP host:port
@@ -138,15 +140,34 @@
 # missing group looks exactly like a deploy that worked (preflight-target-group.yml
 # header; seen on this very playbook 2026-09-17: three "no hosts matched", task green,
 # zero containers).
-- name: "Pre-flight"
-  ansible.builtin.import_playbook: preflight-target-group.yml
-  vars:
-    preflight_group: agentgateway_svc
-    preflight_group_expected: agentgateway_svc
+# The guard is inline because it must read the same variable as the plays below. agw_hosts is set
+# only by an importing playbook (deploy-product-gateway.yml); as an extra var it would send the team's
+# deploy to another machine, so it is refused.
+- name: "Pre-flight: the target group is declared and populated"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: "Refuse the target group as an extra var"
+      ansible.builtin.assert:
+        that: "'agw_hosts' not in ('' | extra_var_names)"
+        fail_msg: "agw_hosts is set by the importing playbook only, never as an extra var."
+        quiet: true
+
+    - name: "Require the inventory to have parsed"
+      ansible.builtin.include_tasks: tasks/require-parsed-inventory.yml
+
+    - name: "Refuse an empty or undeclared target group"
+      ansible.builtin.assert:
+        that: groups[agw_hosts | default('agentgateway_svc')] | default([]) | length > 0
+        fail_msg: >-
+          {{ agw_hosts | default('agentgateway_svc') }} is not a populated inventory group, so this deploy
+          would do nothing and report success. Declare its host in site-config.
 
 # ── Phase 1: Place repo + secrets + rendered config ────────────────────────
 - name: "Phase 1: Place repo + manage agentgateway secrets"
-  hosts: agentgateway_svc
+  hosts: "{{ agw_hosts | default('agentgateway_svc') }}"
   gather_facts: false
   become: false
   vars_files:
@@ -156,7 +177,9 @@
     _monorepo_dir: "{{ local_monorepo_dir | default('/home/' ~ (ansible_user | default('deploy')) ~ '/agent-cloud') }}"
     _deploy_dir: "{{ _monorepo_dir }}/{{ monorepo_deploy_path }}"
     # The shipped MCP target schemas, on the controller beside config.yaml.j2 (the template src's directory).
-    _agw_mcp_schema_dir: "{{ playbook_dir ~ '/../services/' ~ service_name ~ '/deployment/mcp-schemas' }}"
+    _agw_mcp_schema_dir: "{{ playbook_dir }}/../services/agentgateway/deployment/mcp-schemas"
+    # Every gateway renders the same templates; service_name only names its own secrets path.
+    _templates_src: "{{ playbook_dir }}/../services/agentgateway/deployment/templates"
     _branch: "{{ service_branch | default('main') }}"
     _bao_url: "{{ openbao_addr | default('') }}"
     _tls: "{{ agw_listener_tls | default(false) | bool }}"
@@ -184,8 +207,11 @@
     # Skipped with agw_ui_enabled: false, so /v1 deploys before that client exists.
     # The skynet route's backend token (agentgateway task 3.3) is skynet's own secret, read the same way and
     # only while the route is enabled: a missing key stops manage-secrets by name, so skynet deploys first.
+    # With agw_upstream_key_service the upstream key is another gateway's, so a rotation stores it once.
     _shared_reads: >-
-      {{ ([{'from_service': 'authentik', 'read_keys': ['agentgateway_oidc_client_secret']}]
+      {{ ([{'from_service': agw_upstream_key_service, 'read_keys': ['vllm_api_key']}]
+          if agw_upstream_key_service | default('', true) | length > 0 else [])
+         + ([{'from_service': 'authentik', 'read_keys': ['agentgateway_oidc_client_secret']}]
           if (agw_ui_enabled | default(true) | bool) else [])
          + ([{'from_service': 'skynet', 'read_keys': ['api_token']}]
           if (agw_skynet_route_enabled | default(false) | bool) else []) }}
@@ -989,9 +1015,11 @@
     # undefined, defaulted to '' and refused every keyed upstream (Semaphore task 1177).
     - name: "Refuse to deploy without the upstream key when the upstream requires one"
       ansible.builtin.assert:
-        that: (_resolved.vllm_api_key | default('') | length > 0) or not (agw_upstream_requires_key | default(true) | bool)
+        that: >-
+          ((_shared | default({})).vllm_api_key | default(_resolved.vllm_api_key | default(''), true) | length > 0)
+          or not (agw_upstream_requires_key | default(true) | bool)
         fail_msg: >-
-          secret/services/{{ service_name }}:vllm_api_key is empty. Seed it (Seed OpenBao Key,
+          secret/services/{{ agw_upstream_key_service | default(service_name, true) }}:vllm_api_key is empty. Seed it (Seed OpenBao Key,
           value staged by scripts/semaphore-seed-input.py) before deploying, or set
           agw_upstream_requires_key: false for an upstream that takes no key.
         success_msg: "Upstream key present (or not required by this upstream)."
@@ -1093,7 +1121,7 @@
 
 # ── Phase 2: Container lifecycle ────────────────────────────────────────────
 - name: "Phase 2: Start agentgateway"
-  hosts: agentgateway_svc
+  hosts: "{{ agw_hosts | default('agentgateway_svc') }}"
   gather_facts: false
   become: false
   vars_files:
@@ -1178,7 +1206,7 @@
 # The compose-network probes address the gateway by IP (gateway-addr.sh): by name,
 # a VM named `agentgateway` resolved it to the db container itself (task 1215).
 - name: "Phase 3: Verify agentgateway"
-  hosts: agentgateway_svc
+  hosts: "{{ agw_hosts | default('agentgateway_svc') }}"
   gather_facts: false
   become: false
   # agw_identities for the default verifying identity below (a play's vars_files do not cross plays).
@@ -1290,6 +1318,8 @@
         - not ansible_check_mode
         - groups.get('o11y_svc', []) | length == 1
         - hostvars[groups['o11y_svc'][0]].agentgateway_metrics_address is defined
+        # The receiver scrapes the team's gateway only, so its sample says nothing about another one.
+        - inventory_hostname in groups['agentgateway_svc'] | default([])
 
     - name: "Require the receiver to collect the restarted gateway"
       ansible.builtin.command:
@@ -1319,6 +1349,7 @@
         - not ansible_check_mode
         - groups.get('o11y_svc', []) | length == 1
         - hostvars[groups['o11y_svc'][0]].agentgateway_metrics_address is defined
+        - inventory_hostname in groups['agentgateway_svc'] | default([])
 
     # All three probes below go through the one gateway probe path (tasks/agw-probe.yml, task
     # 6.1a): a `uri` call from this host to the published port. With listener TLS it presents
@@ -2789,7 +2820,7 @@
 # Last on purpose: a failure here must not stop Phase 2 from removing the expired identity from
 # the running gateway. Reads only the booleans Phase 1's credential task set.
 - name: "Phase 4: Shared-key retirement verdict"
-  hosts: agentgateway_svc
+  hosts: "{{ agw_hosts | default('agentgateway_svc') }}"
   gather_facts: false
   become: false
   tasks:

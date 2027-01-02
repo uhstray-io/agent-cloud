@@ -253,6 +253,41 @@ after that date drops `legacy-shared`, and fails until the vLLM key has been rot
 If the key is rotated before the date, the grace-period probe is skipped rather than reporting a
 false failure (#631).
 
+## Product gateway
+
+A second agentgateway for products whose users are outside the team, so their traffic shares no
+machine, key, database or log with the team's. `Deploy Product Gateway (Dev)`
+(`deploy-product-gateway.yml`) runs the plays of `deploy-agentgateway.yml` on the group
+`agentgateway_product_svc`. Not deployed yet: it needs a VM and its declaration in site-config.
+
+A product is one client with one key and one budget. The gateway never learns who the product's users
+are. Access logs and the database hold metadata only, on both gateways.
+
+Its host declares in site-config, beside the usual host variables:
+
+| Variable | Value |
+|---|---|
+| `service_name` | its own name, for example `agentgateway-product`: the OpenBao path of its keys. `agentgateway` is refused |
+| `monorepo_deploy_path` | `platform/services/agentgateway/deployment`, the same as the team's |
+| `agw_upstream_key_service` | `agentgateway`: the vLLM key is read from the team gateway's path and not stored again. After a rotation both gateways are deployed |
+| `agw_ui_enabled` | `false` |
+| `agw_upstream_base_url`, `agw_models`, `agw_clients`, `agw_client_policies` | our own chat model, and one client per product with its budget and `allowed_models` |
+| `agw_github_key_handouts` | optional, as for the team's gateway |
+
+The deploy refuses the features that belong to the team: the operator UI, MCP, the skynet and decision
+routes, the unified provider, admin and group identities, personal SSO, the shared key and every model with
+a `provider`.
+
+The public name is `product.inference.<zone>` (`platform/infra/cloudflare`). Only `/v1/*` passes
+Cloudflare's browser check. It shares the inference API's limit of ten requests in ten seconds per source
+address, because the zone's two rate-limit rules are both used. The Caddy block is declared in site-config
+(`caddy_managed_sites`), like the inference API's.
+
+Not covered yet: metrics and alerts for this gateway (the receiver scrapes the team's only), renewal of a
+server certificate (`renew-internal-certs.yml` knows one gateway, so `agw_listener_tls` stays off here and
+Caddy reaches it over plain HTTP on the private network), and its own copies of the probe and key-rotation
+templates. To withdraw a product's key, remove the client and deploy.
+
 ## Upstream
 
 Source paths under `crates/`, `entrypoints/`, `management/` and `http/`, and upstream project documentation under `docs/`, refer to the respective upstream agentgateway, vLLM, Pi or dgx-spark repositories, not this repository. The repository-local `docs/MISTAKES.md` references remain local.

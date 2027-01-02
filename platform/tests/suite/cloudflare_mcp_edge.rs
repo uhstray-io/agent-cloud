@@ -363,7 +363,7 @@ fn normalized_execute_precondition(managed: &str) -> String {
 
 /// One exception skips exactly the one identified rule, for JSON POSTs to exactly `path` that carry
 /// one Bearer-shaped header, and logs each match.
-fn assert_skips_one_rule_for_the_exact_post(managed: &str, local: &str, path: &str) {
+fn assert_skips_one_rule_for_the_exact_post(managed: &str, local: &str, host: &str, path: &str) {
     let start = format!("  {local} = {{");
     let exception = sed_range(
         managed,
@@ -375,7 +375,8 @@ fn assert_skips_one_rule_for_the_exact_post(managed: &str, local: &str, path: &s
     let expressions = matching_lines(&exception, r"^\s*expression\s*=");
     assert_eq!(expressions.len(), 1);
     let actual_expression = expressions[0].split_once('=').unwrap().1.trim();
-    let expected_expression = r#""(http.host eq \"${local.inference_host}\" and http.request.method eq \"POST\" and http.request.uri.path eq \"PATH\" and ${local.inference_exception_conditions})""#
+    let expected_expression = r#""(http.host eq \"${local.HOST}\" and http.request.method eq \"POST\" and http.request.uri.path eq \"PATH\" and ${local.inference_exception_conditions})""#
+        .replace("HOST", host)
         .replace("PATH", path);
     assert_eq!(actual_expression, expected_expression);
     assert!(any_line(
@@ -396,14 +397,27 @@ fn assert_skips_one_rule_for_the_exact_post(managed: &str, local: &str, path: &s
 #[test]
 fn each_inference_exception_skips_one_rule_for_the_exact_bearer_shaped_json_post() {
     let managed = read(MANAGED_WAF);
-    for (local, path) in [
-        ("inference_chat_exception", "/v1/sso/chat/completions"),
-        ("inference_api_chat_exception", "/v1/chat/completions"),
+    for (local, host, path) in [
+        (
+            "inference_chat_exception",
+            "inference_host",
+            "/v1/sso/chat/completions",
+        ),
+        (
+            "inference_api_chat_exception",
+            "inference_host",
+            "/v1/chat/completions",
+        ),
+        (
+            "product_chat_exception",
+            "product_inference_host",
+            "/v1/chat/completions",
+        ),
     ] {
-        assert_skips_one_rule_for_the_exact_post(&managed, local, path);
+        assert_skips_one_rule_for_the_exact_post(&managed, local, host, path);
     }
 
-    // The conditions and the one skipped rule both exceptions share.
+    // The conditions and the one skipped rule all exceptions share.
     let conditions = matching_lines(&managed, r"^  inference_exception_conditions = ");
     assert_eq!(
         conditions,
@@ -440,13 +454,14 @@ fn each_inference_exception_skips_one_rule_for_the_exact_bearer_shaped_json_post
             "rules = concat(",
             "local.inference_chat_exception_enabled ? [local.inference_chat_exception] : [],",
             "local.inference_api_chat_exception_enabled ? [local.inference_api_chat_exception] : [],",
+            "local.product_chat_exception_enabled ? [local.product_chat_exception] : [],",
             "local.managed_firewall_existing_rules,",
             ")",
         ]
     );
-    // A live leading skip is accepted only as one of these two, exactly as declared.
+    // A live leading skip is accepted only as one of these three, exactly as declared.
     assert!(managed.contains(
-        "for exception in [local.inference_chat_exception, local.inference_api_chat_exception] :"
+        "for exception in [local.inference_chat_exception, local.inference_api_chat_exception, local.product_chat_exception] :"
     ));
     assert!(any_line(&managed, r#"^ +rule\.action == "skip" &&$"#));
     assert!(any_line(&managed, r"^ +rule\.enabled &&$"));
@@ -458,4 +473,30 @@ fn each_inference_exception_skips_one_rule_for_the_exact_bearer_shaped_json_post
             "the leading-skip precondition must compare {field}"
         );
     }
+}
+
+/// The product gateway's name gets what the inference API has, on `/v1` only: a proxied record, the
+/// challenge skip, the shared per-source ceiling and its own copy of the one managed-rule exception.
+#[test]
+fn the_product_gateway_is_covered_on_its_v1_api_only() {
+    assert!(any_line(&read(DNS), r#"^    "product\.inference",$"#));
+    let ratelimit = read(RATELIMIT);
+    assert!(any_line(
+        &ratelimit,
+        r#"^  product_inference_host += "product\.inference\.\$\{var\.zone_name\}"$"#
+    ));
+    let ceiling = matching_lines(&ratelimit, r"^  inference_v1 ").join("\n");
+    assert!(ceiling.contains(
+        r#"http.host in {\"${local.inference_host}\" \"${local.inference_admin_host}\" \"${local.product_inference_host}\"} and starts_with(http.request.uri.path, \"/v1/\")"#
+    ));
+    let skip = rule(WAF, "product-inference-bypass-challenge");
+    assert!(skip.contains(
+        r#"expression  = "(http.host eq \"${local.product_inference_host}\" and starts_with(http.request.uri.path, \"/v1/\"))""#
+    ));
+    assert!(skip.contains(r#"phases   = ["http_request_sbfm"]"#));
+    assert_eq!(
+        refs(WAF).last().map(String::as_str),
+        Some("product-inference-bypass-challenge"),
+        "appended last, so no existing rule moved"
+    );
 }
