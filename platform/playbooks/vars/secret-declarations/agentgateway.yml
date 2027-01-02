@@ -806,7 +806,7 @@ _agw_handout_problems: >-
         {%- if out.append(who ~ ' needs exactly client and public_key, and for GitHub also repository, secret and key_id, each as text') -%}{%- endif -%}
       {%- else -%}
         {%- if (h.client not in (agw_clients | default([])) or h.client in _agw_internal_identities or h.client in people)
-               and out.append(who ~ ' names "' ~ h.client ~ '", which is not a service client in agw_clients') -%}{%- endif -%}
+               and out.append(who ~ ' names "' ~ h.client ~ '", which is not a service client in agw_clients (when you remove a client, remove its entry here too)') -%}{%- endif -%}
         {%- for field, pattern, rule in [
               ('repository', '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$', '<owner>/<name>'),
               ('secret', '^[A-Z_][A-Z0-9_]*$', 'an upper-case secret name'),
