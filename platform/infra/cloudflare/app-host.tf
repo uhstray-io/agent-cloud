@@ -98,8 +98,8 @@ locals {
   )
 }
 
-# The two phases below hold no other rule of this root. The playbook reads both before it writes
-# anything and stops when the zone already has a rule there that is not one of these.
+# The two phases below hold no other rule of this root. The playbook reads both on every run, before
+# it writes anything, and stops when the app host's rule is not alone in its list.
 resource "cloudflare_ruleset" "app_host_config" {
   count = local.app_host_count
 
@@ -119,7 +119,9 @@ resource "cloudflare_ruleset" "app_host_config" {
       action_parameters = {
         ssl                      = "strict"
         automatic_https_rewrites = false
+        content_converter        = false
         email_obfuscation        = false
+        fonts                    = false
         rocket_loader            = false
         polish                   = "off"
         disable_rum              = true
@@ -161,7 +163,8 @@ resource "cloudflare_dns_record" "app_host" {
   type    = "A"
   content = var.app_host.address
   proxied = true
-  ttl     = 1 # 1 = automatic (required by Cloudflare when proxied)
+  ttl     = 1                                    # 1 = automatic (required by Cloudflare when proxied)
+  comment = "app host (agent-cloud app-host.tf)" # the playbook knows the record by this text
 
   depends_on = [
     cloudflare_ruleset.app_host_cache,

@@ -261,7 +261,10 @@ cloudflare_app_host:
 | `<address>` | The IPv4 address of the app's server | site-config inventory |
 | `<path>` | A path whose writes skip the managed firewall rules. With a `/` at the end it covers everything below it, otherwise it is exact. `/` alone is refused. Declare only paths where the app itself checks sign-in, size and content | site-config inventory |
 
-Removing the declaration removes the record and the rules at the next apply.
+Removing the declaration removes the record and the rules at the next apply. Both the configuration
+rules and the cache rules of a zone are one list each, which this root creates and deletes as a
+whole. The playbook therefore refuses every run, also the removal, while one of these lists holds the app host's
+rule together with a rule made elsewhere.
 
 ### Before the first apply
 
@@ -274,8 +277,9 @@ Removing the declaration removes the record and the rules at the next apply.
    dashboard: **SSL/TLS > Origin Server > Create Certificate > Use my private key and CSR**, with the
    app's own request and only the app's name in the list of hostnames.
 
-The playbook also stops when the zone already has a configuration or cache rule that this root does
-not declare, because the apply would otherwise replace it or fail.
+The playbook also stops when the zone already has a list of configuration or cache rules that is not
+the app host's, even an empty one, because Cloudflare accepts no second list. It stops as well when the
+name already has an A, AAAA or CNAME record this root did not create.
 
 ### Checking the result
 
@@ -284,6 +288,8 @@ and one, `cloudflare_ruleset.custom_firewall`, to change. After the apply, compa
 the same answer from the server itself: status, body and `Cache-Control` must match, and
 `cf-cache-status` must never be `HIT`.
 
-This has not been run against Cloudflare (not verified).
+This has not been run against Cloudflare (not verified). `tests/app-host.tftest.hcl` plans the
+declaration against a mocked Cloudflare: run `tofu init -backend=false` and `tofu test` in this
+directory. CI has no OpenTofu, so it does not run there.
 
 See the [Cloudflare plan](../../../plan/development/13-cloudflare-iac.md) for design history.

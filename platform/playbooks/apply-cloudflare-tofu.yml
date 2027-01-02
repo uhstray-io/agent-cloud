@@ -79,6 +79,8 @@
     _app_host_phases:
       - {phase: http_config_settings, ref: app-host-settings, right: "Zone > Config Rules > Edit"}
       - {phase: http_request_cache_settings, ref: app-host-no-cache, right: "Zone > Cache Rules > Edit"}
+    # The comment app-host.tf writes on its record, by which the record is recognised.
+    _app_host_record_comment: "app host (agent-cloud app-host.tf)"
     # Only read with a health check declared.
     _account_id: "{{ _cf_zone.json.result[0].account.id }}"
     _mail_guard_script: "{{ playbook_dir }}/files/cloudflare_mail_plan_guard.py"
@@ -274,7 +276,10 @@
           would then fail.
       when: _health_declared | bool
 
-    # An entry point that does not exist yet answers 404; a token without the right gets 403.
+    # Read with or without a declaration: removing the declaration deletes both rule lists, so a rule
+    # added to one of them elsewhere has to stop that run too. A list that does not exist answers
+    # 404; a token without the right gets 403, which without a declaration means there is nothing
+    # of the app host to remove.
     - name: "Read the zone's rules in the app host's phases"
       ansible.builtin.uri:
         url: "{{ _cf_api }}/zones/{{ _zone_id }}/rulesets/phases/{{ item.phase }}/entrypoint"
@@ -286,7 +291,6 @@
       register: _app_host_rules_read
       no_log: true
       check_mode: false
-      when: _app_host_declared | bool
 
     - name: "Require the token rights of the app host"
       ansible.builtin.assert:
@@ -302,21 +306,49 @@
              | map(attribute='item.right') | list }}
       when: _app_host_declared | bool
 
-    # app-host.tf owns the whole rule list of these phases, so a rule made elsewhere would be lost.
-    - name: "Refuse to replace rules that are not the app host's"
+    # A zone has one rule list per phase, and app-host.tf creates and deletes the whole list. So an
+    # existing list must hold the app host's rule and nothing else. An empty one is refused as well:
+    # Cloudflare accepts no second list, and the apply would stop halfway.
+    - name: "Refuse a rule list that is not the app host's alone"
       ansible.builtin.assert:
         that: _app_host_foreign | length == 0
         fail_msg: >-
-          The zone already has rules in {{ _app_host_foreign | join(' and ') }} that this code does not
-          declare. Bring them into platform/infra/cloudflare before declaring cloudflare_app_host.
+          The zone's rule list in {{ _app_host_foreign | join(' and ') }} is not the app host's alone.
+          Bring its other rules into platform/infra/cloudflare, or delete the list if it is empty,
+          before declaring or removing cloudflare_app_host.
       vars:
         _app_host_foreign: >-
           {%- set out = [] -%}
           {%- for r in _app_host_rules_read.results if r.status == 200 -%}
-            {%- if r.json.result.rules | default([], true) | rejectattr('ref', 'equalto', r.item.ref) | list | length > 0
+            {%- set refs = r.json.result.rules | default([], true) | map(attribute='ref') | list -%}
+            {%- if refs != [r.item.ref] and (_app_host_declared | bool or r.item.ref in refs)
                    and out.append(r.item.phase) -%}{%- endif -%}
           {%- endfor -%}
           {{ out }}
+
+    - name: "Read the address records the app host's name already has"
+      ansible.builtin.uri:
+        url: "{{ _cf_api }}/zones/{{ _zone_id }}/dns_records?name={{ _app_host.hostname | urlencode }}"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ _cf.api_token }}"
+        status_code: [200]
+      register: _app_host_records_read
+      no_log: true
+      check_mode: false
+      when: _app_host_declared | bool
+
+    # Cloudflare accepts a second A record for a name and would split the visitors between both.
+    - name: "Refuse a name that another record already uses"
+      ansible.builtin.assert:
+        that: _app_host_other_records | length == 0
+        fail_msg: >-
+          The name in cloudflare_app_host already has a record this code did not create
+          ({{ _app_host_other_records | join(', ') }}). Choose another name, or remove that record first.
+      vars:
+        _app_host_other_records: >-
+          {{ _app_host_records_read.json.result | selectattr('type', 'in', ['A', 'AAAA', 'CNAME'])
+             | rejectattr('comment', 'equalto', _app_host_record_comment) | map(attribute='type') | list }}
       when: _app_host_declared | bool
 
     - name: "Read the live ids of the declared mail records"
