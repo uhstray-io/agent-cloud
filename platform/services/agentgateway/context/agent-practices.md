@@ -208,7 +208,7 @@ the operations, not the permissions. Each template has a generated `(Dev)` varia
 | Set the MCP hostname | `Manage Caddy Sites`, `Apply Cloudflare Tofu` | `agw_mcp_hostname` is inventory documentation that no gateway playbook reads; the hostname is the Caddy block (`caddy_managed_sites`, or `caddy_routes` with `mcp_api: true` locally) plus `platform/infra/cloudflare` (`dns.tf`, `waf.tf`, `ratelimit.tf`) |
 | Enable or disable MCP | `Deploy agentgateway` | `agw_mcp_enabled`; refused before any render unless the admin identities, a target, `mcp-self` and its `tokens_per_hour` are declared |
 | Hand out a key | `Back Up Credentials to site-config` | `credential_service=agentgateway`, `credential_fields=client_<identity>`; never leave `credential_fields` empty |
-| Hand a service client's key to a GitHub repository | `Deploy agentgateway` | an `agw_github_key_handouts` entry; the run shows the key encrypted for that repository, and its administrator stores it |
+| Hand a service client's key to a GitHub repository | `Deploy agentgateway` | an `agw_github_key_handouts` entry; the run shows the key encrypted for that repository, and its administrator stores it. With only `client` and `public_key` the key is encrypted for someone's own key pair instead |
 | Install or remove client configuration | `make agw-mcp-client`, `make agw-mcp-client-remove` | `HOST=`, `IDENTITY=`, optional `KEY_FILE=`; Keychain service `agentgateway-mcp` |
 | Roll back | `Rollback Inference Route` | `mode=gateway-config`, `direct` or `restore`; across the MCP flag, redeploy the older flag state |
 | Serve an OpenRouter model | `Deploy agentgateway` | an `agw_models` entry with `provider: openrouter` and `upstream_model`; `agw_openrouter_identities`, `agw_openrouter_admins` |
