@@ -33,6 +33,8 @@ HANDOUT = {
     "key_id": "1234567890",
     "public_key": b64encode(bytes(REPOSITORY_KEY.public_key)).decode(),
 }
+# No repository: the key pair is someone's own.
+OWN_KEY_PAIR = {k: HANDOUT[k] for k in ("client", "public_key")}
 
 
 def _open(sealed: str) -> str:
@@ -55,7 +57,8 @@ def test_an_empty_value_is_refused():
     assert r.returncode != 0 and r.stdout == ""
 
 
-def test_the_run_shows_the_encrypted_key_and_never_the_key(tmp_path, monkeypatch):
+@pytest.mark.parametrize("handout", [HANDOUT, OWN_KEY_PAIR], ids=["github", "own-key-pair"])
+def test_the_run_shows_the_encrypted_key_and_never_the_key(tmp_path, monkeypatch, handout):
     # -vvv prints every result and argument of a task without no_log.
     monkeypatch.setenv("ANSIBLE_VERBOSITY", "3")
     (tmp_path / "files").symlink_to(SCRIPT.parent)
@@ -63,14 +66,14 @@ def test_the_run_shows_the_encrypted_key_and_never_the_key(tmp_path, monkeypatch
     assert len(tasks) == len(TASKS) - 1
     (command,) = [c for t in tasks if (c := t.get("ansible.builtin.command")) and "stdin" in c]
     command["argv"][0] = sys.executable  # the host's own python3 has the library from the skipped install
-    host_vars = {"agw_github_key_handouts": [HANDOUT], "_resolved": {"client_app": KEY, "client_other": "other-key"}}
+    host_vars = {"agw_github_key_handouts": [handout], "_resolved": {"client_app": KEY, "client_other": "other-key"}}
     r = _ansible(tmp_path, host_vars, tasks)
     out = r.stdout + r.stderr
     assert r.returncode == 0, out
     (sealed,) = re.findall(r'"encrypted_value": "([^"]+)"', out)
     assert _open(sealed) == KEY
     assert KEY not in out and "other-key" not in out
-    assert HANDOUT["repository"] in out and HANDOUT["secret"] in out and HANDOUT["key_id"] in out
+    assert all(value in out for value in handout.values())
 
 
 def _guard(tmp_path, handouts, **host_vars):
@@ -78,7 +81,7 @@ def _guard(tmp_path, handouts, **host_vars):
     return _ansible(tmp_path, declared, [_task(PHASE1, REFUSE_MALFORMED)])
 
 
-@pytest.mark.parametrize("handouts", [[], None, [HANDOUT]])
+@pytest.mark.parametrize("handouts", [[], None, [HANDOUT], [HANDOUT, OWN_KEY_PAIR]])
 def test_a_proper_declaration_or_none_passes(tmp_path, handouts):
     r = _guard(tmp_path, handouts)
     assert r.returncode == 0, r.stdout + r.stderr
@@ -93,6 +96,7 @@ def test_a_proper_declaration_or_none_passes(tmp_path, handouts):
         ([HANDOUT, {**HANDOUT, "client": "undeclared"}], 'entry #2 names "undeclared"'),
         ([{**HANDOUT, "client": "mcp-self"}], 'entry #1 names "mcp-self"'),
         ([{**HANDOUT, "client": "alice"}], 'entry #1 names "alice"'),  # a service client and a person
+        ([{**OWN_KEY_PAIR, "public_key": "c2hvcnQ="}], "public_key must be"),
         ([{**HANDOUT, "repository": "app"}], "repository must be"),
         ([{**HANDOUT, "secret": "app key"}], "secret must be"),
         ([{**HANDOUT, "key_id": "x"}], "key_id must be"),

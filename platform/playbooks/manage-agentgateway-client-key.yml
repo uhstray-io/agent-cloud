@@ -65,6 +65,13 @@
     _declared: "{{ agw_identities }}"
 
   tasks:
+    # The deploy this run ends with refuses it too, but only after this run has changed something.
+    - name: "Refuse the deploy's target group as an extra var"
+      ansible.builtin.assert:
+        that: "'agw_hosts' not in ('' | extra_var_names)"
+        fail_msg: "agw_hosts is set by the importing playbook only, never as an extra var."
+        quiet: true
+
     - name: "Guard personal SSO inputs"
       ansible.builtin.include_tasks: tasks/agw-personal-inputs.yml
 

@@ -30,15 +30,26 @@
   become: false
   any_errors_fatal: true
   tasks:
+    # A launch must not move the gateway, its upstream or its secrets path: the upstream receives the vLLM key.
+    - name: "Refuse the gateway's declaration as extra vars"
+      ansible.builtin.assert:
+        that: "'' | extra_var_names | select('match', '^(agw_.*|service_name|monorepo_deploy_path|openbao_addr)$') | list | length == 0"
+        fail_msg: "The product gateway is declared in inventory only (site-config), never by extra vars. Nothing was changed."
+        quiet: true
+
     - name: "Require its own machine and its own secrets path"
       ansible.builtin.assert:
         that:
           - ansible_play_hosts_all | length == 1
           - inventory_hostname not in groups['agentgateway_svc'] | default([])
-          - service_name | default('agentgateway') != 'agentgateway'
+          - >-
+            (ansible_host | default(inventory_hostname)) not in (groups['agentgateway_svc'] | default([])
+            | map('extract', hostvars) | map(attribute='ansible_host', default='') | list)
+          - service_name | default('') is match('^agentgateway-[a-z0-9-]+$')
         fail_msg: >-
-          agentgateway_product_svc needs exactly one host that is not in agentgateway_svc, with a
-          service_name other than agentgateway: that name is the team gateway's secrets path. Nothing was changed.
+          agentgateway_product_svc needs exactly one host, neither the team gateway's host nor its
+          address, and a service_name that starts with agentgateway-: it names the gateway's own secrets
+          path. Nothing was changed.
         quiet: true
 
     # Each of these belongs to the team: its people, its paid providers, its tools, its admin UI or the
@@ -54,12 +65,14 @@
           - not (agw_admin_identities_enabled | default(false) | bool)
           - agw_group_members | default([], true) | length == 0
           - agw_personal_sso is not defined
+          - agw_otlp_host | default('', true) | length == 0
           - legacy_shared_expires is not defined
           - agw_models | default([]) | selectattr('provider', 'defined') | list | length == 0
         fail_msg: >-
           The product gateway serves our own chat models to products and nothing else. Declare
           agw_ui_enabled: false, and leave out MCP, the skynet and decision routes, the unified provider,
-          admin and group identities, personal SSO, legacy_shared_expires and every model with a provider.
+          admin and group identities, personal SSO, the team's log and trace receiver (agw_otlp_host),
+          legacy_shared_expires and every model with a provider.
           Nothing was changed.
         quiet: true
 

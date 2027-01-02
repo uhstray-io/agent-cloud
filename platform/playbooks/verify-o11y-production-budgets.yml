@@ -209,6 +209,16 @@
           query: 'max_over_time(sum(vllm:num_requests_running{job="dgx-spark-vllm"})[7d:1m])'
         - name: peak_waiting_requests
           query: 'max_over_time(sum(vllm:num_requests_waiting{job="dgx-spark-vllm"})[7d:1m])'
+        # Gateway requests still made with the shared vLLM key, for its retirement. 0 needs the gateway's
+        # own counter to be there, so a missing metric reads as unavailable and not as "nobody".
+        - name: shared_key_requests_7d
+          query: >-
+            sum(increase(agentgateway_requests_total{job="agentgateway",identity="legacy-shared"}[7d]))
+            or 0 * sum(increase(agentgateway_requests_total{job="agentgateway"}[7d]))
+        - name: shared_key_requests_24h
+          query: >-
+            sum(increase(agentgateway_requests_total{job="agentgateway",identity="legacy-shared"}[24h]))
+            or 0 * sum(increase(agentgateway_requests_total{job="agentgateway"}[24h]))
       loop_control:
         label: "{{ item.name }}"
       register: _inference_peak_reads
