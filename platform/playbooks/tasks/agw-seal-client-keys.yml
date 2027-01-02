@@ -4,6 +4,8 @@
 # For each agw_github_key_handouts entry the client's key is encrypted for that repository's GitHub
 # Actions public key. Only GitHub can open the result, so the run shows it, and whoever administers the
 # repository stores it (platform/services/agentgateway/context/architecture.md, "Hand out to GitHub").
+# An entry without a repository is for a person's or a machine's own key pair: whoever holds the private
+# half opens the result.
 # The key itself is never shown or passed as an argument, and no task here writes it to a file.
 #
 # The public key decides who can read the client key. It therefore comes from site-config only, and the
@@ -41,13 +43,9 @@
   no_log: true
   when: not ansible_check_mode
 
-- name: "Show the encrypted client keys (only GitHub can open them)"
+- name: "Show the encrypted client keys (only the holder of the private key can open them)"
   ansible.builtin.debug:
-    msg:
-      repository: "{{ handout.repository }}"
-      secret: "{{ handout.secret }}"
-      key_id: "{{ handout.key_id }}"
-      encrypted_value: "{{ _agw_sealed.results[handout_index].stdout }}"
+    msg: "{{ handout | combine({'encrypted_value': _agw_sealed.results[handout_index].stdout}) }}"
   loop: "{{ agw_github_key_handouts }}"
   loop_control:
     loop_var: handout

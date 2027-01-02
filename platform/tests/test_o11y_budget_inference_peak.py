@@ -32,6 +32,13 @@ QUERIES = {
     ),
     "peak_running_requests": 'max_over_time(sum(vllm:num_requests_running{job="dgx-spark-vllm"})[7d:1m])',
     "peak_waiting_requests": 'max_over_time(sum(vllm:num_requests_waiting{job="dgx-spark-vllm"})[7d:1m])',
+    **{
+        f"shared_key_requests_{span}": (
+            f'sum(increase(agentgateway_requests_total{{job="agentgateway",identity="legacy-shared"}}[{span}])) '
+            f'or 0 * sum(increase(agentgateway_requests_total{{job="agentgateway"}}[{span}]))'
+        )
+        for span in ("7d", "24h")
+    },
 }
 
 READ = "Read seven-day inference usage peak from vLLM"
@@ -48,7 +55,7 @@ def _task(name: str) -> dict:
     return next(t for t in _tasks() if t["name"] == name)
 
 
-def test_the_five_queries_are_read_verbatim():
+def test_the_queries_are_read_verbatim():
     loop = _task(READ)["loop"]
     assert {i["name"]: i["query"] for i in loop} == QUERIES
     # Only the request rate keeps a decimal: its ceiling is 120/min and a rounded 0.4 hides headroom.
