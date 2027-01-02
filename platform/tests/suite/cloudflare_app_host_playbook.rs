@@ -98,10 +98,13 @@ fn the_app_host_needs_its_name_and_address_and_nothing_unknown() {
     no_address.as_object_mut().unwrap().remove("address");
     let mut unknown = declared();
     unknown["port"] = json!(443);
+    let mut empty_request = declared();
+    empty_request["certificate_request"] = json!("");
     // `false` and `[]` are no way to say "no app host": that would remove a live one.
     let bad = [
         no_address,
         unknown,
+        empty_request,
         json!("app.example.test"),
         json!(false),
         json!([]),
@@ -348,4 +351,21 @@ fn the_playbook_knows_the_rules_by_the_names_tofu_gives_them() {
         assert_eq!(resource.matches(" ref ").count(), 1, "{resource}");
         assert!(resource.contains(&format!("\"{reference}\"")), "{resource}");
     }
+}
+
+/// The playbook finds the certificate by its tofu address, and the name goes live only with it. No
+/// CI job runs `tofu test`, so the two settings a plan does not show are read from the text here.
+#[test]
+fn the_certificate_has_the_address_the_playbook_reads_and_comes_before_the_record() {
+    let app_host_tf = text::read("platform/infra/cloudflare/app-host.tf");
+    let resource = |head: &str| {
+        let start = app_host_tf.find(head).unwrap_or_else(|| panic!("{head}"));
+        let body = &app_host_tf[start..];
+        &body[..body.find("\n}").unwrap()]
+    };
+    let certificate = resource("resource \"cloudflare_origin_ca_certificate\" \"app_host\" {");
+    assert!(certificate.contains("create_before_destroy = true"));
+    let record = resource("resource \"cloudflare_dns_record\" \"app_host\" {");
+    let (_, after) = record.split_once("depends_on = [").unwrap();
+    assert!(after.contains("cloudflare_origin_ca_certificate.app_host,"));
 }

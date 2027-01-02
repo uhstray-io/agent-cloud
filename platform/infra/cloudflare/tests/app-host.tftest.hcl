@@ -133,6 +133,10 @@ run "certificate" {
     condition     = cloudflare_origin_ca_certificate.app_host[0].hostnames == tolist(["app.example.test"]) && cloudflare_origin_ca_certificate.app_host[0].csr == trimspace("-----BEGIN CERTIFICATE REQUEST-----\nMIIB\nAb+/==\n-----END CERTIFICATE REQUEST-----\n")
     error_message = "certificate"
   }
+  assert {
+    condition     = cloudflare_origin_ca_certificate.app_host[0].request_type == "origin-ecc" && cloudflare_origin_ca_certificate.app_host[0].requested_validity == 5475
+    error_message = "certificate kind or validity"
+  }
 }
 run "refuses_a_private_key_as_the_request" {
   command = plan
